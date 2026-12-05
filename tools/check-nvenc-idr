@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    printf 'usage: %s DIRECT_NVENC_PROBE NATIVE_H264_FFMPEG DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$probe" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+"$ffmpeg" -hide_banner -decoders > "$out/decoders.txt"
+grep -Eq '^ V[^ ]* +h264 +' "$out/decoders.txt"
+
+for n in 1 2 3; do
+    run="$out/idr-$n"
+    timeout --kill-after=2 10 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
+        "$probe" "$node" "$run.264" | tee "$run.encode.log"
+    test "$("$tools/count-engine-submits" 0x21 "$run.drm.log")" -eq 1
+    "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \
+        -c:v h264 -i "$run.264" -an -pix_fmt yuv420p -f rawvideo "$run.yuv" \
+        > "$run.decode.log" 2>&1 || { tail -30 "$run.decode.log" >&2; exit 1; }
+    grep -q 'h264 (Main).*320x240' "$run.decode.log"
+    grep -q '1 frames decoded; 0 decode errors' "$run.decode.log"
+    python3 - "$run.264" "$run.yuv" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+bitstream, decoded = map(Path, sys.argv[1:])
+data = bitstream.read_bytes()
+types = [data[m.end()] & 31 for m in re.finditer(b"\x00\x00(?:\x00)?\x01", data)]
+assert types == [7, 8, 5], types
+luma = 320 * 240
+expected = bytes([96]) * luma + bytes([88]) * (luma // 4) + bytes([160]) * (luma // 4)
+assert decoded.read_bytes() == expected, decoded
+PY
+    sha256sum "$run.264" "$run.yuv" "$run.drm.log" >> "$out/manifest.txt"
+done
+cmp "$out/idr-1.264" "$out/idr-2.264"
+cmp "$out/idr-1.264" "$out/idr-3.264"
+printf 'Three independent NVENC sessions produced the same bitstream and exact Y/U/V output\n'
