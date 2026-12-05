@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_VA_HEVC_FFMPEG DRM_OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$ffmpeg" -version
+    rg 'MemAvailable|CmaFree' /proc/meminfo
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+for item in 'main 8 nv12' 'main10 10 p010le'; do
+    read -r profile depth format <<< "$item"
+    input="$fixtures/hevc-420-$depth.mkv"
+    run="$out/$profile"
+    sha256sum "$input" >> "$out/manifest.txt"
+    timeout --kill-after=2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
+        LIBVA_TRACE="$run.va" "$ffmpeg" -nostdin -hide_banner -xerror -v verbose \
+        -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -threads 1 -c:v hevc -i "$input" \
+        -an -frames:v 12 -vf "hwdownload,format=$format" -f rawvideo "$run.hardware" \
+        > "$run.hardware.log" 2>&1 || { tail -40 "$run.hardware.log" >&2; exit 1; }
+    grep -q 'pix_fmt: vaapi' "$run.hardware.log"
+    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 12
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$run.va".* |
+             awk '{ sum += $1 } END { print sum }')" -eq 12
+
+    "$ffmpeg" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$input" \
+        -an -frames:v 12 -pix_fmt "$format" -f rawvideo "$run.software"
+    bytes=$((1280 * 720 * 3 / 2 * 12))
+    if [[ "$depth" == 10 ]]; then bytes=$((bytes * 2)); fi
+    test "$(wc -c < "$run.hardware")" -eq "$bytes"
+    cmp "$run.hardware" "$run.software"
+    sha256sum "$run.hardware" "$run.software" "$run.drm.log" >> "$out/manifest.txt"
+    printf '%s: 12 VA-decoded pictures match native software at %s\n' "$profile" "$format"
+done
