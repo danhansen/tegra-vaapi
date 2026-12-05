@@ -275,6 +275,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     std::vector<std::byte> output;
     if (!predicted)
         output = header_bytes;
+    // Packet storage must exist before hardware can advance the reference chain.
+    output.reserve(output.size() + packet_capacity);
     const bool ip_compatible = (headers.poc_type == 2 || headers.poc_bits == 8) &&
         headers.frame_number_bits == 8 && headers.max_references == 1 &&
         headers.default_l0_references == 1;
