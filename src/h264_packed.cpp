@@ -138,7 +138,11 @@ void validate_sps(const std::vector<std::byte> &nal, H264Headers expected)
 {
     RbspReader bits(nal);
     require(bits.read(8) == expected.profile_idc, "packed H.264 SPS profile differs from VA");
-    require((bits.read(8) & 3) == 0, "invalid packed H.264 SPS constraint byte");
+    const auto constraints = bits.read(8);
+    // Baseline/Extended exclude CABAC. Constraint set 3 can select
+    // Level 1b or an intra-only profile, neither of which this path uses.
+    const auto forbidden = 0xb3U | (expected.transform8x8 ? 0x40U : 0U);
+    require(!(constraints & forbidden), "unsupported packed H.264 SPS constraints");
     require(bits.read(8) == expected.level && bits.ue() == 0, "packed H.264 SPS level or ID differs from VA");
     if (expected.high())
         require(bits.ue() == 1 && bits.ue() == 0 && bits.ue() == 0 && bits.read(2) == 0,

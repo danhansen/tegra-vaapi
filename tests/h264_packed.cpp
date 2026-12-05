@@ -46,6 +46,10 @@ int main()
             wrong.initial_qp -= 1;
             rejects([&] { h264_headers(wrong, packed); });
 
+            auto baseline_constraint = packed;
+            baseline_constraint.sps[6] |= std::byte{0x80};
+            rejects([&] { h264_headers(expected, baseline_constraint); });
+
             auto truncated = packed;
             truncated.sps.pop_back();
             rejects([&] { h264_headers(expected, truncated); });
