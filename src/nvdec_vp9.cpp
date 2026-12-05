@@ -232,9 +232,6 @@ Vp9Decoded NvdecVp9::decode_packet(const std::vector<std::byte> &packet, bool ke
     auto frame = key_only ? parse_vp9_keyframe(packet) : parse_vp9_frame(packet, state.geometry, previous);
     const Geometry geometry(frame);
     const auto layout = geometry.layout(frame.depth == 10);
-    const auto commit_context = frame.frame_parallel || !frame.refresh_context;
-    if (!key_only && !commit_context)
-        throw std::invalid_argument("VP9 backward entropy adaptation is not supported");
     const auto probabilities = state.contexts.prepare(packet, frame);
     const auto payload = frame.header_bytes + frame.compressed_bytes;
     const auto length = packet.size() - payload;
@@ -356,6 +353,14 @@ Vp9Decoded NvdecVp9::decode_packet(const std::vector<std::byte> &packet, bool ke
             throw std::runtime_error("invalid NVDEC VP9 picture status: error=" + std::to_string(error) +
                                      " slice_error=" + std::to_string(slice_error) +
                                      " intra=" + std::to_string(intra) + " inter=" + std::to_string(inter));
+        if (!frame.frame_parallel && frame.refresh_context) {
+            Vp9EntropyCounts counts;
+            const auto mapped = work.counters.pixels->map_cpu();
+            std::copy_n(mapped.data(), counts.size(), counts.data());
+            state.contexts.commit(frame, probabilities, &counts);
+        } else {
+            state.contexts.commit(frame, probabilities);
+        }
     } catch (...) {
         // The fence completed. Drop the broken prediction chain and let a
         // new key frame allocate clean scratch in this session.
@@ -365,18 +370,12 @@ Vp9Decoded NvdecVp9::decode_packet(const std::vector<std::byte> &packet, bool ke
         throw;
     }
     work.motion_destination ^= 1U;
-    if (commit_context) {
-        state.contexts.commit(frame, probabilities);
-        for (unsigned slot = 0; slot < state.pictures.size(); ++slot)
-            if (frame.refresh_refs & (1U << slot)) {
-                state.geometry[slot] = vp9_reference_geometry(frame);
-                state.pictures[slot] = pending_;
-            }
-        state.previous = std::move(frame);
-    } else {
-        // Standalone key-frame probes need no post-picture context.
-        state = {};
-    }
+    for (unsigned slot = 0; slot < state.pictures.size(); ++slot)
+        if (frame.refresh_refs & (1U << slot)) {
+            state.geometry[slot] = vp9_reference_geometry(frame);
+            state.pictures[slot] = pending_;
+        }
+    state.previous = std::move(frame);
     auto decoded = std::move(pending_);
     return {decoded->picture.pixels, layout, intra, inter};
 }

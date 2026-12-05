@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 3 || ( $2 != 0 && $2 != 1 ) ]]; then
-    printf 'usage: %s WIDTHxHEIGHT FRAME_PARALLEL_0_OR_1 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# -lt 3 || $# -gt 4 || ( $2 != 0 && $2 != 1 ) ]]; then
+    printf 'usage: %s WIDTHxHEIGHT FRAME_PARALLEL_0_OR_1 NEW_DISK_OUTPUT_DIR [TILE_COLUMNS_LOG2]\n' "$0" >&2
     exit 2
 fi
 size=$1
 parallel=$2
 out=$(realpath -m -- "$3")
+tile_columns=${4:-0}
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 ffmpeg -version > "$out/generator.log"
@@ -19,7 +20,7 @@ for depth in 8 10; do
     fi
     ffmpeg -nostdin -hide_banner -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24" \
         -vf "format=$format" -c:v libvpx-vp9 -profile:v "$profile" -crf 42 -b:v 0 -g 12 \
-        -threads:v 1 -tile-columns 0 -row-mt 0 -lag-in-frames 0 -auto-alt-ref 0 \
+        -threads:v 1 -tile-columns "$tile_columns" -row-mt 0 -lag-in-frames 0 -auto-alt-ref 0 \
         -frame-parallel "$parallel" -frames:v 12 "$out/vp9-$depth.mkv"
     ffmpeg -nostdin -v error -xerror -i "$out/vp9-$depth.mkv" -map 0:v:0 \
         -c copy -f ivf "$out/$depth.ivf"

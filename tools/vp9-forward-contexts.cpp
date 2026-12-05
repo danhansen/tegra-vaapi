@@ -51,7 +51,7 @@ struct Hardware {
     std::shared_ptr<tegra::GemBuffer> destination;
 };
 
-int dump(const char *path, Hardware *hardware)
+int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr)
 {
     std::ifstream stream(path, std::ios::binary);
     std::array<char, 32> container{};
@@ -63,7 +63,7 @@ int dump(const char *path, Hardware *hardware)
     tegra::Vp9ForwardContexts contexts;
     tegra::Vp9ReferenceMap references{};
     std::optional<tegra::Vp9Frame> previous;
-    unsigned frames = 0;
+    unsigned frames = 0, adapted_frames = 0;
     while (stream.peek() != std::char_traits<char>::eof()) {
         std::array<unsigned char, 12> header{};
         stream.read(reinterpret_cast<char *>(header.data()), header.size());
@@ -78,7 +78,11 @@ int dump(const char *path, Hardware *hardware)
         } else {
             auto frame = tegra::parse_vp9_frame(bytes, references, previous ? &*previous : nullptr);
             const auto probabilities = contexts.prepare(bytes, frame);
-            contexts.commit(frame, probabilities);
+            tegra::Vp9EntropyCounts counts;
+            if (counters && !counters->read(reinterpret_cast<char *>(counts.data()), counts.size()))
+                throw std::invalid_argument("missing VP9 counter table for an IVF packet");
+            contexts.commit(frame, probabilities, counters ? &counts : nullptr);
+            adapted_frames += !frame.frame_parallel && frame.refresh_context;
             for (unsigned index = 0; index < references.size(); ++index)
                 if (frame.refresh_refs & (1U << index))
                     references[index] = tegra::vp9_reference_geometry(frame);
@@ -89,6 +93,10 @@ int dump(const char *path, Hardware *hardware)
     }
     if (!stream.eof() || !frames)
         throw std::invalid_argument("could not read VP9 frames from IVF");
+    if (counters && (counters->peek() != std::char_traits<char>::eof() || !counters->eof()))
+        throw std::invalid_argument("VP9 counter file has extra data or a read error");
+    if (counters)
+        std::cerr << "backward-adapted frames: " << adapted_frames << '\n';
     return 0;
 }
 }  // namespace
@@ -98,6 +106,12 @@ int main(int argc, char **argv)
     try {
         if (argc == 2)
             return dump(argv[1], nullptr);
+        if (argc == 4 && std::string_view(argv[1]) == "--counters") {
+            std::ifstream counters(argv[2], std::ios::binary);
+            if (!counters)
+                throw std::invalid_argument("could not open the VP9 counter file");
+            return dump(argv[3], nullptr, &counters);
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--decode") {
             std::ifstream soc("/sys/devices/soc0/soc_id");
             unsigned id = 0;
@@ -106,7 +120,7 @@ int main(int argc, char **argv)
             Hardware hardware(argv[2]);
             return dump(argv[3], &hardware);
         }
-        std::cerr << "usage: tegra-vp9-forward-contexts [--decode DRM_NODE] input.ivf > output.bin\n";
+        std::cerr << "usage: tegra-vp9-forward-contexts [--decode DRM_NODE | --counters COUNTER_FILE] input.ivf > output.bin\n";
         return 2;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

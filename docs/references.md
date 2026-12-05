@@ -416,3 +416,40 @@ post-fence counts and the next submitted entropy table. These are the
 reference inputs for implementing backward adaptation. VP9 still
 requires that path, wider syntax and geometry coverage, and VA
 configuration before it can be exposed through the driver.
+
+### VP9 backward entropy adaptation
+
+The direct decoder now reads the C5B0 counter buffer after its own
+fence and merges observations into the pre-header context. The
+checked EOB tally counts decisions, including the end-of-block
+outcome. Inter-mode counters already contain branch pairs. The
+coefficient update factor is 128 immediately after a key picture
+and 112 otherwise, with saturation at 24. Non-coefficient trees
+saturate at 20 with factor 128. The forward skip and transform
+probabilities survive the key-picture adaptation. [Reference coefficient adaptation](https://raw.githubusercontent.com/webmproject/libvpx/main/vp9/common/vp9_entropy.c) · [VP9 merge and tree processes](https://raw.githubusercontent.com/torvalds/linux/master/drivers/media/v4l2-core/v4l2-vp9.c)
+
+`vp9-backward-xavier-20261205T234832Z/` qualifies 48 backward-adaptive
+pictures and reruns 48 frame-parallel pictures, at 320×240 and
+1280×720, 8-bit Profile 0 and 10-bit Profile 2. Each nonparallel clip
+requests and exercises 12 backward adaptations. Offline replay of
+the vendor counters reproduces all 96 vendor probability tables.
+Direct NVDEC produces the same 96 visible pictures as software, with
+one NVDEC and one VIC submission each. The observer records engine
+submissions without waiting on behalf of the decoder. The direct
+payload observer cannot read native GEM probability and counter
+buffers through its vendor DMA-BUF capture path, so the probability
+comparison uses offline replay. The deliberately inconsistent EOB
+fixture is rejected. This does not simulate a device-side fault.
+
+The 854×480 vendor runs in
+`vp9-wide-backward-reference-20261205T234652Z/crop/` decode all 12
+pictures at both depths but disagree with software already on the
+first key frame. Native FFmpeg and libvpx agree byte for byte, so
+the vendor raw output cannot serve as the pixel oracle for this
+geometry. Its records still show 896 and 864 samples per physical
+row at 8 and 10 bits, respectively, and a 589,824-byte filter buffer
+at both depths. This equals the page-aligned sum of the 505,856-byte
+above-filter offset and 92 bytes per superblock-aligned column
+sample. The same relationship fits the two previously qualified
+geometries. Cropped direct hardware decode, other picture syntax,
+and VA-API integration remain open.

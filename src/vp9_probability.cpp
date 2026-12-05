@@ -3,6 +3,7 @@
 #include "vp9_header.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <stdexcept>
 
 namespace tegra {
@@ -235,6 +236,146 @@ void update_inter(Vp9BoolDecoder &bits, const Vp9Frame &frame, Vp9ForwardProbabi
     update_motion(bits, table, frame.high_precision_mv);
 }
 
+// Offsets in 32-bit words in the C5B0 post-decode counter table.
+namespace count_word {
+constexpr unsigned inter_modes = 0, y_modes = 42, uv_modes = 82, partitions = 182;
+constexpr unsigned filters = 246, is_inter = 258, compound = 266, single_reference = 276;
+constexpr unsigned compound_reference = 296, transform32 = 306, transform16 = 314, transform8 = 320;
+constexpr unsigned skip = 324, mv_joints = 330, mv_sign = 334, mv_classes = 338, mv_class0 = 360;
+constexpr unsigned mv_bits = 364, mv_class0_fractional = 404, mv_fractional = 420;
+constexpr unsigned mv_class0_hp = 428, mv_hp = 432, coefficients = 436, end_of_block = 2740;
+}
+static_assert((count_word::end_of_block + 4 * 144) * 4 == Vp9EntropyCounts{}.size());
+
+std::uint64_t count(const Vp9EntropyCounts &counts, unsigned word)
+{
+    std::uint32_t value = 0;
+    for (unsigned byte = 0; byte < 4; ++byte)
+        value |= std::to_integer<std::uint32_t>(counts[4 * word + byte]) << (byte * 8);
+    return value;
+}
+
+std::byte merge(std::byte probability, std::uint64_t left, std::uint64_t right,
+                unsigned saturation, unsigned max_factor)
+{
+    const auto total = left + right;
+    if (!total)
+        return probability;
+    const auto observed = std::clamp((256 * left + total / 2) / total, std::uint64_t{1}, std::uint64_t{255});
+    const auto factor = max_factor * std::min<std::uint64_t>(total, saturation) / saturation;
+    const auto prior = std::to_integer<unsigned>(probability);
+    return static_cast<std::byte>((prior * (256 - factor) + observed * factor + 128) / 256);
+}
+
+void adapt_coefficients(Vp9ProbabilityTable &table, const Vp9ProbabilityTable &base,
+                        const Vp9EntropyCounts &counts, unsigned factor)
+{
+    for (unsigned tx = 0; tx < coefficient_defaults.size(); ++tx)
+        for (unsigned plane = 0; plane < 2; ++plane)
+            for (unsigned ref = 0; ref < 2; ++ref)
+                for (unsigned band = 0; band < 6; ++band)
+                    for (unsigned context = 0; context < (band ? 6U : 3U); ++context) {
+                        const auto row = tx * coefficient_bank_bytes +
+                                         coefficient_row(plane, ref, band, context);
+                        const auto zeros = count(counts, count_word::coefficients + row);
+                        const auto ones = count(counts, count_word::coefficients + row + 1);
+                        const auto larger = count(counts, count_word::coefficients + row + 2);
+                        const auto ends = count(counts, count_word::coefficients + row + 3);
+                        const auto tested_end = count(counts, count_word::end_of_block + row / 4);
+                        if (ends > tested_end)
+                            throw std::runtime_error("inconsistent NVDEC VP9 coefficient counters");
+                        const auto offset = coefficients + row;
+                        table[offset] = merge(base[offset], ends, tested_end - ends, 24, factor);
+                        table[offset + 1] = merge(base[offset + 1], zeros, ones + larger, 24, factor);
+                        table[offset + 2] = merge(base[offset + 2], ones, larger, 24, factor);
+                    }
+}
+
+// Each pair identifies the leaves under the left and right edges of a
+// VP9 binary tree node. Linear trees select one symbol at each node.
+using Branch = std::array<unsigned, 2>;
+constexpr std::array intra_tree{
+    Branch{0x001, 0x3fe}, Branch{0x200, 0x1fe}, Branch{0x002, 0x1fc},
+    Branch{0x034, 0x1c8}, Branch{0x004, 0x030}, Branch{0x010, 0x020},
+    Branch{0x008, 0x1c0}, Branch{0x100, 0x0c0}, Branch{0x040, 0x080}};
+constexpr std::array mv_classes_tree{
+    Branch{0x001, 0x7fe}, Branch{0x002, 0x7fc}, Branch{0x00c, 0x7f0}, Branch{0x004, 0x008},
+    Branch{0x030, 0x7c0}, Branch{0x010, 0x020}, Branch{0x040, 0x780},
+    Branch{0x180, 0x600}, Branch{0x080, 0x100}, Branch{0x200, 0x400}};
+
+void adapt_modes(Vp9ProbabilityTable &table, const Vp9ProbabilityTable &base,
+                 const Vp9ForwardProbabilities &forward, const Vp9Frame &frame,
+                 const Vp9EntropyCounts &counts)
+{
+    const auto adapt = [&](unsigned offset, std::uint64_t left, std::uint64_t right) {
+        table[offset] = merge(base[offset], left, right, 20, 128);
+    };
+    const auto pairs = [&](unsigned offset, unsigned word, unsigned size) {
+        for (unsigned i = 0; i < size; ++i)
+            adapt(offset + i, count(counts, word + 2 * i), count(counts, word + 2 * i + 1));
+    };
+    const auto chain = [&](unsigned offset, unsigned word, unsigned leaves) {
+        std::uint64_t remaining = 0;
+        for (unsigned leaf = 0; leaf < leaves; ++leaf)
+            remaining += count(counts, word + leaf);
+        for (unsigned leaf = 0; leaf + 1 < leaves; ++leaf) {
+            const auto left = count(counts, word + leaf);
+            remaining -= left;
+            adapt(offset + leaf, left, remaining);
+        }
+    };
+    const auto tree = [&](unsigned offset, unsigned extra, unsigned word, const auto &branches) {
+        const auto sum = [&](unsigned mask) {
+            std::uint64_t total = 0;
+            for (unsigned leaf = 0; mask; ++leaf, mask >>= 1)
+                if (mask & 1)
+                    total += count(counts, word + leaf);
+            return total;
+        };
+        for (unsigned node = 0; node < branches.size(); ++node)
+            adapt(node == 8 && extra ? extra : offset + node,
+                  sum(branches[node][0]), sum(branches[node][1]));
+    };
+
+    for (unsigned row = 0; row < 7; ++row)
+        pairs(inter_mode + 4 * row, count_word::inter_modes + 6 * row, 3);
+    for (unsigned row = 0; row < 4; ++row)
+        tree(inter_y + 8 * row, inter_y_extra + row, count_word::y_modes + 10 * row, intra_tree);
+    for (unsigned row = 0; row < 10; ++row)
+        tree(inter_uv + 8 * row, inter_uv_extra + row, count_word::uv_modes + 10 * row, intra_tree);
+    for (unsigned row = 0; row < 16; ++row)
+        chain(inter_partition + 4 * row, count_word::partitions + 4 * row, 4);
+    if (frame.interpolation_filter == 4)
+        for (unsigned row = 0; row < 4; ++row)
+            chain(interp_filter + 2 * row, count_word::filters + 3 * row, 3);
+    pairs(intra_inter, count_word::is_inter, 4);
+    pairs(compound_inter, count_word::compound, 5);
+    if (forward.reference_mode != Vp9ReferenceMode::compound)
+        pairs(single_ref, count_word::single_reference, 10);
+    pairs(compound_ref, count_word::compound_reference, 5);
+    if (frame.transform_mode == 4)
+        for (unsigned row = 0; row < 2; ++row) {
+            chain(tx8 + row, count_word::transform8 + 2 * row, 2);
+            chain(tx16 + 2 * row, count_word::transform16 + 3 * row, 3);
+            chain(tx32 + 3 * row, count_word::transform32 + 4 * row, 4);
+        }
+    pairs(skip, count_word::skip, 3);
+    chain(motion, count_word::mv_joints, 4);
+    for (unsigned c = 0; c < 2; ++c) {
+        pairs(1342 + c, count_word::mv_sign + 2 * c, 1);
+        tree(1356 + 10 * c, 0, count_word::mv_classes + 11 * c, mv_classes_tree);
+        pairs(1344 + c, count_word::mv_class0 + 2 * c, 1);
+        pairs(1388 + 10 * c, count_word::mv_bits + 20 * c, 10);
+        for (unsigned dz = 0; dz < 2; ++dz)
+            chain(1376 + 6 * c + 3 * dz, count_word::mv_class0_fractional + 8 * c + 4 * dz, 4);
+        chain(1346 + 3 * c, count_word::mv_fractional + 4 * c, 4);
+        if (frame.high_precision_mv) {
+            pairs(1352 + c, count_word::mv_class0_hp + 2 * c, 1);
+            pairs(1354 + c, count_word::mv_hp + 2 * c, 1);
+        }
+    }
+}
+
 bool reset_all(const Vp9Frame &frame)
 {
     return frame.key || frame.error_resilient;
@@ -247,16 +388,19 @@ unsigned context_index(const Vp9Frame &frame)
 
 }  // namespace
 
+const Vp9ProbabilityTable &Vp9ForwardContexts::base_context(const Vp9Frame &frame) const
+{
+    static const auto initial = default_context();
+    const auto index = context_index(frame);
+    return reset_all(frame) || !initialized_[index] ? initial : contexts_[index];
+}
+
 Vp9ForwardProbabilities Vp9ForwardContexts::prepare(const std::vector<std::byte> &packet,
                                                     const Vp9Frame &frame) const
 {
-    const auto index = context_index(frame);
-    if (!frame.key && !frame.frame_parallel && frame.refresh_context)
-        throw std::invalid_argument("VP9 backward entropy adaptation is not supported");
-    // Inter pictures do not apply reset_frame_context unless they are
-    // intra-only. Those have a separate header path.
-    Vp9ForwardProbabilities result{reset_all(frame) || !initialized_[index]
-        ? default_context() : contexts_[index]};
+    // Inter pictures do not reset saved contexts unless they are
+    // error-resilient. Intra-only pictures use separate header handling.
+    Vp9ForwardProbabilities result{base_context(frame)};
     auto &table = result.table;
     if (frame.segment_map) {
         for (unsigned i = 0; i < frame.segment_tree.size(); ++i)
@@ -285,17 +429,31 @@ Vp9ForwardProbabilities Vp9ForwardContexts::prepare(const std::vector<std::byte>
     return result;
 }
 
-void Vp9ForwardContexts::commit(const Vp9Frame &frame, const Vp9ForwardProbabilities &probabilities)
+void Vp9ForwardContexts::commit(const Vp9Frame &frame, const Vp9ForwardProbabilities &probabilities,
+                                const Vp9EntropyCounts *counts)
 {
-    if (!frame.frame_parallel && frame.refresh_context)
-        throw std::invalid_argument("VP9 backward entropy adaptation is not supported");
-    if (reset_all(frame))
-        initialized_.fill(false);
     if (frame.refresh_context) {
+        auto next = probabilities.table;
+        if (!frame.frame_parallel) {
+            if (!counts)
+                throw std::invalid_argument("VP9 context refresh requires post-decode counters");
+            // Merge into the pre-header context. A key picture adapts only
+            // coefficients and retains its forward skip and transform values.
+            const auto &base = base_context(frame);
+            const auto factor = !frame.key && previous_key_ ? 128 : 112;
+            adapt_coefficients(next, base, *counts, factor);
+            if (!frame.key)
+                adapt_modes(next, base, probabilities, frame, *counts);
+        }
+        if (reset_all(frame))
+            initialized_.fill(false);
         const auto index = context_index(frame);
-        contexts_[index] = probabilities.table;
+        contexts_[index] = next;
         initialized_[index] = true;
+    } else if (reset_all(frame)) {
+        initialized_.fill(false);
     }
+    previous_key_ = frame.key;
 }
 
 Vp9ProbabilityTable vp9_keyframe_probabilities(const std::vector<std::byte> &packet)
