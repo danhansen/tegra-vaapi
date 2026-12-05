@@ -16,6 +16,8 @@ add_executable(tegra-vic-probe tools/vic-probe.cpp)
 target_link_libraries(tegra-vic-probe PRIVATE tegra_transport)
 add_executable(tegra-nvdec-idr tools/nvdec-idr.cpp)
 target_link_libraries(tegra-nvdec-idr PRIVATE tegra_transport)
+add_executable(tegra-nvenc-idr tools/nvenc-idr.cpp)
+target_link_libraries(tegra-nvenc-idr PRIVATE tegra_transport)
 
 if(BUILD_TESTING)
   add_executable(tegra-transport-test tests/drm.cpp)
