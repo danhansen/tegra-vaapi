@@ -44,7 +44,8 @@ std::shared_ptr<GemBuffer> Display::linear_for_readback(const Surface &surface)
         return surface.backing;
     auto linear = allocate(surface.layout);
     if (surface.decoded)
-        vic_.detile_420(surface.decoded->pixels, surface.decoded->layout, linear, surface.layout);
+        vic_.detile_420(surface.decoded->pixels, surface.decoded->layout, linear, surface.layout,
+                       VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
     return linear;
 }
 
@@ -75,7 +76,7 @@ VAStatus Display::queue(Job job)
 
 VAStatus Display::enqueue(Picture &picture)
 {
-    return queue({picture.source, picture.destination, std::nullopt});
+    return queue({picture.source, picture.destination, std::nullopt, picture.source_region});
 }
 
 VAStatus Display::retain_h264_references(Picture &picture)
@@ -103,7 +104,7 @@ VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
             return VA_STATUS_ERROR_INVALID_SURFACE;
     Decode decode_job{picture.decode, std::move(data), std::move(picture.retained)};
     decode_job.data.picture.id = ++next_picture_id_;
-    return queue({nullptr, picture.destination, std::move(decode_job)});
+    return queue({nullptr, picture.destination, std::move(decode_job), std::nullopt});
 }
 
 NvdecH264Result Display::decode(const Decode &job)
@@ -193,12 +194,15 @@ void Display::process()
                     output = job.destination->backing;
                     if (!output || output->poisoned())
                         output = allocate(job.destination->layout);
-                    if (job.source->decoded)
+                    if (job.source->decoded) {
+                        const auto region = job.source_region.value_or(
+                            VicRect{0, 0, job.source->layout.width - 1, job.source->layout.height - 1});
                         vic_.detile_420(job.source->decoded->pixels, job.source->decoded->layout,
-                                       output, job.destination->layout);
-                    else
+                                       output, job.destination->layout, region);
+                    } else {
                         vic_.blit_nv12(job.source->backing, job.source->layout,
-                                       output, job.destination->layout);
+                                       output, job.destination->layout, job.source_region);
+                    }
                 }
             } catch (...) {
                 result = job.decode ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_ERROR_OPERATION_FAILED;

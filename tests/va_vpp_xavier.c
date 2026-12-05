@@ -21,10 +21,10 @@ static void require_status(VAStatus status, const char *operation)
 
 #define VA(call) require_status((call), #call)
 
-static void queue(VADisplay va, VAContextID ctx, VASurfaceID input, VASurfaceID output)
+static void queue(VADisplay va, VAContextID ctx, VASurfaceID input, VASurfaceID output,
+                  const VARectangle *source)
 {
-    VARectangle full = {.width = 64, .height = 32};
-    VAProcPipelineParameterBuffer params = {.surface = input, .surface_region = &full};
+    VAProcPipelineParameterBuffer params = {.surface = input, .surface_region = source};
     VABufferID parameters;
     VA(vaCreateBuffer(va, ctx, VAProcPipelineParameterBufferType, sizeof(params), 1, &params,
                       &parameters));
@@ -86,8 +86,13 @@ int main(int argc, char **argv)
     memcpy(pixels, expected, sizeof(expected));
     VA(vaUnmapBuffer(va, image.buf));
     VA(vaPutImage(va, surfaces[0], image.image_id, 0, 0, 64, 32, 0, 0, 64, 32));
-    queue(va, first, surfaces[0], surfaces[1]);
-    queue(va, second, surfaces[1], surfaces[2]);
+    queue(va, first, surfaces[0], surfaces[1], NULL);
+    queue(va, second, surfaces[1], surfaces[2], NULL);
+
+    const VARectangle region = {.x = 8, .y = 6, .width = 32, .height = 16};
+    VASurfaceID cropped;
+    VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, region.width, region.height, &cropped, 1, NULL, 0));
+    queue(va, second, surfaces[2], cropped, &region);
 
     const VAStatus polled = vaSyncSurface2(va, surfaces[2], 0);
     CHECK(polled == VA_STATUS_SUCCESS || polled == VA_STATUS_ERROR_TIMEDOUT);
@@ -108,8 +113,21 @@ int main(int argc, char **argv)
     VA(vaUnmapBuffer(va, image.buf));
     VA(vaDestroyImage(va, image.image_id));
     VA(vaDestroySurfaces(va, surfaces + 2, 1));
+
+    VA(vaCreateImage(va, &format, region.width, region.height, &image));
+    VA(vaGetImage(va, cropped, 0, 0, region.width, region.height, image.image_id));
+    VA(vaMapBuffer(va, image.buf, &pixels));
+    for (unsigned y = 0; y < region.height; ++y)
+        CHECK(memcmp((char *)pixels + image.pitches[0] * y,
+                     expected + 64 * (y + region.y) + region.x, region.width) == 0);
+    for (unsigned y = 0; y < region.height / 2; ++y)
+        CHECK(memcmp((char *)pixels + image.offsets[1] + image.pitches[1] * y,
+                     expected + 64 * (32 + y + region.y / 2) + region.x, region.width) == 0);
+    VA(vaUnmapBuffer(va, image.buf));
+    VA(vaDestroyImage(va, image.image_id));
+    VA(vaDestroySurfaces(va, &cropped, 1));
     VA(vaTerminate(va));
     close(fd);
-    puts("Verified queued NV12 dependency, early ID retirement, capability bounds and exact image");
+    puts("Verified queued NV12 dependency, early ID retirement, capability bounds and exact NV12 crop");
     return 0;
 }

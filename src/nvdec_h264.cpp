@@ -20,10 +20,12 @@ BlockLinear420 decode_layout(unsigned width, unsigned height)
     if (!h264_extent(width, height))
         throw std::invalid_argument("unsupported Tegra194 H.264 extent");
     constexpr unsigned chroma_alignment = 128 * 1024;
-    const unsigned stride = align(h264_macroblocks(width) * 16, 64);
-    const unsigned block_height = height <= 128 ? 3 : 4;
-    const unsigned luma_bytes = stride * align(height, 8U << block_height);
-    return {width, height, stride, block_height, align(luma_bytes, chroma_alignment), false};
+    const unsigned coded_width = h264_macroblocks(width) * 16;
+    const unsigned coded_height = h264_macroblocks(height) * 16;
+    const unsigned stride = align(coded_width, 64);
+    const unsigned block_height = coded_height <= 128 ? 3 : 4;
+    const unsigned luma_bytes = stride * align(coded_height, 8U << block_height);
+    return {coded_width, coded_height, stride, block_height, align(luma_bytes, chroma_alignment), false};
 }
 
 unsigned mbhist_bytes(const BlockLinear420 &layout)

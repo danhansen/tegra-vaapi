@@ -55,6 +55,7 @@ struct Picture {
     bool active = false;
     std::shared_ptr<Surface> destination;
     std::shared_ptr<Surface> source;
+    std::optional<VicRect> source_region;
     VASurfaceID destination_id = VA_INVALID_SURFACE;
     std::shared_ptr<DecodeSession> decode;
     std::optional<H264Input> h264;
@@ -66,6 +67,7 @@ struct Picture {
         destination.reset();
         destination_id = VA_INVALID_SURFACE;
         source.reset();
+        source_region.reset();
         h264.reset();
         retained.clear();
     }
@@ -123,6 +125,7 @@ private:
         std::shared_ptr<Surface> source;
         std::shared_ptr<Surface> destination;
         std::optional<Decode> decode;
+        std::optional<VicRect> source_region;
     };
     VAStatus queue(Job job);
     void process();

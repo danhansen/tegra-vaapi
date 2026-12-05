@@ -45,10 +45,12 @@ public:
               std::uint32_t argb);
 
     void blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
-                   std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout);
+                   std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
+                   std::optional<VicRect> source_region = std::nullopt);
 
     void detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
-                    std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout);
+                    std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
+                    std::optional<VicRect> source_region = std::nullopt);
 
 private:
     struct Planes {

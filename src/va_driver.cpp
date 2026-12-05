@@ -483,6 +483,16 @@ bool full_region(const VARectangle *region, Nv12Layout layout)
                        region->width == layout.width && region->height == layout.height);
 }
 
+bool valid_source_region(const VARectangle *region, Nv12Layout layout)
+{
+    if (!region)
+        return true;
+    return region->x >= 0 && region->y >= 0 && region->width && region->height &&
+           (region->x | region->y | region->width | region->height) % 2 == 0 &&
+           static_cast<unsigned>(region->x) + region->width <= layout.width &&
+           static_cast<unsigned>(region->y) + region->height <= layout.height;
+}
+
 bool changes_color(const VAProcPipelineParameterBuffer &params)
 {
     const auto &in = params.input_color_properties;
@@ -549,12 +559,18 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
          params.filter_flags != VA_FILTER_SCALING_HQ) ||
         params.input_surface_flag || params.output_surface_flag || params.pipeline_flags ||
         changes_color(params) ||
-        !full_region(params.surface_region, source->layout) ||
+        !valid_source_region(params.surface_region, source->layout) ||
         !full_region(params.output_region, picture->destination->layout))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     // Consume only supported fields now. No pointers into client buffers
     // are held by the queued processing job.
     picture->source = source;
+    if (params.surface_region) {
+        const auto &rect = *params.surface_region;
+        const auto x = static_cast<unsigned>(rect.x);
+        const auto y = static_cast<unsigned>(rect.y);
+        picture->source_region = VicRect{x, y, x + rect.width - 1, y + rect.height - 1};
+    }
     return VA_STATUS_SUCCESS;
 }
 

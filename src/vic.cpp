@@ -122,9 +122,15 @@ std::size_t Nv12Layout::size() const
     return std::size_t(stride) * height * 3 / 2;
 }
 
-static Vic42Config nv12_config(Nv12Layout source, Nv12Layout destination)
+static Vic42Config nv12_config(Nv12Layout source, Nv12Layout destination,
+                              std::optional<VicRect> source_region = std::nullopt)
 {
     destination.size();
+    const auto crop = source_region.value_or(VicRect{0, 0, source.width - 1, source.height - 1});
+    if (crop.left > crop.right || crop.top > crop.bottom ||
+        crop.right >= source.width || crop.bottom >= source.height ||
+        (crop.left | crop.top | (crop.right + 1) | (crop.bottom + 1)) % 2)
+        throw std::invalid_argument("invalid VIC NV12 source rectangle");
     Vic42Config config{};
     const auto bounds = rectangle({0, 0, destination.width - 1, destination.height - 1});
     write_le(config, 0x10, 255U << 8);
@@ -138,8 +144,8 @@ static Vic42Config nv12_config(Nv12Layout source, Nv12Layout destination)
     // full-range clamp. Source rectangle coordinates use unsigned 14.16.
     write_le(config, 0x90, (1U << 8) | 1);
     write_le(config, 0xa0, (1023ULL << 10) | (255ULL << 34) | (1ULL << 42));
-    write_le(config, 0xb0, std::uint64_t(source.width - 1) << 48);
-    write_le(config, 0xb8, std::uint64_t(source.height - 1) << 48);
+    write_le(config, 0xb0, (std::uint64_t(crop.left) << 16) | (std::uint64_t(crop.right) << 48));
+    write_le(config, 0xb8, (std::uint64_t(crop.top) << 16) | (std::uint64_t(crop.bottom) << 48));
     write_le(config, 0xc0, bounds);
     write_le(config, 0xd0, surface_geometry(nv12 | centered_chroma | (2U << 19),
              source.width, source.height));
@@ -191,9 +197,11 @@ void Vic42::fill(std::shared_ptr<GemBuffer> destination, ArgbLayout layout, VicR
 }
 
 void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
-                       std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout)
+                       std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
+                       std::optional<VicRect> source_region)
 {
-    const auto config = vic42_nv12_config(source_layout, destination_layout);
+    source_layout.size();
+    const auto config = nv12_config(source_layout, destination_layout, source_region);
     const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
     const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
     submit(config, {std::move(destination), destination_luma, destination_luma / 2},
@@ -201,12 +209,13 @@ void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layou
 }
 
 void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
-                        std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout)
+                        std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
+                        std::optional<VicRect> source_region)
 {
     const auto luma = source_layout.luma_size();
     const auto chroma = source_layout.chroma_size();
     auto config = nv12_config(
-        {source_layout.width, source_layout.height, source_layout.stride}, destination_layout);
+        {source_layout.width, source_layout.height, source_layout.stride}, destination_layout, source_region);
     constexpr unsigned block_linear = 1U << 11;
     constexpr unsigned cache_32x8 = 1U << 19;
     const unsigned format = source_layout.vu_order ? 68 : nv12;
