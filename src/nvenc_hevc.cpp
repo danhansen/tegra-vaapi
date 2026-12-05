@@ -275,6 +275,7 @@ struct NvencHevc::Workspace {
     Buffer setup, status, packet, history, rate, input;
     std::array<std::unique_ptr<Reconstruction>, 2> recon;
     std::array<std::unique_ptr<Buffer>, 2> me;
+    std::shared_ptr<GemBuffer> readback;
     unsigned frame = 0;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
@@ -324,18 +325,19 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic)
     std::lock_guard lock(mutex_);
     if (failed_ || !index_)
         throw std::logic_error("HEVC encoder has no validated reconstruction");
-    const auto &work = *work_;
+    auto &work = *work_;
     auto layout = work.layout.input;
     const bool high_depth = layout.format == Pixel420::p010;
     layout.uv_offset = 0;
     layout.chroma_stride = layout.stride * (high_depth ? 2 : 1);
     const auto row_bytes = width_ * (high_depth ? 2 : 1);
     const Nv12Layout output{width_, height_, align(row_bytes, 256)};
-    auto linear = std::make_shared<GemBuffer>(device_, output.size());
+    if (!work.readback)
+        work.readback = std::make_shared<GemBuffer>(device_, output.size());
     const auto &recon = work.latest();
-    vic.detile_planes_420(recon.y.backing, recon.uv.backing, layout, linear, output,
+    vic.detile_planes_420(recon.y.backing, recon.uv.backing, layout, work.readback, output,
                           VicRect{0, 0, width_ - 1, height_ - 1});
-    const auto pixels = linear->map_cpu();
+    const auto pixels = work.readback->map_cpu();
     std::vector<std::byte> visible(row_bytes * height_ * 3 / 2);
     for (unsigned y = 0; y < height_ * 3 / 2; ++y)
         std::copy_n(pixels.data() + y * output.stride, row_bytes, visible.data() + y * row_bytes);
