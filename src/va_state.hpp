@@ -43,6 +43,7 @@ struct Surface {
 struct Config {
     VAProfile profile;
     VAEntrypoint entrypoint;
+    unsigned formats;
 };
 
 struct DecodeSession {
@@ -76,6 +77,7 @@ struct DecodeReference {
 
 struct Picture {
     VAProfile profile = VAProfileNone;
+    unsigned formats = 0;
     bool active = false;
     std::shared_ptr<Surface> destination;
     std::shared_ptr<Surface> source;

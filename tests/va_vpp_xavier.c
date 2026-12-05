@@ -37,7 +37,7 @@ static void queue(VADisplay va, VAContextID ctx, VASurfaceID input, VASurfaceID 
 
 static void check_p010(VADisplay va)
 {
-    enum { w = 64, h = 32, samples = w * h * 3 / 2 };
+    enum { w = 320, h = 32, samples = w * h * 3 / 2 };
     VAImageFormat f8 = {.fourcc = VA_FOURCC_NV12};
     VAImageFormat f10 = {.fourcc = VA_FOURCC_P010};
     VAImage image8, image10;
@@ -69,6 +69,69 @@ static void check_p010(VADisplay va)
     VA(vaMapBuffer(va, image10.buf, &mapped));
     CHECK(memcmp(mapped, expected, sizeof(expected)) == 0);
     VA(vaUnmapBuffer(va, image10.buf));
+    const VARectangle region = {.x = 12, .y = 6, .width = 64, .height = 16};
+    VAConfigAttrib format = {.type = VAConfigAttribRTFormat};
+    VA(vaGetConfigAttributes(va, VAProfileNone, VAEntrypointVideoProc, &format, 1));
+    CHECK(format.value == (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10));
+    format.value = VA_RT_FORMAT_YUV420_10;
+    VAConfigID config;
+    VA(vaCreateConfig(va, VAProfileNone, VAEntrypointVideoProc, &format, 1, &config));
+    VAProfile profile;
+    VAEntrypoint entrypoint;
+    VAConfigAttrib attributes[8];
+    int count = 0;
+    CHECK(vaMaxNumConfigAttributes(va) <= 8);
+    VA(vaQueryConfigAttributes(va, config, &profile, &entrypoint, attributes, &count));
+    CHECK(count == 1 && attributes[0].type == VAConfigAttribRTFormat &&
+          attributes[0].value == VA_RT_FORMAT_YUV420_10);
+
+    VASurfaceAttrib supported[8];
+    unsigned capacity = 8;
+    VA(vaQuerySurfaceAttributes(va, config, supported, &capacity));
+    unsigned pixel_formats = 0;
+    for (unsigned i = 0; i < capacity; ++i) {
+        if (supported[i].type == VASurfaceAttribPixelFormat) {
+            CHECK(supported[i].value.value.i == VA_FOURCC_P010);
+            ++pixel_formats;
+        }
+    }
+    CHECK(pixel_formats == 1);
+
+    VAContextID ctx;
+    VASurfaceID output, nv12;
+    VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420_10, region.width, region.height, &output, 1, NULL, 0));
+    VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, region.width, region.height, &nv12, 1, NULL, 0));
+    CHECK(vaCreateContext(va, config, region.width, region.height, 0, &nv12, 1, &ctx) ==
+          VA_STATUS_ERROR_INVALID_SURFACE);
+    VA(vaCreateContext(va, config, 0, 0, 0, NULL, 0, &ctx));
+    VA(vaDestroyConfig(va, config));
+    CHECK(vaBeginPicture(va, ctx, nv12) == VA_STATUS_ERROR_INVALID_SURFACE);
+    queue(va, ctx, surface, output, &region);
+
+    VAImage cropped;
+    VA(vaCreateImage(va, &f10, region.width, region.height, &cropped));
+    VA(vaGetImage(va, output, 0, 0, region.width, region.height, cropped.image_id));
+    VA(vaMapBuffer(va, cropped.buf, &mapped));
+    for (unsigned y = 0; y < region.height; ++y)
+        CHECK(memcmp((char *)mapped + cropped.pitches[0] * y,
+                     expected + 2 * (w * (y + region.y) + region.x), 2 * region.width) == 0);
+    for (unsigned y = 0; y < region.height / 2; ++y)
+        CHECK(memcmp((char *)mapped + cropped.offsets[1] + cropped.pitches[1] * y,
+                     expected + 2 * (w * (h + y + region.y / 2) + region.x), 2 * region.width) == 0);
+    VA(vaUnmapBuffer(va, cropped.buf));
+    VA(vaDestroyImage(va, cropped.image_id));
+
+    VAProcPipelineParameterBuffer params = {.surface = nv12};
+    VABufferID parameters;
+    VA(vaCreateBuffer(va, ctx, VAProcPipelineParameterBufferType, sizeof(params), 1, &params,
+                      &parameters));
+    VA(vaBeginPicture(va, ctx, output));
+    CHECK(vaRenderPicture(va, ctx, &parameters, 1) == VA_STATUS_ERROR_INVALID_SURFACE);
+    CHECK(vaEndPicture(va, ctx) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    VA(vaDestroyBuffer(va, parameters));
+    VA(vaDestroyContext(va, ctx));
+    VA(vaDestroySurfaces(va, &output, 1));
+    VA(vaDestroySurfaces(va, &nv12, 1));
     VA(vaDestroySurfaces(va, &surface, 1));
     VA(vaDestroyImage(va, image8.image_id));
     VA(vaDestroyImage(va, image10.image_id));
@@ -172,6 +235,6 @@ int main(int argc, char **argv)
     check_p010(va);
     VA(vaTerminate(va));
     close(fd);
-    puts("Verified queued NV12 dependency, early ID retirement, capability bounds, exact NV12 crop and exact P010 transfer");
+    puts("Verified queued NV12 dependency, early ID retirement, capability bounds, exact NV12 and P010 transfers and crops");
     return 0;
 }

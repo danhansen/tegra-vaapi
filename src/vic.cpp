@@ -131,20 +131,26 @@ std::size_t P010Layout::size() const
     return Nv12Layout{width, height, stride}.size();
 }
 
-static Vic42Config nv12_config(Nv12Layout source, Nv12Layout destination,
-                              std::optional<VicRect> source_region = std::nullopt)
+static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
+                                     std::optional<VicRect> source_region = std::nullopt,
+                                     Pixel420 pixels = Pixel420::nv12)
 {
     const auto crop = source_region.value_or(VicRect{0, 0, source.width - 1, source.height - 1});
     if (crop.left > crop.right || crop.top > crop.bottom ||
         crop.right >= source.width || crop.bottom >= source.height ||
         (crop.left | crop.top | (crop.right + 1) | (crop.bottom + 1)) % 2)
-        throw std::invalid_argument("invalid VIC NV12 source rectangle");
+        throw std::invalid_argument("invalid VIC 4:2:0 source rectangle");
+    const auto format = pixels == Pixel420::p010 ? p010 : nv12 | centered_chroma;
+    // Firmware plane widths count samples, but relocations cover bytes.
+    if (pixels == Pixel420::p010) {
+        source.stride /= 2;
+        destination.stride /= 2;
+    }
     Vic42Config config{};
     const auto bounds = rectangle({0, 0, destination.width - 1, destination.height - 1});
     write_le(config, 0x10, 255U << 8);
     write_le(config, 0x18, bounds);
-    write_le(config, 0x20, surface_geometry(nv12 | centered_chroma,
-             destination.width, destination.height));
+    write_le(config, 0x20, surface_geometry(format, destination.width, destination.height));
     write_le(config, 0x28, plane_geometry(destination.stride, destination.height,
              destination.stride / 2, destination.height / 2));
 
@@ -155,8 +161,7 @@ static Vic42Config nv12_config(Nv12Layout source, Nv12Layout destination,
     write_le(config, 0xb0, (std::uint64_t(crop.left) << 16) | (std::uint64_t(crop.right) << 48));
     write_le(config, 0xb8, (std::uint64_t(crop.top) << 16) | (std::uint64_t(crop.bottom) << 48));
     write_le(config, 0xc0, bounds);
-    write_le(config, 0xd0, surface_geometry(nv12 | centered_chroma | (2U << 19),
-             source.width, source.height));
+    write_le(config, 0xd0, surface_geometry(format | (2U << 19), source.width, source.height));
     write_le(config, 0xd8, plane_geometry(source.stride, source.height,
              source.stride / 2, source.height / 2));
     return config;
@@ -166,7 +171,7 @@ Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination)
 {
     source.size();
     destination.size();
-    return nv12_config(source, destination);
+    return linear_420_config(source, destination);
 }
 
 std::size_t BlockLinear420::luma_size() const
@@ -212,7 +217,23 @@ void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layou
 {
     source_layout.size();
     destination_layout.size();
-    const auto config = nv12_config(source_layout, destination_layout, source_region);
+    const auto config = linear_420_config(source_layout, destination_layout, source_region);
+    const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
+    const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
+    submit(config, {std::move(destination), destination_luma, destination_luma / 2},
+           {std::move(source), source_luma, source_luma / 2});
+}
+
+void Vic42::blit_p010(std::shared_ptr<GemBuffer> source, P010Layout source_layout,
+                     std::shared_ptr<GemBuffer> destination, P010Layout destination_layout,
+                     std::optional<VicRect> source_region)
+{
+    source_layout.size();
+    destination_layout.size();
+    const auto config = linear_420_config(
+        {source_layout.width, source_layout.height, source_layout.stride},
+        {destination_layout.width, destination_layout.height, destination_layout.stride},
+        source_region, Pixel420::p010);
     const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
     const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
     submit(config, {std::move(destination), destination_luma, destination_luma / 2},
@@ -229,7 +250,7 @@ void Vic42::tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout
     const auto luma = destination_layout.luma_size();
     const auto chroma = destination_layout.chroma_size();
     const Nv12Layout tiled{destination_layout.width, destination_layout.height, destination_layout.stride};
-    auto config = nv12_config(source_layout, tiled, source_region);
+    auto config = linear_420_config(source_layout, tiled, source_region);
     const unsigned format = destination_layout.vu_order ? 68 : nv12;
     write_le(config, 0x20, surface_geometry(format | centered_chroma | block_linear |
              (destination_layout.block_height << 15), tiled.width, tiled.height));
@@ -248,7 +269,7 @@ void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_
         throw std::invalid_argument("NV12 readback requires an 8-bit tiled source");
     const auto luma = source_layout.luma_size();
     const auto chroma = source_layout.chroma_size();
-    auto config = nv12_config(
+    auto config = linear_420_config(
         {source_layout.width, source_layout.height, source_layout.stride}, destination_layout, source_region);
     constexpr unsigned cache_32x8 = 1U << 19;
     const unsigned format = source_layout.vu_order ? 68 : nv12;
@@ -264,21 +285,20 @@ void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_
 }
 
 void Vic42::detile_p010(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
-                        std::shared_ptr<GemBuffer> destination, P010Layout destination_layout)
+                        std::shared_ptr<GemBuffer> destination, P010Layout destination_layout,
+                        std::optional<VicRect> source_region)
 {
     destination_layout.size();
-    if (source_layout.format != Pixel420::p010 || source_layout.vu_order ||
-        source_layout.width != destination_layout.width || source_layout.height != destination_layout.height)
-        throw std::invalid_argument("P010 readback requires a matching tiled P010 extent");
+    if (source_layout.format != Pixel420::p010 || source_layout.vu_order)
+        throw std::invalid_argument("P010 readback requires a tiled P010 source");
     const auto luma = source_layout.luma_size();
     const auto chroma = source_layout.chroma_size();
-    // The VIC plane widths count samples. Address ranges use bytes.
-    const Nv12Layout samples_in{source_layout.width, source_layout.height, source_layout.stride / 2};
-    const Nv12Layout samples_out{destination_layout.width, destination_layout.height, destination_layout.stride / 2};
-    auto config = nv12_config(samples_in, samples_out);
-    write_le(config, 0x20, surface_geometry(p010, samples_out.width, samples_out.height));
+    auto config = linear_420_config(
+        {source_layout.width, source_layout.height, source_layout.stride},
+        {destination_layout.width, destination_layout.height, destination_layout.stride},
+        source_region, Pixel420::p010);
     write_le(config, 0xd0, surface_geometry(p010 | block_linear | (source_layout.block_height << 15) |
-                                          (2U << 19), samples_in.width, samples_in.height));
+                                          (2U << 19), source_layout.width, source_layout.height));
     const auto output_luma = std::size_t(destination_layout.stride) * destination_layout.height;
     submit(config, {std::move(destination), output_luma, output_luma / 2},
            {std::move(source), luma, chroma, source_layout.uv_offset,

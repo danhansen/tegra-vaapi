@@ -162,9 +162,9 @@ bool decode_profile(VAProfile profile)
     return h264_profile(profile) || hevc_profile(profile);
 }
 
-Pixel420 profile_format(VAProfile profile)
+unsigned rt_format(Pixel420 format)
 {
-    return profile == VAProfileHEVCMain10 ? Pixel420::p010 : Pixel420::nv12;
+    return format == Pixel420::p010 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
 }
 
 VAStatus supported_config(Display &state, VAProfile profile, VAEntrypoint entrypoint)
@@ -186,8 +186,11 @@ constexpr std::array config_types{VAConfigAttribRTFormat, VAConfigAttribDecSlice
 
 unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttribType type)
 {
-    if (type == VAConfigAttribRTFormat)
-        return profile_format(profile) == Pixel420::p010 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
+    if (type == VAConfigAttribRTFormat) {
+        if (entrypoint == VAEntrypointVideoProc)
+            return VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10;
+        return profile == VAProfileHEVCMain10 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
+    }
     if (entrypoint == VAEntrypointVLD && type == VAConfigAttribDecSliceMode)
         return VA_DEC_SLICE_MODE_NORMAL;
     if (entrypoint == VAEntrypointEncSlice) {
@@ -258,12 +261,20 @@ VAStatus create_config(VADriverContextP ctx, VAProfile profile, VAEntrypoint ent
         return result;
     if (!id || count < 0 || (count && !attrs))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
+    auto formats = config_value(profile, entrypoint, VAConfigAttribRTFormat);
     for (int index = 0; index < count; ++index) {
-        const auto value = config_value(profile, entrypoint, attrs[index].type);
-        if (value == VA_ATTRIB_NOT_SUPPORTED || value != attrs[index].value)
-            return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
+        const auto &requested = attrs[index];
+        if (requested.type == VAConfigAttribRTFormat) {
+            if (!requested.value || (requested.value & ~formats))
+                return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+            formats = requested.value;
+        } else {
+            const auto value = config_value(profile, entrypoint, requested.type);
+            if (value == VA_ATTRIB_NOT_SUPPORTED || value != requested.value)
+                return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
+        }
     }
-    *id = display(ctx).configs.insert(std::make_shared<Config>(Config{profile, entrypoint}));
+    *id = display(ctx).configs.insert(std::make_shared<Config>(Config{profile, entrypoint, formats}));
     return VA_STATUS_SUCCESS;
 }
 
@@ -284,7 +295,8 @@ VAStatus query_config(VADriverContextP ctx, VAConfigID id, VAProfile *profile,
     *entrypoint = config->entrypoint;
     *count = 0;
     for (auto type : config_types) {
-        const auto value = config_value(*profile, *entrypoint, type);
+        const auto value = type == VAConfigAttribRTFormat
+            ? config->formats : config_value(*profile, *entrypoint, type);
         if (value != VA_ATTRIB_NOT_SUPPORTED)
             attrs[(*count)++] = {type, value};
     }
@@ -305,19 +317,27 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     const bool encode = config->entrypoint == VAEntrypointEncSlice;
     const bool hevc = hevc_profile(config->profile);
     const VASurfaceAttrib available[] = {
-        attribute(VASurfaceAttribPixelFormat, set, fourcc(profile_format(config->profile))),
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
         attribute(VASurfaceAttribMinWidth, get, encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : decode ? h264_min_width : 16),
         attribute(VASurfaceAttribMinHeight, get, encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : decode ? h264_min_height : 16),
         attribute(VASurfaceAttribMaxWidth, get, encode ? NvencH264::max_width : hevc ? NvdecHevc::max_width : decode ? h264_max_width : max_extent),
         attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_coded_height : hevc ? NvdecHevc::max_coded_height : decode ? h264_max_height : max_extent),
     };
-    const VAStatus result = attrs && *count < std::size(available)
-        ? VA_STATUS_ERROR_MAX_NUM_EXCEEDED : VA_STATUS_SUCCESS;
-    *count = std::size(available);
-    if (attrs && result == VA_STATUS_SUCCESS)
+    constexpr std::array candidates{Pixel420::nv12, Pixel420::p010};
+    const auto allowed = [&](Pixel420 pixels) { return config->formats & rt_format(pixels); };
+    const unsigned required = std::size(available) +
+        std::count_if(candidates.begin(), candidates.end(), allowed);
+    const bool short_list = attrs && *count < required;
+    *count = required;
+    if (short_list)
+        return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+    if (attrs) {
+        for (auto pixels : candidates)
+            if (allowed(pixels))
+                *attrs++ = attribute(VASurfaceAttribPixelFormat, set, fourcc(pixels));
         std::copy(std::begin(available), std::end(available), attrs);
-    return result;
+    }
+    return VA_STATUS_SUCCESS;
 }
 
 VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, unsigned height,
@@ -421,11 +441,12 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
             if ((decode || encode) && (target->layout.width != static_cast<unsigned>(width) ||
                            target->layout.height != static_cast<unsigned>(height)))
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
-            if (target->format != profile_format(selected->profile))
+            if (!(selected->formats & rt_format(target->format)))
                 return VA_STATUS_ERROR_INVALID_SURFACE;
         }
         auto context = std::make_shared<Picture>();
         context->profile = selected->profile;
+        context->formats = selected->formats;
         if (decode)
             context->decode = std::make_shared<DecodeSession>(width, height);
         if (encode)
@@ -573,7 +594,7 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
     const auto destination = state.surfaces.lookup(target);
     if (!picture)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
-    if (!destination || destination->format != profile_format(picture->profile))
+    if (!destination || !(picture->formats & rt_format(destination->format)))
         return VA_STATUS_ERROR_INVALID_SURFACE;
     if (picture->active || (picture->decode &&
         (destination->layout.width != picture->decode->width ||
@@ -674,7 +695,7 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     VAProcPipelineParameterBuffer params{};
     std::memcpy(&params, buffer->bytes.data(), sizeof(params));
     const auto source = state.surfaces.lookup(params.surface);
-    if (!source || source->format != Pixel420::nv12)
+    if (!source || source->format != picture->destination->format)
         return VA_STATUS_ERROR_INVALID_SURFACE;
     if (source == picture->destination || params.num_filters || params.blend_state ||
         params.num_forward_references || params.num_backward_references ||
@@ -923,7 +944,7 @@ VAStatus pipeline_caps(VADriverContextP ctx, VAContextID id, VABufferID *, unsig
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     // FFmpeg also supplies an uninitialized output struct. No optional
     // palette or conversion capability arrays are advertised. Clients
-    // discover NV12 through vaQuerySurfaceAttributes on the VPP config.
+    // discover pixel formats through vaQuerySurfaceAttributes on the VPP config.
     *out = {};
     out->min_input_width = out->min_input_height = out->min_output_width = out->min_output_height = 16;
     out->max_input_width = out->max_input_height = out->max_output_width = out->max_output_height = max_extent;

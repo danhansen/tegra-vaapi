@@ -8,6 +8,11 @@
 namespace tegra::va {
 
 namespace {
+P010Layout p010_layout(Nv12Layout layout)
+{
+    return {layout.width, layout.height, layout.stride};
+}
+
 bool engine_available(const std::shared_ptr<DrmDevice> &device, unsigned engine)
 {
     try {
@@ -44,7 +49,7 @@ void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &l
 {
     if (surface.format == Pixel420::p010)
         vic_.detile_p010(surface.tiled->pixels, surface.tiled->layout, linear,
-                         {surface.layout.width, surface.layout.height, surface.layout.stride});
+                         p010_layout(surface.layout));
     else
         vic_.detile_420(surface.tiled->pixels, surface.tiled->layout, linear, surface.layout,
                        VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
@@ -403,14 +408,21 @@ void Display::process()
                     output = job.destination->backing;
                     if (!output || output->poisoned())
                         output = allocate(job.destination->layout);
-                    if (job.source->tiled) {
-                        const auto region = job.source_region.value_or(
-                            VicRect{0, 0, job.source->layout.width - 1, job.source->layout.height - 1});
-                        vic_.detile_420(job.source->tiled->pixels, job.source->tiled->layout,
-                                       output, job.destination->layout, region);
+                    const auto &source = *job.source;
+                    const auto target = job.destination->layout;
+                    const auto region = job.source_region.value_or(
+                        VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
+                    if (source.format == Pixel420::p010) {
+                        if (source.tiled)
+                            vic_.detile_p010(source.tiled->pixels, source.tiled->layout, output,
+                                             p010_layout(target), region);
+                        else
+                            vic_.blit_p010(source.backing, p010_layout(source.layout), output,
+                                           p010_layout(target), region);
+                    } else if (source.tiled) {
+                        vic_.detile_420(source.tiled->pixels, source.tiled->layout, output, target, region);
                     } else {
-                        vic_.blit_nv12(job.source->backing, job.source->layout,
-                                       output, job.destination->layout, job.source_region);
+                        vic_.blit_nv12(source.backing, source.layout, output, target, job.source_region);
                     }
                 }
             } catch (const std::bad_alloc &) {
