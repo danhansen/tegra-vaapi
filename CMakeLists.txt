@@ -4,7 +4,7 @@ project(tegra_vaapi LANGUAGES C CXX)
 include(CTest)
 find_package(Threads REQUIRED)
 
-add_library(tegra_transport STATIC src/drm.cpp src/gem.cpp src/vic.cpp src/h264_headers.cpp src/h264_stream.cpp src/h264_slots.cpp src/nvdec_h264.cpp)
+add_library(tegra_transport STATIC src/drm.cpp src/gem.cpp src/vic.cpp src/h264_headers.cpp src/h264_stream.cpp src/h264_slots.cpp src/nvdec_h264.cpp src/nvenc_h264.cpp)
 target_include_directories(tegra_transport PUBLIC src)
 target_compile_features(tegra_transport PUBLIC cxx_std_17)
 target_compile_options(tegra_transport PRIVATE -Wall -Wextra -Wpedantic)

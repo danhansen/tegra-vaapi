@@ -1,0 +1,32 @@
+#pragma once
+
+#include "vic.hpp"
+
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace tegra {
+
+// One direct Xavier encoder session. This path currently programs a
+// progressive H.264 Main IDR for every submitted picture.
+class NvencH264 {
+public:
+    explicit NvencH264(std::shared_ptr<const DrmDevice> device);
+    ~NvencH264();
+
+    static BlockLinear420 input_layout();
+    std::vector<std::byte> encode_idr(std::shared_ptr<GemBuffer> tiled);
+
+private:
+    struct Workspace;
+    std::shared_ptr<const DrmDevice> device_;
+    std::shared_ptr<EngineChannel> channel_;
+    Syncpoint sync_;
+    std::unique_ptr<Workspace> workspace_;
+    std::unique_ptr<ChannelMapping> pending_input_;
+    std::mutex mutex_;
+    unsigned index_ = 0;
+};
+
+}  // namespace tegra

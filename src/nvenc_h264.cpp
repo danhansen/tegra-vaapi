@@ -1,0 +1,317 @@
+#include "nvenc_h264.hpp"
+#include "h264_headers.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+
+namespace tegra {
+namespace {
+
+constexpr unsigned width = 320;
+constexpr unsigned height = 240;
+constexpr tegra::H264MainHeaders headers{width, height, 21, 8, 8, 4, 4};
+constexpr unsigned qp = 25;
+constexpr unsigned packet_capacity = width * height * 3;
+constexpr unsigned macroblocks = (width / 16) * (height / 16);
+constexpr auto read = DRM_TEGRA_CHANNEL_MAP_READ;
+constexpr auto write = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
+constexpr auto sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
+
+struct Buffer {
+    std::shared_ptr<tegra::GemBuffer> backing;
+    tegra::ChannelMapping mapping;
+
+    Buffer(const std::shared_ptr<const tegra::DrmDevice> &device,
+           const std::shared_ptr<const tegra::EngineChannel> &channel,
+           std::size_t bytes, unsigned access)
+        : backing(std::make_shared<tegra::GemBuffer>(device, bytes)),
+          mapping(channel, backing, access) {}
+
+    void fill(std::byte value)
+    {
+        const auto cpu = backing->map_cpu();
+        std::fill_n(cpu.data(), backing->size(), value);
+    }
+};
+
+void set_le(std::byte *bytes, unsigned offset, unsigned value)
+{
+    for (unsigned i = 0; i < 4; ++i)
+        bytes[offset + i] = static_cast<std::byte>(value >> (i * 8));
+}
+
+unsigned get_le(const std::byte *bytes, unsigned offset)
+{
+    unsigned value = 0;
+    for (unsigned i = 0; i < 4; ++i)
+        value |= std::to_integer<unsigned>(bytes[offset + i]) << (i * 8);
+    return value;
+}
+
+void set_u16(std::byte *bytes, unsigned offset, unsigned value)
+{
+    bytes[offset] = static_cast<std::byte>(value);
+    bytes[offset + 1] = static_cast<std::byte>(value >> 8);
+}
+
+void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant)
+{
+    // Documented C5B7 ME controls with the measured Xavier one-picture policy.
+    // These enable the default refinement and integer search hints.
+    set_le(data, me, 0x00074002);
+    set_le(data, me + 4, 0x0c004001);
+    for (unsigned i = 0; i < 4; ++i)
+        set_le(data, me + 8 + i * 4, std::array{0x03fc1ffcU, 0x281a0280U, 1U, 0xa0c00000U}[i]);
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto stamp = me + 44 + i * 12;
+        set_le(data, stamp, i == 3 ? 0xff1e0c0c : 0xff0c0c00);
+        set_le(data, stamp + 4, i == 3 ? 0x0c0c1e : 0x0c0c);
+        set_le(data, stamp + 8, 3);
+    }
+    set_le(data, me + 144, 0x07fe0000);
+    set_le(data, me + 148, 0x06005694);
+    set_le(data, me + 152, 0x46880000);
+
+    set_le(data, md + 4, 0x1ff | (0xfU << 18) | (0xfU << 22));
+    set_le(data, md + 8, 0x7f | (0xfU << 8) | (0xfU << 16) | (0xeU << 24));
+    set_le(data, md + 36, 0x00040018);
+    set_le(data, md + 48, 0xffff0000);
+    set_le(data, md + 52, 0x1ce2ffff);
+    set_le(data, md + 56, 0xa4c80000);
+    set_le(data, md + 60, 0x21);
+
+    // Quantization run vectors, plane thresholds and transform dead zones.
+    set_le(data, quant, 0xaaff056b);
+    set_le(data, quant + 4, 0x000fffaa);
+    set_le(data, quant + 8, 0x000f0f0f);
+    constexpr std::array luma4x4_intra{
+        0x3ffU, 0x36eU, 0x334U, 0x2aaU, 0x36eU, 0x334U, 0x2aaU, 0x200U,
+        0x334U, 0x2aaU, 0x200U, 0x19aU, 0x2aaU, 0x200U, 0x19aU, 0x19aU,
+    };
+    constexpr std::array luma4x4_inter{
+        0x2aaU, 0x24aU, 0x222U, 0x1c8U, 0x24aU, 0x222U, 0x1c8U, 0x156U,
+        0x222U, 0x1c8U, 0x156U, 0x124U, 0x1c8U, 0x156U, 0x124U, 0x112U,
+    };
+    for (unsigned i = 0; i < 16; ++i) {
+        set_u16(data, quant + 16 + i * 2, luma4x4_intra[i]);
+        set_u16(data, quant + 48 + i * 2, luma4x4_inter[i]);
+        set_u16(data, quant + 84 + i * 2, 0x2aa);
+        set_u16(data, quant + 116 + i * 2, 0x156);
+    }
+    set_u16(data, quant + 80, 0x2aa);
+    set_u16(data, quant + 82, 0x156);
+}
+
+void make_setup(Buffer &config, unsigned history, unsigned packet, unsigned index)
+{
+    const auto cpu = config.backing->map_cpu();
+    auto *data = cpu.data();
+    std::fill_n(data, config.backing->size(), std::byte{0});
+    set_le(data, 0, 0xc5b70006); // NVENC 7.0 picture ABI.
+    for (const unsigned surface : {0x04, 0x24, 0x44}) {
+        set_le(data, surface, (width - 1) | ((height - 1) << 16));
+        set_le(data, surface + 4, width | (width << 16));
+        set_le(data, surface + 28, 2); // Xavier GOB layout from the reference trace.
+    }
+    // This firmware writes slice data. Level signalling lives in the SPS.
+    set_le(data, 0x64, headers.profile_idc | (1U << 16) |
+                       ((headers.frame_number_bits - 4) << 20) |
+                       ((headers.poc_bits - 4) << 24) | (1U << 28));
+    set_le(data, 0x68, (unsigned(headers.cabac) << 8) |
+                       ((headers.default_l0_references - 1) << 9));
+    set_le(data, 0x6c, 1U << 6); // Deblocking control is present.
+    // Constant QP uses the I entry of the public PPS/RC controls.
+    set_le(data, 0x70, 2 | (28U << 8) | (30U << 16) | (qp << 24));
+    set_le(data, 0x74, 51U << 24);
+    set_le(data, 0x78, 0x03063333);
+    set_le(data, 0x7c, 286);
+    set_le(data, 0x80, 307);
+    set_le(data, 0x84, 256);
+    set_le(data, 0x88, 24U << 8);
+    set_le(data, 0x8c, 2'560'000);
+    set_le(data, 0x90, 2'560'000);
+    set_le(data, 0x94, 1'000'000);
+    set_le(data, 0xa0, 8);
+    set_le(data, 0xa4, 7);
+    set_le(data, 0xa8, 0x6aa);
+    set_le(data, 0xb0, 0x8a);
+    set_le(data, 0xb8, 0x10000);
+    set_le(data, 0xbc, 0x10200);
+
+    constexpr unsigned me_table = 0x200;
+    constexpr unsigned md_table = 0x300;
+    constexpr unsigned slice_table = 0x400;
+    constexpr unsigned quant_table = 0x1400;
+    std::fill_n(data + 0xc8, 16, std::byte{0xfe});  // Empty reference lists.
+    std::fill_n(data + 0xd8, 144, std::byte{0xff}); // Unused temporal distances and scales.
+    set_le(data, 0x170, macroblocks);
+    set_u16(data, 0x180, index & 1); // Consecutive IDRs use distinct IDR picture IDs.
+    set_le(data, 0x18c, slice_table);
+    set_le(data, 0x190, me_table);
+    set_le(data, 0x194, md_table);
+    set_le(data, 0x198, quant_table);
+    set_le(data, 0x19c, history);
+    set_le(data, 0x1a0, packet);
+    set_le(data, 0x1a8, (3U << 2) | (1U << 4) | (1U << 7)); // IDR, reference, CABAC zero word.
+    set_le(data, 0x1b4, 128); // Slice status follows the picture status.
+
+    make_intra_tables(data, me_table, md_table, quant_table);
+    set_le(data, slice_table, macroblocks | (qp << 19));
+    set_le(data, slice_table + 8, (1U << 8) | (51U << 16));
+}
+
+void method(tegra::Gather &gather, unsigned reg, unsigned value)
+{
+    gather.append(0x10100002);
+    gather.append(reg / 4);
+    gather.append(value);
+}
+
+void address(tegra::Gather &gather, unsigned reg, const Buffer &buffer, unsigned flags = 0)
+{
+    gather.append(0x10100002);
+    gather.append(reg / 4);
+    gather.address(0, buffer.mapping.range(0, buffer.backing->size()), 8, flags);
+}
+
+constexpr unsigned plane_allocation = 131072;
+
+std::shared_ptr<EngineChannel> open_encoder(const std::shared_ptr<const DrmDevice> &device)
+{
+    auto channel = std::make_shared<EngineChannel>(device, 0x21);
+    if (channel->channel().version() != 0x19 ||
+        !(channel->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT))
+        throw std::invalid_argument("NVENC channel does not match the qualified Xavier ABI");
+    return channel;
+}
+
+}  // namespace
+
+struct NvencH264::Workspace {
+    Buffer config, status, packet, history, rate_control, colocated, rec_y, rec_uv;
+
+    Workspace(const std::shared_ptr<const DrmDevice> &device,
+              const std::shared_ptr<const EngineChannel> &channel)
+        : config(device, channel, 8192, read), status(device, channel, 4096, write),
+          packet(device, channel, 233472, write), history(device, channel, 8192, write),
+          rate_control(device, channel, 4096, write), colocated(device, channel, 20480, write),
+          rec_y(device, channel, plane_allocation, write),
+          rec_uv(device, channel, plane_allocation, write) {}
+};
+
+NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device)
+    : device_(std::move(device)), channel_(open_encoder(device_)), sync_(device_->ioctl()),
+      workspace_(std::make_unique<Workspace>(device_, channel_))
+{
+    if (sync_.id() >= (1U << 10))
+        throw std::invalid_argument("NVENC syncpoint is outside the supported gather range");
+}
+
+NvencH264::~NvencH264() = default;
+
+BlockLinear420 NvencH264::input_layout()
+{
+    return {width, height, width, 1, plane_allocation, false};
+}
+
+std::vector<std::byte> NvencH264::encode_idr(std::shared_ptr<GemBuffer> tiled)
+{
+    if (!tiled)
+        throw std::invalid_argument("missing NVENC input surface");
+    const auto layout = input_layout();
+    if (tiled->size() < layout.uv_offset + layout.chroma_size())
+        throw std::invalid_argument("NVENC input allocation is smaller than its tiled layout");
+
+    std::lock_guard lock(mutex_);
+    if (pending_input_)
+        throw std::logic_error("NVENC session has an unresolved submission");
+    if (index_ == std::numeric_limits<unsigned>::max())
+        throw std::overflow_error("NVENC picture index exhausted");
+    auto input_use = tiled->access_.reserve();
+    auto input = std::make_unique<ChannelMapping>(channel_, tiled, read);
+    auto &memory = *workspace_;
+    memory.status.fill(std::byte{0});
+    make_setup(memory.config, 7680, packet_capacity, index_);
+
+    tegra::Gather gather(64);
+    constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
+    method(gather, 0x700, const_qp_control);
+    method(gather, 0x704, index_);
+    method(gather, 0x200, 1);
+    address(gather, 0x710, memory.config);
+    address(gather, 0x718, memory.status);
+    address(gather, 0x71c, memory.packet);
+    address(gather, 0x720, memory.history);
+    address(gather, 0x724, memory.rate_control);
+    gather.append(0x10100002);
+    gather.append(0x734 / 4);
+    gather.address(0, input->range(0, layout.luma_size()), 8, sector);
+    for (const auto reg : {0x740U, 0x744U}) {
+        gather.append(0x10100002);
+        gather.append(reg / 4);
+        gather.address(0, input->range(layout.uv_offset, layout.chroma_size()), 8, sector);
+    }
+    address(gather, 0x72c, memory.colocated);
+    address(gather, 0x730, memory.rec_y, sector);
+    address(gather, 0x74c, memory.rec_uv, sector);
+    method(gather, 0x300, 0x100);
+    gather.append(0x20000001);
+    gather.append((1U << 10) | sync_.id());
+
+    drm_tegra_submit_cmd command{};
+    command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;
+    command.gather_uptr.words = gather.words().size();
+    drm_tegra_channel_submit submit{};
+    submit.context = channel_->channel().id();
+    submit.num_bufs = gather.relocations().size();
+    submit.num_cmds = 1;
+    submit.gather_data_words = command.gather_uptr.words;
+    submit.bufs_ptr = reinterpret_cast<std::uintptr_t>(gather.relocations().data());
+    submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(&command);
+    submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
+    submit.syncpt.id = sync_.id();
+    submit.syncpt.increments = 1;
+    pending_input_ = std::move(input);
+    try {
+        if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
+            throw std::system_error(errno, std::generic_category(), "submit NVENC IDR");
+        if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
+            throw std::runtime_error("NVENC IDR timed out");
+    } catch (...) {
+        input_use.poison();
+        throw;
+    }
+
+    const auto report = memory.status.backing->map_cpu();
+    const auto index = get_le(report.data(), 0);
+    const auto code = get_le(report.data(), 4);
+    const auto bits = get_le(report.data(), 8);
+    const auto type_and_slices = get_le(report.data(), 16);
+    const auto start = get_le(report.data(), 32);
+    const auto end = get_le(report.data(), 36);
+    // The qualified Xavier path reports low status word 2 for valid output.
+    if (index != index_ || (code != 0 && code != 2) || type_and_slices != 0x10003 ||
+        bits % 8 || bits / 8 < 5 || start || end != bits / 8 || end > packet_capacity)
+        throw std::runtime_error("invalid NVENC packet status (index " + std::to_string(index) +
+                                 ", status " + std::to_string(code) + ", bits " + std::to_string(bits) + ")");
+
+    const auto payload = memory.packet.backing->map_cpu();
+    const auto *data = reinterpret_cast<const unsigned char *>(payload.data());
+    const unsigned prefix = data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1 ? 4 : 3;
+    if ((prefix == 3 && (data[0] != 0 || data[1] != 0 || data[2] != 1)) ||
+        end <= prefix + 1 || (data[prefix] & 0x9f) != 5 || !(data[prefix] & 0x60))
+        throw std::runtime_error("NVENC packet is missing an Annex B IDR slice");
+    auto output = h264_main_headers(headers);
+    output.insert(output.end(), payload.data(), payload.data() + end);
+    pending_input_.reset();
+    ++index_;
+    return output;
+}
+
+}  // namespace tegra
