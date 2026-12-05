@@ -25,7 +25,8 @@ public:
     static BlockLinear420 input_layout();
     std::vector<std::byte> encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                       Nv12Layout source_layout,
-                                      const NvencIdrParameters &parameters = {});
+                                      const NvencIdrParameters &parameters = {},
+                                      std::shared_ptr<GemBuffer> reconstruction = {});
 
 private:
     struct Workspace;
@@ -33,7 +34,7 @@ private:
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint sync_;
     std::unique_ptr<Workspace> workspace_;
-    std::unique_ptr<ChannelMapping> pending_input_;
+    std::unique_ptr<ChannelMapping> pending_input_, pending_reconstruction_;
     std::mutex mutex_;
     unsigned index_ = 0;
     std::optional<unsigned> last_idr_;

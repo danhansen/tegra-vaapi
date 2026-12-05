@@ -174,11 +174,16 @@ void method(tegra::Gather &gather, unsigned reg, unsigned value)
     gather.append(value);
 }
 
-void address(tegra::Gather &gather, unsigned reg, const Buffer &buffer, unsigned flags = 0)
+void address(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
 {
     gather.append(0x10100002);
     gather.append(reg / 4);
-    gather.address(0, buffer.mapping.range(0, buffer.backing->size()), 8, flags);
+    gather.address(0, range, 8, flags);
+}
+
+void address(Gather &gather, unsigned reg, const Buffer &buffer, unsigned flags = 0)
+{
+    address(gather, reg, buffer.mapping.range(0, buffer.backing->size()), flags);
 }
 
 constexpr unsigned plane_allocation = 131072;
@@ -225,7 +230,8 @@ BlockLinear420 NvencH264::input_layout()
 
 std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                              Nv12Layout source_layout,
-                                             const NvencIdrParameters &parameters)
+                                             const NvencIdrParameters &parameters,
+                                             std::shared_ptr<GemBuffer> reconstruction)
 {
     const auto layout = input_layout();
     const auto &headers = parameters.headers;
@@ -244,6 +250,15 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     if (last_idr_ == idr)
         throw std::invalid_argument("consecutive H.264 IDRs must have distinct picture IDs");
 
+    std::optional<BackingAccess::Reservation> reconstruction_use;
+    std::unique_ptr<ChannelMapping> reconstructed;
+    if (reconstruction) {
+        if (reconstruction == source ||
+            reconstruction->size() < layout.uv_offset + layout.chroma_size())
+            throw std::invalid_argument("invalid H.264 reconstructed surface");
+        reconstruction_use.emplace(reconstruction->access_.reserve());
+        reconstructed = std::make_unique<ChannelMapping>(channel_, reconstruction, write);
+    }
     auto &memory = *workspace_;
     if (memory.tiled->poisoned())
         throw std::logic_error("NVENC upload backing has an unresolved operation");
@@ -263,17 +278,18 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     address(gather, 0x71c, memory.packet);
     address(gather, 0x720, memory.history);
     address(gather, 0x724, memory.rate_control);
-    gather.append(0x10100002);
-    gather.append(0x734 / 4);
-    gather.address(0, input->range(0, layout.luma_size()), 8, sector);
-    for (const auto reg : {0x740U, 0x744U}) {
-        gather.append(0x10100002);
-        gather.append(reg / 4);
-        gather.address(0, input->range(layout.uv_offset, layout.chroma_size()), 8, sector);
-    }
+    address(gather, 0x734, input->range(0, layout.luma_size()), sector);
+    const auto chroma = input->range(layout.uv_offset, layout.chroma_size());
+    address(gather, 0x740, chroma, sector);
+    address(gather, 0x744, chroma, sector);
     address(gather, 0x72c, memory.colocated);
-    address(gather, 0x730, memory.rec_y, sector);
-    address(gather, 0x74c, memory.rec_uv, sector);
+    if (reconstructed) {
+        address(gather, 0x730, reconstructed->range(0, layout.luma_size()), sector);
+        address(gather, 0x74c, reconstructed->range(layout.uv_offset, layout.chroma_size()), sector);
+    } else {
+        address(gather, 0x730, memory.rec_y, sector);
+        address(gather, 0x74c, memory.rec_uv, sector);
+    }
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync_.id());
@@ -292,6 +308,7 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     submit.syncpt.id = sync_.id();
     submit.syncpt.increments = 1;
     pending_input_ = std::move(input);
+    pending_reconstruction_ = std::move(reconstructed);
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit NVENC IDR");
@@ -299,9 +316,12 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
             throw std::runtime_error("NVENC IDR timed out");
     } catch (...) {
         input_use.poison();
+        if (reconstruction_use)
+            reconstruction_use->poison();
         throw;
     }
 
+    pending_reconstruction_.reset();
     const auto report = memory.status.backing->map_cpu();
     const auto index = get_le(report.data(), 0);
     const auto code = get_le(report.data(), 4);
