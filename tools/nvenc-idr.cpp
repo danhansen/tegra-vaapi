@@ -80,7 +80,7 @@ void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant
     set_le(data, me + 148, 0x06005694);
     set_le(data, me + 152, 0x46880000);
 
-    set_le(data, md + 4, 0x1ff | (0x1ffU << 9) | (0xfU << 18) | (0xfU << 22));
+    set_le(data, md + 4, 0x1ff | (0xfU << 18) | (0xfU << 22));
     set_le(data, md + 8, 0x7f | (0xfU << 8) | (0xfU << 16) | (0xeU << 24));
     set_le(data, md + 36, 0x00040018);
     set_le(data, md + 48, 0xffff0000);
