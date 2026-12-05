@@ -171,8 +171,9 @@ Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination)
 
 std::size_t BlockLinear420::luma_size() const
 {
-    if (!width || !height || width > stride || height > extent_limit || stride > extent_limit ||
-        width % 2 || height % 2 || stride % 64 || block_height > 5)
+    const unsigned bytes_per_sample = format == Pixel420::p010 ? 2 : 1;
+    if (!width || !height || width > stride / bytes_per_sample || height > extent_limit ||
+        stride > extent_limit || width % 2 || height % 2 || stride % 64 || block_height > 5)
         throw std::invalid_argument("invalid block-linear VIC source");
     const unsigned rows = 8U << block_height;
     return std::size_t(stride) * ((height + rows - 1) & ~(rows - 1));
@@ -223,6 +224,8 @@ void Vic42::tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout
                     std::optional<VicRect> source_region)
 {
     source_layout.size();
+    if (destination_layout.format != Pixel420::nv12)
+        throw std::invalid_argument("NV12 upload requires an 8-bit tiled destination");
     const auto luma = destination_layout.luma_size();
     const auto chroma = destination_layout.chroma_size();
     const Nv12Layout tiled{destination_layout.width, destination_layout.height, destination_layout.stride};
@@ -241,6 +244,8 @@ void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_
                         std::optional<VicRect> source_region)
 {
     destination_layout.size();
+    if (source_layout.format != Pixel420::nv12)
+        throw std::invalid_argument("NV12 readback requires an 8-bit tiled source");
     const auto luma = source_layout.luma_size();
     const auto chroma = source_layout.chroma_size();
     auto config = nv12_config(
@@ -262,8 +267,9 @@ void Vic42::detile_p010(std::shared_ptr<GemBuffer> source, BlockLinear420 source
                         std::shared_ptr<GemBuffer> destination, P010Layout destination_layout)
 {
     destination_layout.size();
-    if (source_layout.width > source_layout.stride / 2 || source_layout.vu_order)
-        throw std::invalid_argument("invalid tiled P010 input layout");
+    if (source_layout.format != Pixel420::p010 || source_layout.vu_order ||
+        source_layout.width != destination_layout.width || source_layout.height != destination_layout.height)
+        throw std::invalid_argument("P010 readback requires a matching tiled P010 extent");
     const auto luma = source_layout.luma_size();
     const auto chroma = source_layout.chroma_size();
     // The VIC plane widths count samples. Address ranges use bytes.

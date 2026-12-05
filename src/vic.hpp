@@ -23,11 +23,14 @@ struct P010Layout {
     std::size_t size() const;
 };
 
+enum class Pixel420 { nv12, p010 };
+
 // Tegra194 4:2:0 surfaces in pitch-aligned, sector-swizzled GOB storage.
 struct BlockLinear420 {
     std::uint32_t width, height, stride, block_height;
     std::size_t uv_offset;
     bool vu_order;
+    Pixel420 format = Pixel420::nv12;
     std::size_t luma_size() const;
     std::size_t chroma_size() const;
 };

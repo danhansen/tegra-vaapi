@@ -55,6 +55,29 @@ PY
         "$probe" "$node" "$run.idr.annexb" "$run.direct" "${args[@]}" --repeat | tee "$run.decode.log"
     test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 2
     test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 1
+    python3 - "$run.drm.log" <<'PY'
+from pathlib import Path
+import sys
+
+jobs = {}
+for line in Path(sys.argv[1]).read_text().splitlines():
+    fields = line.split()
+    key, event = tuple(fields[2:4]), fields[4]
+    if event == "gather":
+        jobs[key] = (fields[5:], {})
+    if event == "reloc" and key in jobs:
+        words, addresses = jobs[key]
+        values = dict(field.split("=") for field in fields[5:])
+        method = int(words[int(values["word"]) - 1], 16) * 4
+        addresses[method] = (values["mapping"], values["offset"])
+
+decodes = [addresses for _, addresses in jobs.values() if 0x588 in addresses]
+scratch = (0x404, 0x414, 0x424, 0x588)
+if len(decodes) != 2 or any(m not in decodes[0] or decodes[0][m] != decodes[1].get(m) for m in scratch):
+    raise SystemExit("HEVC submissions did not reuse setup, filter, motion and status mappings")
+if any(m not in decodes[0] or decodes[0][m] == decodes[1].get(m) for m in (0x430, 0x474)):
+    raise SystemExit("HEVC submissions did not keep separate retained output mappings")
+PY
     cmp "$run.software" "$run.direct"
     if [[ "$depth" == 10 ]]; then
         python3 - "$run.direct" <<'PY'

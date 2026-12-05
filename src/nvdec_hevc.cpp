@@ -65,15 +65,17 @@ void validate(const HevcIdr &p, const std::vector<std::byte> &stream)
 {
     constexpr std::array start_code{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
     if (p.width != 1280 || p.height != 720 || (p.depth != 8 && p.depth != 10) || p.min_cb < 3 || p.max_cb != 6 || p.min_cb > p.max_cb ||
-        p.min_tb < 2 || p.max_tb > 5 || p.min_tb > p.max_tb ||
-        p.transform_depth_inter > 4 || p.transform_depth_intra > 4 ||
-        p.initial_qp > 51 || !p.default_l0 || p.default_l0 > 15 || !p.default_l1 || p.default_l1 > 15 ||
-        p.qp_delta_depth > 3 || p.parallel_merge_log2 < 2 || p.parallel_merge_log2 > 4)
+        p.min_tb < 2 || p.max_tb > 5 || p.min_tb > p.max_tb || p.min_tb > p.min_cb ||
+        p.transform_depth_inter > p.max_cb - p.min_tb || p.transform_depth_intra > p.max_cb - p.min_tb ||
+        p.initial_qp < -6 * (static_cast<int>(p.depth) - 8) || p.initial_qp > 51 ||
+        !p.default_l0 || p.default_l0 > 15 || !p.default_l1 || p.default_l1 > 15 ||
+        p.qp_delta_depth > p.max_cb - p.min_cb || p.parallel_merge_log2 < 2 || p.parallel_merge_log2 > 4)
         throw std::invalid_argument("unsupported Xavier Main HEVC IDR settings");
-    if (stream.size() < 7 || stream.size() > 1572864 - page ||
+    // This path expects first_slice_segment_in_pic_flag, PPS 0 and an I slice.
+    if (stream.size() < 8 || stream.size() > 1572864 - page ||
         !std::equal(start_code.begin(), start_code.end(), stream.begin()) ||
         (std::to_integer<unsigned>(stream[4]) != 0x26 && std::to_integer<unsigned>(stream[4]) != 0x28) ||
-        stream[5] != std::byte{1} || (stream[6] & std::byte{0x80}) == std::byte{0})
+        stream[5] != std::byte{1} || (stream[6] & std::byte{0xbc}) != std::byte{0xac})
         throw std::invalid_argument("expected a single base-layer HEVC IDR slice with a four-byte start code");
     constexpr std::array next_nal{std::byte{0}, std::byte{0}, std::byte{1}};
     if (std::search(stream.begin() + 6, stream.end(), next_nal.begin(), next_nal.end()) != stream.end())
@@ -99,7 +101,7 @@ void pack(std::byte *out, const HevcIdr &p, unsigned stream_bytes)
                    (unsigned(p.sao) << 8) | (unsigned(p.temporal_mvp) << 27) |
                    (unsigned(p.smooth_intra) << 28));
     put(out, 0x64, (unsigned(p.sign_data_hiding) << 5) | (p.default_l0 << 7) |
-                   (p.default_l1 << 11) | ((p.initial_qp + (p.depth - 8) * 6) << 15) |
+                   (p.default_l1 << 11) | (static_cast<unsigned>(p.initial_qp + (static_cast<int>(p.depth) - 8) * 6) << 15) |
                    (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
     put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(p.entropy_sync) << 5) |
                    (unsigned(p.loop_filter_across_slices) << 17) | (p.parallel_merge_log2 << 22));
@@ -119,7 +121,7 @@ BlockLinear420 hevc_layout(unsigned depth)
     if (depth != 8 && depth != 10)
         throw std::invalid_argument("invalid HEVC output bit depth");
     return {1280, 720, depth == 10 ? 2560U : 1280U, 4,
-            depth == 10 ? 1966080U : 1048576U, false};
+            depth == 10 ? 1966080U : 1048576U, false, depth == 10 ? Pixel420::p010 : Pixel420::nv12};
 }
 
 }  // namespace

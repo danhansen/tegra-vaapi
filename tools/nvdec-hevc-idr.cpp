@@ -43,7 +43,7 @@ int main(int argc, char **argv)
         const auto bytes = decoded.layout.stride * decoded.layout.height * 3 / 2;
         auto image = std::make_shared<tegra::GemBuffer>(device, bytes);
         tegra::Vic42 vic(device);
-        if (main10)
+        if (decoded.layout.format == tegra::Pixel420::p010)
             vic.detile_p010(decoded.pixels, decoded.layout, image, {1280, 720, 2560});
         else
             vic.detile_420(decoded.pixels, decoded.layout, image, {1280, 720, 1280});
