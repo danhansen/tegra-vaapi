@@ -850,18 +850,17 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
 
         std::shared_ptr<GemBuffer> linear;
         try {
-            linear = upload ? surface->backing : state.linear_for_readback(*surface);
-            if (upload && (!linear || linear->poisoned()))
-                linear = state.allocate(surface->layout);
-            const auto map = linear->map_cpu();
             const auto row_bytes = width * sample_bytes(surface->format);
-            for (unsigned row = 0; row < height * 3 / 2; ++row) {
-                auto *device = map.data() + row * surface->layout.stride;
-                auto *host = image->buffer->bytes.data() + row * row_bytes;
-                if (upload)
-                    std::memcpy(device, host, row_bytes);
-                else
-                    std::memcpy(host, device, row_bytes);
+            if (upload) {
+                linear = surface->backing;
+                if (!linear || linear->poisoned())
+                    linear = state.allocate(surface->layout);
+                const auto map = linear->map_cpu();
+                for (unsigned row = 0; row < height * 3 / 2; ++row)
+                    std::memcpy(map.data() + row * surface->layout.stride,
+                                image->buffer->bytes.data() + row * row_bytes, row_bytes);
+            } else {
+                state.download_image(*surface, *image->buffer, row_bytes);
             }
         } catch (...) {
             lock.lock();

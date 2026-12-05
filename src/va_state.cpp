@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <limits>
 
 namespace tegra::va {
@@ -39,20 +40,49 @@ std::shared_ptr<GemBuffer> Display::allocate(Nv12Layout layout)
     return std::make_shared<GemBuffer>(device, layout.size());
 }
 
-std::shared_ptr<GemBuffer> Display::linear_for_readback(const Surface &surface)
+void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear)
+{
+    if (surface.format == Pixel420::p010)
+        vic_.detile_p010(surface.tiled->pixels, surface.tiled->layout, linear,
+                         {surface.layout.width, surface.layout.height, surface.layout.stride});
+    else
+        vic_.detile_420(surface.tiled->pixels, surface.tiled->layout, linear, surface.layout,
+                       VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
+}
+
+std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
 {
     if (surface.backing)
         return surface.backing;
     auto linear = allocate(surface.layout);
-    if (surface.tiled) {
-        if (surface.format == Pixel420::p010)
-            vic_.detile_p010(surface.tiled->pixels, surface.tiled->layout, linear,
-                             {surface.layout.width, surface.layout.height, surface.layout.stride});
-        else
-            vic_.detile_420(surface.tiled->pixels, surface.tiled->layout, linear, surface.layout,
-                          VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
-    }
+    if (surface.tiled)
+        detile(surface, linear);
     return linear;
+}
+
+void Display::download_image(const Surface &surface, Buffer &image, unsigned row_bytes)
+{
+    std::unique_lock lock(readback_mutex_, std::defer_lock);
+    auto linear = surface.backing;
+    if (!linear && surface.tiled) {
+        // The VA metadata lock is released before this call. Keep the staging
+        // slot exclusive until the CPU has copied the visible samples.
+        lock.lock();
+        if (readback_ && readback_->poisoned())
+            throw std::runtime_error("VIC readback staging buffer has an unresolved job");
+        if (readback_ && readback_->size() < surface.layout.size())
+            readback_.reset();
+        if (!readback_)
+            readback_ = allocate(surface.layout);
+        detile(surface, readback_);
+        linear = readback_;
+    }
+    if (!linear)
+        linear = allocate(surface.layout);
+    const auto map = linear->map_cpu();
+    for (unsigned row = 0; row < surface.layout.height * 3 / 2; ++row)
+        std::memcpy(image.bytes.data() + row * row_bytes,
+                    map.data() + row * surface.layout.stride, row_bytes);
 }
 
 VAStatus Display::queue(Job job)
@@ -362,7 +392,7 @@ void Display::process()
                     reconstructed_layout.width = encoded.session->coded_width;
                     reconstructed_layout.height = encoded.session->coded_height;
                     auto pixels = std::make_shared<GemBuffer>(device, NvencH264::reconstruction_size(layout));
-                    auto linear = linear_for_readback(*job.source);
+                    auto linear = linear_for_encode(*job.source);
                     auto output = encoded.reference
                         ? encoder->encode_p(vic_, linear, job.source->layout, encoded.parameters, pixels)
                         : encoder->encode_idr(vic_, linear, job.source->layout, encoded.parameters, pixels);

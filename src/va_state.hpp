@@ -149,7 +149,7 @@ public:
     VAStatus retain_h264_references(Picture &picture);
     VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
     VAStatus enqueue_hevc(Picture &picture, HevcDecodeData data);
-    std::shared_ptr<GemBuffer> linear_for_readback(const Surface &surface);
+    void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
     void completed_cpu_access() { ready_.notify_all(); }
     VAStatus wait(Surface &surface, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
@@ -182,7 +182,12 @@ private:
     TiledSurface decode(const Decode &job);
     H264Slots::PictureId next_picture_id_ = 0;
 
+    std::shared_ptr<GemBuffer> linear_for_encode(const Surface &surface);
+    void detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear);
+
     Vic42 vic_;
+    std::mutex readback_mutex_;
+    std::shared_ptr<GemBuffer> readback_;
     std::condition_variable ready_;
     std::deque<Job> jobs_;
     bool stopping_ = false;
