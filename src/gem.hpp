@@ -48,6 +48,7 @@ public:
         BackingAccess::Reservation reservation_;
     };
 
+    bool poisoned() const { return access_.poisoned(); }
     CpuMap map_cpu() { return CpuMap(shared_from_this()); }
     std::size_t size() const { return size_; }
 

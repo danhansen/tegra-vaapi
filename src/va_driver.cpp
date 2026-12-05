@@ -31,6 +31,17 @@ VAStatus protect(F &&run) noexcept
     }
 }
 
+template<auto Function>
+struct Guard;
+
+template<class... Args, VAStatus (*Function)(Args...)>
+struct Guard<Function> {
+    static VAStatus call(Args... args) noexcept
+    {
+        return protect([&] { return Function(args...); });
+    }
+};
+
 template<class... Args>
 VAStatus unsupported(Args...)
 {
@@ -77,6 +88,8 @@ VAStatus terminate(VADriverContextP ctx)
 
 VAStatus profiles(VADriverContextP, VAProfile *out, int *count)
 {
+    if (!out || !count)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     out[0] = VAProfileNone;
     *count = 1;
     return VA_STATUS_SUCCESS;
@@ -86,6 +99,8 @@ VAStatus entrypoints(VADriverContextP, VAProfile profile, VAEntrypoint *out, int
 {
     if (profile != VAProfileNone)
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
+    if (!out || !count)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     out[0] = VAEntrypointVideoProc;
     *count = 1;
     return VA_STATUS_SUCCESS;
@@ -98,6 +113,8 @@ VAStatus config_attributes(VADriverContextP, VAProfile profile, VAEntrypoint ent
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     if (entrypoint != VAEntrypointVideoProc)
         return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+    if (count < 0 || (count && !attrs))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     for (int index = 0; index < count; ++index)
         attrs[index].value = attrs[index].type == VAConfigAttribRTFormat
             ? VA_RT_FORMAT_YUV420 : VA_ATTRIB_NOT_SUPPORTED;
@@ -111,6 +128,8 @@ VAStatus create_config(VADriverContextP ctx, VAProfile profile, VAEntrypoint ent
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     if (entrypoint != VAEntrypointVideoProc)
         return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+    if (!id || count < 0 || (count && !attrs))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     for (int index = 0; index < count; ++index)
         if (attrs[index].type != VAConfigAttribRTFormat || attrs[index].value != VA_RT_FORMAT_YUV420)
             return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
@@ -130,6 +149,8 @@ VAStatus query_config(VADriverContextP ctx, VAConfigID id, VAProfile *profile,
 {
     if (!display(ctx).configs.lookup(id))
         return VA_STATUS_ERROR_INVALID_CONFIG;
+    if (!profile || !entrypoint || !attrs || !count)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     *profile = VAProfileNone;
     *entrypoint = VAEntrypointVideoProc;
     attrs[0] = {VAConfigAttribRTFormat, VA_RT_FORMAT_YUV420};
@@ -142,6 +163,8 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID config, VASurfaceAttrib
 {
     if (!display(ctx).configs.lookup(config))
         return VA_STATUS_ERROR_INVALID_CONFIG;
+    if (!count)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     constexpr unsigned get = VA_SURFACE_ATTRIB_GETTABLE;
     constexpr unsigned set = get | VA_SURFACE_ATTRIB_SETTABLE;
     const VASurfaceAttrib available[] = {
@@ -165,7 +188,7 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
 {
     if (format != VA_RT_FORMAT_YUV420)
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
-    if (!valid_size(width, height) || !count || !ids)
+    if (!valid_size(width, height) || !count || !ids || (attr_count && !attrs))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     for (unsigned index = 0; index < attr_count; ++index) {
         const auto &attr = attrs[index];
@@ -237,7 +260,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         // VideoProc can declare no fixed dimensions or render targets.
         if ((width || height) && !valid_size(width, height))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
-        if (count < 0 || (count && !targets))
+        if (!id || count < 0 || (count && !targets))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         for (int index = 0; index < count; ++index)
             if (!state.surfaces.lookup(targets[index]))
@@ -265,7 +288,7 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
             return VA_STATUS_ERROR_INVALID_CONTEXT;
         if (type != VAProcPipelineParameterBufferType)
             return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
-        if (size != sizeof(VAProcPipelineParameterBuffer) || elements != 1)
+        if (!out || size != sizeof(VAProcPipelineParameterBuffer) || elements != 1)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         auto buffer = std::make_shared<Buffer>();
         buffer->owner = picture;
@@ -287,6 +310,8 @@ VAStatus buffer_info(VADriverContextP ctx, VABufferID id, VABufferType *type,
     const auto buffer = state.buffers.lookup(id);
     if (!buffer)
         return VA_STATUS_ERROR_INVALID_BUFFER;
+    if (!type || !size || !count)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     *type = buffer->type;
     *size = buffer->element_size;
     *count = 1;
@@ -302,6 +327,8 @@ VAStatus map_buffer(VADriverContextP ctx, VABufferID id, void **out)
         return VA_STATUS_ERROR_INVALID_BUFFER;
     if (buffer->maps)
         return VA_STATUS_ERROR_SURFACE_BUSY;
+    if (!out)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     ++buffer->maps;
     *out = buffer->bytes.data();
     return VA_STATUS_SUCCESS;
@@ -445,12 +472,16 @@ VAStatus surface_status(VADriverContextP ctx, VASurfaceID id, VASurfaceStatus *o
     const auto surface = state.surfaces.lookup(id);
     if (!surface)
         return VA_STATUS_ERROR_INVALID_SURFACE;
+    if (!out)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     *out = surface->pending ? VASurfaceRendering : VASurfaceReady;
     return surface->failure;
 }
 
 VAStatus image_formats(VADriverContextP, VAImageFormat *formats, int *count)
 {
+    if (!formats || !count)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     formats[0] = image_format();
     *count = 1;
     return VA_STATUS_SUCCESS;
@@ -458,6 +489,8 @@ VAStatus image_formats(VADriverContextP, VAImageFormat *formats, int *count)
 
 VAStatus create_image(VADriverContextP ctx, VAImageFormat *format, int width, int height, VAImage *out)
 {
+    if (!format || !out)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (!valid_size(width, height) || format->fourcc != VA_FOURCC_NV12)
         return VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
     return protect([&] {
@@ -553,6 +586,8 @@ VAStatus put_image(VADriverContextP ctx, VASurfaceID surface, VAImageID image, i
 
 VAStatus filters(VADriverContextP, VAContextID, VAProcFilterType *, unsigned *count)
 {
+    if (!count)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     *count = 0;
     return VA_STATUS_SUCCESS;
 }
@@ -564,18 +599,12 @@ VAStatus pipeline_caps(VADriverContextP ctx, VAContextID id, VABufferID *, unsig
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     if (count)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
+    if (!out)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    // FFmpeg also supplies an uninitialized output struct. No optional
+    // palette or conversion capability arrays are advertised. Clients
+    // discover NV12 through vaQuerySurfaceAttributes on the VPP config.
     *out = {};
-    // These arrays are retained by libva's caller after return.
-    static VAProcColorStandardType color[] = {VAProcColorStandardNone};
-    static std::uint32_t pixels[] = {VA_FOURCC_NV12};
-    out->input_color_standards = color;
-    out->output_color_standards = color;
-    out->num_input_color_standards = 1;
-    out->num_output_color_standards = 1;
-    out->input_pixel_format = pixels;
-    out->output_pixel_format = pixels;
-    out->num_input_pixel_formats = 1;
-    out->num_output_pixel_formats = 1;
     out->min_input_width = out->min_input_height = out->min_output_width = out->min_output_height = 16;
     out->max_input_width = out->max_input_height = out->max_output_width = out->max_output_height = max_extent;
     return VA_STATUS_SUCCESS;
@@ -606,39 +635,39 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         ctx->max_display_attributes = 1;
         ctx->str_vendor = "Tegra194 Direct VIC";
         auto &table = *ctx->vtable;
-        table.vaTerminate = terminate;
-        table.vaQueryConfigProfiles = profiles;
-        table.vaQueryConfigEntrypoints = entrypoints;
-        table.vaGetConfigAttributes = config_attributes;
-        table.vaCreateConfig = create_config;
-        table.vaDestroyConfig = destroy_config;
-        table.vaQueryConfigAttributes = query_config;
-        table.vaCreateSurfaces = create_legacy_surfaces;
-        table.vaCreateSurfaces2 = create_surfaces;
-        table.vaQuerySurfaceAttributes = query_surfaces;
-        table.vaDestroySurfaces = destroy_surfaces;
-        table.vaCreateContext = create_context;
-        table.vaDestroyContext = destroy_context;
-        table.vaCreateBuffer = create_buffer;
+        table.vaTerminate = Guard<terminate>::call;
+        table.vaQueryConfigProfiles = Guard<profiles>::call;
+        table.vaQueryConfigEntrypoints = Guard<entrypoints>::call;
+        table.vaGetConfigAttributes = Guard<config_attributes>::call;
+        table.vaCreateConfig = Guard<create_config>::call;
+        table.vaDestroyConfig = Guard<destroy_config>::call;
+        table.vaQueryConfigAttributes = Guard<query_config>::call;
+        table.vaCreateSurfaces = Guard<create_legacy_surfaces>::call;
+        table.vaCreateSurfaces2 = Guard<create_surfaces>::call;
+        table.vaQuerySurfaceAttributes = Guard<query_surfaces>::call;
+        table.vaDestroySurfaces = Guard<destroy_surfaces>::call;
+        table.vaCreateContext = Guard<create_context>::call;
+        table.vaDestroyContext = Guard<destroy_context>::call;
+        table.vaCreateBuffer = Guard<create_buffer>::call;
         table.vaBufferSetNumElements = unsupported;
-        table.vaBufferInfo = buffer_info;
-        table.vaMapBuffer = map_buffer;
-        table.vaUnmapBuffer = unmap_buffer;
-        table.vaDestroyBuffer = destroy_buffer;
-        table.vaBeginPicture = begin_picture;
-        table.vaRenderPicture = render_picture;
-        table.vaEndPicture = end_picture;
-        table.vaSyncSurface = sync_surface;
-        table.vaSyncSurface2 = sync_surface2;
-        table.vaQuerySurfaceStatus = surface_status;
+        table.vaBufferInfo = Guard<buffer_info>::call;
+        table.vaMapBuffer = Guard<map_buffer>::call;
+        table.vaUnmapBuffer = Guard<unmap_buffer>::call;
+        table.vaDestroyBuffer = Guard<destroy_buffer>::call;
+        table.vaBeginPicture = Guard<begin_picture>::call;
+        table.vaRenderPicture = Guard<render_picture>::call;
+        table.vaEndPicture = Guard<end_picture>::call;
+        table.vaSyncSurface = Guard<sync_surface>::call;
+        table.vaSyncSurface2 = Guard<sync_surface2>::call;
+        table.vaQuerySurfaceStatus = Guard<surface_status>::call;
         table.vaQuerySurfaceError = unsupported;
         table.vaPutSurface = unsupported;
-        table.vaQueryImageFormats = image_formats;
-        table.vaCreateImage = create_image;
+        table.vaQueryImageFormats = Guard<image_formats>::call;
+        table.vaCreateImage = Guard<create_image>::call;
         table.vaDeriveImage = unsupported;
-        table.vaDestroyImage = destroy_image;
-        table.vaGetImage = get_image;
-        table.vaPutImage = put_image;
+        table.vaDestroyImage = Guard<destroy_image>::call;
+        table.vaGetImage = Guard<get_image>::call;
+        table.vaPutImage = Guard<put_image>::call;
         table.vaSetImagePalette = unsupported;
         table.vaQuerySubpictureFormats = unsupported;
         table.vaCreateSubpicture = unsupported;
@@ -651,10 +680,12 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         table.vaQueryDisplayAttributes = unsupported;
         table.vaGetDisplayAttributes = unsupported;
         table.vaSetDisplayAttributes = unsupported;
+        table.vaLockSurface = unsupported;
+        table.vaUnlockSurface = unsupported;
         ctx->vtable_vpp->version = VA_DRIVER_VTABLE_VPP_VERSION;
-        ctx->vtable_vpp->vaQueryVideoProcFilters = filters;
+        ctx->vtable_vpp->vaQueryVideoProcFilters = Guard<filters>::call;
         ctx->vtable_vpp->vaQueryVideoProcFilterCaps = unsupported;
-        ctx->vtable_vpp->vaQueryVideoProcPipelineCaps = pipeline_caps;
+        ctx->vtable_vpp->vaQueryVideoProcPipelineCaps = Guard<pipeline_caps>::call;
         ctx->pDriverData = state.release();
         return VA_STATUS_SUCCESS;
     });

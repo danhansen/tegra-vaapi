@@ -51,6 +51,12 @@ public:
         std::shared_ptr<State> state_;
     };
 
+    bool poisoned() const
+    {
+        std::lock_guard lock(state_->mutex);
+        return state_->poisoned;
+    }
+
     Reservation reserve() const { return Reservation(state_); }
 
 private:

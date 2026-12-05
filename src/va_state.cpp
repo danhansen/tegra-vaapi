@@ -1,5 +1,6 @@
 #include "va_state.hpp"
 
+#include <algorithm>
 #include <chrono>
 
 namespace tegra::va {
@@ -24,7 +25,11 @@ VAStatus Display::enqueue(Picture &picture)
     if (picture.source->failure != VA_STATUS_SUCCESS ||
         picture.destination->failure != VA_STATUS_SUCCESS)
         return VA_STATUS_ERROR_OPERATION_FAILED;
-    jobs_.push_back({picture.source, picture.destination});
+    try {
+        jobs_.push_back({picture.source, picture.destination});
+    } catch (const std::bad_alloc &) {
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    }
     ++picture.source->pending;
     ++picture.destination->pending;
     picture = {};
@@ -39,11 +44,12 @@ VAStatus Display::wait(Surface &surface, std::unique_lock<std::mutex> &lock,
     if (timeout_ns == VA_TIMEOUT_INFINITE)
         ready_.wait(lock, finished);
     else {
-        constexpr auto max_wait = std::chrono::hours(24);
-        const auto duration = std::chrono::nanoseconds(
-            std::min(timeout_ns, static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(max_wait).count())));
-        if (!ready_.wait_for(lock, duration, finished))
+        constexpr auto chunk = std::chrono::hours(24);
+        constexpr auto chunk_ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(chunk).count());
+        while (timeout_ns > chunk_ns && !ready_.wait_for(lock, chunk, finished))
+            timeout_ns -= chunk_ns;
+        if (!finished() && !ready_.wait_for(lock, std::chrono::nanoseconds(timeout_ns), finished))
             return VA_STATUS_ERROR_TIMEDOUT;
     }
     return surface.failure;
@@ -71,7 +77,8 @@ void Display::process()
         }
         lock.lock();
         if (result != VA_STATUS_SUCCESS) {
-            job.source->failure = result;
+            if (job.source->backing->poisoned())
+                job.source->failure = result;
             job.destination->failure = result;
         }
         --job.source->pending;
