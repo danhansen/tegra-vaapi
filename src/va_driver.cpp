@@ -203,9 +203,9 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
         if (hevc_profile(profile)) {
             if (type == VAConfigAttribEncHEVCFeatures) {
                 VAConfigAttribValEncHEVCFeatures features{};
-                features.bits.amp = VA_FEATURE_SUPPORTED;
-                features.bits.sao = VA_FEATURE_SUPPORTED;
-                features.bits.transform_skip = VA_FEATURE_SUPPORTED;
+                features.bits.amp = VA_FEATURE_REQUIRED;
+                features.bits.sao = VA_FEATURE_REQUIRED;
+                features.bits.transform_skip = VA_FEATURE_REQUIRED;
                 return features.value;
             }
             if (type == VAConfigAttribEncHEVCBlockSizes) {

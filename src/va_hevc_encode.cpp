@@ -67,12 +67,16 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     if (!NvencHevc::valid_extent(width, height) || seq.general_profile_idc != (depth ? 2U : 1U) ||
         !NvencHevc::valid_level(seq.general_level_idc, width, height, frame_rate.value_or(previous_rate)) ||
         seq.general_tier_flag || seq.vui_parameters_present_flag ||
+        seq.pic_width_in_luma_samples < width || seq.pic_height_in_luma_samples < height ||
         blocks(seq.pic_width_in_luma_samples) != blocks(width) ||
         blocks(seq.pic_height_in_luma_samples) != blocks(height) ||
         fields.chroma_format_idc != 1 || fields.separate_colour_plane_flag ||
         fields.bit_depth_luma_minus8 != depth || fields.bit_depth_chroma_minus8 != depth ||
+        !fields.amp_enabled_flag || !fields.sample_adaptive_offset_enabled_flag ||
         fields.scaling_list_enabled_flag || fields.pcm_enabled_flag || fields.sps_temporal_mvp_enabled_flag ||
-        seq.log2_min_luma_coding_block_size_minus3 + seq.log2_diff_max_min_luma_coding_block_size != 2 ||
+        seq.log2_min_luma_coding_block_size_minus3 || seq.log2_diff_max_min_luma_coding_block_size != 2 ||
+        seq.log2_min_transform_block_size_minus2 || seq.log2_diff_max_min_luma_transform_block_size != 3 ||
+        seq.max_transform_hierarchy_depth_inter != 3 || seq.max_transform_hierarchy_depth_intra != 3 ||
         !seq.intra_period || seq.intra_period > 256 || seq.intra_idr_period != seq.intra_period ||
         seq.ip_period > 1)
         throw std::invalid_argument("unsupported HEVC encode sequence");
@@ -80,6 +84,7 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
         !p.pic_fields.bits.reference_pic_flag || p.decoded_curr_pic.flags & forbidden_picture ||
         p.pic_fields.bits.coding_type != (idr ? 1U : 2U) ||
         p.nal_unit_type != (idr ? 19U : 1U) || p.slice_pic_parameter_set_id ||
+        !p.pic_fields.bits.transform_skip_enabled_flag ||
         p.pic_fields.bits.tiles_enabled_flag || p.pic_fields.bits.entropy_coding_sync_enabled_flag ||
         p.pic_fields.bits.weighted_pred_flag || p.pic_fields.bits.weighted_bipred_flag ||
         p.pic_fields.bits.transquant_bypass_enabled_flag || p.pic_fields.bits.scaling_list_data_present_flag ||
@@ -90,6 +95,7 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     if (s.slice_type != (idr ? 2U : 1U) || s.slice_segment_address ||
         s.num_ctu_in_slice != blocks(width) * blocks(height) || s.slice_pic_parameter_set_id ||
         !s.slice_fields.bits.last_slice_of_pic_flag || s.slice_fields.bits.dependent_slice_segment_flag ||
+        !s.slice_fields.bits.slice_sao_luma_flag || !s.slice_fields.bits.slice_sao_chroma_flag ||
         s.slice_fields.bits.slice_temporal_mvp_enabled_flag || s.slice_fields.bits.cabac_init_flag ||
         s.slice_cb_qp_offset || s.slice_cr_qp_offset || qp < 0 || qp > 51)
         throw std::invalid_argument("unsupported HEVC encode slice");

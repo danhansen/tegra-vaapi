@@ -526,6 +526,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto report = work.status.backing->map_cpu();
     const auto bits = word(report.data(), 8);
     const auto status_word = word(report.data(), 4);
+    const auto average_qp = word(report.data(), 20) >> 16;
     const auto bytes = bits / 8;
     const std::uint64_t coded_cells = 16ULL * word(report.data(), 40) + 4ULL * word(report.data(), 48) +
                                      word(report.data(), 56);
@@ -533,7 +534,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                      word(report.data(), 60);
     if (word(report.data(), 0) != index_ || (status_word != 0 && status_word != 2) ||
         word(report.data(), 16) != (predicted ? 0x10000U : 0x10003U) || word(report.data(), 32) ||
-        bits % 8 || bytes < 6 || bytes > layout.capacity ||
+        bits % 8 || bytes < 6 || bytes > layout.capacity || average_qp > 51 ||
         coded_cells + inter_cells != 16ULL * layout.ctbs || (!predicted && inter_cells))
         throw std::runtime_error("invalid HEVC picture status " + std::to_string(status_word) +
                                  ", bits " + std::to_string(bits) + ", intra cells " + std::to_string(coded_cells) +
@@ -555,6 +556,6 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     ++index_;
     work.frame = frame;
     failed_ = false;
-    return {std::move(result), coded_cells, inter_cells, std::move(published)};
+    return {std::move(result), coded_cells, inter_cells, average_qp, std::move(published)};
 }
 }  // namespace tegra

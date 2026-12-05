@@ -37,6 +37,7 @@ private:
 struct NvencHevcResult {
     std::vector<std::byte> packet;
     std::uint64_t intra_cells, inter_cells; // Counts in 8×8 units.
+    unsigned average_qp;
     std::shared_ptr<const NvencHevcSurface> reconstruction;
 };
 

@@ -71,6 +71,7 @@ struct EncodeSession {
     std::unique_ptr<NvencH264> encoder;
     std::unique_ptr<NvencHevc> hevc_encoder;
     unsigned hevc_level = 0;
+    std::weak_ptr<const NvencHevcSurface> hevc_reference;
     bool needs_idr = false;
     unsigned encoder_width = 0, encoder_height = 0;
     std::weak_ptr<Surface> scheduled_reference;

@@ -467,12 +467,17 @@ void Display::process()
                         session.encoder_height = params.height;
                         session.hevc_level = params.level;
                     }
+                    if (encoded.reference &&
+                        (!encoded.reference->tiled || !encoded.reference->tiled->hevc_reconstruction ||
+                         encoded.reference->tiled->hevc_reconstruction != session.hevc_reference.lock()))
+                        throw std::invalid_argument("HEVC encode reference is not the preceding reconstruction");
                     auto &encoder = *session.hevc_encoder;
                     auto linear = pad_hevc_source(source, encoder.source_layout());
                     auto picture = encoded.reference ? encoder.encode_p(vic_, linear, params.qp)
                                                      : encoder.encode_idr(vic_, linear, params.qp);
                     packet = std::move(picture.packet);
-                    average_qp = params.qp;
+                    average_qp = picture.average_qp;
+                    session.hevc_reference = picture.reconstruction;
                     const auto layout = picture.reconstruction->layout();
                     tiled = TiledSurface{nullptr, layout, std::move(picture.reconstruction)};
                 } else if (job.encode) {
