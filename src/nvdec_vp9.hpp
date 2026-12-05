@@ -2,10 +2,10 @@
 
 #include <array>
 #include "vic.hpp"
+#include "vp9_probability.hpp"
 
 namespace tegra {
 
-using Vp9ProbabilityTable = std::array<std::byte, 3744>;
 
 struct Vp9Decoded {
     std::shared_ptr<GemBuffer> pixels;
@@ -13,9 +13,8 @@ struct Vp9Decoded {
     unsigned intra_blocks;
 };
 
-// Direct key-frame transport. The caller supplies the already packed host
-// probability table. VA exposure requires native probability generation and
-// the inter-picture reference and context state.
+// Direct key-frame transport. The host probability builder packs the input
+// table. Inter-picture reference and context state are separate.
 class NvdecVp9 {
 public:
     explicit NvdecVp9(std::shared_ptr<const DrmDevice> device);

@@ -1,4 +1,5 @@
 #include "vp9_header.hpp"
+#include "vp9_bool.hpp"
 
 #include <cstdint>
 #include <stdexcept>
@@ -51,36 +52,9 @@ private:
     std::size_t end_, position_;
 };
 
-class BoolDecoder {
-public:
-    BoolDecoder(const std::vector<std::byte> &bytes, std::size_t start, std::size_t end)
-        : raw_(bytes, start, end), value_(raw_.read(8)) {}
-
-    bool read(unsigned probability = 128)
-    {
-        const auto split = 1 + (((range_ - 1) * probability) >> 8);
-        const bool one = value_ >= split;
-        if (one) {
-            value_ -= split;
-            range_ -= split;
-        } else {
-            range_ = split;
-        }
-        while (range_ < 128) {
-            range_ <<= 1;
-            value_ = (value_ << 1) | raw_.read(1);
-        }
-        return one;
-    }
-
-private:
-    Bits raw_;
-    unsigned value_, range_ = 255;
-};
-
 unsigned read_transform_mode(const std::vector<std::byte> &bytes, const Vp9Keyframe &frame)
 {
-    BoolDecoder bools(bytes, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
+    Vp9BoolDecoder bools(bytes, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
     if (bools.read())
         throw std::invalid_argument("invalid VP9 compressed header marker");
     if (!frame.quantizer && !frame.y_dc && !frame.uv_dc && !frame.uv_ac)

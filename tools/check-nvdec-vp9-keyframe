@@ -35,7 +35,7 @@ record = next(line for line in trace.read_text().splitlines()
 probabilities = bytes.fromhex(record.split(" data ", 1)[1])
 if hashlib.sha256(probabilities).hexdigest() != validated["probability_sha256"]:
     raise SystemExit("first probability table differs from validated capture")
-target.with_suffix(".probabilities").write_bytes(probabilities)
+target.with_suffix(".captured-probabilities").write_bytes(probabilities)
 parsed = validated["parser"]
 samples = parsed["width"] * parsed["height"] * 3 // 2
 frame_bytes = samples * (2 if parsed["depth"] == 10 else 1)
@@ -49,7 +49,8 @@ PY
         || { cat "$run.decode.log" >&2; exit 1; }
     test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 2
     test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 2
+    cmp "$run.probabilities" "$run.captured-probabilities"
     cmp "$run.direct" "$run.software"
-    sha256sum "$capture/key-$depth.vp9" "$run.probabilities" "$run.direct" "$run.software" "$run.drm.log" >> "$out/manifest.txt"
+    sha256sum "$capture/key-$depth.vp9" "$run.probabilities" "$run.captured-probabilities" "$run.direct" "$run.software" "$run.drm.log" >> "$out/manifest.txt"
     printf '%s-bit VP9 key frame matches native software across two independent submissions\n' "$depth"
 done

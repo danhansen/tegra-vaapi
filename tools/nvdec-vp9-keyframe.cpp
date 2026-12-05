@@ -22,7 +22,7 @@ std::vector<std::byte> read_packet(const char *path)
 int main(int argc, char **argv)
 {
     if (argc != 5) {
-        std::cerr << "usage: " << argv[0] << " DRM_NODE KEYFRAME CAPTURED_PROBABILITIES OUTPUT\n";
+        std::cerr << "usage: " << argv[0] << " DRM_NODE KEYFRAME GENERATED_PROBABILITIES OUTPUT\n";
         return 2;
     }
     try {
@@ -31,11 +31,12 @@ int main(int argc, char **argv)
         if (!(soc >> id) || id != 25)
             throw std::runtime_error("this probe requires Tegra194");
         const auto packet = read_packet(argv[2]);
-        tegra::Vp9ProbabilityTable probabilities;
-        std::ifstream table(argv[3], std::ios::binary);
-        if (!table.read(reinterpret_cast<char *>(probabilities.data()), probabilities.size()) ||
-            table.peek() != std::char_traits<char>::eof())
-            throw std::runtime_error("invalid captured VP9 table size");
+        const auto probabilities = tegra::vp9_keyframe_probabilities(packet);
+        std::ofstream table(argv[3], std::ios::binary);
+        table.write(reinterpret_cast<const char *>(probabilities.data()), probabilities.size());
+        table.close();
+        if (!table)
+            throw std::runtime_error("could not save generated VP9 probability table");
         std::ofstream out(argv[4], std::ios::binary);
         if (!out)
             throw std::runtime_error("could not open VP9 output");
