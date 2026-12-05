@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR VAAPI_FFMPEG NATIVE_H264_FFMPEG DRM_OBSERVER INPUT_320x240_NV12 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || $7 != --ip ) ]]; then
+    printf 'usage: %s DRIVER_DIR VAAPI_FFMPEG NATIVE_H264_FFMPEG DRM_OBSERVER INPUT_320x240_NV12 NEW_DISK_OUTPUT_DIR [--ip]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -12,6 +12,12 @@ input=$(realpath -- "$5")
 out=$(realpath -m -- "$6")
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+frames=3
+gop=( -g 1 )
+if [[ $# == 7 ]]; then
+    frames=12
+    gop=( -g 8 -refs 1 )
+fi
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
 unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_NVENC_SETUP
@@ -26,12 +32,12 @@ timeout --kill-after=2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/encod
     -init_hw_device vaapi=tegra:"$node" -filter_hw_device tegra \
     -f rawvideo -pixel_format nv12 -video_size 320x240 -framerate 24 -i "$input" \
     -an -vf setsar=4/3,hwupload -c:v h264_vaapi -profile:v main -level:v 2.1 -coder cabac \
-    -g 1 -bf 0 -qp 25 -rc_mode CQP -f h264 "$out/encode.264" > "$out/encode.log" 2>&1 || {
+    "${gop[@]}" -bf 0 -qp 25 -rc_mode CQP -f h264 "$out/encode.264" > "$out/encode.log" 2>&1 || {
         tail -45 "$out/encode.log" >&2
         exit 1
     }
-test "$("$tools/count-engine-submits" 0x21 "$out/encode.drm.log")" -eq 3
-test "$("$tools/count-engine-submits" 0x5d "$out/encode.drm.log")" -eq 3
+test "$("$tools/count-engine-submits" 0x21 "$out/encode.drm.log")" -eq "$frames"
+test "$("$tools/count-engine-submits" 0x5d "$out/encode.drm.log")" -eq "$frames"
 grep -aq 'VAEntrypointEncSlice' "$out/encode.va".*
 "$reference" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \
     -c:v h264 -i "$out/encode.264" -an -pix_fmt nv12 -f rawvideo "$out/decoded.nv12" > "$out/decode.log" 2>&1
@@ -41,19 +47,30 @@ grep -q 'h264 (Main).*320x240.*SAR 4:3' "$out/decode.log"
 grep -Eq 'num_units_in_tick +[01]+ = 1$' "$out/headers.log"
 grep -Eq 'time_scale +[01]+ = 48$' "$out/headers.log"
 grep -Eq 'aspect_ratio_idc +[01]+ = 14$' "$out/headers.log"
-test "$(grep -Ec 'idr_pic_id +[01]+ = [0-9]+$' "$out/headers.log")" -eq 3
-awk '/idr_pic_id/ { if (seen && id == $NF) exit 1; id = $NF; seen = 1 }' "$out/headers.log"
-grep -q '3 frames decoded; 0 decode errors' "$out/decode.log"
-python3 - "$input" "$out/decoded.nv12" <<'PY'
+if [[ $# == 6 ]]; then
+    test "$(grep -Ec 'idr_pic_id +[01]+ = [0-9]+$' "$out/headers.log")" -eq 3
+    awk '/idr_pic_id/ { if (seen && id == $NF) exit 1; id = $NF; seen = 1 }' "$out/headers.log"
+else
+    test "$(grep -Ec 'idr_pic_id +[01]+ = [0-9]+$' "$out/headers.log")" -eq 2
+fi
+grep -q "$frames frames decoded; 0 decode errors" "$out/decode.log"
+python3 - "$input" "$out/decoded.nv12" "$out/headers.log" "$frames" <<'PY'
 from pathlib import Path
+import re
 import sys
 
-original, decoded = (Path(path).read_bytes() for path in sys.argv[1:])
+original, decoded = (Path(path).read_bytes() for path in sys.argv[1:3])
+headers = Path(sys.argv[3]).read_text()
+frames = int(sys.argv[4])
+types = [int(n) % 5 for n in re.findall(r"\s+slice_type +[01]+ = (\d+)$", headers, re.M)]
+expected = [2] * 3 if frames == 3 else [2] + [0] * 7 + [2] + [0] * 3
+if types != expected:
+    raise SystemExit(f"unexpected GOP pattern: {types}")
 luma = 320 * 240
 frame_size = luma * 3 // 2
-if len(original) != 3 * frame_size or len(decoded) != len(original):
-    raise SystemExit("expected three 320x240 NV12 frames")
-for n in range(3):
+if len(original) != frames * frame_size or len(decoded) != len(original):
+    raise SystemExit(f"expected {frames} 320x240 NV12 frames")
+for n in range(frames):
     source = original[n * frame_size:(n + 1) * frame_size]
     frame = decoded[n * frame_size:(n + 1) * frame_size]
     for label, region in (("Y", slice(0, luma)), ("U", slice(luma, None, 2)),
