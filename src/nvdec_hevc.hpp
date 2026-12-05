@@ -14,7 +14,7 @@ struct HevcIdr {
     unsigned qp_delta_depth = 1, parallel_merge_log2 = 2;
     bool sao = true, temporal_mvp = true, smooth_intra = true;
     bool sign_data_hiding = true, qp_delta = true, weighted_pred = true;
-    bool loop_filter_across_slices = true;
+    bool entropy_sync = true, loop_filter_across_slices = true;
 };
 
 struct HevcDecodedIdr {

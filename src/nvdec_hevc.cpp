@@ -100,7 +100,7 @@ void pack(std::byte *out, const HevcIdr &p, unsigned stream_bytes)
     put(out, 0x64, (unsigned(p.sign_data_hiding) << 5) | (p.default_l0 << 7) |
                    (p.default_l1 << 11) | (p.initial_qp << 15) |
                    (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
-    put(out, 0x6c, (unsigned(p.weighted_pred) << 1) |
+    put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(p.entropy_sync) << 5) |
                    (unsigned(p.loop_filter_across_slices) << 17) | (p.parallel_merge_log2 << 22));
     put(out, 0xb4, 1 | (1U << 8) | (2U << 24)); // IDR, IRAP, DPB slot zero, no dithering.
     // Xavier reference setup uses these extra above-region offsets even
