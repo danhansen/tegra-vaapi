@@ -16,6 +16,7 @@ struct H264MainHeaders {
     unsigned poc_bits;
     unsigned max_references;
     unsigned default_l0_references;
+    unsigned initial_qp = 26;
 };
 
 std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers);

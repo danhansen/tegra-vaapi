@@ -33,6 +33,12 @@ public:
         bits(code, length);
     }
 
+    void se(int value)
+    {
+        ue(value <= 0 ? static_cast<unsigned>(-2 * value)
+                      : static_cast<unsigned>(2 * value - 1));
+    }
+
     void finish(std::vector<std::byte> &annex_b, unsigned header)
     {
         bit(true);
@@ -65,8 +71,8 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     if (!width || !height || width > 4096 || height > 4096 || (width | height) % 2 ||
         !headers.level || headers.level > 62 || headers.frame_number_bits < 4 ||
         headers.frame_number_bits > 16 || headers.poc_bits < 4 || headers.poc_bits > 16 ||
-        !headers.max_references || headers.max_references > 16 ||
-        !headers.default_l0_references || headers.default_l0_references > headers.max_references)
+        headers.max_references > 16 || !headers.default_l0_references ||
+        headers.default_l0_references > 16 || headers.initial_qp > 51)
         throw std::invalid_argument("invalid H.264 Main-profile parameters");
 
     const auto mb_width = (width + 15) / 16;
@@ -108,9 +114,9 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     pps.ue(0);
     pps.bit(false); // Weighted prediction.
     pps.bits(0, 2);
-    pps.ue(0); // Signed zero for initial QP, QS and chroma offset.
-    pps.ue(0);
-    pps.ue(0);
+    pps.se(static_cast<int>(headers.initial_qp) - 26);
+    pps.se(0); // Initial QS.
+    pps.se(0); // Chroma QP offset.
     pps.bit(true); // Deblocking control.
     pps.bit(false); // Constrained intra prediction.
     pps.bit(false); // Redundant pictures.

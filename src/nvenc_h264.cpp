@@ -1,5 +1,4 @@
 #include "nvenc_h264.hpp"
-#include "h264_headers.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,8 +14,6 @@ namespace {
 
 constexpr unsigned width = 320;
 constexpr unsigned height = 240;
-constexpr tegra::H264MainHeaders headers{width, height, 21, 8, 8, 4, 4};
-constexpr unsigned qp = 25;
 constexpr unsigned packet_capacity = width * height * 3;
 constexpr unsigned macroblocks = (width / 16) * (height / 16);
 constexpr auto read = DRM_TEGRA_CHANNEL_MAP_READ;
@@ -108,8 +105,11 @@ void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant
     set_u16(data, quant + 82, 0x156);
 }
 
-void make_setup(Buffer &config, unsigned history, unsigned packet, unsigned index)
+void make_setup(Buffer &config, unsigned history, unsigned packet,
+                const NvencIdrParameters &parameters, unsigned idr_pic_id)
 {
+    const auto &headers = parameters.headers;
+    const unsigned qp = parameters.qp;
     const auto cpu = config.backing->map_cpu();
     auto *data = cpu.data();
     std::fill_n(data, config.backing->size(), std::byte{0});
@@ -124,7 +124,8 @@ void make_setup(Buffer &config, unsigned history, unsigned packet, unsigned inde
                        ((headers.frame_number_bits - 4) << 20) |
                        ((headers.poc_bits - 4) << 24) | (1U << 28));
     set_le(data, 0x68, (unsigned(headers.cabac) << 8) |
-                       ((headers.default_l0_references - 1) << 9));
+                       ((headers.default_l0_references - 1) << 9) |
+                       ((static_cast<unsigned>(static_cast<int>(headers.initial_qp) - 26) & 63) << 21));
     set_le(data, 0x6c, 1U << 6); // Deblocking control is present.
     // Constant QP uses the I entry of the public PPS/RC controls.
     set_le(data, 0x70, 2 | (28U << 8) | (30U << 16) | (qp << 24));
@@ -151,7 +152,7 @@ void make_setup(Buffer &config, unsigned history, unsigned packet, unsigned inde
     std::fill_n(data + 0xc8, 16, std::byte{0xfe});  // Empty reference lists.
     std::fill_n(data + 0xd8, 144, std::byte{0xff}); // Unused temporal distances and scales.
     set_le(data, 0x170, macroblocks);
-    set_u16(data, 0x180, index & 1); // Consecutive IDRs use distinct IDR picture IDs.
+    set_u16(data, 0x180, idr_pic_id); // Consecutive IDRs use distinct IDR picture IDs.
     set_le(data, 0x18c, slice_table);
     set_le(data, 0x190, me_table);
     set_le(data, 0x194, md_table);
@@ -220,11 +221,18 @@ BlockLinear420 NvencH264::input_layout()
     return {width, height, width, 1, plane_allocation, false};
 }
 
-std::vector<std::byte> NvencH264::encode_idr(std::shared_ptr<GemBuffer> tiled)
+std::vector<std::byte> NvencH264::encode_idr(std::shared_ptr<GemBuffer> tiled,
+                                             const NvencIdrParameters &parameters)
 {
     if (!tiled)
         throw std::invalid_argument("missing NVENC input surface");
     const auto layout = input_layout();
+    const auto &headers = parameters.headers;
+    if (headers.width != layout.width || headers.height != layout.height ||
+        headers.level != 21 || parameters.qp > 51 ||
+        (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
+        throw std::invalid_argument("picture is outside the qualified Main IDR configuration");
+    auto output = h264_main_headers(headers);
     if (tiled->size() < layout.uv_offset + layout.chroma_size())
         throw std::invalid_argument("NVENC input allocation is smaller than its tiled layout");
 
@@ -237,7 +245,8 @@ std::vector<std::byte> NvencH264::encode_idr(std::shared_ptr<GemBuffer> tiled)
     auto input = std::make_unique<ChannelMapping>(channel_, tiled, read);
     auto &memory = *workspace_;
     memory.status.fill(std::byte{0});
-    make_setup(memory.config, 7680, packet_capacity, index_);
+    make_setup(memory.config, 7680, packet_capacity, parameters,
+               parameters.idr_pic_id.value_or(index_ & 1));
 
     tegra::Gather gather(64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
@@ -307,7 +316,6 @@ std::vector<std::byte> NvencH264::encode_idr(std::shared_ptr<GemBuffer> tiled)
     if ((prefix == 3 && (data[0] != 0 || data[1] != 0 || data[2] != 1)) ||
         end <= prefix + 1 || (data[prefix] & 0x9f) != 5 || !(data[prefix] & 0x60))
         throw std::runtime_error("NVENC packet is missing an Annex B IDR slice");
-    auto output = h264_main_headers(headers);
     output.insert(output.end(), payload.data(), payload.data() + end);
     pending_input_.reset();
     ++index_;

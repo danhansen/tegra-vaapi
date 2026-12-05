@@ -1,5 +1,6 @@
 #pragma once
 
+#include "h264_headers.hpp"
 #include "vic.hpp"
 
 #include <memory>
@@ -10,13 +11,20 @@ namespace tegra {
 
 // One direct Xavier encoder session. This path currently programs a
 // progressive H.264 Main IDR for every submitted picture.
+struct NvencIdrParameters {
+    H264MainHeaders headers{320, 240, 21, 8, 8, 4, 4};
+    unsigned qp = 25;
+    std::optional<unsigned> idr_pic_id;
+};
+
 class NvencH264 {
 public:
     explicit NvencH264(std::shared_ptr<const DrmDevice> device);
     ~NvencH264();
 
     static BlockLinear420 input_layout();
-    std::vector<std::byte> encode_idr(std::shared_ptr<GemBuffer> tiled);
+    std::vector<std::byte> encode_idr(std::shared_ptr<GemBuffer> tiled,
+                                      const NvencIdrParameters &parameters = {});
 
 private:
     struct Workspace;
