@@ -4,6 +4,7 @@
 #include "h264_headers.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <fstream>
@@ -55,6 +56,60 @@ unsigned get_le(const std::byte *bytes, unsigned offset)
     return value;
 }
 
+void set_u16(std::byte *bytes, unsigned offset, unsigned value)
+{
+    bytes[offset] = static_cast<std::byte>(value);
+    bytes[offset + 1] = static_cast<std::byte>(value >> 8);
+}
+
+void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant)
+{
+    // Documented C5B7 ME controls with the measured Xavier one-picture policy.
+    // These enable the default refinement and integer search hints.
+    set_le(data, me, 0x00074002);
+    set_le(data, me + 4, 0x0c004001);
+    for (unsigned i = 0; i < 4; ++i)
+        set_le(data, me + 8 + i * 4, std::array{0x03fc1ffcU, 0x281a0280U, 1U, 0xa0c00000U}[i]);
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto stamp = me + 44 + i * 12;
+        set_le(data, stamp, i == 3 ? 0xff1e0c0c : 0xff0c0c00);
+        set_le(data, stamp + 4, i == 3 ? 0x0c0c1e : 0x0c0c);
+        set_le(data, stamp + 8, 3);
+    }
+    set_le(data, me + 144, 0x07fe0000);
+    set_le(data, me + 148, 0x06005694);
+    set_le(data, me + 152, 0x46880000);
+
+    set_le(data, md + 4, 0x1ff | (0x1ffU << 9) | (0xfU << 18) | (0xfU << 22));
+    set_le(data, md + 8, 0x7f | (0xfU << 8) | (0xfU << 16) | (0xeU << 24));
+    set_le(data, md + 36, 0x00040018);
+    set_le(data, md + 48, 0xffff0000);
+    set_le(data, md + 52, 0x1ce2ffff);
+    set_le(data, md + 56, 0xa4c80000);
+    set_le(data, md + 60, 0x21);
+
+    // Quantization run vectors, plane thresholds and transform dead zones.
+    set_le(data, quant, 0xaaff056b);
+    set_le(data, quant + 4, 0x000fffaa);
+    set_le(data, quant + 8, 0x000f0f0f);
+    constexpr std::array luma4x4_intra{
+        0x3ffU, 0x36eU, 0x334U, 0x2aaU, 0x36eU, 0x334U, 0x2aaU, 0x200U,
+        0x334U, 0x2aaU, 0x200U, 0x19aU, 0x2aaU, 0x200U, 0x19aU, 0x19aU,
+    };
+    constexpr std::array luma4x4_inter{
+        0x2aaU, 0x24aU, 0x222U, 0x1c8U, 0x24aU, 0x222U, 0x1c8U, 0x156U,
+        0x222U, 0x1c8U, 0x156U, 0x124U, 0x1c8U, 0x156U, 0x124U, 0x112U,
+    };
+    for (unsigned i = 0; i < 16; ++i) {
+        set_u16(data, quant + 16 + i * 2, luma4x4_intra[i]);
+        set_u16(data, quant + 48 + i * 2, luma4x4_inter[i]);
+        set_u16(data, quant + 84 + i * 2, 0x2aa);
+        set_u16(data, quant + 116 + i * 2, 0x156);
+    }
+    set_u16(data, quant + 80, 0x2aa);
+    set_u16(data, quant + 82, 0x156);
+}
+
 void make_setup(Buffer &config, unsigned history, unsigned packet)
 {
     const auto cpu = config.backing->map_cpu();
@@ -70,17 +125,30 @@ void make_setup(Buffer &config, unsigned history, unsigned packet)
     set_le(data, 0x64, 77 | (1U << 16) | (4U << 20) | (4U << 24) | (1U << 28));
     set_le(data, 0x68, (1U << 8) | (3U << 9)); // CABAC, four default L0 entries.
     set_le(data, 0x6c, 1U << 6); // Deblocking control is present.
-    set_le(data, 0x70, (qp << 8) | (qp << 16) | (qp << 24));
-    set_le(data, 0x80, 256); // I-picture rate ratio in 23.8 fixed point.
-    set_le(data, 0x84, 24U << 8);
-    set_le(data, 0xa0, 1); // GOP length.
+    // Constant QP uses the I entry of the public PPS/RC controls.
+    set_le(data, 0x70, 2 | (28U << 8) | (30U << 16) | (qp << 24));
+    set_le(data, 0x74, 51U << 24);
+    set_le(data, 0x78, 0x03063333);
+    set_le(data, 0x7c, 286);
+    set_le(data, 0x80, 307);
+    set_le(data, 0x84, 256);
+    set_le(data, 0x88, 24U << 8);
+    set_le(data, 0x8c, 2'560'000);
+    set_le(data, 0x90, 2'560'000);
+    set_le(data, 0x94, 1'000'000);
+    set_le(data, 0xa0, 8);
+    set_le(data, 0xa4, 7);
+    set_le(data, 0xa8, 0x6aa);
+    set_le(data, 0xb0, 0x8a);
+    set_le(data, 0xb8, 0x10000);
+    set_le(data, 0xbc, 0x10200);
 
     constexpr unsigned me_table = 0x200;
     constexpr unsigned md_table = 0x300;
     constexpr unsigned slice_table = 0x400;
     constexpr unsigned quant_table = 0x1400;
-    std::fill_n(data + 0xc8, 32, std::byte{0xfe});   // Empty reference lists.
-    std::fill_n(data + 0xe8, 128, std::byte{0xff});  // Unused temporal scale entries.
+    std::fill_n(data + 0xc8, 16, std::byte{0xfe});  // Empty reference lists.
+    std::fill_n(data + 0xd8, 144, std::byte{0xff}); // Unused temporal distances and scales.
     set_le(data, 0x170, macroblocks);
     set_le(data, 0x18c, slice_table);
     set_le(data, 0x190, me_table);
@@ -91,12 +159,9 @@ void make_setup(Buffer &config, unsigned history, unsigned packet)
     set_le(data, 0x1a8, (3U << 2) | (1U << 4) | (1U << 7)); // IDR, reference, CABAC zero word.
     set_le(data, 0x1b4, 128); // Slice status follows the picture status.
 
-    // Enable the supported I-only intra predictions and keep the unused ME
-    // and weighted-prediction tables zero for the first reference picture.
-    set_le(data, md_table + 4, 0x1ff | (0x1ffU << 9) | (0xfU << 18) | (0xfU << 22));
-    set_le(data, md_table + 8, 0x7f | (0xfU << 8) | (0xfU << 16) | (0xeU << 24));
+    make_intra_tables(data, me_table, md_table, quant_table);
     set_le(data, slice_table, macroblocks | (qp << 19));
-    set_le(data, slice_table + 8, (qp << 8) | (qp << 16));
+    set_le(data, slice_table + 8, (1U << 8) | (51U << 16));
 }
 
 void method(tegra::Gather &gather, unsigned reg, unsigned value)
