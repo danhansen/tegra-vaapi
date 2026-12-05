@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    printf 'usage: %s DIRECTORY_WITH_TEGRA_DIRECT_DRV_VIDEO NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver_dir=$(realpath -- "$1")
+out=$(realpath -m -- "$2")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVERS_PATH="$driver_dir" LIBVA_DRIVER_NAME=tegra_direct
+export LIBVA_TRACE="$out/va-trace"
+DRM_NODE=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+{
+    uname -r
+    ffmpeg -version | sed -n '1p'
+    sha256sum "$driver_dir/tegra_direct_drv_video.so"
+} > "$out/manifest.txt"
+
+python3 - "$out" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+width, height, frames = 64, 32, 8
+with (root / "input.nv12").open("wb") as stream:
+    for n in range(frames):
+        for row in range(height):
+            stream.write(bytes((34, 92, 155, 206)[2 * (row >= 16) + (x >= 32)] + n
+                               for x in range(width)))
+        for row in range(height // 2):
+            for pair in range(width // 2):
+                q = 2 * (row >= 8) + (pair >= 16)
+                stream.write(bytes(((55, 97, 137, 177)[q] + n,
+                                    (172, 130, 89, 49)[q] - n)))
+PY
+
+run() {
+    local width=$1 height=$2 filter=$3 file=$4
+    timeout --kill-after=3 30 ffmpeg -nostdin -hide_banner -loglevel verbose \
+        -init_hw_device vaapi=vic:"$DRM_NODE" -filter_hw_device vic \
+        -f rawvideo -pixel_format nv12 -video_size 64x32 -framerate 24 -i "$out/input.nv12" \
+        -vf "$filter" -frames:v 8 -f rawvideo "$out/$file.nv12" > "$out/$file.log" 2>&1 || {
+        tail -45 "$out/$file.log" >&2
+        return 1
+    }
+    test "$(wc -c < "$out/$file.nv12")" -eq "$((width * height * 12))"
+}
+
+run 64 32 'hwupload,hwdownload,format=nv12' roundtrip
+cmp "$out/input.nv12" "$out/roundtrip.nv12"
+run 32 16 'hwupload,scale_vaapi=w=32:h=16:format=nv12,hwdownload,format=nv12' scale
+python3 - "$out/scale.nv12" <<'PY'
+from pathlib import Path
+import sys
+
+output = Path(sys.argv[1]).read_bytes()
+width, height, frames = 32, 16, 8
+plane = width * height
+frame_size = plane * 3 // 2
+assert len(output) == frames * frame_size
+for n in range(frames):
+    frame = output[n * frame_size:(n + 1) * frame_size]
+    for q in range(4):
+        for dy in range(2):
+            for dx in range(3):
+                y, x = 3 + (q // 2) * 8 + dy, 5 + (q % 2) * 16 + dx
+                assert frame[y * width + x] == (34, 92, 155, 206)[q] + n, (n, x, y)
+        uv = plane + (2 + (q // 2) * 4) * width + 2 * (3 + (q % 2) * 8)
+        assert frame[uv:uv + 2] == bytes(((55, 97, 137, 177)[q] + n,
+                                         (172, 130, 89, 49)[q] - n)), (n, q)
+PY
+grep -q 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out"/va-trace*
+sha256sum "$out/input.nv12" "$out/roundtrip.nv12" "$out/scale.nv12" >> "$out/manifest.txt"
+printf 'VA-API verified eight exact NV12 round trips and eight hardware-scaled frames in %s\n' "$out"
