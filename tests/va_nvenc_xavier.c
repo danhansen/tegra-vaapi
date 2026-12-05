@@ -13,12 +13,20 @@
 
 enum { width = 320, height = 240, luma = width * height, frame_size = luma * 3 / 2 };
 
-static void submit(VADisplay display, VAContextID context, VASurfaceID input,
-                   VASurfaceID reconstruction, VABufferID coded)
+struct geometry {
+    unsigned width, height, coded_width, coded_height, level, rate;
+};
+
+static VAStatus submit(VADisplay display, VAContextID context, VASurfaceID input,
+                       VASurfaceID reconstruction, VABufferID coded, struct geometry g)
 {
     VAEncSequenceParameterBufferH264 sequence = {
-        .level_idc = 21, .intra_period = 1, .intra_idr_period = 1, .ip_period = 1,
-        .max_num_ref_frames = 1, .picture_width_in_mbs = 20, .picture_height_in_mbs = 15,
+        .level_idc = g.level, .intra_period = 1, .intra_idr_period = 1, .ip_period = 1,
+        .max_num_ref_frames = 1, .picture_width_in_mbs = g.coded_width / 16,
+        .picture_height_in_mbs = g.coded_height / 16,
+        .frame_crop_right_offset = (g.coded_width - g.width) / 2,
+        .frame_crop_bottom_offset = (g.coded_height - g.height) / 2,
+        .frame_cropping_flag = g.coded_width != g.width || g.coded_height != g.height,
     };
     sequence.seq_fields.bits.chroma_format_idc = 1;
     sequence.seq_fields.bits.frame_mbs_only_flag = 1;
@@ -37,7 +45,7 @@ static void submit(VADisplay display, VAContextID context, VASurfaceID input,
         picture.ReferenceFrames[i].picture_id = VA_INVALID_SURFACE;
 
     VAEncSliceParameterBufferH264 slice = {
-        .num_macroblocks = 300, .macroblock_info = VA_INVALID_ID,
+        .num_macroblocks = (g.coded_width / 16) * (g.coded_height / 16), .macroblock_info = VA_INVALID_ID,
         .slice_type = 2, .slice_qp_delta = -1,
     };
     for (unsigned i = 0; i < 32; ++i) {
@@ -45,22 +53,106 @@ static void submit(VADisplay display, VAContextID context, VASurfaceID input,
         slice.RefPicList1[i].picture_id = VA_INVALID_SURFACE;
     }
 
-    VABufferID params[3];
+    VABufferID params[4];
     VA(vaCreateBuffer(display, context, VAEncSequenceParameterBufferType,
                       sizeof(sequence), 1, &sequence, &params[0]));
     VA(vaCreateBuffer(display, context, VAEncPictureParameterBufferType,
                       sizeof(picture), 1, &picture, &params[1]));
     VA(vaCreateBuffer(display, context, VAEncSliceParameterBufferType,
                       sizeof(slice), 1, &slice, &params[2]));
+    unsigned count = 3;
+    if (g.rate) {
+        struct {
+            VAEncMiscParameterType type;
+            VAEncMiscParameterFrameRate rate;
+        } misc = {VAEncMiscParameterTypeFrameRate, {.framerate = g.rate}};
+        VA(vaCreateBuffer(display, context, VAEncMiscParameterBufferType,
+                          sizeof(misc), 1, &misc, &params[count++]));
+    }
     VA(vaBeginPicture(display, context, input));
-    VA(vaRenderPicture(display, context, params, 3));
-    VA(vaEndPicture(display, context));
-    for (unsigned i = 0; i < 3; ++i)
+    VA(vaRenderPicture(display, context, params, count));
+    VAStatus result = vaEndPicture(display, context);
+    for (unsigned i = 0; i < count; ++i)
         VA(vaDestroyBuffer(display, params[i]));
+    return result;
+}
+
+static void write_file(const char *path, const void *bytes, size_t count)
+{
+    FILE *out = fopen(path, "wb");
+    CHECK(out);
+    CHECK(fwrite(bytes, 1, count, out) == count);
+    CHECK(fclose(out) == 0);
+}
+
+static void cropped(VADisplay display, VAConfigID config, struct geometry g,
+                    const char *bitstream_path, const char *reconstruction_path)
+{
+    VASurfaceID source, reconstruction;
+    VA(vaCreateSurfaces(display, VA_RT_FORMAT_YUV420, g.width, g.height, &source, 1, NULL, 0));
+    VA(vaCreateSurfaces(display, VA_RT_FORMAT_YUV420, g.coded_width, g.coded_height,
+                        &reconstruction, 1, NULL, 0));
+    VAContextID context;
+    VA(vaCreateContext(display, config, g.coded_width, g.coded_height, VA_PROGRESSIVE,
+                       &reconstruction, 1, &context));
+
+    VAImageFormat format = {.fourcc = VA_FOURCC_NV12};
+    VAImage image;
+    VA(vaCreateImage(display, &format, g.width, g.height, &image));
+    void *mapped;
+    VA(vaMapBuffer(display, image.buf, &mapped));
+    unsigned char *data = mapped;
+    for (unsigned y = 0; y < g.height; ++y)
+        for (unsigned x = 0; x < g.width; ++x)
+            data[image.offsets[0] + y * image.pitches[0] + x] =
+                (x >= g.width - 8 || y >= g.height - 8) ? 208 : 40 + 14 * ((x / 32 + y / 16) % 9);
+    for (unsigned y = 0; y < g.height / 2; ++y)
+        for (unsigned x = 0; x < g.width; x += 2) {
+            const unsigned offset = image.offsets[1] + y * image.pitches[1] + x;
+            data[offset] = 72 + 8 * ((x / 32 + y / 8) % 8);
+            data[offset + 1] = 192 - 9 * ((x / 32 + y / 8) % 8);
+        }
+    VA(vaUnmapBuffer(display, image.buf));
+    VA(vaPutImage(display, source, image.image_id, 0, 0, g.width, g.height,
+                  0, 0, g.width, g.height));
+    VA(vaDestroyImage(display, image.image_id));
+
+    VABufferID coded;
+    VA(vaCreateBuffer(display, context, VAEncCodedBufferType,
+                      3 * g.coded_width * g.coded_height + 65536, 1, NULL, &coded));
+    struct geometry invalid_rate = g;
+    invalid_rate.rate = 120;
+    CHECK(submit(display, context, source, reconstruction, coded, invalid_rate) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    CHECK(vaSyncBuffer(display, coded, 0) == VA_STATUS_ERROR_INVALID_BUFFER);
+    VA(submit(display, context, source, reconstruction, coded, g));
+    VA(vaDestroyContext(display, context));
+    VA(vaSyncBuffer(display, coded, VA_TIMEOUT_INFINITE));
+    VA(vaMapBuffer(display, coded, &mapped));
+    const VACodedBufferSegment *segment = mapped;
+    CHECK(segment->size && !segment->next);
+    write_file(bitstream_path, segment->buf, segment->size);
+    VA(vaUnmapBuffer(display, coded));
+    VA(vaDestroyBuffer(display, coded));
+
+    VA(vaCreateImage(display, &format, g.coded_width, g.coded_height, &image));
+    VA(vaMapBuffer(display, image.buf, &mapped));
+    memset(mapped, 0xff, image.data_size);
+    VA(vaUnmapBuffer(display, image.buf));
+    VA(vaGetImage(display, reconstruction, 0, 0, g.coded_width, g.coded_height, image.image_id));
+    VA(vaMapBuffer(display, image.buf, &mapped));
+    CHECK(image.offsets[0] == 0 && image.offsets[1] == g.coded_width * g.coded_height);
+    CHECK(image.pitches[0] == g.coded_width && image.pitches[1] == g.coded_width);
+    write_file(reconstruction_path, mapped, g.coded_width * g.coded_height * 3 / 2);
+    VA(vaUnmapBuffer(display, image.buf));
+    VA(vaDestroyImage(display, image.image_id));
+    VASurfaceID surfaces[] = {source, reconstruction};
+    VA(vaDestroySurfaces(display, surfaces, 2));
 }
 
 int main(int argc, char **argv)
 {
+    CHECK(argc <= 2 || argc == 5);
     const char *node = argc > 1 ? argv[1] : "/dev/dri/renderD128";
     int fd = open(node, O_RDWR | O_CLOEXEC);
     CHECK(fd >= 0);
@@ -82,6 +174,17 @@ int main(int argc, char **argv)
     VAConfigID rejected;
     CHECK(vaCreateConfig(display, VAProfileH264Main, VAEntrypointEncSlice,
                          &unsupported, 1, &rejected) == VA_STATUS_ERROR_ATTR_NOT_SUPPORTED);
+    if (argc == 5) {
+        CHECK(strcmp(argv[2], "854x480") == 0 || strcmp(argv[2], "1920x1080") == 0);
+        const struct geometry g = strcmp(argv[2], "854x480") == 0
+            ? (struct geometry){854, 480, 864, 480, 30, 24}
+            : (struct geometry){1920, 1080, 1920, 1088, 40, 24};
+        cropped(display, config, g, argv[3], argv[4]);
+        VA(vaDestroyConfig(display, config));
+        VA(vaTerminate(display));
+        close(fd);
+        return 0;
+    }
     VASurfaceID surfaces[4];
     VA(vaCreateSurfaces(display, VA_RT_FORMAT_YUV420, width, height, surfaces, 4, NULL, 0));
     VAContextID context;
@@ -108,7 +211,8 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < 3; ++i)
         VA(vaCreateBuffer(display, context, VAEncCodedBufferType, i == 1 ? 4 : 4096, 1, NULL, &coded[i]));
     for (unsigned i = 0; i < 3; ++i)
-        submit(display, context, surfaces[0], surfaces[i + 1], coded[i]);
+        VA(submit(display, context, surfaces[0], surfaces[i + 1], coded[i],
+                  (struct geometry){width, height, width, height, 21, 0}));
     VA(vaDestroyContext(display, context));
     VAStatus poll = vaSyncBuffer(display, coded[0], 0);
     CHECK(poll == VA_STATUS_SUCCESS || poll == VA_STATUS_ERROR_TIMEDOUT);
