@@ -111,7 +111,25 @@ void address(tegra::Gather &gather, unsigned reg, const Buffer &buffer, unsigned
     gather.address(0, buffer.mapping.range(0, buffer.backing->size()), 8, flags);
 }
 
-void encode(const char *node, const char *output)
+void read_reference_setup(Buffer &config, const char *filename)
+{
+    std::ifstream input(filename, std::ios::binary);
+    auto cpu = config.backing->map_cpu();
+    const auto size = config.backing->size();
+    input.read(reinterpret_cast<char *>(cpu.data()), size);
+    if (!input || input.peek() != std::char_traits<char>::eof())
+        throw std::invalid_argument("reference must contain exactly one Xavier IDR setup");
+    const auto *data = cpu.data();
+    if (get_le(data, 0) != 0xc5b70006 ||
+        get_le(data, 4) != ((width - 1) | ((height - 1) << 16)) ||
+        get_le(data, 0x19c) != 7680 || get_le(data, 0x1a0) != packet_capacity ||
+        get_le(data, 0x18c) != 0x400 || get_le(data, 0x190) != 0x200 ||
+        get_le(data, 0x194) != 0x300 || get_le(data, 0x198) != 0x1400 ||
+        get_le(data, 0x1a8) != 0x9c)
+        throw std::invalid_argument("reference setup does not match the synthetic IDR capture");
+}
+
+void encode(const char *node, const char *output, const char *reference)
 {
     const auto device = std::make_shared<tegra::DrmDevice>(node);
     const auto channel = std::make_shared<tegra::EngineChannel>(device, 0x21);
@@ -122,14 +140,14 @@ void encode(const char *node, const char *output)
     if (sync.id() >= (1U << 10))
         throw std::runtime_error("NVENC syncpoint ID is out of range");
 
-    Buffer config(device, channel, 8192, read);
+    Buffer config(device, channel, 8192, reference ? write : read);
     Buffer status(device, channel, 4096, write);
     Buffer packet(device, channel, 233472, write);
     Buffer history(device, channel, 8192, write);
     Buffer rate_control(device, channel, 4096, write);
     Buffer colocated(device, channel, 20480, write);
-    Buffer in_y(device, channel, 131072, read);
-    Buffer in_uv(device, channel, 131072, read);
+    Buffer in_y(device, channel, 131072, reference ? write : read);
+    Buffer in_uv(device, channel, 131072, reference ? write : read);
     Buffer rec_y(device, channel, 131072, write);
     Buffer rec_uv(device, channel, 131072, write);
     in_y.fill(std::byte{96});
@@ -141,10 +159,14 @@ void encode(const char *node, const char *output)
         }
     }
     status.fill(std::byte{0});
-    make_setup(config, 7680, packet_capacity);
+    if (reference)
+        read_reference_setup(config, reference);
+    else
+        make_setup(config, 7680, packet_capacity);
 
     tegra::Gather gather(64);
-    method(gather, 0x700, 3 | (1U << 8) | (1U << 11) | (1U << 12)); // H.264 constant-QP.
+    constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
+    method(gather, 0x700, reference ? 0x12001903 : const_qp_control);
     method(gather, 0x704, 0);
     method(gather, 0x200, 1);
     address(gather, 0x710, config);
@@ -213,12 +235,12 @@ void encode(const char *node, const char *output)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) {
-        std::cerr << "usage: " << argv[0] << " RENDER_NODE OUTPUT_VCL.264\n";
+    if (argc != 3 && argc != 4) {
+        std::cerr << "usage: " << argv[0] << " RENDER_NODE OUTPUT_VCL.264 [PINNED_REFERENCE_SETUP]\n";
         return 2;
     }
     try {
-        encode(argv[1], argv[2]);
+        encode(argv[1], argv[2], argc == 4 ? argv[3] : nullptr);
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;
