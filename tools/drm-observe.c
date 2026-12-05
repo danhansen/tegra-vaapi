@@ -28,6 +28,7 @@ static int buffer_capture;
 static int bitstream_capture;
 static int motion_capture;
 static int enc_setup_capture;
+static int hevc_capture;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
 
@@ -39,6 +40,7 @@ static void initialize(void)
     bitstream_capture = getenv("TEGRA_DRM_H264_STREAM") != NULL;
     motion_capture = getenv("TEGRA_DRM_H264_MOTION") != NULL;
     enc_setup_capture = getenv("TEGRA_DRM_NVENC_SETUP") != NULL;
+    hevc_capture = getenv("TEGRA_DRM_HEVC_SETUP") != NULL;
     if (!path)
         return;
 
@@ -234,13 +236,13 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
             engine = channels[i].engine_class;
 
     size_t config_size = 0;
-    int full_encoder_setup = 0;
+    int full_setup = 0;
     switch (engine) {
     case 0x21:
     case 0x22:
         if (method == 0x710) {
             config_size = 1024;
-            full_encoder_setup = enc_setup_capture;
+            full_setup = enc_setup_capture;
         }
         if (method == 0x718 && status->fd < 0) {
             status->fd = mapped_fd(fd, context, reloc->mapping);
@@ -253,8 +255,10 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
         break;
     case 0xf0:
     case 0xf5:
-        if (method == 0x404)
+        if (method == 0x404) {
             config_size = 1024;
+            full_setup = hevc_capture && codec == 7;
+        }
         // Diagnostic for the second picture of the pinned 1280x720 fixture.
         // Its colocated slot is one and the slot span is 235520 bytes.
         if (motion_capture && codec == 3 && picture_index == 1 && method == 0x414) {
@@ -265,16 +269,20 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
         }
         // For a generated H.264 fixture only, keep the first 64 KiB of
         // the submitted slice region and the first slice-table entries.
-        if (bitstream_capture && codec == 3 && (method == 0x408 || method == 0x410)) {
+        if ((bitstream_capture && codec == 3 && (method == 0x408 || method == 0x410)) ||
+            (hevc_capture && codec == 7 &&
+             (method == 0x408 || method == 0x580 || method == 0x584 || method == 0x590))) {
             const int dma = mapped_fd(fd, context, reloc->mapping);
-            size_t bytes = method == 0x408 ? 65536 : 64;
+            size_t bytes = method == 0x408 ? 65536 : method == 0x410 ? 64 : 4096;
             struct stat info;
             const uint64_t offset = reloc->reloc.target_offset;
             if (dma >= 0 && fstat(dma, &info) == 0 && info.st_size > 0 &&
                 offset < (uint64_t)info.st_size && (uint64_t)info.st_size - offset < bytes)
                 bytes = (size_t)((uint64_t)info.st_size - offset);
-            record_payload(id, fd, method == 0x408 ? "stream.before" : "slices.before",
-                           dma, offset, bytes, method, reloc->mapping, reloc->reloc.gather_offset_words);
+            const char *label = method == 0x408 ? "stream.before" : method == 0x580 ? "scaling.before"
+                : method == 0x584 ? "tiles.before" : "slices.before";
+            record_payload(id, fd, label, dma, offset, bytes, method, reloc->mapping,
+                           reloc->reloc.gather_offset_words);
             if (dma >= 0)
                 close(dma);
         }
@@ -296,10 +304,10 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
         const int dma = mapped_fd(fd, context, reloc->mapping);
         const uint64_t offset = reloc->reloc.target_offset;
         struct stat backing;
-        if (full_encoder_setup && dma >= 0 && fstat(dma, &backing) == 0 &&
+        if (full_setup && dma >= 0 && fstat(dma, &backing) == 0 &&
             backing.st_size > 0 && offset < (uint64_t)backing.st_size) {
             const uint64_t available = (uint64_t)backing.st_size - offset;
-            // Includes the out-of-line slice, motion and quantization tables.
+            // Includes codec fields beyond the default 1 KiB setup snapshot.
             config_size = available < 65536 ? (size_t)available : 65536;
         }
         record_payload(id, fd, "config.before", dma, reloc->reloc.target_offset, config_size,
