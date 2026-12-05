@@ -91,6 +91,7 @@ void read_vui(RbspReader &bits, H264Headers &headers)
     parsed.aspect = bits.read(1);
     if (parsed.aspect) {
         parsed.aspect_idc = bits.read(8);
+        require(parsed.aspect_idc <= 16 || parsed.aspect_idc == 255, "reserved packed H.264 SAR");
         if (parsed.aspect_idc == 255) {
             parsed.sar_width = bits.read(16);
             parsed.sar_height = bits.read(16);
@@ -121,8 +122,7 @@ void read_vui(RbspReader &bits, H264Headers &headers)
     bits.read(1); // pic_struct_present_flag.
     if (bits.read(1)) {
         bits.read(1); // Motion vectors over picture boundaries.
-        bits.ue(); // max_bytes_per_pic_denom.
-        bits.ue(); // max_bits_per_mb_denom.
+        require(bits.ue() <= 16 && bits.ue() <= 16, "invalid packed H.264 bitstream denominators");
         require(bits.ue() <= 16 && bits.ue() <= 16, "invalid packed H.264 motion-vector limits");
         require(bits.ue() == 0, "packed H.264 reordering is unsupported");
         const auto dpb = bits.ue();

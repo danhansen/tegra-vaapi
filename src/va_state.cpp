@@ -577,8 +577,7 @@ void Display::process()
                 } else {
                     coded.segment.status = VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW;
                     result = VA_STATUS_ERROR_NOT_ENOUGH_BUFFER;
-                    if (std::holds_alternative<HevcEncodeParameters>(job.encode->parameters))
-                        job.encode->session->needs_idr = true;
+                    job.encode->session->needs_idr = true;
                 }
             }
             coded.coded_result = result;

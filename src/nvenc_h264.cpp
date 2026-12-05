@@ -318,8 +318,14 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw std::invalid_argument("picture is outside the qualified H.264 encode configuration");
     auto header_bytes = h264_headers(headers, parameters.packed);
     std::vector<std::byte> output;
-    if (!predicted)
+    if (!predicted) {
         output = header_bytes;
+    } else {
+        if (parameters.emit_packed_sps)
+            output = parameters.packed.sps;
+        if (parameters.emit_packed_pps)
+            output.insert(output.end(), parameters.packed.pps.begin(), parameters.packed.pps.end());
+    }
     // Packet storage must exist before hardware can advance the reference chain.
     output.reserve(output.size() + sizes.packet_capacity);
     const bool ip_compatible = (headers.poc_type == 2 || headers.poc_bits == 8) &&

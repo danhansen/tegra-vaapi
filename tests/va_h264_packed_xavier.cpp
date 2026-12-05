@@ -43,10 +43,10 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
         [](const auto &attr) { return attr.type == VAConfigAttribEncPackedHeaders; });
     check(selected != reported.begin() + count && selected->value == mode, "wrong packed header subset");
 
-    VASurfaceID surfaces[2];
-    require_status(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, width, height, surfaces, 2, nullptr, 0));
+    VASurfaceID surfaces[3];
+    require_status(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, width, height, surfaces, 3, nullptr, 0));
     VAContextID context;
-    require_status(vaCreateContext(va, config, width, height, VA_PROGRESSIVE, surfaces, 2, &context));
+    require_status(vaCreateContext(va, config, width, height, VA_PROGRESSIVE, surfaces, 3, &context));
     require_status(vaDestroyConfig(va, config));
     VAImageFormat format{};
     format.fourcc = VA_FOURCC_NV12;
@@ -64,7 +64,8 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
     require_status(vaCreateBuffer(va, context, VAEncCodedBufferType, 65536, 1, nullptr, &coded));
     VAEncSequenceParameterBufferH264 sequence{};
     sequence.level_idc = 21;
-    sequence.intra_period = sequence.intra_idr_period = sequence.ip_period = 1;
+    sequence.intra_period = sequence.intra_idr_period = 2;
+    sequence.ip_period = 1;
     sequence.max_num_ref_frames = 1;
     sequence.picture_width_in_mbs = width / 16;
     sequence.picture_height_in_mbs = height / 16;
@@ -108,7 +109,6 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
     require_status(vaEndPicture(va, context));
     for (const auto id : buffers)
         require_status(vaDestroyBuffer(va, id));
-    require_status(vaDestroyContext(va, context));
     require_status(vaSyncBuffer(va, coded, VA_TIMEOUT_INFINITE));
     require_status(vaMapBuffer(va, coded, &mapped));
     const auto *segment = static_cast<const VACodedBufferSegment *>(mapped);
@@ -118,8 +118,37 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
     check(std::equal(expected.sps.begin(), expected.sps.end(), bytes) &&
           std::equal(expected.pps.begin(), expected.pps.end(), bytes + expected.sps.size()), "unexpected emitted SPS/PPS");
     require_status(vaUnmapBuffer(va, coded));
+
+    if (mode == VA_ENC_PACKED_HEADER_PICTURE) {
+        picture.ReferenceFrames[0] = picture.CurrPic;
+        picture.CurrPic.picture_id = surfaces[2];
+        picture.CurrPic.frame_idx = 1;
+        picture.CurrPic.TopFieldOrderCnt = picture.CurrPic.BottomFieldOrderCnt = 2;
+        picture.frame_num = 1;
+        picture.pic_fields.bits.idr_pic_flag = 0;
+        slice.slice_type = 0;
+        slice.pic_order_cnt_lsb = 2;
+        slice.RefPicList0[0] = picture.ReferenceFrames[0];
+        require_status(vaCreateBuffer(va, context, VAEncPictureParameterBufferType, sizeof(picture), 1, &picture, buffers));
+        require_status(vaCreateBuffer(va, context, VAEncSliceParameterBufferType, sizeof(slice), 1, &slice, buffers + 1));
+        require_status(vaCreateBuffer(va, context, VAEncPackedHeaderParameterBufferType, sizeof(header), 1, &header, buffers + 2));
+        require_status(vaCreateBuffer(va, context, VAEncPackedHeaderDataBufferType, nal.size(), 1, nal.data(), buffers + 3));
+        require_status(vaBeginPicture(va, context, surfaces[0]));
+        require_status(vaRenderPicture(va, context, buffers, 4));
+        require_status(vaEndPicture(va, context));
+        for (unsigned i = 0; i < 4; ++i)
+            require_status(vaDestroyBuffer(va, buffers[i]));
+        require_status(vaSyncBuffer(va, coded, VA_TIMEOUT_INFINITE));
+        require_status(vaMapBuffer(va, coded, &mapped));
+        const auto *p_segment = static_cast<const VACodedBufferSegment *>(mapped);
+        check(p_segment->size > expected.pps.size() &&
+              std::equal(expected.pps.begin(), expected.pps.end(), static_cast<const std::byte *>(p_segment->buf)),
+              "an explicitly supplied PPS was not emitted before the P slice");
+        require_status(vaUnmapBuffer(va, coded));
+    }
+    require_status(vaDestroyContext(va, context));
     require_status(vaDestroyBuffer(va, coded));
-    require_status(vaDestroySurfaces(va, surfaces, 2));
+    require_status(vaDestroySurfaces(va, surfaces, 3));
 }
 }
 
@@ -139,7 +168,7 @@ int main(int argc, char **argv)
         exercise(va, VA_ENC_PACKED_HEADER_PICTURE, sets);
         require_status(vaTerminate(va));
         close(fd);
-        std::puts("SPS-only and PPS-only VA configurations emit both correct parameter sets");
+        std::puts("SPS-only and PPS-only VA configurations emit correct sets, including PPS on a P picture");
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

@@ -16,6 +16,7 @@ struct NvencIdrParameters {
     std::optional<unsigned> idr_pic_id;
     bool repair_repeated_idr_id = false;
     H264PackedHeaders packed{};
+    bool emit_packed_sps = false, emit_packed_pps = false;
 };
 
 struct NvencH264Result {
