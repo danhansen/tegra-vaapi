@@ -59,23 +59,31 @@ PY
 from pathlib import Path
 import sys
 
-jobs = {}
+jobs, mappings, contexts = {}, {}, {}
 for line in Path(sys.argv[1]).read_text().splitlines():
     fields = line.split()
     key, event = tuple(fields[2:4]), fields[4]
+    fd = key[1]
+    if event == "ioctl.end" and "request=0xc0106452" in fields and "rc=0" in fields:
+        values = dict(field.split("=") for field in fields[5:])
+        mappings[fd, values["ctx"], values["mapping"]] = values["handle"]
+    if event == "submit.begin":
+        contexts[key] = fields[5].split("=")[1]
     if event == "gather":
         jobs[key] = (fields[5:], {})
     if event == "reloc" and key in jobs:
         words, addresses = jobs[key]
         values = dict(field.split("=") for field in fields[5:])
         method = int(words[int(values["word"]) - 1], 16) * 4
-        addresses[method] = (values["mapping"], values["offset"])
+        mapping = values["mapping"]
+        handle = mappings[fd, contexts[key], mapping]
+        addresses[method] = (fd, mapping, handle, values["offset"])
 
 decodes = [addresses for _, addresses in jobs.values() if 0x588 in addresses]
 scratch = (0x404, 0x414, 0x424, 0x588)
 if len(decodes) != 2 or any(m not in decodes[0] or decodes[0][m] != decodes[1].get(m) for m in scratch):
     raise SystemExit("HEVC submissions did not reuse setup, filter, motion and status mappings")
-if any(m not in decodes[0] or decodes[0][m] == decodes[1].get(m) for m in (0x430, 0x474)):
+if any(m not in decodes[0] or m not in decodes[1] or decodes[0][m][2] == decodes[1][m][2] for m in (0x430, 0x474)):
     raise SystemExit("HEVC submissions did not keep separate retained output mappings")
 PY
     cmp "$run.software" "$run.direct"
