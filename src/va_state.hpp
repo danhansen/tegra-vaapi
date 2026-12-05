@@ -95,6 +95,7 @@ struct Buffer {
     unsigned element_size = 0;
     VABufferType type = VABufferTypeMax;
     bool queued = false;
+    unsigned coded_waiters = 0;
     VAStatus coded_result = VA_STATUS_ERROR_INVALID_BUFFER;
     VACodedBufferSegment segment{};
 };

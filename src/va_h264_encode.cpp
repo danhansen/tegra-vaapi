@@ -93,7 +93,9 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
          seq.max_num_ref_frames, 1U + p.num_ref_idx_l0_active_minus1, p.pic_init_qp,
          seq.seq_fields.bits.pic_order_cnt_type,
          p.pic_fields.bits.deblocking_filter_control_present_flag != 0},
-        static_cast<unsigned>(qp), sl.idr_pic_id,
+        // The driver emits the slice header. Give each consecutive IDR
+        // a distinct ID even when a client repeats the same request value.
+        static_cast<unsigned>(qp), std::nullopt,
     };
     if (seq.vui_parameters_present_flag) {
         const auto flags = seq.vui_fields.bits;

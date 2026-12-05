@@ -465,7 +465,8 @@ VAStatus sync_buffer(VADriverContextP ctx, VABufferID id, std::uint64_t timeout)
     const auto buffer = state.buffers.lookup(id);
     if (!buffer || buffer->type != VAEncCodedBufferType)
         return VA_STATUS_ERROR_INVALID_BUFFER;
-    return state.wait_coded(*buffer, lock, timeout);
+    const auto result = state.wait_coded(*buffer, lock, timeout);
+    return state.buffers.lookup(id) == buffer ? result : VA_STATUS_ERROR_INVALID_BUFFER;
 }
 
 VAStatus map_buffer(VADriverContextP ctx, VABufferID id, void **out)

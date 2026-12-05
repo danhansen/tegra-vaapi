@@ -95,7 +95,7 @@ VAStatus Display::enqueue_encode(Picture &picture)
     if (!coded || coded->type != VAEncCodedBufferType ||
         coded->owner.lock().get() != &picture)
         return VA_STATUS_ERROR_INVALID_BUFFER;
-    if (coded->queued || coded->maps)
+    if (coded->queued || coded->maps || coded->coded_waiters)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     auto reconstructed = surfaces.lookup(input.picture->CurrPic.picture_id);
     if (!reconstructed || reconstructed == picture.destination ||
@@ -196,9 +196,10 @@ bool wait_until(std::condition_variable &ready, std::unique_lock<std::mutex> &lo
 VAStatus Display::wait_coded(Buffer &buffer, std::unique_lock<std::mutex> &lock,
                              std::uint64_t timeout_ns)
 {
-    if (!wait_until(ready_, lock, timeout_ns, [&] { return !buffer.queued; }))
-        return VA_STATUS_ERROR_TIMEDOUT;
-    return buffer.coded_result;
+    ++buffer.coded_waiters;
+    const bool completed = wait_until(ready_, lock, timeout_ns, [&] { return !buffer.queued; });
+    --buffer.coded_waiters;
+    return completed ? buffer.coded_result : VA_STATUS_ERROR_TIMEDOUT;
 }
 
 VAStatus Display::wait(Surface &surface, std::unique_lock<std::mutex> &lock,

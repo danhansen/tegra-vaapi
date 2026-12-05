@@ -14,7 +14,7 @@
 enum { width = 320, height = 240, luma = width * height, frame_size = luma * 3 / 2 };
 
 static void submit(VADisplay display, VAContextID context, VASurfaceID input,
-                   VASurfaceID reconstruction, VABufferID coded, unsigned idr)
+                   VASurfaceID reconstruction, VABufferID coded)
 {
     VAEncSequenceParameterBufferH264 sequence = {
         .level_idc = 21, .intra_period = 1, .intra_idr_period = 1, .ip_period = 1,
@@ -38,7 +38,7 @@ static void submit(VADisplay display, VAContextID context, VASurfaceID input,
 
     VAEncSliceParameterBufferH264 slice = {
         .num_macroblocks = 300, .macroblock_info = VA_INVALID_ID,
-        .slice_type = 2, .idr_pic_id = idr, .slice_qp_delta = -1,
+        .slice_type = 2, .slice_qp_delta = -1,
     };
     for (unsigned i = 0; i < 32; ++i) {
         slice.RefPicList0[i].picture_id = VA_INVALID_SURFACE;
@@ -97,7 +97,7 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < 3; ++i)
         VA(vaCreateBuffer(display, context, VAEncCodedBufferType, i == 1 ? 4 : 4096, 1, NULL, &coded[i]));
     for (unsigned i = 0; i < 3; ++i)
-        submit(display, context, surfaces[0], surfaces[i + 1], coded[i], i & 1);
+        submit(display, context, surfaces[0], surfaces[i + 1], coded[i]);
     VA(vaDestroyContext(display, context));
     VAStatus poll = vaSyncBuffer(display, coded[0], 0);
     CHECK(poll == VA_STATUS_SUCCESS || poll == VA_STATUS_ERROR_TIMEDOUT);
