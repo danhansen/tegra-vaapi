@@ -234,7 +234,10 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     }
     {
         auto map = job->slices.buffer->map_cpu();
-        for (unsigned index = 0; index < stream.offsets.size(); ++index)
+        // Firmware consumes slice_count offsets. Keep the validation-only
+        // end marker out of the table, as in the observed Tegra194 submission.
+        std::fill_n(map.data(), job->slices.buffer->size(), std::byte{0});
+        for (unsigned index = 0; index + 1 < stream.offsets.size(); ++index)
             store(map.data(), index * 4, stream.offsets[index]);
     }
 
