@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_H264_FFMPEG GENERATOR_FFMPEG DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+native=$(realpath -- "$2")
+generator=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVERS_PATH="$driver" LIBVA_DRIVER_NAME=tegra_direct
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION
+{
+    uname -r
+    "$native" -version
+    "$generator" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$native" "$generator" "$observer"
+} > "$out/manifest.txt"
+
+sizes=(160x120 320x128 320x144 320x240 352x288 640x360 720x480 854x480 960x540 1280x720 1920x1080)
+for size in "${sizes[@]}"; do
+    "$generator" -nostdin -loglevel error -f lavfi -i "testsrc2=size=$size:rate=24" -frames:v 4 \
+        -pix_fmt yuv420p -c:v libopenh264 -g 12 -threads 1 -b:v 1M "$out/$size.mkv"
+done
+"$generator" -nostdin -loglevel error -i "$out/320x240.mkv" -an -c:v copy \
+    -bsf:v 'h264_metadata=crop_left=8:crop_top=6:crop_right=8:crop_bottom=2' \
+    "$out/asymmetric-crop.mkv"
+sha256sum "$out/"*.mkv >> "$out/manifest.txt"
+
+common=(-nostdin -hide_banner -loglevel verbose -xerror -threads 1 -flags +unaligned)
+for name in "${sizes[@]}" asymmetric-crop; do
+    width=${name%x*}
+    height=${name#*x}
+    download='hwdownload,format=nv12'
+    if [[ "$name" == asymmetric-crop ]]; then
+        width=304
+        height=232
+        # FFmpeg's standalone hwdownload keeps the left and top origin.
+        download+=',crop=304:232:8:6:exact=1'
+    fi
+    "$native" "${common[@]}" -c:v h264 -i "$out/$name.mkv" -an -pix_fmt nv12 -f rawvideo \
+        "$out/$name.software.nv12" > "$out/$name.software.log" 2>&1
+    grep -q 'h264 (native)' "$out/$name.software.log"
+    test "$(wc -c < "$out/$name.software.nv12")" -eq "$((4 * width * height * 3 / 2))"
+
+    for mode in download vpp; do
+        filter=$download
+        if [[ "$mode" == vpp ]]; then
+            filter="scale_vaapi=w=$width:h=$height:format=nv12,hwdownload,format=nv12"
+        fi
+        run="$out/$name.$mode"
+        timeout --kill-after=3 25 env LIBVA_TRACE="$run.va" LD_PRELOAD="$observer" \
+            TEGRA_DRM_TRACE="$run.drm.log" "$native" "${common[@]}" -hwaccel vaapi \
+            -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v h264 -i "$out/$name.mkv" \
+            -vf "$filter" -an -f rawvideo "$run.nv12" > "$run.log" 2>&1 || {
+                tail -30 "$run.log" >&2
+                exit 1
+            }
+        grep -q 'pix_fmt: vaapi' "$run.log"
+        test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 4
+        test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 4
+        cmp "$out/$name.software.nv12" "$run.nv12"
+        sha256sum "$run.nv12" "$run.drm.log" >> "$out/manifest.txt"
+        printf '%s %s matches native software\n' "$name" "$mode"
+    done
+done
