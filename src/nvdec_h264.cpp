@@ -221,6 +221,12 @@ NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_refer
 
 NvdecH264::~NvdecH264() = default;
 
+bool NvdecH264::requires_reset() const
+{
+    std::lock_guard lock(mutex_);
+    return pending_ != nullptr;
+}
+
 NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Picture &picture,
                                   const H264SetupObserver &observer, const H264MotionObserver &motion)
 {

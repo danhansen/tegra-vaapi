@@ -77,6 +77,7 @@ public:
     NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
               unsigned width, unsigned height);
     ~NvdecH264();
+    bool requires_reset() const;
     NvdecH264(const NvdecH264 &) = delete;
     NvdecH264 &operator=(const NvdecH264 &) = delete;
 
@@ -97,7 +98,7 @@ private:
     std::array<std::weak_ptr<GemBuffer>, H264Slots::slot_count> slot_pixels_;
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<Job> pending_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
 };
 
 }  // namespace tegra

@@ -134,7 +134,9 @@ NvdecH264Result Display::decode(const Decode &job)
             throw std::invalid_argument("VA H.264 session requires an IDR");
         return session.decoder->decode(job.data.stream, picture);
     } catch (...) {
-        session.failed = true;
+        // Pre-submit failures leave the decoder's committed references intact.
+        // An unresolved submission may have written its destination scratch slot.
+        session.failed = !session.decoder || session.decoder->requires_reset();
         throw;
     }
 }
