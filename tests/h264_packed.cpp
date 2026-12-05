@@ -1,0 +1,65 @@
+#include "h264_packed.hpp"
+
+#include <cstdio>
+#include <stdexcept>
+
+namespace {
+void require(bool condition)
+{
+    if (!condition)
+        throw std::runtime_error("packed H.264 parameter-set check failed");
+}
+
+template<class F>
+void rejects(F run)
+{
+    try {
+        run();
+    } catch (const std::invalid_argument &) {
+        return;
+    }
+    throw std::runtime_error("invalid packed H.264 input was accepted");
+}
+}
+
+int main()
+{
+    using namespace tegra;
+    try {
+        H264Headers main{854, 480, 30, 8, 8, 1, 1};
+        main.vui = H264Vui{true, true, true, true, true, 255, 4, 3, 1, 48, 15, 15};
+        for (const unsigned profile : {77U, 100U}) {
+            auto expected = main;
+            expected.profile_idc = profile;
+            expected.transform8x8 = profile == 100;
+            const auto original = h264_headers(expected);
+            const auto packed = split_h264_packed_headers(original, true);
+            require(!packed.sps.empty() && !packed.pps.empty());
+            require(h264_headers(expected, packed) == original);
+            require(h264_headers(expected, {packed.sps, {}}) == original);
+            require(h264_headers(expected, {{}, packed.pps}) == original);
+
+            auto wrong = expected;
+            wrong.width -= 2;
+            rejects([&] { h264_headers(wrong, packed); });
+            wrong = expected;
+            wrong.initial_qp -= 1;
+            rejects([&] { h264_headers(wrong, packed); });
+
+            auto truncated = packed;
+            truncated.sps.pop_back();
+            rejects([&] { h264_headers(expected, truncated); });
+            auto duplicate = packed.sps;
+            duplicate.insert(duplicate.end(), packed.sps.begin(), packed.sps.end());
+            rejects([&] { split_h264_packed_headers(duplicate, true); });
+        }
+        using B = std::byte;
+        const std::vector<B> raw{B{0}, B{0}, B{0}, B{0}, B{1}, B{0x67}, B{0x12}, B{0}, B{0}, B{1}, B{0x80}};
+        const std::vector<B> normalized{B{0}, B{0}, B{0}, B{1}, B{0x67}, B{0x12}, B{0}, B{0}, B{3}, B{1}, B{0x80}};
+        require(split_h264_packed_headers(raw, false).sps == normalized);
+        rejects([&] { split_h264_packed_headers(raw, true); });
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}
