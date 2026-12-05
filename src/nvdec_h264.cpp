@@ -272,8 +272,12 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         address(gather, 0x42c, previous_display->range(output_layout.uv_offset, output_layout.chroma_size()),
                 DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
     }
+    const auto first_ref = std::find_if(job->refs.begin(), job->refs.end(),
+                                       [](const auto &entry) { return bool(entry); });
+    const auto &fallback = first_ref == job->refs.end() ? job->pixels.mapping : **first_ref;
     for (unsigned slot = 0; slot < H264Slots::slot_count; ++slot) {
-        const auto &mapping = job->refs[slot] ? *job->refs[slot] : job->pixels.mapping;
+        const auto &mapping = slot == plan.destination() ? job->pixels.mapping
+            : job->refs[slot] ? *job->refs[slot] : fallback;
         const auto y = mapping.range(0, output_layout.luma_size());
         const auto uv = mapping.range(output_layout.uv_offset, output_layout.chroma_size());
         address(gather, 0x430 + 4 * slot, y, DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
