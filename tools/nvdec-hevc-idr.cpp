@@ -7,9 +7,19 @@
 
 int main(int argc, char **argv)
 {
-    const bool main10 = argc == 5 && std::string_view(argv[4]) == "--main10";
-    if (argc != 4 && !main10) {
-        std::cerr << "usage: " << argv[0] << " RENDER_NODE IDR.annexb OUTPUT [--main10]\n";
+    bool main10 = false;
+    bool repeat = false;
+    for (int i = 4; i < argc; ++i) {
+        const std::string_view option = argv[i];
+        if (option == "--main10")
+            main10 = true;
+        else if (option == "--repeat")
+            repeat = true;
+        else
+            return 2;
+    }
+    if (argc < 4) {
+        std::cerr << "usage: " << argv[0] << " RENDER_NODE IDR.annexb OUTPUT [--main10] [--repeat]\n";
         return 2;
     }
     try {
@@ -25,7 +35,11 @@ int main(int argc, char **argv)
         auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
         tegra::HevcIdr parameters;
         parameters.depth = main10 ? 10 : 8;
-        const auto decoded = tegra::decode_hevc_idr(device, parameters, stream);
+        tegra::NvdecHevc decoder(device, parameters.depth);
+        const auto first = decoder.decode_idr(parameters, stream);
+        const auto decoded = repeat ? decoder.decode_idr(parameters, stream) : first;
+        if (repeat && decoded.pixels == first.pixels)
+            throw std::runtime_error("HEVC workspace reuse overwrote a retained picture");
         const auto bytes = decoded.layout.stride * decoded.layout.height * 3 / 2;
         auto image = std::make_shared<tegra::GemBuffer>(device, bytes);
         tegra::Vic42 vic(device);

@@ -52,8 +52,8 @@ PY
     args=()
     if [[ "$depth" == 10 ]]; then args=(--main10); fi
     timeout --kill-after=2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
-        "$probe" "$node" "$run.idr.annexb" "$run.direct" "${args[@]}" | tee "$run.decode.log"
-    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 1
+        "$probe" "$node" "$run.idr.annexb" "$run.direct" "${args[@]}" --repeat | tee "$run.decode.log"
+    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 2
     test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 1
     cmp "$run.software" "$run.direct"
     if [[ "$depth" == 10 ]]; then

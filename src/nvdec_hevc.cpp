@@ -114,90 +114,131 @@ void pack(std::byte *out, const HevcIdr &p, unsigned stream_bytes)
     put(out, 0x104, slice_edge_offset);
 }
 
+BlockLinear420 hevc_layout(unsigned depth)
+{
+    if (depth != 8 && depth != 10)
+        throw std::invalid_argument("invalid HEVC output bit depth");
+    return {1280, 720, depth == 10 ? 2560U : 1280U, 4,
+            depth == 10 ? 1966080U : 1048576U, false};
+}
+
 }  // namespace
 
-HevcDecodedIdr decode_hevc_idr(std::shared_ptr<const DrmDevice> device,
-                                    const HevcIdr &picture, const std::vector<std::byte> &annex_b)
+struct NvdecHevc::Workspace {
+    Buffer setup, scaling, tiles, filter, motion, status;
+    std::unique_ptr<Buffer> stream;
+
+    Workspace(const std::shared_ptr<const DrmDevice> &device,
+              const std::shared_ptr<EngineChannel> &channel)
+        : setup(device, channel, page, rd), scaling(device, channel, page, rd),
+          tiles(device, channel, page, rd), filter(device, channel, filter_bytes, rw),
+          motion(device, channel, mv_slot_bytes * picture_slots, rw),
+          status(device, channel, page, rw) {}
+};
+
+struct NvdecHevc::Output {
+    Buffer buffer;
+
+    Output(const std::shared_ptr<const DrmDevice> &device,
+           const std::shared_ptr<EngineChannel> &channel, const BlockLinear420 &layout)
+        : buffer(device, channel, allocation_size(layout), rw) {}
+
+    static unsigned allocation_size(const BlockLinear420 &layout)
+    {
+        constexpr unsigned plane_alignment = 128 * 1024;
+        const auto padded = (layout.chroma_size() + plane_alignment - 1) & ~(plane_alignment - 1);
+        return layout.uv_offset + padded;
+    }
+};
+
+NvdecHevc::NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth)
+    : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
+      sync_(device_->ioctl()), depth_(depth), layout_(hevc_layout(depth))
+{
+    if (channel_->channel().version() != 0x19 ||
+        !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
+        sync_.id() >= (1U << 10))
+        throw std::invalid_argument("NVDEC channel does not match the Xavier HEVC ABI");
+    workspace_ = std::make_unique<Workspace>(device_, channel_);
+    const auto memory = workspace_->tiles.pixels->map_cpu();
+    // One tile spans the frame in HEVC coding-tree units.
+    put(memory.data(), 0, ((layout_.width + 63U) / 64) | (((layout_.height + 63U) / 64) << 16));
+}
+
+NvdecHevc::~NvdecHevc() = default;
+
+HevcDecodedIdr NvdecHevc::decode_idr(const HevcIdr &picture, const std::vector<std::byte> &annex_b)
 {
     validate(picture, annex_b);
-    const bool main10 = picture.depth == 10;
-    const unsigned pitch = picture.width * (main10 ? 2 : 1);
-    const unsigned uv_offset = main10 ? 1966080 : 1048576;
-    const BlockLinear420 layout{picture.width, picture.height, pitch, 4, uv_offset, false};
-    const auto channel = std::make_shared<EngineChannel>(device, 0xf0);
-    Syncpoint sync(device->ioctl());
-    if (channel->channel().version() != 0x19 ||
-        !(channel->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
-        sync.id() >= (1U << 10))
-        throw std::invalid_argument("NVDEC channel does not match the Xavier HEVC ABI");
-    Buffer setup(device, channel, page, rd);
-    Buffer stream(device, channel, annex_b.size() + page, rd);
-    Buffer scaling(device, channel, page, rd);
-    Buffer tiles(device, channel, page, rd);
-    Buffer filter(device, channel, filter_bytes, rw);
-    Buffer motion(device, channel, mv_slot_bytes * picture_slots, rw);
-    Buffer status(device, channel, page, rw);
-    constexpr unsigned plane_alignment = 128 * 1024;
-    const auto chroma_allocation = (layout.chroma_size() + plane_alignment - 1) & ~(plane_alignment - 1);
-    Buffer output(device, channel, layout.uv_offset + chroma_allocation, rw);
+    if (picture.depth != depth_)
+        throw std::invalid_argument("HEVC output bit depth changed within the session");
+    std::lock_guard lock(mutex_);
+    if (pending_)
+        throw std::logic_error("NVDEC HEVC session has an unresolved submission");
 
+    auto &work = *workspace_;
+    const auto required = annex_b.size() + page;
+    if (!work.stream || work.stream->pixels->size() < required) {
+        work.stream.reset();
+        work.stream = std::make_unique<Buffer>(device_, channel_, (required + page - 1) & ~(page - 1), rd);
+    }
+    auto output = std::make_unique<Output>(device_, channel_, layout_);
     {
-        const auto memory = setup.pixels->map_cpu();
+        const auto memory = work.setup.pixels->map_cpu();
         std::fill_n(memory.data(), page, std::byte{0});
         pack(memory.data(), picture, annex_b.size());
     }
     {
-        const auto memory = stream.pixels->map_cpu();
+        const auto memory = work.stream->pixels->map_cpu();
         std::copy(annex_b.begin(), annex_b.end(), memory.data());
         std::fill_n(memory.data() + annex_b.size(), page, std::byte{0});
     }
     {
-        const auto memory = tiles.pixels->map_cpu();
-        // One tile spans the frame in HEVC coding-tree units.
-        put(memory.data(), 0, ((picture.width + 63U) / 64) |
-                              (((picture.height + 63U) / 64) << 16));
+        const auto memory = work.status.pixels->map_cpu();
+        std::fill_n(memory.data(), page, std::byte{0});
     }
 
     Gather gather(140);
     method(gather, 0x400, 0x2057);
     method(gather, 0x200, 7);
-    address(gather, 0x404, setup.all());
-    address(gather, 0x408, stream.all());
-    address(gather, 0x580, scaling.all());
-    address(gather, 0x584, tiles.all());
-    address(gather, 0x588, filter.all());
-    address(gather, 0x414, motion.all());
-    address(gather, 0x424, status.all());
+    address(gather, 0x404, work.setup.all());
+    address(gather, 0x408, work.stream->all());
+    address(gather, 0x580, work.scaling.all());
+    address(gather, 0x584, work.tiles.all());
+    address(gather, 0x588, work.filter.all());
+    address(gather, 0x414, work.motion.all());
+    address(gather, 0x424, work.status.all());
     for (unsigned i = 0; i < picture_slots; ++i) {
-        address(gather, 0x430 + i * 4, output.mapping.range(0, layout.luma_size()), sector);
+        address(gather, 0x430 + i * 4, output->buffer.mapping.range(0, layout_.luma_size()), sector);
         address(gather, 0x474 + i * 4,
-                output.mapping.range(layout.uv_offset, layout.chroma_size()), sector);
+                output->buffer.mapping.range(layout_.uv_offset, layout_.chroma_size()), sector);
     }
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
-    gather.append((1U << 10) | sync.id());
+    gather.append((1U << 10) | sync_.id());
 
     drm_tegra_submit_cmd command{};
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;
     command.gather_uptr.words = gather.words().size();
     drm_tegra_channel_submit submit{};
-    submit.context = channel->channel().id();
+    submit.context = channel_->channel().id();
     submit.num_bufs = gather.relocations().size();
     submit.num_cmds = 1;
     submit.gather_data_words = command.gather_uptr.words;
     submit.bufs_ptr = reinterpret_cast<std::uintptr_t>(gather.relocations().data());
     submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(&command);
     submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
-    submit.syncpt.id = sync.id();
+    submit.syncpt.id = sync_.id();
     submit.syncpt.increments = 1;
-    // All GEM storage is private to this one-shot submission. The kernel
-    // retains submitted objects on an ambiguous completion until retirement.
-    if (device->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
+    // Pin writable surfaces through completion. Never reuse scratch or an
+    // output from an ambiguous or failed firmware submission in this session.
+    pending_ = std::move(output);
+    if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
         throw std::system_error(errno, std::generic_category(), "submit NVDEC HEVC IDR");
-    if (!sync.wait(submit.syncpt.value, std::chrono::seconds(2)))
+    if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
         throw std::runtime_error("NVDEC HEVC IDR timed out");
 
-    const auto report = status.pixels->map_cpu();
+    const auto report = work.status.pixels->map_cpu();
     const auto error = get(report.data(), 12);
     const auto intra = get(report.data(), 16);
     const auto inter = get(report.data(), 20);
@@ -206,7 +247,8 @@ HevcDecodedIdr decode_hevc_idr(std::shared_ptr<const DrmDevice> device,
         throw std::runtime_error("NVDEC HEVC status: intra=" + std::to_string(intra) +
                                  " inter=" + std::to_string(inter) + " error=" +
                                  std::to_string(error) + " slice_error=" + std::to_string(slice_error));
-    return {output.pixels, layout, intra};
+    auto completed = std::move(pending_);
+    return {completed->buffer.pixels, layout_, intra};
 }
 
 }  // namespace tegra

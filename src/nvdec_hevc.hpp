@@ -2,6 +2,7 @@
 
 #include "vic.hpp"
 
+#include <mutex>
 #include <vector>
 
 namespace tegra {
@@ -23,7 +24,24 @@ struct HevcDecodedIdr {
     unsigned intra_blocks;
 };
 
-HevcDecodedIdr decode_hevc_idr(std::shared_ptr<const DrmDevice> device,
-                                    const HevcIdr &picture, const std::vector<std::byte> &annex_b);
+class NvdecHevc {
+public:
+    NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth);
+    ~NvdecHevc();
+
+    HevcDecodedIdr decode_idr(const HevcIdr &picture, const std::vector<std::byte> &annex_b);
+
+private:
+    struct Workspace;
+    struct Output;
+    std::shared_ptr<const DrmDevice> device_;
+    std::shared_ptr<EngineChannel> channel_;
+    Syncpoint sync_;
+    const unsigned depth_;
+    const BlockLinear420 layout_;
+    std::unique_ptr<Workspace> workspace_;
+    std::unique_ptr<Output> pending_;
+    std::mutex mutex_;
+};
 
 }  // namespace tegra
