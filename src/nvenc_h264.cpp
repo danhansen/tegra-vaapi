@@ -106,7 +106,7 @@ void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant
 }
 
 void make_setup(Buffer &config, unsigned history, unsigned packet,
-                const NvencIdrParameters &parameters, unsigned idr_pic_id)
+                const NvencIdrParameters &parameters, unsigned idr_pic_id, unsigned frame)
 {
     const auto &headers = parameters.headers;
     const unsigned qp = parameters.qp;
@@ -128,7 +128,7 @@ void make_setup(Buffer &config, unsigned history, unsigned packet,
                        ((static_cast<unsigned>(static_cast<int>(headers.initial_qp) - 26) & 63) << 21));
     set_le(data, 0x6c, unsigned(headers.deblocking) << 6);
     // Constant QP uses the I entry of the public PPS/RC controls.
-    set_le(data, 0x70, 2 | (28U << 8) | (30U << 16) | (qp << 24));
+    set_le(data, 0x70, 2 | ((frame ? qp : 28U) << 8) | (30U << 16) | (qp << 24));
     set_le(data, 0x74, 51U << 24);
     set_le(data, 0x78, 0x03063333);
     set_le(data, 0x7c, 286);
@@ -152,19 +152,32 @@ void make_setup(Buffer &config, unsigned history, unsigned packet,
     std::fill_n(data + 0xc8, 16, std::byte{0xfe});  // Empty reference lists.
     std::fill_n(data + 0xd8, 144, std::byte{0xff}); // Unused temporal distances and scales.
     set_le(data, 0x170, macroblocks);
-    set_u16(data, 0x180, idr_pic_id); // Consecutive IDRs use distinct IDR picture IDs.
+    if (frame) {
+        data[0xc8] = std::byte{0}; // The previous reconstruction occupies L0 slot zero.
+        data[0xd8] = std::byte{1}; // Temporal distance in frames.
+        for (unsigned row = 0; row < 8; ++row)
+            set_u16(data, 0xe8 + 16 * row, 256);
+        set_le(data, 0x168, 0xfefefefe);
+        set_le(data, 0x16c, 0xfefefefe);
+        set_u16(data, 0x17c, frame);
+        set_u16(data, 0x17e, frame * 2);
+    } else {
+        set_u16(data, 0x180, idr_pic_id);
+    }
     set_le(data, 0x18c, slice_table);
     set_le(data, 0x190, me_table);
     set_le(data, 0x194, md_table);
     set_le(data, 0x198, quant_table);
     set_le(data, 0x19c, history);
     set_le(data, 0x1a0, packet);
-    set_le(data, 0x1a8, (3U << 2) | (1U << 4) | (1U << 7)); // IDR, reference, CABAC zero word.
+    set_le(data, 0x1a8, (frame ? 0U : 3U << 2) | (1U << 4) | (1U << 7));
     set_le(data, 0x1b4, 128); // Slice status follows the picture status.
 
     make_intra_tables(data, me_table, md_table, quant_table);
     set_le(data, slice_table, macroblocks | (qp << 19));
     set_le(data, slice_table + 8, (1U << 8) | (51U << 16));
+    if (frame)
+        set_le(data, slice_table + 12, 1); // Override the active L0 count to one.
 }
 
 void method(tegra::Gather &gather, unsigned reg, unsigned value)
@@ -202,6 +215,8 @@ std::shared_ptr<EngineChannel> open_encoder(const std::shared_ptr<const DrmDevic
 struct NvencH264::Workspace {
     Buffer config, status, packet, history, rate_control, colocated, rec_y, rec_uv;
     std::shared_ptr<GemBuffer> tiled;
+    std::unique_ptr<Buffer> second_colocated;
+    std::array<std::unique_ptr<Buffer>, 2> me;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device,
               const std::shared_ptr<const EngineChannel> &channel)
@@ -233,6 +248,22 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
                                              const NvencIdrParameters &parameters,
                                              std::shared_ptr<GemBuffer> reconstruction)
 {
+    return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), false);
+}
+
+std::vector<std::byte> NvencH264::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+                                          Nv12Layout source_layout,
+                                          const NvencIdrParameters &parameters,
+                                          std::shared_ptr<GemBuffer> reconstruction)
+{
+    return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), true);
+}
+
+std::vector<std::byte> NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+                                        Nv12Layout source_layout,
+                                        const NvencIdrParameters &parameters,
+                                        std::shared_ptr<GemBuffer> reconstruction, bool predicted)
+{
     const auto layout = input_layout();
     const auto &headers = parameters.headers;
     if (!source || source_layout.width != layout.width || source_layout.height != layout.height ||
@@ -240,15 +271,27 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
         headers.level != 21 || parameters.qp < 1 || parameters.qp > 51 ||
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
         throw std::invalid_argument("picture is outside the qualified Main IDR configuration");
-    auto output = h264_main_headers(headers);
+    auto header_bytes = h264_main_headers(headers);
+    std::vector<std::byte> output;
+    if (!predicted)
+        output = std::move(header_bytes);
+    const bool ip_compatible = headers.poc_type == 0 && headers.poc_bits == 8 &&
+        headers.frame_number_bits == 8 && headers.max_references == 1 &&
+        headers.default_l0_references == 1;
+
     std::lock_guard lock(mutex_);
     if (pending_input_)
         throw std::logic_error("NVENC session has an unresolved submission");
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("NVENC picture index exhausted");
+    if (predicted && (!ip_compatible || !ip_sequence_ || !last_reconstruction_ ||
+                      !reconstruction || last_reconstruction_ == reconstruction ||
+                      last_reconstruction_ == source || gop_frame_ >= 16))
+        throw std::invalid_argument("P picture requires a distinct previous reconstruction in a qualified IP sequence");
+    const unsigned frame = predicted ? gop_frame_ + 1 : 0;
     const unsigned next_idr = last_idr_ == 0 ? 1 : 0;
     unsigned idr = parameters.idr_pic_id.value_or(next_idr);
-    if (last_idr_ == idr) {
+    if (!predicted && last_idr_ == idr) {
         if (!parameters.repair_repeated_idr_id)
             throw std::invalid_argument("consecutive H.264 IDRs must have distinct picture IDs");
         idr = next_idr;
@@ -264,13 +307,26 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
         reconstructed = std::make_unique<ChannelMapping>(channel_, reconstruction, write);
     }
     auto &memory = *workspace_;
+    std::optional<BackingAccess::Reservation> reference_use;
+    std::unique_ptr<ChannelMapping> reference;
+    if (predicted) {
+        reference_use.emplace(last_reconstruction_->access_.reserve());
+        reference = std::make_unique<ChannelMapping>(channel_, last_reconstruction_, read);
+        if (!memory.second_colocated)
+            memory.second_colocated = std::make_unique<Buffer>(device_, channel_, 20480, write);
+        for (auto &buffer : memory.me)
+            if (!buffer)
+                buffer = std::make_unique<Buffer>(device_, channel_, 4096, write);
+        if (frame == 1)
+            memory.me[0]->fill(std::byte{0});
+    }
     if (memory.tiled->poisoned())
         throw std::logic_error("NVENC upload backing has an unresolved operation");
     vic.tile_420(std::move(source), source_layout, memory.tiled, layout);
     auto input_use = memory.tiled->access_.reserve();
     auto input = std::make_unique<ChannelMapping>(channel_, memory.tiled, read);
     memory.status.fill(std::byte{0});
-    make_setup(memory.config, 7680, packet_capacity, parameters, idr);
+    make_setup(memory.config, 7680, packet_capacity, parameters, idr, frame);
 
     tegra::Gather gather(64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
@@ -286,7 +342,14 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     const auto chroma = input->range(layout.uv_offset, layout.chroma_size());
     address(gather, 0x740, chroma, sector);
     address(gather, 0x744, chroma, sector);
-    address(gather, 0x72c, memory.colocated);
+    if (reference) {
+        address(gather, 0x738, *memory.me[(frame - 1) & 1]);
+        address(gather, 0x73c, *memory.me[frame & 1]);
+        address(gather, 0x400, reference->range(0, layout.luma_size()), sector);
+        address(gather, 0x440, reference->range(layout.uv_offset, layout.chroma_size()), sector);
+        address(gather, 0x728, frame & 1 ? memory.colocated : *memory.second_colocated);
+    }
+    address(gather, 0x72c, frame & 1 ? *memory.second_colocated : memory.colocated);
     if (reconstructed) {
         address(gather, 0x730, reconstructed->range(0, layout.luma_size()), sector);
         address(gather, 0x74c, reconstructed->range(layout.uv_offset, layout.chroma_size()), sector);
@@ -313,19 +376,23 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     submit.syncpt.increments = 1;
     pending_input_ = std::move(input);
     pending_reconstruction_ = std::move(reconstructed);
+    pending_reference_ = std::move(reference);
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
-            throw std::system_error(errno, std::generic_category(), "submit NVENC IDR");
+            throw std::system_error(errno, std::generic_category(), "submit H.264 NVENC picture");
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
-            throw std::runtime_error("NVENC IDR timed out");
+            throw std::runtime_error("H.264 NVENC picture timed out");
     } catch (...) {
         input_use.poison();
         if (reconstruction_use)
             reconstruction_use->poison();
+        if (reference_use)
+            reference_use->poison();
         throw;
     }
 
     pending_reconstruction_.reset();
+    pending_reference_.reset();
     const auto report = memory.status.backing->map_cpu();
     const auto index = get_le(report.data(), 0);
     const auto code = get_le(report.data(), 4);
@@ -334,7 +401,7 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     const auto start = get_le(report.data(), 32);
     const auto end = get_le(report.data(), 36);
     // The qualified Xavier path reports low status word 2 for valid output.
-    if (index != index_ || (code != 0 && code != 2) || type_and_slices != 0x10003 ||
+    if (index != index_ || (code != 0 && code != 2) || type_and_slices != (predicted ? 0x10000U : 0x10003U) ||
         bits % 8 || bits / 8 < 5 || start || end != bits / 8 || end > packet_capacity)
         throw std::runtime_error("invalid NVENC packet status (index " + std::to_string(index) +
                                  ", status " + std::to_string(code) + ", bits " + std::to_string(bits) + ")");
@@ -343,11 +410,16 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     const auto *data = reinterpret_cast<const unsigned char *>(payload.data());
     const unsigned prefix = data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1 ? 4 : 3;
     if ((prefix == 3 && (data[0] != 0 || data[1] != 0 || data[2] != 1)) ||
-        end <= prefix + 1 || (data[prefix] & 0x9f) != 5 || !(data[prefix] & 0x60))
-        throw std::runtime_error("NVENC packet is missing an Annex B IDR slice");
+        end <= prefix + 1 || (data[prefix] & 0x9f) != (predicted ? 1U : 5U) || !(data[prefix] & 0x60))
+        throw std::runtime_error("NVENC packet is missing the requested Annex B picture type");
     pending_input_.reset();
     ++index_;
-    last_idr_ = idr;
+    if (!predicted) {
+        last_idr_ = idr;
+        ip_sequence_ = ip_compatible;
+    }
+    gop_frame_ = frame;
+    last_reconstruction_ = std::move(reconstruction);
     output.insert(output.end(), payload.data(), payload.data() + end);
     return output;
 }
