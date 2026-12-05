@@ -29,15 +29,20 @@ for profile in main main10; do
     if [[ "$profile" == main10 ]]; then format=yuv420p10le; fi
     for codec in hevc hevc_nvmpi; do
         observe=()
+        decoder_options=()
         if [[ "$codec" == hevc_nvmpi ]]; then
+            if [[ "$profile" == main10 ]]; then decoder_options=(-output_format p010le); fi
             observe=(LD_PRELOAD=/observer.so TEGRA_DRM_BUFFERS=1 TEGRA_DRM_HEVC_SETUP=1
                      "TEGRA_DRM_TRACE=/out/$profile.drm.log")
         fi
         "${run[@]}" /usr/bin/env "${observe[@]}" /usr/bin/jetson-ffmpeg \
-            -nostdin -hide_banner -loglevel verbose -xerror -c:v "$codec" -i "/$profile.mkv" -an \
+            -nostdin -hide_banner -loglevel verbose -xerror -c:v "$codec" "${decoder_options[@]}" -i "/$profile.mkv" -an \
             -c:v rawvideo -threads 1 -frames:v 12 -pix_fmt "$format" -f framemd5 \
             "/out/$profile.$codec.framemd5" > "$out/$profile.$codec.log" 2>&1
     done
+    if [[ "$profile" == main10 ]]; then
+        grep -q 'pixfmt:p010le' "$out/$profile.hevc_nvmpi.log"
+    fi
     cmp "$out/$profile.hevc.framemd5" "$out/$profile.hevc_nvmpi.framemd5"
     test "$(grep -c '^[0-9]' "$out/$profile.hevc.framemd5")" -eq 12
     grep -q 'config.before.*method=0x404 .*data 00' "$out/$profile.drm.log"
