@@ -1,4 +1,5 @@
 #include "nvdec_vp9.hpp"
+#include "vp9_probability.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -52,8 +53,8 @@ int main(int argc, char **argv)
         auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
         tegra::NvdecVp9 decoder(device);
         tegra::Vic42 vic(device);
-        const auto first = decoder.decode_keyframe(packet, probabilities);
-        const auto second = decoder.decode_keyframe(packet, probabilities);
+        const auto first = decoder.decode_keyframe(packet);
+        const auto second = decoder.decode_keyframe(packet);
         if (first.pixels == second.pixels)
             throw std::runtime_error("second VP9 decode reused a retained output");
         const auto &layout = first.layout;

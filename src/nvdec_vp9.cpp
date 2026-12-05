@@ -1,5 +1,6 @@
 #include "nvdec_vp9.hpp"
 #include "vp9_header.hpp"
+#include "vp9_probability.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -152,13 +153,13 @@ NvdecVp9::NvdecVp9(std::shared_ptr<const DrmDevice> device)
 
 NvdecVp9::~NvdecVp9() = default;
 
-Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet,
-                                      const Vp9ProbabilityTable &probabilities)
+Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet)
 {
     if (packet.size() > 1572864 - page)
         throw std::invalid_argument("VP9 input exceeds the calibrated stream allocation");
     const auto frame = parse_vp9_keyframe(packet);
     const auto layout = picture_layout(frame);
+    const auto probabilities = vp9_keyframe_probabilities(packet);
     const auto payload = frame.header_bytes + frame.compressed_bytes;
     const auto length = packet.size() - payload;
     std::lock_guard lock(mutex_);
