@@ -126,10 +126,20 @@ static void check_p010(VADisplay va)
     VA(vaCreateBuffer(va, ctx, VAProcPipelineParameterBufferType, sizeof(params), 1, &params,
                       &parameters));
     VA(vaBeginPicture(va, ctx, output));
-    CHECK(vaRenderPicture(va, ctx, &parameters, 1) == VA_STATUS_ERROR_INVALID_SURFACE);
+    CHECK(vaRenderPicture(va, ctx, &parameters, 1) == VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     CHECK(vaEndPicture(va, ctx) == VA_STATUS_ERROR_INVALID_PARAMETER);
     VA(vaDestroyBuffer(va, parameters));
+    unsigned num_filters = 0;
+    VAProcPipelineCaps caps;
+    VA(vaQueryVideoProcFilters(va, ctx, NULL, &num_filters));
+    VA(vaQueryVideoProcPipelineCaps(va, ctx, NULL, 0, &caps));
     VA(vaDestroyContext(va, ctx));
+    VA(vaCreateConfig(va, VAProfileHEVCMain10, VAEntrypointVLD, NULL, 0, &config));
+    VA(vaCreateContext(va, config, 320, 240, 0, NULL, 0, &ctx));
+    CHECK(vaQueryVideoProcFilters(va, ctx, NULL, &num_filters) == VA_STATUS_ERROR_INVALID_CONTEXT);
+    CHECK(vaQueryVideoProcPipelineCaps(va, ctx, NULL, 0, &caps) == VA_STATUS_ERROR_INVALID_CONTEXT);
+    VA(vaDestroyContext(va, ctx));
+    VA(vaDestroyConfig(va, config));
     VA(vaDestroySurfaces(va, &output, 1));
     VA(vaDestroySurfaces(va, &nv12, 1));
     VA(vaDestroySurfaces(va, &surface, 1));

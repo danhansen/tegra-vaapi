@@ -695,8 +695,10 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     VAProcPipelineParameterBuffer params{};
     std::memcpy(&params, buffer->bytes.data(), sizeof(params));
     const auto source = state.surfaces.lookup(params.surface);
-    if (!source || source->format != picture->destination->format)
+    if (!source)
         return VA_STATUS_ERROR_INVALID_SURFACE;
+    if (source->format != picture->destination->format)
+        return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     if (source == picture->destination || params.num_filters || params.blend_state ||
         params.num_forward_references || params.num_backward_references ||
         params.num_additional_outputs || params.rotation_state != VA_ROTATION_NONE ||
@@ -925,8 +927,11 @@ VAStatus put_image(VADriverContextP ctx, VASurfaceID surface, VAImageID image, i
     return transfer_image(ctx, surface, image, dw, dh, true);
 }
 
-VAStatus filters(VADriverContextP, VAContextID, VAProcFilterType *, unsigned *count)
+VAStatus filters(VADriverContextP ctx, VAContextID id, VAProcFilterType *, unsigned *count)
 {
+    const auto picture = display(ctx).contexts.lookup(id);
+    if (!picture || picture->profile != VAProfileNone)
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
     if (!count)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     *count = 0;
@@ -936,7 +941,8 @@ VAStatus filters(VADriverContextP, VAContextID, VAProcFilterType *, unsigned *co
 VAStatus pipeline_caps(VADriverContextP ctx, VAContextID id, VABufferID *, unsigned count,
                        VAProcPipelineCaps *out)
 {
-    if (!display(ctx).contexts.lookup(id))
+    const auto picture = display(ctx).contexts.lookup(id);
+    if (!picture || picture->profile != VAProfileNone)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     if (count)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
