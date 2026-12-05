@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -137,7 +139,19 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
             else
                 it = surfaces.erase(it);
         }
-        const auto decoded = decoder.decode(streams[index], picture);
+        tegra::H264SetupObserver observer;
+        if (const char *directory = std::getenv("TEGRA_H264_SETUP_DIR")) {
+            observer = [&, directory](const tegra::H264Setup &setup) {
+                const auto path = std::filesystem::path(directory) /
+                    ("poc-" + std::to_string(picture.top_order) + ".setup");
+                std::ofstream stream(path, std::ios::binary);
+                stream.write(reinterpret_cast<const char *>(setup.data()), setup.size());
+                stream.close();
+                if (!stream)
+                    throw std::runtime_error("could not save the direct firmware setup");
+            };
+        }
+        const auto decoded = decoder.decode(streams[index], picture, observer);
         std::printf("NVDEC picture %u POC %d completed %u macroblocks with no reported errors\n",
                     index, picture.top_order, decoded.macroblocks);
         if (picture.reference && !surfaces.emplace(picture.top_order, decoded.pixels).second)

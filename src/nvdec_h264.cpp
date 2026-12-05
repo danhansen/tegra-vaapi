@@ -18,7 +18,7 @@ constexpr unsigned history_bytes = 178 * 256;
 // The firmware indexes persistent colocated motion data by picture slot.
 // Geometry is still the qualified 80x45 MB case, padded to 46 MB rows.
 constexpr unsigned colocated_slot_bytes = 235520;
-constexpr unsigned config_size = 1024;
+constexpr unsigned config_size = std::tuple_size<H264Setup>::value;
 constexpr unsigned status_size = 64;
 constexpr unsigned scratch_alignment = 4096;
 constexpr unsigned max_stream = 4 * 1024 * 1024;
@@ -194,7 +194,8 @@ NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_refer
 
 NvdecH264::~NvdecH264() = default;
 
-NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Picture &picture)
+NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Picture &picture,
+                                  const H264SetupObserver &observer)
 {
     validate(stream, picture);
     if (picture.refs.size() > max_references_)
@@ -220,8 +221,12 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         job->refs[slot] = std::make_unique<ChannelMapping>(channel_, pixels, input);
     }
     {
+        H264Setup setup;
+        pack(setup.data(), stream, picture, plan);
+        if (observer)
+            observer(setup);
         auto map = job->config.buffer->map_cpu();
-        pack(map.data(), stream, picture, plan);
+        std::copy(setup.begin(), setup.end(), map.data());
     }
     {
         auto map = job->bitstream.buffer->map_cpu();

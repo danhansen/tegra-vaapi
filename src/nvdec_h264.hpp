@@ -56,6 +56,9 @@ struct NvdecH264Result {
     unsigned macroblocks;
 };
 
+using H264Setup = std::array<std::byte, 1024>;
+using H264SetupObserver = std::function<void(const H264Setup &)>;
+
 class NvdecH264 {
 public:
     explicit NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references = 16);
@@ -63,7 +66,8 @@ public:
     NvdecH264(const NvdecH264 &) = delete;
     NvdecH264 &operator=(const NvdecH264 &) = delete;
 
-    NvdecH264Result decode(const H264SliceStream &stream, const H264Picture &picture);
+    NvdecH264Result decode(const H264SliceStream &stream, const H264Picture &picture,
+                           const H264SetupObserver &observer = {});
 
 private:
     struct Job;
