@@ -16,6 +16,7 @@ namespace {
 constexpr unsigned width = 320;
 constexpr unsigned height = 240;
 constexpr unsigned qp = 25;
+constexpr unsigned packet_capacity = width * height * 3;
 constexpr unsigned macroblocks = (width / 16) * (height / 16);
 constexpr auto read = DRM_TEGRA_CHANNEL_MAP_READ;
 constexpr auto write = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
@@ -135,7 +136,8 @@ void encode(const char *node, const char *output)
     Buffer rec_uv(device, channel, 131072, write);
     in_y.fill(std::byte{96});
     in_uv.fill(std::byte{128});
-    make_setup(config, history.backing->size(), packet.backing->size());
+    status.fill(std::byte{0});
+    make_setup(config, history.backing->size(), packet_capacity);
 
     tegra::Gather gather(64);
     method(gather, 0x700, 3 | (1U << 8) | (1U << 11) | (1U << 12)); // H.264 constant-QP.
@@ -187,7 +189,7 @@ void encode(const char *node, const char *output)
               << " start=" << start << " end=" << end << '\n';
     // Tegra194's reference runs report low status word 2 for valid output.
     if (index || (code != 0 && code != 2) || type_and_slices != 0x10003 ||
-        bits % 8 || bits / 8 < 5 || start || end != bits / 8 || end > packet.backing->size())
+        bits % 8 || bits / 8 < 5 || start || end != bits / 8 || end > packet_capacity)
         throw std::runtime_error("invalid first NVENC packet status");
 
     const auto payload = packet.backing->map_cpu();
