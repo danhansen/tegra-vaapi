@@ -699,7 +699,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
         std::shared_ptr<GemBuffer> linear;
         try {
             linear = upload ? surface->backing : state.linear_for_readback(*surface);
-            if (!linear || linear->poisoned())
+            if (upload && (!linear || linear->poisoned()))
                 linear = state.allocate(surface->layout);
             const auto map = linear->map_cpu();
             for (unsigned row = 0; row < height * 3 / 2; ++row) {

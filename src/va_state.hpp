@@ -24,6 +24,11 @@ struct Surface {
     unsigned pending = 0;
     bool cpu_busy = false;
     VAStatus failure = VA_STATUS_SUCCESS;
+
+    bool poisoned() const
+    {
+        return (backing && backing->poisoned()) || (decoded && decoded->pixels->poisoned());
+    }
 };
 
 struct Config {

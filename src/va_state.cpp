@@ -152,6 +152,8 @@ VAStatus Display::wait(Surface &surface, std::unique_lock<std::mutex> &lock,
         if (!finished() && !ready_.wait_for(lock, std::chrono::nanoseconds(timeout_ns), finished))
             return VA_STATUS_ERROR_TIMEDOUT;
     }
+    if (surface.failure == VA_STATUS_SUCCESS && surface.poisoned())
+        return VA_STATUS_ERROR_OPERATION_FAILED;
     return surface.failure;
 }
 
@@ -208,8 +210,12 @@ void Display::process()
             job.destination->resident = job.decode ? job.decode->data.picture.id : 0;
             job.destination->failure = VA_STATUS_SUCCESS;
         } else {
-            if (job.source && job.source->backing && job.source->backing->poisoned())
+            if (job.source && job.source->poisoned())
                 job.source->failure = result;
+            if (job.decode)
+                for (const auto &ref : job.decode->refs)
+                    if (ref.surface->poisoned())
+                        ref.surface->failure = result;
             job.destination->failure = result;
         }
         if (job.source)
