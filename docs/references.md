@@ -46,3 +46,19 @@ The second capture is under `~/Containers/recognize-backend/state/vaapi-tegra-re
 - Configuration and status buffer contents, per-variant firmware identity and an independent codec job remain open. No VA driver capability is qualified by the transport probe.
 
 For repeat runs, build the observer and reference utility with CMake. Set `NVMPI_REFERENCE_INCLUDE` to an include directory containing `nvmpi.h` from the pinned nvmpi revision. Run `tools/capture-reference BUILD/libtegra-drm-observe.so BUILD/mmapi-reference-encode HEVC_FIXTURE NEW_DISK_OUTPUT_DIR` on Xavier. The reference HEVC fixture used here has SHA-256 `3ec0aa675395a96627b683fc8bf5d70e2954aa4366594af054774cb61d59eda5`.
+
+## Reproduced captures and firmware inventory
+
+The complete capture script passed at `~/Containers/recognize-backend/state/vaapi-tegra-review/reproduced-20261205T173911Z/`. Its manifest contains the input, tool and reference fixture hashes. The three encoder workloads produced eight pictures each. The hardware and software HEVC checksum files matched. Each encode recorded 16 gathers, and the decode recorded 43. The trace has PRIME imports and channel mappings for following a relocation to a specific DMA-BUF. Main10 stream signaling and decoded pixel format are verified. The separate Main10 precision test remains open for the new driver.
+
+The local Fedora package is `linux-firmware-20261019-1.fc45.noarch`. These are hashes of the installed firmware files after decompression. The loaded `tegra_drm` module declares the corresponding paths. The hashes identify installed inputs and do not establish which firmware picture-structure variant a job used.
+
+| Installed firmware | SHA-256 |
+|---|---|
+| `nvidia/tegra194/nvdec.bin` | `925f5397e44f577c6d9f6f7f5c8784ed5f73a9d9d5ebbfc012b3e7526ae600af` |
+| `nvidia/tegra194/nvenc.bin` | `51722f734e7178dc11901645b3f8bc69b6775cfd6ff4b5b947b80edcc8d1cff5` |
+| `nvidia/tegra194/vic.bin` | `06d588f7fb7abc27c61add78299b2b858aeff3a6589bbb2e354e39aec5f323d4` |
+
+In these vendor encoder jobs, gather methods 0x0710, 0x0718 and 0x071c match the published picture setup, status and coded output methods. The relocation records identify the buffers and offsets. The next capture needs a bounded read of the setup range before submitting and of the status range after observing the actual completion. Track the file, channel, GEM and DMA-BUF lifetimes through reuse. Prefer capturing existing host mappings for synthetic tests and record any missing range explicitly. [Published NVENC methods](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/clc5b7.h)
+
+The updated active probe verifies Tegra194 SoC ID 25 and channel version 0x19 and stops after an uncertain submit or failed wait. It passed all five classes again. The output is saved as `direct-submit-reviewed.log` in the gather capture directory.
