@@ -31,6 +31,18 @@ DrmDevice::DrmDevice(const char *path)
     fd_ = open(path, O_RDWR | O_CLOEXEC);
     if (fd_ < 0)
         fail("open Tegra DRM device");
+    verify_device();
+}
+
+DrmDevice::DrmDevice(int fd) : fd_(fcntl(fd, F_DUPFD_CLOEXEC, 0))
+{
+    if (fd_ < 0)
+        fail("duplicate libva DRM device");
+    verify_device();
+}
+
+void DrmDevice::verify_device()
+{
     try {
         ioctl_ = system_ioctl(fd_);
         char name[32]{};

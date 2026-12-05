@@ -11,6 +11,7 @@ namespace tegra {
 class DrmDevice {
 public:
     explicit DrmDevice(const char *path);
+    explicit DrmDevice(int fd);
     ~DrmDevice();
     DrmDevice(const DrmDevice &) = delete;
     DrmDevice &operator=(const DrmDevice &) = delete;
@@ -19,6 +20,7 @@ public:
 
 private:
     friend class GemBuffer;
+    void verify_device();
     int fd_ = -1;
     Ioctl ioctl_;
 };
