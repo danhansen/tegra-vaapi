@@ -26,7 +26,7 @@ std::size_t align(std::size_t value, unsigned boundary)
 struct Geometry {
     unsigned width, height, aligned_height, sb_count, filter_bytes;
 
-    explicit Geometry(const Vp9Keyframe &frame)
+    explicit Geometry(const Vp9Frame &frame)
         : width(frame.width), height(frame.height), aligned_height(align(height, 64)),
           sb_count(align(width, 64) / 64 * (aligned_height / 64)), filter_bytes(0)
     {
@@ -80,7 +80,7 @@ unsigned word(const std::byte *data, unsigned offset)
     return value;
 }
 
-void picture_setup(Buffer &setup, const Vp9Keyframe &frame, const Geometry &geometry, std::size_t length)
+void picture_setup(Buffer &setup, const Vp9Frame &frame, const Geometry &geometry, std::size_t length)
 {
     const auto mapped = setup.pixels->map_cpu();
     auto *data = mapped.data();

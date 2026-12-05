@@ -16,10 +16,14 @@ struct Vp9Segment {
     std::array<int, 4> value{};
 };
 
-struct Vp9Keyframe {
+struct Vp9Frame {
     unsigned profile = 0, depth = 8, width = 0, height = 0;
     unsigned render_width = 0, render_height = 0, color_space = 0;
-    bool full_range = false, show_frame = false, error_resilient = false;
+    bool key = true, full_range = false, show_frame = false, error_resilient = false;
+    bool high_precision_mv = false;
+    unsigned interpolation_filter = 0, refresh_refs = 255, reset_context = 0;
+    std::array<unsigned, 3> references{};
+    std::array<bool, 3> sign_bias{};
     bool refresh_context = false, frame_parallel = true;
     unsigned context = 0;
     unsigned filter_level = 0, filter_sharpness = 0;
@@ -37,8 +41,18 @@ struct Vp9Keyframe {
     std::vector<Vp9Tile> tiles;
 };
 
-// Parse one complete visible or hidden Profile 0/2 key frame. Preserve the
-// raw tile ranges so the hardware path never consumes an unvalidated offset.
-Vp9Keyframe parse_vp9_keyframe(const std::vector<std::byte> &bytes);
+struct Vp9ReferenceGeometry {
+    unsigned width = 0, height = 0, profile = 0, depth = 0, color_space = 0;
+    bool full_range = false;
+};
+
+using Vp9ReferenceMap = std::array<Vp9ReferenceGeometry, 8>;
+
+// Parse a full Profile 0/2 frame against a snapshot of the committed stream
+// state. Show-existing and intra-only pictures need separate state handling.
+Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9ReferenceMap &references,
+                        const Vp9Frame *previous = nullptr);
+Vp9Frame parse_vp9_keyframe(const std::vector<std::byte> &bytes);
+Vp9ReferenceGeometry vp9_reference_geometry(const Vp9Frame &frame);
 
 }  // namespace tegra

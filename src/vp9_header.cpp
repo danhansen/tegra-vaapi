@@ -52,7 +52,7 @@ private:
     std::size_t end_, position_;
 };
 
-unsigned read_transform_mode(const std::vector<std::byte> &bytes, const Vp9Keyframe &frame)
+unsigned read_transform_mode(const std::vector<std::byte> &bytes, const Vp9Frame &frame)
 {
     Vp9BoolDecoder bools(bytes, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
     if (bools.read())
@@ -88,7 +88,7 @@ bool has_superframe_index(const std::vector<std::byte> &bytes)
     return sum == bytes.size() - index_bytes;
 }
 
-void parse_segment(Bits &bits, Vp9Keyframe &frame)
+void parse_segment(Bits &bits, Vp9Frame &frame)
 {
     if (!(frame.segmented = bits.flag()))
         return;
@@ -102,7 +102,8 @@ void parse_segment(Bits &bits, Vp9Keyframe &frame)
     if (!bits.flag()) // No segment feature replacement.
         return;
     frame.segment_absolute = bits.flag();
-    for (auto &segment : frame.segments)
+    for (auto &segment : frame.segments) {
+        segment = {};
         for (unsigned i = 0; i < segment.enabled.size(); ++i) {
             if (!(segment.enabled[i] = bits.flag()))
                 continue;
@@ -113,9 +114,10 @@ void parse_segment(Bits &bits, Vp9Keyframe &frame)
             default: break; // Skip has no value.
             }
         }
+    }
 }
 
-void parse_tiles(const std::vector<std::byte> &bytes, Vp9Keyframe &frame)
+void parse_tiles(const std::vector<std::byte> &bytes, Vp9Frame &frame)
 {
     const auto sb_columns = (frame.width + 63) / 64;
     const auto sb_rows = (frame.height + 63) / 64;
@@ -144,38 +146,81 @@ void parse_tiles(const std::vector<std::byte> &bytes, Vp9Keyframe &frame)
 }
 }  // namespace
 
-Vp9Keyframe parse_vp9_keyframe(const std::vector<std::byte> &bytes)
+Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9ReferenceMap &references,
+                        const Vp9Frame *previous)
 {
     if (bytes.empty() || has_superframe_index(bytes))
         throw std::invalid_argument("expected a single VP9 frame without a superframe index");
     Bits bits(bytes);
     if (bits.read(2) != 2)
         throw std::invalid_argument("invalid VP9 frame marker");
-    Vp9Keyframe frame;
+    Vp9Frame frame;
     const auto profile_low = bits.read(1);
     frame.profile = profile_low | (bits.read(1) << 1);
     if (frame.profile != 0 && frame.profile != 2)
         throw std::invalid_argument("unsupported VP9 profile");
-    if (bits.flag() || bits.flag())
-        throw std::invalid_argument("VP9 show-existing and inter pictures require decoder context");
+    if (bits.flag())
+        throw std::invalid_argument("VP9 show-existing frame is outside this parser");
+    frame.key = !bits.flag();
     frame.show_frame = bits.flag();
     frame.error_resilient = bits.flag();
-    if (bits.read(24) != 0x498342)
-        throw std::invalid_argument("invalid VP9 key frame sync");
-    if (frame.profile == 2)
-        frame.depth = bits.flag() ? 12 : 10;
-    frame.color_space = bits.read(3);
-    if (frame.color_space == 7)
-        throw std::invalid_argument("RGB is invalid for the VP9 4:2:0 profiles");
-    frame.full_range = bits.flag();
-    frame.width = bits.read(16) + 1;
-    frame.height = bits.read(16) + 1;
+    if (frame.key) {
+        if (bits.read(24) != 0x498342)
+            throw std::invalid_argument("invalid VP9 key frame sync");
+        if (frame.profile == 2)
+            frame.depth = bits.flag() ? 12 : 10;
+        frame.color_space = bits.read(3);
+        if (frame.color_space == 7)
+            throw std::invalid_argument("RGB is invalid for the VP9 4:2:0 profiles");
+        frame.full_range = bits.flag();
+        frame.width = bits.read(16) + 1;
+        frame.height = bits.read(16) + 1;
+    } else {
+        if (!frame.show_frame && bits.flag())
+            throw std::invalid_argument("VP9 intra-only frame is outside this parser");
+        if (!previous)
+            throw std::invalid_argument("VP9 inter frame has no prior state");
+        if (!frame.error_resilient) {
+            frame.reset_context = bits.read(2);
+            frame.ref_filter = previous->ref_filter;
+            frame.mode_filter = previous->mode_filter;
+            frame.segments = previous->segments;
+            frame.segment_absolute = previous->segment_absolute;
+        }
+        frame.refresh_refs = bits.read(8);
+        for (unsigned i = 0; i < frame.references.size(); ++i) {
+            frame.references[i] = bits.read(3);
+            frame.sign_bias[i] = bits.flag();
+            const auto &ref = references[frame.references[i]];
+            if (!ref.width || !ref.height || ref.profile != frame.profile || ref.depth != previous->depth)
+                throw std::invalid_argument("VP9 inter frame refers to an unavailable or mismatched picture");
+        }
+        frame.depth = previous->depth;
+        frame.color_space = previous->color_space;
+        frame.full_range = previous->full_range;
+        for (const auto index : frame.references) {
+            if (bits.flag()) {
+                frame.width = references[index].width;
+                frame.height = references[index].height;
+                break;
+            }
+        }
+        if (!frame.width) {
+            frame.width = bits.read(16) + 1;
+            frame.height = bits.read(16) + 1;
+        }
+    }
     if (bits.flag()) {
         frame.render_width = bits.read(16) + 1;
         frame.render_height = bits.read(16) + 1;
     } else {
         frame.render_width = frame.width;
         frame.render_height = frame.height;
+    }
+    if (!frame.key) {
+        frame.high_precision_mv = bits.flag();
+        constexpr std::array filters{1U, 0U, 2U, 3U};
+        frame.interpolation_filter = bits.flag() ? 4 : filters[bits.read(2)];
     }
     if (!frame.error_resilient) {
         frame.refresh_context = bits.flag();
@@ -212,6 +257,16 @@ Vp9Keyframe parse_vp9_keyframe(const std::vector<std::byte> &bytes)
     frame.transform_mode = read_transform_mode(bytes, frame);
     parse_tiles(bytes, frame);
     return frame;
+}
+
+Vp9Frame parse_vp9_keyframe(const std::vector<std::byte> &bytes)
+{
+    return parse_vp9_frame(bytes, {});
+}
+
+Vp9ReferenceGeometry vp9_reference_geometry(const Vp9Frame &frame)
+{
+    return {frame.width, frame.height, frame.profile, frame.depth, frame.color_space, frame.full_range};
 }
 
 }  // namespace tegra
