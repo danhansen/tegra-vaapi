@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 3 || ( $2 != 0 && $2 != 1 ) ]]; then
+    printf 'usage: %s WIDTHxHEIGHT FRAME_PARALLEL_0_OR_1 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+size=$1
+parallel=$2
+out=$(realpath -m -- "$3")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+ffmpeg -version > "$out/generator.log"
+for depth in 8 10; do
+    format=yuv420p
+    profile=0
+    if [[ $depth == 10 ]]; then
+        format=yuv420p10le
+        profile=2
+    fi
+    ffmpeg -nostdin -hide_banner -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24" \
+        -vf "format=$format" -c:v libvpx-vp9 -profile:v "$profile" -crf 42 -b:v 0 -g 12 \
+        -threads:v 1 -tile-columns 0 -row-mt 0 -lag-in-frames 0 -auto-alt-ref 0 \
+        -frame-parallel "$parallel" -frames:v 12 "$out/vp9-$depth.mkv"
+    ffmpeg -nostdin -v error -xerror -i "$out/vp9-$depth.mkv" -map 0:v:0 \
+        -c copy -f ivf "$out/$depth.ivf"
+done
+sha256sum "$out/"{8,10}.ivf "$out/"vp9-{8,10}.mkv >> "$out/generator.log"

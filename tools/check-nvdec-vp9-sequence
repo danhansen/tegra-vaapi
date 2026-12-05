@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s PROBE DRM_OBSERVER VENDOR_CAPTURE IVF_DIRECTORY NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+capture=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+tools=$(dirname "$(realpath -- "$0")")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+{
+    uname -r
+    rg 'MemAvailable|CmaFree' /proc/meminfo
+    sha256sum "$probe" "$observer" "$fixtures/"{8,10}.ivf
+} > "$out/manifest.txt"
+
+for depth in 8 10; do
+    run="$out/vp9-$depth"
+    "$probe" "$fixtures/$depth.ivf" > "$run.probabilities"
+    python3 - "$capture/vp9-$depth.drm.log" "$run.probabilities" <<'PY'
+from pathlib import Path
+import sys
+
+trace, generated = map(Path, sys.argv[1:])
+tables = [bytes.fromhex(line.split(" data ", 1)[1]) for line in trace.read_text().splitlines()
+          if " probabilities.before " in line]
+if len(tables) != 12 or any(len(table) != 3744 for table in tables):
+    raise SystemExit("expected 12 complete vendor entropy tables")
+if generated.read_bytes() != b"".join(tables):
+    raise SystemExit("the generated probability tables differ from the vendor submission")
+PY
+    timeout --kill-after=2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
+        TEGRA_DRM_BUFFERS=1 TEGRA_DRM_VP9_SETUP=1 \
+        "$probe" --decode "$node" "$fixtures/$depth.ivf" > "$run.direct" 2> "$run.decode.log" \
+        || { cat "$run.decode.log" >&2; exit 1; }
+    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 12
+    cmp "$run.direct" "$capture/vp9-$depth.software"
+    sha256sum "$run.direct" "$capture/vp9-$depth.software" "$run.probabilities" "$run.drm.log" >> "$out/manifest.txt"
+    printf '%s-bit VP9 hardware output and probability tables match across all 12 pictures\n' "$depth"
+done

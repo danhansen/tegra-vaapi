@@ -1,3 +1,4 @@
+#include "nvdec_vp9.hpp"
 #include "vp9_header.hpp"
 #include "vp9_probability.hpp"
 
@@ -17,7 +18,40 @@ std::uint32_t packet_size(const std::array<unsigned char, 12> &header)
     return size;
 }
 
-int dump(const char *path)
+void write_bytes(const std::byte *bytes, std::size_t size)
+{
+    std::cout.write(reinterpret_cast<const char *>(bytes), size);
+    if (!std::cout)
+        throw std::runtime_error("failed to write VP9 output");
+}
+
+struct Hardware {
+    explicit Hardware(const char *node)
+        : device(std::make_shared<tegra::DrmDevice>(node)), decoder(device), vic(device) {}
+
+    void write_picture(const std::vector<std::byte> &packet)
+    {
+        const auto frame = decoder.decode(packet);
+        const auto &layout = frame.layout;
+        const bool ten = layout.format == tegra::Pixel420::p010;
+        const unsigned row_bytes = layout.width * (ten ? 2 : 1);
+        const tegra::Nv12Layout linear{layout.width, layout.height, (row_bytes + 255) & ~255U};
+        if (!destination || destination->size() < linear.size())
+            destination = std::make_shared<tegra::GemBuffer>(device, linear.size());
+        frame.detile(vic, destination, linear.stride);
+        const auto map = destination->map_cpu();
+        for (unsigned y = 0; y < linear.height * 3 / 2; ++y)
+            write_bytes(map.data() + y * linear.stride, row_bytes);
+        std::cerr << frame.intra_blocks << " intra and " << frame.inter_blocks << " inter 8x8 blocks\n";
+    }
+
+    std::shared_ptr<tegra::DrmDevice> device;
+    tegra::NvdecVp9 decoder;
+    tegra::Vic42 vic;
+    std::shared_ptr<tegra::GemBuffer> destination;
+};
+
+int dump(const char *path, Hardware *hardware)
 {
     std::ifstream stream(path, std::ios::binary);
     std::array<char, 32> container{};
@@ -39,16 +73,18 @@ int dump(const char *path)
         std::vector<std::byte> bytes(size);
         if (!stream.read(reinterpret_cast<char *>(bytes.data()), bytes.size()))
             throw std::invalid_argument("truncated IVF packet");
-        auto frame = tegra::parse_vp9_frame(bytes, references, previous ? &*previous : nullptr);
-        const auto probabilities = contexts.prepare(bytes, frame);
-        contexts.commit(frame, probabilities);
-        for (unsigned index = 0; index < references.size(); ++index)
-            if (frame.refresh_refs & (1U << index))
-                references[index] = tegra::vp9_reference_geometry(frame);
-        previous = std::move(frame);
-        std::cout.write(reinterpret_cast<const char *>(probabilities.table.data()), probabilities.table.size());
-        if (!std::cout)
-            throw std::runtime_error("failed to write the VP9 probability table");
+        if (hardware) {
+            hardware->write_picture(bytes);
+        } else {
+            auto frame = tegra::parse_vp9_frame(bytes, references, previous ? &*previous : nullptr);
+            const auto probabilities = contexts.prepare(bytes, frame);
+            contexts.commit(frame, probabilities);
+            for (unsigned index = 0; index < references.size(); ++index)
+                if (frame.refresh_refs & (1U << index))
+                    references[index] = tegra::vp9_reference_geometry(frame);
+            previous = std::move(frame);
+            write_bytes(probabilities.table.data(), probabilities.table.size());
+        }
         ++frames;
     }
     if (!stream.eof() || !frames)
@@ -59,12 +95,19 @@ int dump(const char *path)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
-        std::cerr << "usage: tegra-vp9-forward-contexts input.ivf > probabilities.bin\n";
-        return 2;
-    }
     try {
-        return dump(argv[1]);
+        if (argc == 2)
+            return dump(argv[1], nullptr);
+        if (argc == 4 && std::string_view(argv[1]) == "--decode") {
+            std::ifstream soc("/sys/devices/soc0/soc_id");
+            unsigned id = 0;
+            if (!(soc >> id) || id != 25)
+                throw std::runtime_error("this probe requires Tegra194");
+            Hardware hardware(argv[2]);
+            return dump(argv[3], &hardware);
+        }
+        std::cerr << "usage: tegra-vp9-forward-contexts [--decode DRM_NODE] input.ivf > output.bin\n";
+        return 2;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;

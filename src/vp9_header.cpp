@@ -219,8 +219,7 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
     }
     if (!frame.key) {
         frame.high_precision_mv = bits.flag();
-        constexpr std::array filters{1U, 0U, 2U, 3U};
-        frame.interpolation_filter = bits.flag() ? 4 : filters[bits.read(2)];
+        frame.interpolation_filter = bits.flag() ? 4 : bits.read(2);
     }
     if (!frame.error_resilient) {
         frame.refresh_context = bits.flag();

@@ -57,6 +57,7 @@ private:
     friend class Vic42;
     friend class NvdecH264;
     friend class NvdecHevc;
+    friend class NvdecVp9;
     friend class NvencH264;
     friend class NvencHevc;
     std::shared_ptr<const DrmDevice> device_;

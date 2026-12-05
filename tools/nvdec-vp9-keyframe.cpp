@@ -55,7 +55,7 @@ int main(int argc, char **argv)
         tegra::Vic42 vic(device);
         const auto first = decoder.decode_keyframe(packet);
         const auto second = decoder.decode_keyframe(packet);
-        if (first.pixels == second.pixels)
+        if (first.shares_backing(second))
             throw std::runtime_error("second VP9 decode reused a retained output");
         const auto &layout = first.layout;
         const bool ten = layout.format == tegra::Pixel420::p010;
@@ -63,11 +63,7 @@ int main(int argc, char **argv)
         const tegra::Nv12Layout linear{layout.width, layout.height, (row_bytes + 255) & ~255U};
         auto destination = std::make_shared<tegra::GemBuffer>(device, linear.size());
         for (const auto *frame : {&first, &second}) {
-            if (ten)
-                vic.detile_p010(frame->pixels, frame->layout, destination,
-                                {linear.width, linear.height, linear.stride});
-            else
-                vic.detile_420(frame->pixels, frame->layout, destination, linear);
+            frame->detile(vic, destination, linear.stride);
             const auto map = destination->map_cpu();
             for (unsigned y = 0; y < linear.height * 3 / 2; ++y)
                 out.write(reinterpret_cast<const char *>(map.data() + y * linear.stride), row_bytes);

@@ -59,7 +59,7 @@ void pack_motion(Vp9ProbabilityTable &table)
     };
     take(0, 3); // Joint probabilities.
     // Reorganize the standard component-major motion table by syntax field.
-    for (const auto field : {std::pair{0U, 1U}, {11U, 1U}, {28U, 3U}, {31U, 1U},
+    for (const auto &field : {std::pair{0U, 1U}, {11U, 1U}, {28U, 3U}, {31U, 1U},
                             {32U, 1U}, {1U, 10U}, {22U, 6U}, {12U, 10U}}) {
         take(3 + field.first, field.second);
         take(36 + field.first, field.second);
@@ -206,8 +206,9 @@ void update_inter(Vp9BoolDecoder &bits, const Vp9Frame &frame, Vp9ForwardProbabi
 
     const auto &bias = frame.sign_bias;
     const bool compound_allowed = bias[0] != bias[1] || bias[0] != bias[2];
-    if (compound_allowed && bits.read()) {
-        result.reference_mode = bits.read() ? Vp9ReferenceMode::select : Vp9ReferenceMode::compound;
+    if (compound_allowed) {
+        if (bits.read())
+            result.reference_mode = bits.read() ? Vp9ReferenceMode::select : Vp9ReferenceMode::compound;
         if (bias[0] == bias[1]) {
             result.fixed_reference = 3;
             result.variable_references = {1, 2};

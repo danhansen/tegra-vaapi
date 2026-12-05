@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -37,8 +38,8 @@ struct Geometry {
         if (width == 1280 && height == 720 && frame.tile_columns_log2 == 2)
             filter_bytes = 876544;
         if (!filter_bytes || (frame.depth != 8 && frame.depth != 10) ||
-            frame.tile_rows_log2 || frame.segmented || !frame.show_frame)
-            throw std::invalid_argument("VP9 key frame outside the observed Xavier transport geometry");
+            frame.tile_rows_log2 || frame.segmented || !frame.show_frame || frame.uv_ac != frame.uv_dc)
+            throw std::invalid_argument("VP9 picture outside the observed Xavier transport geometry");
     }
 
     BlockLinear420 layout(bool ten) const
@@ -80,7 +81,9 @@ unsigned word(const std::byte *data, unsigned offset)
     return value;
 }
 
-void picture_setup(Buffer &setup, const Vp9Frame &frame, const Geometry &geometry, std::size_t length)
+void picture_setup(Buffer &setup, const Vp9Frame &frame, const Geometry &geometry,
+                   const Vp9Frame *previous, const Vp9ForwardProbabilities &probabilities,
+                   std::size_t length)
 {
     const auto mapped = setup.pixels->map_cpu();
     auto *data = mapped.data();
@@ -88,11 +91,23 @@ void picture_setup(Buffer &setup, const Vp9Frame &frame, const Geometry &geometr
     put(data, 0x30, 4, length);
     put(data, 0x40, 1, 3U << 2); // Tiled GOB16 selector.
     put(data, 0x44, 4, geometry.aligned_height * 912 / 256); // BSD control region.
+    if (!frame.key)
+        for (unsigned ref = 0; ref < frame.references.size(); ++ref) {
+            const auto offset = 0x48 + ref * 8;
+            put(data, offset, 2, frame.width);
+            put(data, offset + 2, 2, frame.height);
+            put(data, offset + 4, 2, geometry.width);
+            put(data, offset + 6, 2, geometry.width);
+            put(data, 0x6d + ref, 1, frame.sign_bias[ref]);
+        }
     put(data, 0x60, 2, frame.width);
     put(data, 0x62, 2, frame.height);
     put(data, 0x64, 2, geometry.width); // Both firmware pitches count samples.
     put(data, 0x66, 2, geometry.width);
-    put(data, 0x68, 1, 1 | (unsigned(frame.error_resilient) << 3));
+    const auto prev = frame.key ? nullptr : previous;
+    put(data, 0x68, 1, unsigned(frame.key) | (unsigned(prev && prev->key) << 1) |
+                       (unsigned(frame.error_resilient) << 3) |
+                       (unsigned(prev && prev->show_frame) << 4));
     put(data, 0x70, 1, frame.filter_level);
     put(data, 0x71, 1, frame.filter_sharpness);
     put(data, 0x72, 1, frame.quantizer);
@@ -101,6 +116,12 @@ void picture_setup(Buffer &setup, const Vp9Frame &frame, const Geometry &geometr
     put(data, 0x75, 1, frame.uv_dc);
     put(data, 0x76, 1, !frame.quantizer && !frame.y_dc && !frame.uv_dc && !frame.uv_ac);
     put(data, 0x77, 1, frame.transform_mode);
+    put(data, 0x78, 1, frame.high_precision_mv);
+    put(data, 0x79, 1, frame.interpolation_filter);
+    put(data, 0x7a, 1, static_cast<unsigned>(probabilities.reference_mode));
+    put(data, 0x7b, 1, probabilities.fixed_reference);
+    put(data, 0x7c, 1, probabilities.variable_references[0]);
+    put(data, 0x7d, 1, probabilities.variable_references[1]);
     put(data, 0x7e, 1, frame.tile_columns_log2);
     put(data, 0x7f, 1, frame.tile_rows_log2);
     put(data, 0xe4, 1, frame.filter_deltas);
@@ -128,9 +149,20 @@ void bind(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
 
 }  // namespace
 
+void Vp9Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, unsigned stride) const
+{
+    if (layout.format == Pixel420::p010)
+        vic.detile_p010(pixels_, layout, destination, {layout.width, layout.height, stride});
+    else
+        vic.detile_420(pixels_, layout, destination, {layout.width, layout.height, stride});
+}
+
 struct NvdecVp9::Workspace {
     const Geometry geometry;
-    Buffer setup, probabilities, counters, tiles, status, mv_write, mv_read, segment_read, segment_write, filter;
+    Buffer setup, probabilities, counters, tiles, status;
+    std::array<Buffer, 2> motion;
+    unsigned motion_destination = 0;
+    Buffer segment_read, segment_write, filter;
     std::unique_ptr<Buffer> stream;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
@@ -138,12 +170,17 @@ struct NvdecVp9::Workspace {
         : geometry(config), setup(device, channel, page, read), probabilities(device, channel, page, read),
           counters(device, channel, count_bytes, rw), tiles(device, channel, page, read),
           status(device, channel, page, rw),
-          mv_write(device, channel, geometry.sb_count * 1024, rw),
-          mv_read(device, channel, geometry.sb_count * 1024, rw),
+          motion{{{device, channel, geometry.sb_count * 1024, rw},
+                  {device, channel, geometry.sb_count * 1024, rw}}},
           segment_read(device, channel, align(geometry.sb_count * 32, page), rw),
           segment_write(device, channel, align(geometry.sb_count * 32, page), rw),
           filter(device, channel, geometry.filter_bytes, rw)
-    {}
+    {
+        for (auto &buffer : motion)
+            buffer.clear();
+        segment_read.clear();
+        segment_write.clear();
+    }
 };
 
 struct NvdecVp9::Output {
@@ -154,9 +191,16 @@ struct NvdecVp9::Output {
         : picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw) {}
 };
 
+struct NvdecVp9::StreamState {
+    std::optional<Vp9Frame> previous;
+    Vp9ForwardContexts contexts;
+    Vp9ReferenceMap geometry;
+    std::array<std::shared_ptr<Output>, 8> pictures;
+};
+
 NvdecVp9::NvdecVp9(std::shared_ptr<const DrmDevice> device)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
-      sync_(device_->ioctl())
+      sync_(device_->ioctl()), state_(std::make_unique<StreamState>())
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
@@ -168,35 +212,71 @@ NvdecVp9::~NvdecVp9() = default;
 
 Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet)
 {
+    return decode_packet(packet, true);
+}
+
+Vp9Decoded NvdecVp9::decode(const std::vector<std::byte> &packet)
+{
+    return decode_packet(packet, false);
+}
+
+Vp9Decoded NvdecVp9::decode_packet(const std::vector<std::byte> &packet, bool key_only)
+{
     if (packet.size() > 1572864 - page)
         throw std::invalid_argument("VP9 input exceeds the calibrated stream allocation");
-    const auto frame = parse_vp9_keyframe(packet);
-    const Geometry geometry(frame);
-    const auto layout = geometry.layout(frame.depth == 10);
-    const auto probabilities = vp9_keyframe_probabilities(packet);
-    const auto payload = frame.header_bytes + frame.compressed_bytes;
-    const auto length = packet.size() - payload;
     std::lock_guard lock(mutex_);
     if (pending_)
         throw std::logic_error("previous VP9 submission did not complete cleanly");
-    if (!work_ || work_->geometry.width != geometry.width || work_->geometry.height != geometry.height) {
-        work_.reset();
-        work_ = std::make_unique<Workspace>(device_, channel_, geometry);
+    auto &state = *state_;
+    const auto previous = state.previous ? &*state.previous : nullptr;
+    auto frame = key_only ? parse_vp9_keyframe(packet) : parse_vp9_frame(packet, state.geometry, previous);
+    const Geometry geometry(frame);
+    const auto layout = geometry.layout(frame.depth == 10);
+    const auto commit_context = frame.frame_parallel || !frame.refresh_context;
+    if (!key_only && !commit_context)
+        throw std::invalid_argument("VP9 backward entropy adaptation is not supported");
+    const auto probabilities = state.contexts.prepare(packet, frame);
+    const auto payload = frame.header_bytes + frame.compressed_bytes;
+    const auto length = packet.size() - payload;
+
+    // Hold each distinct reference backing through the fence. Two logical
+    // slots can refer to the same picture after a single refresh.
+    std::array<std::shared_ptr<Output>, 3> references{};
+    std::vector<BackingAccess::Reservation> reference_uses;
+    if (!frame.key) {
+        for (unsigned ref = 0; ref < references.size(); ++ref) {
+            const auto slot = frame.references[ref];
+            const auto &ref_geometry = state.geometry[slot];
+            if (ref_geometry.width != geometry.width || ref_geometry.height != geometry.height)
+                throw std::invalid_argument("VP9 scaled inter references are outside the observed transport");
+            const auto earlier = references.begin() + ref;
+            const auto &picture = state.pictures[slot];
+            if (std::find(references.begin(), earlier, picture) == earlier)
+                reference_uses.push_back(picture->picture.pixels->access_.reserve());
+            references[ref] = picture;
+        }
     }
-    auto &work = *work_;
+
+    std::unique_ptr<Workspace> replacement;
+    if (!work_ || work_->geometry.width != geometry.width || work_->geometry.height != geometry.height) {
+        if (!frame.key)
+            throw std::invalid_argument("VP9 resolution change needs a key frame");
+        replacement = std::make_unique<Workspace>(device_, channel_, geometry);
+    }
+    auto &work = replacement ? *replacement : *work_;
     const auto required = align(length + page, page);
     if (!work.stream || work.stream->pixels->size() < required) {
         work.stream.reset();
         work.stream = std::make_unique<Buffer>(device_, channel_, required, read);
     }
-    auto output = std::make_unique<Output>(device_, channel_, layout);
+    auto output = std::make_shared<Output>(device_, channel_, layout);
     {
         const auto stream = work.stream->pixels->map_cpu();
         std::copy(packet.begin() + payload, packet.end(), stream.data());
         std::fill_n(stream.data() + length, page, std::byte{0});
         const auto table = work.probabilities.pixels->map_cpu();
         static_assert(Vp9ProbabilityTable{}.size() == probability_bytes);
-        std::copy(probabilities.begin(), probabilities.end(), table.data());
+        std::copy(probabilities.table.begin(), probabilities.table.end(), table.data());
         const auto tiles = work.tiles.pixels->map_cpu();
         std::fill_n(tiles.data(), tile_bytes, std::byte{0});
         for (unsigned i = 0; i < frame.tiles.size(); ++i) {
@@ -206,13 +286,9 @@ Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet)
         put(tiles.data(), 0x6f4, 2, 9);
         put(tiles.data(), 0x6f6, 2, 1);
     }
-    work.mv_read.clear();
-    work.mv_write.clear();
-    work.segment_read.clear();
-    work.segment_write.clear();
     work.counters.clear();
     work.status.clear();
-    picture_setup(work.setup, frame, geometry, length);
+    picture_setup(work.setup, frame, geometry, previous, probabilities, length);
 
     Gather gather(68);
     method(gather, 0x200, 9); // VP9 application.
@@ -223,19 +299,19 @@ Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet)
     bind(gather, 0x5c4, work.counters.range());
     bind(gather, 0x5d0, work.tiles.range());
     bind(gather, 0x424, work.status.range());
-    bind(gather, 0x5d4, work.mv_write.range());
-    bind(gather, 0x5d8, work.mv_read.range());
+    bind(gather, 0x5d4, work.motion[work.motion_destination].range());
+    bind(gather, 0x5d8, work.motion[work.motion_destination ^ 1U].range());
     bind(gather, 0x5c8, work.segment_read.range());
     bind(gather, 0x5cc, work.segment_write.range());
     bind(gather, 0x5dc, work.filter.range());
-    const auto luma = output->picture.map.range(0, layout.luma_size());
-    const auto chroma = output->picture.map.range(layout.uv_offset, layout.chroma_size());
-    // A key frame has no references. Initialize all required relocation
-    // slots to the current backing, as in the verified vendor submission.
-    for (const unsigned image : {3, 0, 1, 2}) {
-        bind(gather, 0x430 + image * 4, luma, sector);
-        bind(gather, 0x474 + image * 4, chroma, sector);
-    }
+    const auto bind_picture = [&](unsigned slot, const Output &source) {
+        const auto &mapping = source.picture.map;
+        bind(gather, 0x430 + slot * 4, mapping.range(0, layout.luma_size()), sector);
+        bind(gather, 0x474 + slot * 4, mapping.range(layout.uv_offset, layout.chroma_size()), sector);
+    };
+    bind_picture(3, *output);
+    for (unsigned ref = 0; ref < references.size(); ++ref)
+        bind_picture(ref, frame.key ? *output : *references[ref]);
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync_.id());
@@ -253,25 +329,56 @@ Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet)
     submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
     submit.syncpt.id = sync_.id();
     submit.syncpt.increments = 1;
-    // Keep every DMA allocation private and alive until a verified completion.
+    // Keep every DMA allocation alive until a verified completion.
+    if (replacement)
+        work_ = std::move(replacement);
     pending_ = std::move(output);
-    if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
-        throw std::system_error(errno, std::generic_category(), "submit NVDEC VP9 key frame");
-    if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
-        throw std::runtime_error("NVDEC VP9 key-frame completion timed out");
-    const auto status = work.status.pixels->map_cpu();
-    const auto intra = word(status.data(), 16);
-    const auto inter = word(status.data(), 20);
-    const auto error = word(status.data(), 12);
-    const auto slice_error = word(status.data(), 52);
-    if (word(status.data(), 4) || error || slice_error || inter ||
-        intra < geometry.width * geometry.height / 64 || intra > geometry.sb_count * 64)
-        throw std::runtime_error("invalid NVDEC VP9 key-frame status: error=" + std::to_string(error) +
-                                 " slice_error=" + std::to_string(slice_error) +
-                                 " intra=" + std::to_string(intra) + " inter=" + std::to_string(inter));
-    auto decoded = pending_->picture.pixels;
-    pending_.reset();
-    return {std::move(decoded), layout, intra};
+    try {
+        if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
+            throw std::system_error(errno, std::generic_category(), "submit NVDEC VP9 picture");
+        if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
+            throw std::runtime_error("NVDEC VP9 picture completion timed out");
+    } catch (...) {
+        for (auto &reservation : reference_uses)
+            reservation.poison();
+        throw;
+    }
+    unsigned intra, inter;
+    try {
+        const auto status = work.status.pixels->map_cpu();
+        intra = word(status.data(), 16);
+        inter = word(status.data(), 20);
+        const auto error = word(status.data(), 12);
+        const auto slice_error = word(status.data(), 52);
+        const auto blocks = std::uint64_t(intra) + inter;
+        if (word(status.data(), 4) || error || slice_error || (frame.key && inter) ||
+            blocks < geometry.width * geometry.height / 64 || blocks > geometry.sb_count * 64)
+            throw std::runtime_error("invalid NVDEC VP9 picture status: error=" + std::to_string(error) +
+                                     " slice_error=" + std::to_string(slice_error) +
+                                     " intra=" + std::to_string(intra) + " inter=" + std::to_string(inter));
+    } catch (...) {
+        // The fence completed. Drop the broken prediction chain and let a
+        // new key frame allocate clean scratch in this session.
+        pending_.reset();
+        work_.reset();
+        state = {};
+        throw;
+    }
+    work.motion_destination ^= 1U;
+    if (commit_context) {
+        state.contexts.commit(frame, probabilities);
+        for (unsigned slot = 0; slot < state.pictures.size(); ++slot)
+            if (frame.refresh_refs & (1U << slot)) {
+                state.geometry[slot] = vp9_reference_geometry(frame);
+                state.pictures[slot] = pending_;
+            }
+        state.previous = std::move(frame);
+    } else {
+        // Standalone key-frame probes need no post-picture context.
+        state = {};
+    }
+    auto decoded = std::move(pending_);
+    return {decoded->picture.pixels, layout, intra, inter};
 }
 
 }  // namespace tegra

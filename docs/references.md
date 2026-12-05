@@ -379,3 +379,40 @@ slots refer to the same backing in the following picture. All 48
 pictures are visible and use frame-parallel context 0. This evidence
 does not cover count-driven backward adaptation, context switching,
 hidden pictures, or segmentation.
+
+### VP9 direct key and inter transport
+
+The direct decoder reproduced all 48 visible pictures from the four
+frame-parallel fixtures in `vp9-inter-xavier-20261205T234211Z/`.
+Each 320×240 and 1280×720 sequence at 8 and 10 bits submits 12 NVDEC
+and 12 VIC jobs. Every visible plane matches the native software
+decode byte for byte. The tests also check the host-generated
+probability tables against each vendor trace. Repeated key pictures
+pass independently at both geometries and depths, with the first
+decoded backing still held when decoding the second.
+
+Reference slots refresh after the firmware status passes. The private
+decoded backing can only be read back through VIC, so a caller cannot
+mutate a picture still in the prediction chain. Motion buffers rotate
+on completed pictures. An ambiguous submission keeps its allocations
+pinned and poisons referenced backings. A confirmed fence with invalid
+firmware status discards prediction state and permits a fresh key frame.
+The last two failure paths have source review and still require
+targeted fault injection.
+
+The published Tegra setup passes the raw VP9 interpolation selector
+and fills compound reference selectors whenever sign biases permit
+compound prediction. The current fixtures use switchable interpolation
+and equal sign biases. The vendor reference code and public structure
+names disagree on the two chroma delta fields. The direct transport
+rejects unequal AC and DC chroma deltas until a hardware fixture
+distinguishes the assignments. [Published Tegra VP9 setup](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328562.html)
+
+The same generator produced two 320×240 clips with frame-parallel
+decoding disabled in `vp9-backward-reference-20261205T234221Z/`.
+Their bitstream traces certify that flag on all 24 pictures, the
+vendor NVDEC outputs match software, and the traces retain both
+post-fence counts and the next submitted entropy table. These are the
+reference inputs for implementing backward adaptation. VP9 still
+requires that path, wider syntax and geometry coverage, and VA
+configuration before it can be exposed through the driver.
