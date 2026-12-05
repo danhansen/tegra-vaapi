@@ -51,6 +51,61 @@ void check_nv12(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &v
     std::puts("VIC4.2 verified exact NV12 luma and UV copy with different pitches");
 }
 
+void check_scale(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)
+{
+    constexpr tegra::Nv12Layout source_layout{64, 32, 256};
+    constexpr tegra::Nv12Layout target_layout{32, 16, 512};
+    auto source = std::make_shared<tegra::GemBuffer>(device, source_layout.size());
+    auto target = std::make_shared<tegra::GemBuffer>(device, target_layout.size() + 4096);
+    constexpr auto sentinel = std::byte{0x67};
+    constexpr std::array<unsigned, 4> luma{34, 92, 155, 213};
+    constexpr std::array<unsigned, 4> cb{55, 97, 137, 177};
+    constexpr std::array<unsigned, 4> cr{172, 130, 89, 49};
+    {
+        auto input = source->map_cpu();
+        auto output = target->map_cpu();
+        std::fill_n(input.data(), source->size(), std::byte{0xfe});
+        std::fill_n(output.data(), target->size(), sentinel);
+        for (unsigned y = 0; y < source_layout.height; ++y)
+            for (unsigned x = 0; x < source_layout.width; ++x)
+                input.data()[y * source_layout.stride + x] =
+                    static_cast<std::byte>(luma[(y >= 16 ? 2 : 0) + (x >= 32 ? 1 : 0)]);
+        for (unsigned y = 0; y < source_layout.height / 2; ++y)
+            for (unsigned pair = 0; pair < source_layout.width / 2; ++pair) {
+                const auto quadrant = (y >= 8 ? 2 : 0) + (pair >= 16 ? 1 : 0);
+                auto ptr = input.data() + (source_layout.height + y) * source_layout.stride +
+                           2 * pair;
+                ptr[0] = static_cast<std::byte>(cb[quadrant]);
+                ptr[1] = static_cast<std::byte>(cr[quadrant]);
+            }
+    }
+    vic.blit_nv12(source, source_layout, target, target_layout);
+    auto output = target->map_cpu();
+    // Interior markers avoid imposing an undocumented VIC interpolation kernel
+    // at the four boundaries. Their placement distinguishes scaling from a crop.
+    for (unsigned row_index = 0; row_index < 2; ++row_index)
+        for (unsigned col_index = 0; col_index < 2; ++col_index) {
+            const auto quadrant = row_index * 2 + col_index;
+            for (unsigned dy = 0; dy < 2; ++dy)
+                for (unsigned dx = 0; dx < 3; ++dx) {
+                    const auto y = 3 + row_index * 8 + dy;
+                    const auto x = 5 + col_index * 16 + dx;
+                    const auto actual = output.data()[y * target_layout.stride + x];
+                    if (std::to_integer<unsigned>(actual) != luma[quadrant])
+                        throw std::runtime_error("VIC scaled luma marker differed");
+                }
+            const auto chroma = output.data() + (target_layout.height + 2 + row_index * 4) *
+                                target_layout.stride + 2 * (3 + col_index * 8);
+            if (std::to_integer<unsigned>(chroma[0]) != cb[quadrant] ||
+                std::to_integer<unsigned>(chroma[1]) != cr[quadrant])
+                throw std::runtime_error("VIC scaled chroma marker differed");
+        }
+    if (!std::all_of(output.data() + target_layout.size(), output.data() + target->size(),
+                     [](std::byte value) { return value == sentinel; }))
+        throw std::runtime_error("VIC NV12 scale wrote outside the image extent");
+    std::puts("VIC4.2 verified 2x NV12 downscaling at 24 Y and 8 Cb/Cr markers");
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -99,6 +154,7 @@ int main(int argc, char **argv)
             throw std::runtime_error("VIC wrote outside the image extent");
         std::printf("VIC4.2 verified 2048 ARGB pixels and 4096 unused guard bytes\n");
         check_nv12(device, vic);
+        check_scale(device, vic);
         return 0;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
