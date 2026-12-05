@@ -16,6 +16,7 @@ constexpr unsigned vic42_version = 0x19;
 constexpr unsigned argb8888 = 32;
 constexpr unsigned nv12 = 67;
 constexpr unsigned centered_chroma = (1U << 7) | (1U << 9);
+constexpr unsigned block_linear = 1U << 11;
 constexpr unsigned application_id = 0x200;
 constexpr unsigned execute = 0x300;
 constexpr unsigned control = 0x704;
@@ -125,7 +126,6 @@ std::size_t Nv12Layout::size() const
 static Vic42Config nv12_config(Nv12Layout source, Nv12Layout destination,
                               std::optional<VicRect> source_region = std::nullopt)
 {
-    destination.size();
     const auto crop = source_region.value_or(VicRect{0, 0, source.width - 1, source.height - 1});
     if (crop.left > crop.right || crop.top > crop.bottom ||
         crop.right >= source.width || crop.bottom >= source.height ||
@@ -157,6 +157,7 @@ static Vic42Config nv12_config(Nv12Layout source, Nv12Layout destination,
 Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination)
 {
     source.size();
+    destination.size();
     return nv12_config(source, destination);
 }
 
@@ -201,6 +202,7 @@ void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layou
                        std::optional<VicRect> source_region)
 {
     source_layout.size();
+    destination_layout.size();
     const auto config = nv12_config(source_layout, destination_layout, source_region);
     const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
     const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
@@ -208,15 +210,32 @@ void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layou
            {std::move(source), source_luma, source_luma / 2});
 }
 
+void Vic42::tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
+                    std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout)
+{
+    source_layout.size();
+    const auto luma = destination_layout.luma_size();
+    const auto chroma = destination_layout.chroma_size();
+    const Nv12Layout tiled{destination_layout.width, destination_layout.height, destination_layout.stride};
+    auto config = nv12_config(source_layout, tiled);
+    const unsigned format = destination_layout.vu_order ? 68 : nv12;
+    write_le(config, 0x20, surface_geometry(format | centered_chroma | block_linear |
+             (destination_layout.block_height << 15), tiled.width, tiled.height));
+    const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
+    submit(config, {std::move(destination), luma, chroma, destination_layout.uv_offset,
+                    DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT},
+           {std::move(source), source_luma, source_luma / 2});
+}
+
 void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                         std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
                         std::optional<VicRect> source_region)
 {
+    destination_layout.size();
     const auto luma = source_layout.luma_size();
     const auto chroma = source_layout.chroma_size();
     auto config = nv12_config(
         {source_layout.width, source_layout.height, source_layout.stride}, destination_layout, source_region);
-    constexpr unsigned block_linear = 1U << 11;
     constexpr unsigned cache_32x8 = 1U << 19;
     const unsigned format = source_layout.vu_order ? 68 : nv12;
     write_le(config, 0x20, surface_geometry(nv12, destination_layout.width, destination_layout.height));
@@ -260,9 +279,10 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     write_method(gather, control, (vic42_config_size / 16) << 16);
     write_address(gather, config_offset, config_map_.range(0, config.size()));
     write_address(gather, filter_offset, filter_map_.range(0, filters_->size()));
-    write_address(gather, output_luma, target->range(0, destination.luma));
+    write_address(gather, output_luma, target->range(0, destination.luma), destination.relocation_flags);
     if (destination.chroma)
-        write_address(gather, output_chroma, target->range(destination.uv(), destination.chroma));
+        write_address(gather, output_chroma, target->range(destination.uv(), destination.chroma),
+                      destination.relocation_flags);
     if (input) {
         write_address(gather, input_luma, input->range(0, source.luma), source.relocation_flags);
         if (source.chroma)

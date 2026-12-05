@@ -18,7 +18,7 @@ struct Nv12Layout {
     std::size_t size() const;
 };
 
-// Tegra194 decoder output in pitch-aligned, sector-swizzled GOB storage.
+// Tegra194 4:2:0 surfaces in pitch-aligned, sector-swizzled GOB storage.
 struct BlockLinear420 {
     std::uint32_t width, height, stride, block_height;
     std::size_t uv_offset;
@@ -48,6 +48,9 @@ public:
     void blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                    std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
                    std::optional<VicRect> source_region = std::nullopt);
+
+    void tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
+                  std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout);
 
     void detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                     std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
