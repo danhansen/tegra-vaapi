@@ -24,8 +24,7 @@ struct HevcPicture {
     H264Slots::PictureId id = 1;
     int poc = 0;
     bool idr = true, reference = true;
-    unsigned header_skip_bits = 0;
-    std::vector<H264Slots::PictureId> references, list0, list1;
+    std::vector<H264Slots::PictureId> references;
 };
 
 struct HevcDecoded {

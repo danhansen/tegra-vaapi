@@ -1,4 +1,5 @@
 #include "nvdec_hevc.hpp"
+#include "hevc_slice.hpp"
 
 #include <algorithm>
 #include <array>
@@ -61,9 +62,8 @@ void address(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0
     gather.address(0, range, 8, flags);
 }
 
-void validate(const HevcSequence &p, const HevcPicture &picture, const std::vector<std::byte> &stream)
+void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice &slice)
 {
-    constexpr std::array start_code{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
     if (p.width != 1280 || p.height != 720 || (p.depth != 8 && p.depth != 10) || p.min_cb < 3 ||
         p.max_cb != 6 || p.min_cb > p.max_cb || p.min_tb < 2 || p.max_tb > 5 ||
         p.min_tb > p.max_tb || p.min_tb > p.min_cb ||
@@ -72,35 +72,15 @@ void validate(const HevcSequence &p, const HevcPicture &picture, const std::vect
         !p.default_l0 || p.default_l0 > 15 || !p.default_l1 || p.default_l1 > 15 ||
         p.qp_delta_depth > p.max_cb - p.min_cb || p.parallel_merge_log2 < 2 || p.parallel_merge_log2 > 4)
         throw std::invalid_argument("unsupported Xavier Main HEVC sequence settings");
-    if (stream.size() < 8 || stream.size() > 1572864 - page ||
-        !std::equal(start_code.begin(), start_code.end(), stream.begin()) || stream[5] != std::byte{1})
-        throw std::invalid_argument("invalid base-layer HEVC NAL framing");
-
-    const auto nal = std::to_integer<unsigned>(stream[4]);
-    const auto first = stream[6];
-    if (picture.idr) {
-        // The initial decoder path expects first slice, PPS 0 and I slice.
-        if ((nal != 0x26 && nal != 0x28) || (first & std::byte{0xbc}) != std::byte{0xac} ||
-            !picture.reference || picture.poc || picture.header_skip_bits || !picture.references.empty() ||
-            !picture.list0.empty() || !picture.list1.empty())
-            throw std::invalid_argument("invalid Main HEVC IDR slice or picture state");
-    } else {
-        // TRAIL_N and TRAIL_R at temporal layer zero; first slice, PPS 0.
-        if (nal != (picture.reference ? 2U : 0U) || (first & std::byte{0xc0}) != std::byte{0xc0} ||
-            !picture.header_skip_bits || picture.header_skip_bits > 65535 ||
-            picture.header_skip_bits > stream.size() * 8 - 48 || picture.references.empty() ||
-            picture.references.size() > 15 || picture.list0.empty() || picture.list1.empty() ||
-            picture.list0.size() > 16 || picture.list1.size() > 16)
-            throw std::invalid_argument("invalid Main HEVC predictive slice or picture state");
-    }
-
-    constexpr std::array next_nal{std::byte{0}, std::byte{0}, std::byte{1}};
-    if (std::search(stream.begin() + 6, stream.end(), next_nal.begin(), next_nal.end()) != stream.end())
-        throw std::invalid_argument("only one HEVC slice is supported");
+    if (picture.idr != slice.idr || picture.reference != slice.reference ||
+        (picture.idr ? picture.poc != 0 || !picture.references.empty()
+                     : picture.references.size() != slice.short_term.size() ||
+                       (static_cast<unsigned>(picture.poc) & 0xff) != slice.poc_lsb))
+        throw std::invalid_argument("HEVC client picture does not match the slice reference set");
 }
 
 void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
-          const H264Slots::Plan &plan, unsigned stream_bytes)
+          const H264Slots::Plan &plan, const HevcSlice &slice, unsigned stream_bytes)
 {
     // C5B0 nvdec_hevc_pic_s. Scaling lists and encryption are disabled.
     put(out, 0x30, stream_bytes);
@@ -124,14 +104,16 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
                    (unsigned(p.loop_filter_across_slices) << 17) | (p.parallel_merge_log2 << 22));
     put(out, 0x70, picture.references.size());
     put(out, 0xb4, (picture.idr ? 0x101U : 0) | (plan.destination() << 16) | (2U << 24));
-    put(out, 0xb8, picture.header_skip_bits);
+    put(out, 0xb8, slice.skip_bits);
     // Xavier reference setup uses these extra above-region offsets even
     // for ordinary 4:2:0 picture data.
     put(out, 0xe0, 2);
     put(out, 0xf0, filter_above_offset);
     put(out, 0xf4, sao_above_offset);
     put(out, 0xf8, 1U << 16); // Firmware error-recovery start position.
-    put(out, 0x100, 1U << 6); // Xavier picture-level setup.
+    // The firmware slice selector encodes P=0, B=1, I=2.
+    const unsigned slice_selector = slice.type == HevcSliceType::i ? 2 : slice.type == HevcSliceType::b ? 1 : 0;
+    put(out, 0x100, slice_selector << 5);
     put(out, 0x104, slice_edge_offset);
 }
 
@@ -197,7 +179,8 @@ HevcDecoded NvdecHevc::decode_idr(const HevcSequence &sequence, const std::vecto
 HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &picture,
                              const std::vector<std::byte> &annex_b)
 {
-    validate(sequence, picture, annex_b);
+    const auto slice = parse_hevc_slice(annex_b);
+    validate(sequence, picture, slice);
     if (sequence.depth != depth_)
         throw std::invalid_argument("HEVC output bit depth changed within the session");
     std::lock_guard lock(mutex_);
@@ -208,22 +191,29 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     std::array<Reference, picture_slots> next{};
     for (const auto slot : plan.reference_slots())
         next[slot] = references_[slot];
-    const auto ref_slot = [&](H264Slots::PictureId id) {
-        const auto ref = std::find(picture.references.begin(), picture.references.end(), id);
-        if (ref == picture.references.end())
-            throw std::invalid_argument("HEVC reference list points outside the retained picture set");
-        return plan.reference_slots()[ref - picture.references.begin()];
-    };
+    std::vector<unsigned> before, after;
+    for (const auto &ref : slice.short_term) {
+        const auto slot = std::find_if(plan.reference_slots().begin(), plan.reference_slots().end(),
+                                       [&](unsigned s) { return std::int64_t(next[s].poc) ==
+                                           std::int64_t(picture.poc) + ref.delta_poc; });
+        if (slot == plan.reference_slots().end())
+            throw std::invalid_argument("HEVC reference POC is no longer retained");
+        if (ref.used)
+            (ref.delta_poc < 0 ? before : after).push_back(*slot);
+    }
     std::array<std::byte, 32> lists{};
     unsigned scratch = plan.destination();
     if (!picture.idr) {
-        scratch = picture_slots;
+        auto l0 = before;
+        auto l1 = after;
+        l0.insert(l0.end(), after.begin(), after.end());
+        l1.insert(l1.end(), before.begin(), before.end());
+        if (l0.empty())
+            throw std::invalid_argument("HEVC predictive picture has an empty active reference list");
+        scratch = *std::min_element(l0.begin(), l0.end());
         for (unsigned n = 0; n < 16; ++n) {
-            const auto l0 = ref_slot(picture.list0[n % picture.list0.size()]);
-            const auto l1 = ref_slot(picture.list1[n % picture.list1.size()]);
-            lists[n] = static_cast<std::byte>(l0);
-            lists[n + 16] = static_cast<std::byte>(l1);
-            scratch = std::min({scratch, l0, l1});
+            lists[n] = static_cast<std::byte>(l0[n % l0.size()]);
+            lists[n + 16] = static_cast<std::byte>(l1[n % l1.size()]);
         }
     }
     const auto delta = [&](unsigned slot) {
@@ -247,7 +237,7 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     {
         const auto memory = work.setup.pixels->map_cpu();
         std::fill_n(memory.data(), page, std::byte{0});
-        pack(memory.data(), sequence, picture, plan, annex_b.size());
+        pack(memory.data(), sequence, picture, plan, slice, annex_b.size());
         std::copy(lists.begin(), lists.end(), memory.data() + 0x74);
         if (!picture.idr)
             for (unsigned slot = 0; slot < 16; ++slot) {

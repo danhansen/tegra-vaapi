@@ -1,0 +1,26 @@
+#pragma once
+
+#include <cstddef>
+#include <vector>
+
+namespace tegra {
+
+enum class HevcSliceType { b, p, i };
+
+struct HevcShortRef {
+    int delta_poc;
+    bool used;
+};
+
+struct HevcSlice {
+    HevcSliceType type;
+    bool idr, reference;
+    unsigned poc_lsb, skip_bits;
+    std::vector<HevcShortRef> short_term;
+};
+
+// For one base-layer slice, PPS 0, no SPS-selected sets or long-term refs.
+// Keep Annex B input escaped; only the parser consumes RBSP bytes.
+HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b);
+
+}  // namespace tegra
