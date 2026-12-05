@@ -37,7 +37,7 @@ struct Layout {
 
 Layout make_layout(unsigned width, unsigned height, Pixel420 format)
 {
-    if (width < 320 || width > 1920 || height < 240 || height > 1080 || (width | height) % 2)
+    if (!NvencHevc::valid_extent(width, height))
         throw std::invalid_argument("unsupported Xavier HEVC encode dimensions");
     const auto w = align(width, 32), h = align(height, 32), samples = align(w, 64);
     const bool main10 = format == Pixel420::p010;
@@ -83,14 +83,14 @@ unsigned word(const std::byte *source, unsigned offset)
     return result;
 }
 
-void profile_tier_level(Rbsp &out, unsigned profile)
+void profile_tier_level(Rbsp &out, unsigned profile, unsigned level)
 {
     out.bits(0, 3); // Profile space and Main tier.
     out.bits(profile, 5);
     out.bits(1U << (31 - profile), 32);
     out.bits(0, 24);
     out.bits(0, 24);
-    out.bits(153, 8); // Level 5.1, as used in the Xavier references.
+    out.bits(level, 8);
 }
 
 void ordering(Rbsp &out)
@@ -101,7 +101,7 @@ void ordering(Rbsp &out)
     out.ue(0);    // Unspecified maximum latency.
 }
 
-std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsigned height)
+std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsigned height, unsigned level)
 {
     const auto depth_offset = layout.input.format == Pixel420::p010 ? 2U : 0U;
     const auto profile = depth_offset ? 2U : 1U;
@@ -112,7 +112,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     vps.bits(0, 9); // One layer and one sub-layer.
     vps.bit(true);
     vps.bits(0xffff, 16);
-    profile_tier_level(vps, profile);
+    profile_tier_level(vps, profile, level);
     ordering(vps);
     vps.bits(0, 6); // Maximum layer ID.
     vps.ue(0);     // One layer set.
@@ -121,7 +121,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
 
     Rbsp sps;
     sps.bits(1, 8); // VPS ID zero, one sub-layer, temporal nesting.
-    profile_tier_level(sps, profile);
+    profile_tier_level(sps, profile, level);
     sps.ue(0); // SPS ID.
     sps.ue(1); // 4:2:0.
     sps.ue(layout.input.width);
@@ -311,14 +311,28 @@ struct NvencHevc::Workspace {
     const Reconstruction &latest() const { return *recon[frame & 1]; }
 };
 
-NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, Pixel420 format)
+bool NvencHevc::valid_extent(unsigned width, unsigned height)
+{
+    return width >= 320 && width <= 1920 && height >= 240 && height <= 1080 && (width | height) % 2 == 0;
+}
+
+bool NvencHevc::valid_level(unsigned level)
+{
+    constexpr std::array levels{30U, 60U, 63U, 90U, 93U, 120U, 123U, 150U, 153U};
+    return std::find(levels.begin(), levels.end(), level) != levels.end();
+}
+
+NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, Pixel420 format,
+                     unsigned level)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0x21)),
-      sync_(device_->ioctl()), width_(width), height_(height)
+      sync_(device_->ioctl()), width_(width), height_(height), level_(level)
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
         sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVENC channel does not match the qualified Xavier ABI");
+    if (!valid_level(level))
+        throw std::invalid_argument("unsupported HEVC Main tier level");
     work_ = std::make_unique<Workspace>(device_, channel_, make_layout(width, height, format));
 }
 
@@ -350,11 +364,13 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
         throw std::logic_error("HEVC encoder has no validated reconstruction");
     auto &work = *work_;
     const auto &latest = work.latest();
-    const NvencHevcSurface current(latest.y.backing, latest.uv.backing, reconstruction_layout(work.layout));
+    const NvencHevcSurface current(latest.y.backing, latest.uv.backing, reconstruction_layout(work.layout),
+                                  width_, height_);
     const auto &recon = retained ? *retained : current;
     const auto layout = recon.layout();
     if (layout.width != work.layout.input.width || layout.height != work.layout.input.height ||
-        layout.format != work.layout.input.format)
+        layout.format != work.layout.input.format ||
+        recon.visible_width() != width_ || recon.visible_height() != height_)
         throw std::invalid_argument("HEVC reconstruction does not match this encoder geometry");
     const auto row_bytes = width_ * (layout.format == Pixel420::p010 ? 2 : 1);
     const Nv12Layout output{width_, height_, align(row_bytes, 256)};
@@ -411,7 +427,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
             std::fill_n(initial.data(), layout.me, std::byte{0});
         }
     }
-    auto result = predicted ? std::vector<std::byte>{} : parameter_sets(layout, width_, height_);
+    auto result = predicted ? std::vector<std::byte>{} : parameter_sets(layout, width_, height_, level_);
     const auto source_geometry = source_layout();
     if (layout.input.format == Pixel420::p010)
         vic.tile_p010(std::move(source), {source_geometry.width, source_geometry.height, source_geometry.stride},
@@ -513,7 +529,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     // Commit prediction state only after the caller's access unit is ready.
     result.insert(result.end(), payload.data(), payload.data() + bytes);
     auto published = std::shared_ptr<const NvencHevcSurface>(new NvencHevcSurface(
-        recon.y.backing, recon.uv.backing, reconstruction_layout(layout)));
+        recon.y.backing, recon.uv.backing, reconstruction_layout(layout), width_, height_));
     recon.published = published;
     if (work.pending)
         slot = std::move(work.pending);

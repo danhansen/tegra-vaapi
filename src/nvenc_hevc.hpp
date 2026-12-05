@@ -13,6 +13,8 @@ class NvencHevcSurface {
 public:
     ~NvencHevcSurface() = default;
     BlockLinear420 layout() const { return layout_; }
+    unsigned visible_width() const { return visible_width_; }
+    unsigned visible_height() const { return visible_height_; }
     bool poisoned() const;
     void detile(Vic42 &vic, std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
                 std::optional<VicRect> source_region = std::nullopt) const;
@@ -22,11 +24,14 @@ public:
 
 private:
     friend class NvencHevc;
-    NvencHevcSurface(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma, BlockLinear420 layout)
-        : luma_(std::move(luma)), chroma_(std::move(chroma)), layout_(layout) {}
+    NvencHevcSurface(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
+                     BlockLinear420 layout, unsigned width, unsigned height)
+        : luma_(std::move(luma)), chroma_(std::move(chroma)), layout_(layout),
+          visible_width_(width), visible_height_(height) {}
 
     std::shared_ptr<GemBuffer> luma_, chroma_;
     BlockLinear420 layout_;
+    unsigned visible_width_, visible_height_;
 };
 
 struct NvencHevcResult {
@@ -39,9 +44,12 @@ struct NvencHevcResult {
 // coded rectangle, including right and bottom padding.
 class NvencHevc {
 public:
-    NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, Pixel420 format);
+    NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, Pixel420 format,
+              unsigned level = 153);
     ~NvencHevc();
 
+    static bool valid_extent(unsigned width, unsigned height);
+    static bool valid_level(unsigned level);
     Nv12Layout source_layout() const;
     NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);
     NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);
@@ -56,7 +64,7 @@ private:
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint sync_;
-    const unsigned width_, height_;
+    const unsigned width_, height_, level_;
     std::unique_ptr<Workspace> work_;
     std::mutex mutex_;
     unsigned index_ = 0;

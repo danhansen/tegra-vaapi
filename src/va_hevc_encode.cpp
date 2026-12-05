@@ -1,0 +1,108 @@
+#include "va_hevc_encode.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+
+namespace tegra::va {
+namespace {
+template<class T>
+VAStatus copy_record(std::optional<T> &record, unsigned size, const std::vector<std::byte> &bytes)
+{
+    if (record || size != sizeof(T) || bytes.size() != sizeof(T))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    record.emplace();
+    std::memcpy(&*record, bytes.data(), sizeof(T));
+    return VA_STATUS_SUCCESS;
+}
+
+bool invalid_ref(const VAPictureHEVC &ref)
+{
+    return ref.picture_id == VA_INVALID_SURFACE || (ref.flags & VA_PICTURE_HEVC_INVALID);
+}
+
+constexpr unsigned forbidden_picture = VA_PICTURE_HEVC_INVALID | VA_PICTURE_HEVC_FIELD_PIC |
+                                       VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE;
+}  // namespace
+
+VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes)
+{
+    switch (type) {
+    case VAEncSequenceParameterBufferType: return copy_record(sequence, size, bytes);
+    case VAEncPictureParameterBufferType: return copy_record(picture, size, bytes);
+    case VAEncSliceParameterBufferType: return copy_record(slice, size, bytes);
+    case VAEncMiscParameterBufferType: {
+        VAEncMiscParameterType misc{};
+        if (bytes.size() < sizeof(misc) || size != bytes.size())
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        std::memcpy(&misc, bytes.data(), sizeof(misc));
+        if (misc != VAEncMiscParameterTypeFrameRate)
+            return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+        VAEncMiscParameterFrameRate rate{};
+        if (frame_rate_seen || bytes.size() != sizeof(VAEncMiscParameterBuffer) + sizeof(rate))
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        std::memcpy(&rate, bytes.data() + sizeof(VAEncMiscParameterBuffer), sizeof(rate));
+        if (!(rate.framerate & 0xffff) || rate.framerate_flags.value)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        frame_rate_seen = true;
+        return VA_STATUS_SUCCESS;
+    }
+    default: return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+    }
+}
+
+HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferHEVC &seq,
+                                           Pixel420 format, unsigned width, unsigned height) const
+{
+    if (!picture || !slice)
+        throw std::invalid_argument("incomplete HEVC encode picture");
+    const auto &p = *picture;
+    const auto &s = *slice;
+    const auto &fields = seq.seq_fields.bits;
+    const auto depth = format == Pixel420::p010 ? 2U : 0U;
+    const bool idr = p.pic_fields.bits.idr_pic_flag;
+    const auto poc = p.decoded_curr_pic.pic_order_cnt;
+    const int qp = static_cast<int>(p.pic_init_qp) + s.slice_qp_delta;
+    const auto blocks = [](unsigned size) { return (size + 31) / 32; };
+    if (!NvencHevc::valid_extent(width, height) || seq.general_profile_idc != (depth ? 2U : 1U) ||
+        !NvencHevc::valid_level(seq.general_level_idc) || seq.general_tier_flag ||
+        blocks(seq.pic_width_in_luma_samples) != blocks(width) ||
+        blocks(seq.pic_height_in_luma_samples) != blocks(height) ||
+        fields.chroma_format_idc != 1 || fields.separate_colour_plane_flag ||
+        fields.bit_depth_luma_minus8 != depth || fields.bit_depth_chroma_minus8 != depth ||
+        fields.scaling_list_enabled_flag || fields.pcm_enabled_flag || fields.sps_temporal_mvp_enabled_flag ||
+        seq.log2_min_luma_coding_block_size_minus3 + seq.log2_diff_max_min_luma_coding_block_size != 2 ||
+        !seq.intra_period || seq.intra_period > 256 || seq.intra_idr_period != seq.intra_period ||
+        seq.ip_period > 1)
+        throw std::invalid_argument("unsupported HEVC encode sequence");
+    if (poc < 0 || static_cast<unsigned>(poc) >= seq.intra_period || ((poc == 0) != idr) ||
+        !p.pic_fields.bits.reference_pic_flag || p.decoded_curr_pic.flags & forbidden_picture ||
+        p.pic_fields.bits.coding_type != (idr ? 1U : 2U) ||
+        p.nal_unit_type != (idr ? 19U : 1U) || p.slice_pic_parameter_set_id ||
+        p.pic_fields.bits.tiles_enabled_flag || p.pic_fields.bits.entropy_coding_sync_enabled_flag ||
+        p.pic_fields.bits.weighted_pred_flag || p.pic_fields.bits.weighted_bipred_flag ||
+        p.pic_fields.bits.transquant_bypass_enabled_flag || p.pic_fields.bits.scaling_list_data_present_flag ||
+        p.pps_cb_qp_offset || p.pps_cr_qp_offset ||
+        !std::all_of(std::begin(p.reference_frames) + (idr ? 0 : 1),
+                     std::end(p.reference_frames), invalid_ref))
+        throw std::invalid_argument("unsupported HEVC encode picture fields");
+    if (s.slice_type != (idr ? 2U : 1U) || s.slice_segment_address ||
+        s.num_ctu_in_slice != blocks(width) * blocks(height) || s.slice_pic_parameter_set_id ||
+        !s.slice_fields.bits.last_slice_of_pic_flag || s.slice_fields.bits.dependent_slice_segment_flag ||
+        s.slice_fields.bits.slice_temporal_mvp_enabled_flag || s.slice_fields.bits.cabac_init_flag ||
+        s.slice_cb_qp_offset || s.slice_cr_qp_offset || qp < 0 || qp > 51)
+        throw std::invalid_argument("unsupported HEVC encode slice");
+    if (!idr) {
+        const auto &ref = p.reference_frames[0];
+        const auto &l0 = s.ref_pic_list0[0];
+        if (invalid_ref(ref) || ref.flags & forbidden_picture || ref.pic_order_cnt != poc - 1 ||
+            l0.picture_id != ref.picture_id || l0.pic_order_cnt != ref.pic_order_cnt ||
+            l0.flags & forbidden_picture || s.num_ref_idx_l0_active_minus1 ||
+            !std::all_of(std::begin(s.ref_pic_list0) + 1, std::end(s.ref_pic_list0), invalid_ref) ||
+            !std::all_of(std::begin(s.ref_pic_list1), std::end(s.ref_pic_list1), invalid_ref))
+            throw std::invalid_argument("HEVC encoder accepts only the immediately preceding reference");
+    }
+    return {width, height, seq.general_level_idc, unsigned(qp), unsigned(poc)};
+}
+
+}  // namespace tegra::va

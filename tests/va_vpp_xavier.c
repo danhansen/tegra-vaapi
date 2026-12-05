@@ -170,7 +170,7 @@ int main(int argc, char **argv)
         VAEntrypoint entrypoint[2];
         CHECK(vaMaxNumEntrypoints(va) <= 2);
         VA(vaQueryConfigEntrypoints(va, profiles[index], entrypoint, &count));
-        CHECK((count == 1 || (count == 2 && index == 2)) && entrypoint[0] == VAEntrypointVLD);
+        CHECK((count == 1 || (count == 2 && (index == 2 || index >= 4))) && entrypoint[0] == VAEntrypointVLD);
         if (count == 2)
             CHECK(entrypoint[1] == VAEntrypointEncSlice);
     }

@@ -4,6 +4,7 @@
 #include "va_h264.hpp"
 #include "va_h264_encode.hpp"
 #include "va_hevc.hpp"
+#include "va_hevc_encode.hpp"
 
 #include <va/va_backend.h>
 
@@ -20,6 +21,12 @@ struct DecodeSession;
 struct TiledSurface {
     std::shared_ptr<GemBuffer> pixels;
     BlockLinear420 layout;
+    std::shared_ptr<const NvencHevcSurface> hevc_reconstruction{};
+
+    bool poisoned() const
+    {
+        return hevc_reconstruction ? hevc_reconstruction->poisoned() : pixels->poisoned();
+    }
 };
 
 struct Surface {
@@ -36,7 +43,7 @@ struct Surface {
 
     bool poisoned() const
     {
-        return (backing && backing->poisoned()) || (tiled && tiled->pixels->poisoned());
+        return (backing && backing->poisoned()) || (tiled && tiled->poisoned());
     }
 };
 
@@ -62,6 +69,8 @@ struct EncodeSession {
 
     // These fields are used only by the display worker.
     std::unique_ptr<NvencH264> encoder;
+    std::unique_ptr<NvencHevc> hevc_encoder;
+    unsigned hevc_level = 0;
     bool needs_idr = false;
     unsigned encoder_width = 0, encoder_height = 0;
     std::weak_ptr<Surface> scheduled_reference;
@@ -88,6 +97,8 @@ struct Picture {
     std::optional<HevcInput> hevc;
     std::shared_ptr<EncodeSession> encode;
     std::optional<H264EncodeInput> h264_encode;
+    std::optional<HevcEncodeInput> hevc_encode;
+    std::optional<VAEncSequenceParameterBufferHEVC> hevc_encode_sequence;
     std::optional<VAEncSequenceParameterBufferH264> encode_sequence;
     std::optional<std::uint32_t> encode_frame_rate;
     std::vector<DecodeReference> retained;
@@ -102,6 +113,7 @@ struct Picture {
         h264.reset();
         hevc.reset();
         h264_encode.reset();
+        hevc_encode.reset();
         retained.clear();
     }
 };
@@ -147,6 +159,7 @@ public:
 
     VAStatus enqueue(Picture &picture);
     VAStatus enqueue_encode(Picture &picture);
+    VAStatus enqueue_hevc_encode(Picture &picture);
     VAStatus wait_coded(Buffer &buffer, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
     VAStatus retain_h264_references(Picture &picture);
     VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
@@ -169,7 +182,7 @@ private:
     struct Encode {
         std::shared_ptr<EncodeSession> session;
         std::shared_ptr<Buffer> coded;
-        NvencIdrParameters parameters;
+        std::variant<NvencIdrParameters, HevcEncodeParameters> parameters;
         std::shared_ptr<Surface> reference;
     };
     struct Job {
@@ -185,7 +198,9 @@ private:
     H264Slots::PictureId next_picture_id_ = 0;
 
     std::shared_ptr<GemBuffer> linear_for_encode(const Surface &surface);
-    void detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear);
+    std::shared_ptr<GemBuffer> pad_hevc_source(const Surface &source, Nv12Layout coded);
+    void detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear,
+                Nv12Layout layout, std::optional<VicRect> region);
 
     Vic42 vic_;
     std::mutex readback_mutex_;

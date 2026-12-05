@@ -45,14 +45,16 @@ std::shared_ptr<GemBuffer> Display::allocate(Nv12Layout layout)
     return std::make_shared<GemBuffer>(device, layout.size());
 }
 
-void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear)
+void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear,
+                     Nv12Layout layout, std::optional<VicRect> region)
 {
-    if (surface.format == Pixel420::p010)
-        vic_.detile_p010(surface.tiled->pixels, surface.tiled->layout, linear,
-                         p010_layout(surface.layout));
+    const auto &tiled = *surface.tiled;
+    if (tiled.hevc_reconstruction)
+        tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
+    else if (surface.format == Pixel420::p010)
+        vic_.detile_p010(tiled.pixels, tiled.layout, linear, p010_layout(layout), region);
     else
-        vic_.detile_420(surface.tiled->pixels, surface.tiled->layout, linear, surface.layout,
-                       VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
+        vic_.detile_420(tiled.pixels, tiled.layout, linear, layout, region);
 }
 
 std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
@@ -61,8 +63,35 @@ std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
         return surface.backing;
     auto linear = allocate(surface.layout);
     if (surface.tiled)
-        detile(surface, linear);
+        detile(surface, linear, surface.layout,
+               VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
     return linear;
+}
+
+std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12Layout coded)
+{
+    auto linear = linear_for_encode(source);
+    const auto visible = source.layout;
+    if (visible.width == coded.width && visible.height == coded.height && visible.stride == coded.stride)
+        return linear;
+    auto padded = allocate(coded);
+    const auto input = linear->map_cpu();
+    const auto output = padded->map_cpu();
+    const unsigned sample = source.format == Pixel420::p010 ? 2 : 1;
+    const unsigned visible_bytes = visible.width * sample;
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        const auto src_height = visible.height >> plane;
+        const auto dst_height = coded.height >> plane;
+        const auto unit = sample << plane;
+        for (unsigned y = 0; y < dst_height; ++y) {
+            const auto *from = input.data() + (plane * visible.height + std::min(y, src_height - 1)) * visible.stride;
+            auto *to = output.data() + (plane * coded.height + y) * coded.stride;
+            std::memcpy(to, from, visible_bytes);
+            for (unsigned x = visible_bytes; x < coded.width * sample; x += unit)
+                std::memcpy(to + x, from + visible_bytes - unit, unit);
+        }
+    }
+    return padded;
 }
 
 void Display::download_image(const Surface &surface, Buffer &image, unsigned row_bytes)
@@ -79,7 +108,8 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
             readback_.reset();
         if (!readback_)
             readback_ = allocate(surface.layout);
-        detile(surface, readback_);
+        detile(surface, readback_, surface.layout,
+               VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
         linear = readback_;
     }
     if (!linear)
@@ -172,6 +202,49 @@ VAStatus Display::enqueue_encode(Picture &picture)
         session.scheduled_reference = reconstructed;
         session.reference_epoch = reconstructed->write_epoch;
         session.frame_num = input.picture->frame_num;
+    }
+    return result;
+}
+
+VAStatus Display::enqueue_hevc_encode(Picture &picture)
+{
+    const auto &input = *picture.hevc_encode;
+    const auto &sequence = input.sequence ? input.sequence : picture.hevc_encode_sequence;
+    if (!sequence || !input.picture)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const auto coded = buffers.lookup(input.picture->coded_buf);
+    if (!coded || coded->type != VAEncCodedBufferType || coded->owner.lock().get() != &picture)
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    if (coded->queued || coded->maps || coded->coded_waiters)
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+
+    const auto &source = *picture.destination;
+    auto reconstructed = surfaces.lookup(input.picture->decoded_curr_pic.picture_id);
+    auto &session = *picture.encode;
+    const auto parameters = input.finish(*sequence, source.format, source.layout.width, source.layout.height);
+    const auto align32 = [](unsigned extent) { return (extent + 31) & ~31U; };
+    if (!reconstructed || reconstructed == picture.destination || reconstructed->format != source.format ||
+        reconstructed->layout.width < source.layout.width || reconstructed->layout.height < source.layout.height ||
+        reconstructed->layout.width > align32(source.layout.width) ||
+        reconstructed->layout.height > align32(source.layout.height))
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    std::shared_ptr<Surface> reference;
+    if (parameters.poc) {
+        reference = surfaces.lookup(input.picture->reference_frames[0].picture_id);
+        if (!reference || reference == reconstructed || reference == picture.destination ||
+            reference != session.scheduled_reference.lock() || reference->write_epoch != session.reference_epoch ||
+            (!reference->pending && reference->failure != VA_STATUS_SUCCESS))
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        if (parameters.poc != session.frame_num + 1)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    const auto result = queue({picture.destination, reconstructed, std::nullopt, std::nullopt,
+                               Encode{picture.encode, coded, parameters, reference}});
+    if (result == VA_STATUS_SUCCESS) {
+        picture.hevc_encode_sequence = sequence;
+        session.scheduled_reference = reconstructed;
+        session.reference_epoch = reconstructed->write_epoch;
+        session.frame_num = parameters.poc;
     }
     return result;
 }
@@ -372,12 +445,40 @@ void Display::process()
             try {
                 if (job.decode) {
                     tiled = decode(*job.decode);
+                } else if (job.encode &&
+                           std::holds_alternative<HevcEncodeParameters>(job.encode->parameters)) {
+                    const auto &encoded = *job.encode;
+                    auto &session = *encoded.session;
+                    const auto &params = std::get<HevcEncodeParameters>(encoded.parameters);
+                    const auto &source = *job.source;
+                    const bool refresh = !session.hevc_encoder || session.needs_idr ||
+                        params.width != session.encoder_width || params.height != session.encoder_height ||
+                        params.level != session.hevc_level;
+                    if (refresh && encoded.reference)
+                        throw std::invalid_argument("HEVC encode session requires an IDR");
+                    if (refresh) {
+                        session.hevc_encoder.reset();
+                        session.hevc_encoder = std::make_unique<NvencHevc>(
+                            device, params.width, params.height, source.format, params.level);
+                        session.encoder_width = params.width;
+                        session.encoder_height = params.height;
+                        session.hevc_level = params.level;
+                    }
+                    auto &encoder = *session.hevc_encoder;
+                    auto linear = pad_hevc_source(source, encoder.source_layout());
+                    auto picture = encoded.reference ? encoder.encode_p(vic_, linear, params.qp)
+                                                     : encoder.encode_idr(vic_, linear, params.qp);
+                    packet = std::move(picture.packet);
+                    average_qp = params.qp;
+                    const auto layout = picture.reconstruction->layout();
+                    tiled = TiledSurface{nullptr, layout, std::move(picture.reconstruction)};
                 } else if (job.encode) {
                     auto &encoded = *job.encode;
+                    const auto &parameters = std::get<NvencIdrParameters>(encoded.parameters);
                     auto &encoder = encoded.session->encoder;
                     if (encoded.session->needs_idr && encoded.reference)
                         throw std::runtime_error("H.264 encoder requires a new IDR after a failed picture");
-                    const auto &headers = encoded.parameters.headers;
+                    const auto &headers = parameters.headers;
                     const bool new_size = headers.width != encoded.session->encoder_width ||
                                           headers.height != encoded.session->encoder_height;
                     if (new_size && encoded.reference)
@@ -399,8 +500,8 @@ void Display::process()
                     auto pixels = std::make_shared<GemBuffer>(device, NvencH264::reconstruction_size(layout));
                     auto linear = linear_for_encode(*job.source);
                     auto output = encoded.reference
-                        ? encoder->encode_p(vic_, linear, job.source->layout, encoded.parameters, pixels)
-                        : encoder->encode_idr(vic_, linear, job.source->layout, encoded.parameters, pixels);
+                        ? encoder->encode_p(vic_, linear, job.source->layout, parameters, pixels)
+                        : encoder->encode_idr(vic_, linear, job.source->layout, parameters, pixels);
                     packet = std::move(output.packet);
                     average_qp = output.average_qp;
                     tiled = TiledSurface{std::move(pixels), reconstructed_layout};
@@ -412,15 +513,11 @@ void Display::process()
                     const auto target = job.destination->layout;
                     const auto region = job.source_region.value_or(
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
-                    if (source.format == Pixel420::p010) {
-                        if (source.tiled)
-                            vic_.detile_p010(source.tiled->pixels, source.tiled->layout, output,
-                                             p010_layout(target), region);
-                        else
-                            vic_.blit_p010(source.backing, p010_layout(source.layout), output,
-                                           p010_layout(target), region);
-                    } else if (source.tiled) {
-                        vic_.detile_420(source.tiled->pixels, source.tiled->layout, output, target, region);
+                    if (source.tiled) {
+                        detile(source, output, target, region);
+                    } else if (source.format == Pixel420::p010) {
+                        vic_.blit_p010(source.backing, p010_layout(source.layout), output,
+                                      p010_layout(target), region);
                     } else {
                         vic_.blit_nv12(source.backing, source.layout, output, target, job.source_region);
                     }
@@ -463,6 +560,8 @@ void Display::process()
                 } else {
                     coded.segment.status = VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW;
                     result = VA_STATUS_ERROR_NOT_ENOUGH_BUFFER;
+                    if (std::holds_alternative<HevcEncodeParameters>(job.encode->parameters))
+                        job.encode->session->needs_idr = true;
                 }
             }
             coded.coded_result = result;
