@@ -46,6 +46,12 @@ static void prefix(unsigned long number, int fd, const char *operation)
             now.tv_sec, now.tv_nsec, syscall(SYS_gettid), number, fd, operation);
 }
 
+// The vendor uses a 72-byte request on Xavier. The public arguments are
+// the 64-byte prefix. Log extra bytes as opaque data until identified.
+#define OBSERVED_EXTENDED_SUBMIT \
+    _IOC(_IOC_READ | _IOC_WRITE, DRM_IOCTL_BASE, DRM_COMMAND_BASE + 0x14, \
+         sizeof(struct drm_tegra_channel_submit) + 8)
+
 static void record_submit(unsigned long number, int fd,
                           const struct drm_tegra_channel_submit *job)
 {
@@ -107,7 +113,8 @@ static void record_result(unsigned long number, int fd, unsigned long request,
                     op->handle, op->mapping, op->flags);
             break;
         }
-        case DRM_IOCTL_TEGRA_CHANNEL_SUBMIT: {
+        case DRM_IOCTL_TEGRA_CHANNEL_SUBMIT:
+        case OBSERVED_EXTENDED_SUBMIT: {
             const struct drm_tegra_channel_submit *op = arg;
             fprintf(log_file, " ctx=%u sync=%u value=%u", op->context,
                     op->syncpt.id, op->syncpt.value);
@@ -132,6 +139,7 @@ static int observes(unsigned long request, int fd)
     case DRM_IOCTL_TEGRA_CHANNEL_MAP:
     case DRM_IOCTL_TEGRA_CHANNEL_UNMAP:
     case DRM_IOCTL_TEGRA_CHANNEL_SUBMIT:
+    case OBSERVED_EXTENDED_SUBMIT:
     case DRM_IOCTL_TEGRA_SYNCPOINT_ALLOCATE:
     case DRM_IOCTL_TEGRA_SYNCPOINT_FREE:
     case DRM_IOCTL_TEGRA_SYNCPOINT_WAIT: {
@@ -157,9 +165,17 @@ int ioctl(int fd, unsigned long request, ...)
     unsigned long number = 0;
     if (trace) {
         number = atomic_fetch_add(&sequence, 1) + 1;
-        if (request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT) {
+        if (request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT || request == OBSERVED_EXTENDED_SUBMIT) {
             flockfile(log_file);
             record_submit(number, fd, arg);
+            if (request == OBSERVED_EXTENDED_SUBMIT) {
+                const unsigned char *payload = arg;
+                prefix(number, fd, "submit.extra");
+                for (unsigned index = sizeof(struct drm_tegra_channel_submit);
+                     index < _IOC_SIZE(request); ++index)
+                    fprintf(log_file, " %02x", (unsigned int)payload[index]);
+                fputc('\n', log_file);
+            }
             fflush(log_file);
             funlockfile(log_file);
         }
