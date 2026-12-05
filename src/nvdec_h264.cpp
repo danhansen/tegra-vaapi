@@ -248,6 +248,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     const auto required = stream.bytes.size() + scratch_alignment;
     if (!workspace.bitstream || workspace.bitstream->buffer->size() < required) {
         const auto capacity = align(required, scratch_alignment);
+        workspace.bitstream.reset();
         workspace.bitstream = std::make_unique<JobBuffer>(channel_, device_, capacity, input);
     }
 
