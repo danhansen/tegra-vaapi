@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+native=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$native" -version
+    ffmpeg -version
+    sha256sum "$probe" "$observer" "$native" "$(command -v ffmpeg)"
+} > "$out/manifest.txt"
+
+check() {
+    local size=$1 depth=$2 qp=$3
+    local width=${size%x*} height=${size#*x} name="$out/$1-$2-qp$3"
+    local format=yuv420p profile=1
+    if [[ $depth == 10 ]]; then format=yuv420p10le; profile=2; fi
+    rg 'MemAvailable|CmaFree' /proc/meminfo > "$name.meminfo"
+    timeout -k 2 12 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
+        "$probe" "$node" "$name.hevc" "$width" "$height" "$depth" "$qp" > "$name.probe.log" 2>&1 \
+        || { cat "$name.probe.log" >&2; exit 1; }
+    "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
+        -pix_fmt "$format" -f rawvideo "$name.yuv"
+    ffmpeg -nostdin -hide_banner -v info -xerror -i "$name.hevc" -c copy -bsf:v trace_headers \
+        -f null - > "$name.headers.log" 2>&1
+    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 1
+    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 1
+    local field
+    field=$(awk '/ general_profile_idc / && !seen++ { print $NF }' "$name.headers.log")
+    test "$field" -eq "$profile"
+    field=$(awk '/ bit_depth_luma_minus8 / && !seen++ { print $NF }' "$name.headers.log")
+    test "$((field + 8))" -eq "$depth"
+    field=$(awk '/ slice_qp_delta / && !seen++ { print $NF }' "$name.headers.log")
+    test "$((field + 26))" -eq "$qp"
+    python3 - "$name.yuv" "$width" "$height" "$depth" "$qp" <<'PY'
+from pathlib import Path
+from struct import unpack_from
+import sys
+
+path, width, height, depth, qp = sys.argv[1], *map(int, sys.argv[2:])
+data = Path(path).read_bytes()
+sample_size = 2 if depth == 10 else 1
+expected_size = width * height * 3 // 2 * sample_size
+if len(data) != expected_size:
+    raise SystemExit(f"{path}: expected {expected_size} bytes, got {len(data)}")
+if qp == 4:
+    offset = 0
+    for plane, base in enumerate((336, 480, 640)):
+        w, h = (width, height) if plane == 0 else (width // 2, height // 2)
+        for row, y in enumerate((h // 4, 3 * h // 4)):
+            for col, x in enumerate((w // 4, 3 * w // 4)):
+                sample = offset + y * w + x
+                quadrant = 2 * row + col
+                if depth == 10:
+                    actual = unpack_from("<H", data, 2 * sample)[0]
+                    expected = base + quadrant
+                else:
+                    actual = data[sample]
+                    expected = base // 4 + 8 * quadrant
+                if actual != expected:
+                    raise SystemExit(f"{path}: plane {plane} quadrant {quadrant} got {actual}, expected {expected}")
+        offset += w * h
+PY
+    sha256sum "$name.hevc" "$name.yuv" "$name.drm.log" >> "$out/manifest.txt"
+    cat "$name.probe.log"
+}
+
+for resolution in 320x240 640x480 854x480 1280x720 1920x1080; do
+    for depth in 8 10; do
+        check "$resolution" "$depth" 4
+    done
+done
+for qp in 17 30; do
+    for depth in 8 10; do
+        check 320x240 "$depth" "$qp"
+    done
+done
