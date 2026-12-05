@@ -68,15 +68,17 @@ std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
     return linear;
 }
 
-std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12Layout coded)
+std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12Layout coded,
+                                                    std::shared_ptr<GemBuffer> &staging)
 {
     auto linear = linear_for_encode(source);
     const auto visible = source.layout;
     if (visible.width == coded.width && visible.height == coded.height && visible.stride == coded.stride)
         return linear;
-    auto padded = allocate(coded);
+    if (!staging)
+        staging = allocate(coded);
     const auto input = linear->map_cpu();
-    const auto output = padded->map_cpu();
+    const auto output = staging->map_cpu();
     const unsigned sample = source.format == Pixel420::p010 ? 2 : 1;
     const unsigned visible_bytes = visible.width * sample;
     for (unsigned plane = 0; plane < 2; ++plane) {
@@ -91,7 +93,7 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
                 std::memcpy(to + x, from + visible_bytes - unit, unit);
         }
     }
-    return padded;
+    return staging;
 }
 
 void Display::download_image(const Surface &surface, Buffer &image, unsigned row_bytes)
@@ -460,6 +462,7 @@ void Display::process()
                     if (refresh && encoded.reference)
                         throw std::invalid_argument("HEVC encode session requires an IDR");
                     if (refresh) {
+                        session.hevc_upload.reset();
                         session.hevc_encoder.reset();
                         session.hevc_encoder = std::make_unique<NvencHevc>(
                             device, params.width, params.height, source.format, params.level);
@@ -472,7 +475,7 @@ void Display::process()
                          encoded.reference->tiled->hevc_reconstruction != session.hevc_reference.lock()))
                         throw std::invalid_argument("HEVC encode reference is not the preceding reconstruction");
                     auto &encoder = *session.hevc_encoder;
-                    auto linear = pad_hevc_source(source, encoder.source_layout());
+                    auto linear = pad_hevc_source(source, encoder.source_layout(), session.hevc_upload);
                     auto picture = encoded.reference ? encoder.encode_p(vic_, linear, params.qp)
                                                      : encoder.encode_idr(vic_, linear, params.qp);
                     packet = std::move(picture.packet);

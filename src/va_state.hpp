@@ -70,6 +70,7 @@ struct EncodeSession {
     // These fields are used only by the display worker.
     std::unique_ptr<NvencH264> encoder;
     std::unique_ptr<NvencHevc> hevc_encoder;
+    std::shared_ptr<GemBuffer> hevc_upload;
     unsigned hevc_level = 0;
     std::weak_ptr<const NvencHevcSurface> hevc_reference;
     bool needs_idr = false;
@@ -199,7 +200,8 @@ private:
     H264Slots::PictureId next_picture_id_ = 0;
 
     std::shared_ptr<GemBuffer> linear_for_encode(const Surface &surface);
-    std::shared_ptr<GemBuffer> pad_hevc_source(const Surface &source, Nv12Layout coded);
+    std::shared_ptr<GemBuffer> pad_hevc_source(const Surface &source, Nv12Layout coded,
+                                                std::shared_ptr<GemBuffer> &staging);
     void detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear,
                 Nv12Layout layout, std::optional<VicRect> region);
 
