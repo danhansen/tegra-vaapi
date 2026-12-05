@@ -17,7 +17,7 @@ constexpr unsigned mbhist_bytes = 8448;
 constexpr unsigned history_bytes = 178 * 256;
 // The firmware indexes persistent colocated motion data by picture slot.
 // Geometry is still the qualified 80x45 MB case, padded to 46 MB rows.
-constexpr unsigned colocated_bytes = 235520 * H264Slots::slot_count;
+constexpr unsigned colocated_slot_bytes = 235520;
 constexpr unsigned config_size = 1024;
 constexpr unsigned status_size = 64;
 constexpr unsigned scratch_alignment = 4096;
@@ -159,8 +159,8 @@ struct NvdecH264::Workspace {
     JobBuffer colocated, history, mbhist, histogram;
 
     Workspace(const std::shared_ptr<const EngineChannel> &channel,
-              const std::shared_ptr<const DrmDevice> &device)
-        : colocated(channel, device, colocated_bytes, scratch),
+              const std::shared_ptr<const DrmDevice> &device, unsigned reference_slots)
+        : colocated(channel, device, colocated_slot_bytes * reference_slots, scratch),
           history(channel, device, history_bytes, scratch),
           mbhist(channel, device, mbhist_bytes, scratch),
           histogram(channel, device, scratch_alignment, scratch) {}
@@ -179,15 +179,17 @@ struct NvdecH264::Job {
           pixels(channel, device, output_layout.uv_offset + output_layout.chroma_size(), scratch) {}
 };
 
-NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device)
+NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
-      syncpoint_(device_->ioctl())
+      syncpoint_(device_->ioctl()), max_references_(max_references)
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
         syncpoint_.id() >= (1U << 10))
         throw std::invalid_argument("NVDEC is not the qualified Tegra194 channel");
-    workspace_ = std::make_unique<Workspace>(channel_, device_);
+    if (max_references_ >= H264Slots::slot_count)
+        throw std::invalid_argument("H.264 reference limit exceeds decoder slots");
+    workspace_ = std::make_unique<Workspace>(channel_, device_, max_references_ + 1);
 }
 
 NvdecH264::~NvdecH264() = default;
@@ -195,6 +197,8 @@ NvdecH264::~NvdecH264() = default;
 NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Picture &picture)
 {
     validate(stream, picture);
+    if (picture.refs.size() > max_references_)
+        throw std::invalid_argument("H.264 picture exceeds the session reference limit");
     std::lock_guard lock(mutex_);
     if (pending_)
         throw std::logic_error("NVDEC session has an unresolved job");

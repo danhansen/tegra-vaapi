@@ -118,9 +118,9 @@ tegra::H264Picture next_picture(std::istream &metadata, tegra::H264Controls para
 
 std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice> &device,
                                          const std::vector<tegra::H264SliceStream> &streams,
-                                         tegra::H264Controls controls, std::istream *metadata)
+                                         tegra::H264Controls controls, std::istream *metadata, unsigned max_references)
 {
-    tegra::NvdecH264 decoder(device);
+    tegra::NvdecH264 decoder(device, max_references);
     tegra::Vic42 vic(device);
     std::map<int, std::shared_ptr<tegra::GemBuffer>> surfaces;
     std::map<int, std::vector<unsigned char>> presentation;
@@ -129,6 +129,14 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
         picture.controls = controls;
         if (metadata)
             picture = next_picture(*metadata, controls, surfaces, index);
+        for (auto it = surfaces.begin(); it != surfaces.end();) {
+            const bool retained = std::any_of(picture.refs.begin(), picture.refs.end(),
+                [&](const tegra::H264Reference &ref) { return ref.top_order == it->first; });
+            if (retained)
+                ++it;
+            else
+                it = surfaces.erase(it);
+        }
         const auto decoded = decoder.decode(streams[index], picture);
         std::printf("NVDEC picture %u POC %d completed %u macroblocks with no reported errors\n",
                     index, picture.top_order, decoded.macroblocks);
@@ -171,7 +179,9 @@ int main(int argc, char **argv)
                 throw std::runtime_error("could not open the fixture picture plan");
         }
         auto device = std::make_shared<tegra::DrmDevice>(argc == 7 ? argv[6] : "/dev/dri/renderD128");
-        const auto actual = decode_fixture(device, streams, parameters, metadata.is_open() ? &metadata : nullptr);
+        const auto actual = decode_fixture(device, streams, parameters,
+                                           metadata.is_open() ? &metadata : nullptr,
+                                           metadata.is_open() ? (std::string_view(argv[1]) == "baseline" ? 3 : 4) : 0);
         std::ofstream output(argv[4], std::ios::binary);
         output.write(reinterpret_cast<const char *>(actual.data()), expected.size());
         output.close();

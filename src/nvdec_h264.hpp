@@ -58,7 +58,7 @@ struct NvdecH264Result {
 
 class NvdecH264 {
 public:
-    explicit NvdecH264(std::shared_ptr<const DrmDevice> device);
+    explicit NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references = 16);
     ~NvdecH264();
     NvdecH264(const NvdecH264 &) = delete;
     NvdecH264 &operator=(const NvdecH264 &) = delete;
@@ -72,6 +72,7 @@ private:
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint syncpoint_;
     H264Slots slots_;
+    unsigned max_references_;
     std::uint32_t picture_index_ = 0;
     std::array<std::weak_ptr<GemBuffer>, H264Slots::slot_count> slot_pixels_;
     std::unique_ptr<Workspace> workspace_;
