@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 std::vector<std::byte> read_packet(const char *path)
@@ -21,11 +22,18 @@ std::vector<std::byte> read_packet(const char *path)
 
 int main(int argc, char **argv)
 {
-    if (argc != 5) {
-        std::cerr << "usage: " << argv[0] << " DRM_NODE KEYFRAME GENERATED_PROBABILITIES OUTPUT\n";
-        return 2;
-    }
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--probabilities-only") {
+            const auto probabilities = tegra::vp9_keyframe_probabilities(read_packet(argv[2]));
+            std::cout.write(reinterpret_cast<const char *>(probabilities.data()), probabilities.size());
+            if (!std::cout)
+                throw std::runtime_error("could not save generated VP9 probability table");
+            return 0;
+        }
+        if (argc != 5) {
+            std::cerr << "usage: " << argv[0] << " DRM_NODE KEYFRAME GENERATED_PROBABILITIES OUTPUT\n";
+            return 2;
+        }
         std::ifstream soc("/sys/devices/soc0/soc_id");
         unsigned id = 0;
         if (!(soc >> id) || id != 25)

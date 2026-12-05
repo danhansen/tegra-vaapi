@@ -44,6 +44,8 @@ if len(oracle) != frame_bytes * validated["frames"]:
     raise SystemExit("reference decode does not contain the validated frame count")
 target.with_suffix(".software").write_bytes(oracle[:frame_bytes] * 2)
 PY
+    "$probe" --probabilities-only "$capture/key-$depth.vp9" > "$run.preflight"
+    cmp "$run.preflight" "$run.captured-probabilities"
     timeout --kill-after=2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
         "$probe" "$node" "$capture/key-$depth.vp9" "$run.probabilities" "$run.direct" > "$run.decode.log" 2>&1 \
         || { cat "$run.decode.log" >&2; exit 1; }
