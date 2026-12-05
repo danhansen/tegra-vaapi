@@ -24,6 +24,7 @@ run=(podman run --rm --network none --cap-drop ALL --group-add keep-groups
     -v "$out:/out" -v "$observer:/observer.so:ro"
     -v "$main:/main.mkv:ro" -v "$main10:/main10.mkv:ro"
     --entrypoint /usr/bin/timeout "$image" -k 2 25)
+result=0
 for profile in main main10; do
     format=yuv420p
     if [[ "$profile" == main10 ]]; then format=yuv420p10le; fi
@@ -43,10 +44,15 @@ for profile in main main10; do
     if [[ "$profile" == main10 ]]; then
         grep -q 'pixfmt:p010le' "$out/$profile.hevc_nvmpi.log"
     fi
-    cmp "$out/$profile.hevc.framemd5" "$out/$profile.hevc_nvmpi.framemd5"
+    if cmp -s "$out/$profile.hevc.framemd5" "$out/$profile.hevc_nvmpi.framemd5"; then
+        printf '%s hardware and software match for 12 %s pictures\n' "$profile" "$format"
+    else
+        printf '%s hardware differs from software at %s\n' "$profile" "$format" >&2
+        result=1
+    fi
     test "$(grep -c '^[0-9]' "$out/$profile.hevc.framemd5")" -eq 12
     grep -q 'config.before.*method=0x404 .*data 00' "$out/$profile.drm.log"
     grep -q 'scaling.before.*method=0x580' "$out/$profile.drm.log"
     grep -q 'status.after.*method=0x424' "$out/$profile.drm.log"
-    printf '%s hardware and software match for 12 %s pictures\n' "$profile" "$format"
 done
+exit "$result"
