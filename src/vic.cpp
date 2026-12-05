@@ -13,12 +13,17 @@ namespace {
 constexpr unsigned vic_class = 0x5d;
 constexpr unsigned vic42_version = 0x19;
 constexpr unsigned argb8888 = 32;
+constexpr unsigned nv12 = 67;
+constexpr unsigned centered_chroma = (1U << 7) | (1U << 9);
 constexpr unsigned application_id = 0x200;
 constexpr unsigned execute = 0x300;
 constexpr unsigned control = 0x704;
 constexpr unsigned config_offset = 0x708;
 constexpr unsigned filter_offset = 0x70c;
 constexpr unsigned output_luma = 0x720;
+constexpr unsigned output_chroma = 0x724;
+constexpr unsigned input_luma = 0x1200;
+constexpr unsigned input_chroma = 0x1204;
 constexpr unsigned method_write = 0x10100002;
 constexpr unsigned syncpoint_write = 0x20000001;
 constexpr unsigned increment_on_engine_done = 1U << 10;
@@ -48,6 +53,25 @@ void write_address(Gather &gather, unsigned method, BufferRange range)
     gather.append(method_write);
     gather.append(method / 4);
     gather.address(0, range, 8);
+}
+
+std::uint64_t surface_geometry(unsigned format, unsigned width, unsigned height)
+{
+    return format | (std::uint64_t(width - 1) << 32) | (std::uint64_t(height - 1) << 46);
+}
+
+std::uint64_t plane_geometry(unsigned luma_stride, unsigned height, unsigned chroma_width,
+                             unsigned chroma_height)
+{
+    return std::uint64_t(luma_stride - 1) | (std::uint64_t(height - 1) << 14) |
+           (std::uint64_t(chroma_width - 1) << 32) |
+           (std::uint64_t(chroma_height - 1) << 46);
+}
+
+std::uint64_t rectangle(VicRect rect)
+{
+    return std::uint64_t(rect.left) | (std::uint64_t(rect.right) << 16) |
+           (std::uint64_t(rect.top) << 32) | (std::uint64_t(rect.bottom) << 48);
 }
 
 std::shared_ptr<EngineChannel> open_vic42(std::shared_ptr<const DrmDevice> device)
@@ -82,14 +106,45 @@ Vic42Config vic42_fill_config(ArgbLayout layout, VicRect rect, std::uint32_t arg
     const std::uint64_t green = to_ten_bits((argb >> 8) & 0xff);
     const std::uint64_t blue = to_ten_bits(argb & 0xff);
     write_le(config, 0x10, (alpha << 8) | (red << 16) | (green << 26) | (blue << 36));
-    write_le(config, 0x18, std::uint64_t(rect.left) | (std::uint64_t(rect.right) << 16) |
-             (std::uint64_t(rect.top) << 32) | (std::uint64_t(rect.bottom) << 48));
-    write_le(config, 0x20, argb8888 | (std::uint64_t(layout.width - 1) << 32) |
-             (std::uint64_t(layout.height - 1) << 46));
-    write_le(config, 0x28, std::uint64_t(layout.stride - 1) |
-             (std::uint64_t(layout.height - 1) << 14) |
-             (std::uint64_t(unused_chroma_dimension) << 32) |
-             (std::uint64_t(unused_chroma_dimension) << 46));
+    write_le(config, 0x18, rectangle(rect));
+    write_le(config, 0x20, surface_geometry(argb8888, layout.width, layout.height));
+    write_le(config, 0x28, plane_geometry(layout.stride, layout.height,
+             unused_chroma_dimension + 1, unused_chroma_dimension + 1));
+    return config;
+}
+
+std::size_t Nv12Layout::size() const
+{
+    if (!width || !height || width > stride || height > extent_limit ||
+        stride > extent_limit || stride % 256 != 0 || width % 2 || height % 2)
+        throw std::invalid_argument("invalid pitch-linear VIC NV12 layout");
+    return std::size_t(stride) * height * 3 / 2;
+}
+
+Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination)
+{
+    source.size();
+    destination.size();
+    Vic42Config config{};
+    const auto bounds = rectangle({0, 0, destination.width - 1, destination.height - 1});
+    write_le(config, 0x10, 255U << 8);
+    write_le(config, 0x18, bounds);
+    write_le(config, 0x20, surface_geometry(nv12 | centered_chroma,
+             destination.width, destination.height));
+    write_le(config, 0x28, plane_geometry(destination.stride, destination.height,
+             destination.stride / 2, destination.height / 2));
+
+    // Slot zero: enable the current frame, opaque constant alpha, and a
+    // full-range clamp. Source rectangle coordinates use unsigned 14.16.
+    write_le(config, 0x90, (1U << 8) | 1);
+    write_le(config, 0xa0, (1023ULL << 10) | (255ULL << 34) | (1ULL << 42));
+    write_le(config, 0xb0, std::uint64_t(source.width - 1) << 48);
+    write_le(config, 0xb8, std::uint64_t(source.height - 1) << 48);
+    write_le(config, 0xc0, bounds);
+    write_le(config, 0xd0, surface_geometry(nv12 | centered_chroma | (2U << 19),
+             source.width, source.height));
+    write_le(config, 0xd8, plane_geometry(source.stride, source.height,
+             source.stride / 2, source.height / 2));
     return config;
 }
 
@@ -108,22 +163,49 @@ Vic42::Vic42(std::shared_ptr<const DrmDevice> device)
 void Vic42::fill(std::shared_ptr<GemBuffer> destination, ArgbLayout layout, VicRect rect,
                  std::uint32_t argb)
 {
-    const auto config = vic42_fill_config(layout, rect, argb);
-    if (!destination || destination->size() < layout.size())
+    submit(vic42_fill_config(layout, rect, argb), {std::move(destination), layout.size()}, {});
+}
+
+void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
+                       std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout)
+{
+    const auto config = vic42_nv12_config(source_layout, destination_layout);
+    const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
+    const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
+    submit(config, {std::move(destination), destination_luma, destination_luma / 2},
+           {std::move(source), source_luma, source_luma / 2});
+}
+
+void Vic42::submit(const Vic42Config &config, const Planes &destination, const Planes &source)
+{
+    if (!destination.buffer || destination.buffer->size() < destination.luma + destination.chroma)
         throw std::invalid_argument("VIC output buffer is smaller than its layout");
+    if (source.luma && (!source.buffer || source.buffer == destination.buffer ||
+        source.buffer->size() < source.luma + source.chroma))
+        throw std::invalid_argument("invalid VIC input buffer");
     std::lock_guard lock(mutex_);
     if (pending_destination_)
         throw std::logic_error("VIC session has an unresolved job");
 
-    auto target = std::make_unique<ChannelMapping>(engine_, destination,
+    auto target = std::make_unique<ChannelMapping>(engine_, destination.buffer,
                                                     DRM_TEGRA_CHANNEL_MAP_WRITE);
+    std::unique_ptr<ChannelMapping> input;
+    if (source.luma)
+        input = std::make_unique<ChannelMapping>(engine_, source.buffer, DRM_TEGRA_CHANNEL_MAP_READ);
     std::copy(config.begin(), config.end(), config_->data());
-    Gather gather(32);
+    Gather gather(40);
     write_method(gather, application_id, 1);
     write_method(gather, control, (vic42_config_size / 16) << 16);
     write_address(gather, config_offset, config_map_.range(0, config.size()));
     write_address(gather, filter_offset, filter_map_.range(0, filters_->size()));
-    write_address(gather, output_luma, target->range(0, layout.size()));
+    write_address(gather, output_luma, target->range(0, destination.luma));
+    if (destination.chroma)
+        write_address(gather, output_chroma, target->range(destination.luma, destination.chroma));
+    if (input) {
+        write_address(gather, input_luma, input->range(0, source.luma));
+        if (source.chroma)
+            write_address(gather, input_chroma, input->range(source.luma, source.chroma));
+    }
     write_method(gather, execute, 1U << 8);
     gather.append(syncpoint_write);
     gather.append(increment_on_engine_done | syncpoint_.id());
@@ -143,10 +225,12 @@ void Vic42::fill(std::shared_ptr<GemBuffer> destination, ArgbLayout layout, VicR
     submit.syncpt.increments = 1;
 
     pending_destination_ = std::move(target);
+    pending_source_ = std::move(input);
     if (engine_->device().ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
         throw std::system_error(errno, std::generic_category(), "submit VIC fill");
     if (!syncpoint_.wait(submit.syncpt.value, std::chrono::seconds(2)))
         throw std::runtime_error("VIC fill completion timed out");
+    pending_source_.reset();
     pending_destination_.reset();
 }
 

@@ -12,6 +12,11 @@ struct ArgbLayout {
     std::size_t size() const;
 };
 
+struct Nv12Layout {
+    std::uint32_t width, height, stride;
+    std::size_t size() const;
+};
+
 struct VicRect {
     std::uint32_t left, top, right, bottom;
 };
@@ -21,6 +26,7 @@ using Vic42Config = std::array<std::byte, vic42_config_size>;
 
 // Pure serialization of the documented VIC4.2 firmware fields.
 Vic42Config vic42_fill_config(ArgbLayout layout, VicRect rect, std::uint32_t argb);
+Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination);
 
 class Vic42 {
 public:
@@ -29,7 +35,16 @@ public:
     void fill(std::shared_ptr<GemBuffer> destination, ArgbLayout layout, VicRect rect,
               std::uint32_t argb);
 
+    void blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
+                   std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout);
+
 private:
+    struct Planes {
+        std::shared_ptr<GemBuffer> buffer;
+        std::size_t luma = 0, chroma = 0;
+    };
+    void submit(const Vic42Config &config, const Planes &destination, const Planes &source);
+
     std::mutex mutex_;
     std::shared_ptr<EngineChannel> engine_;
     Syncpoint syncpoint_;
@@ -40,6 +55,7 @@ private:
     // A failed submit or wait terminates this session. Keep its storage owned
     // until teardown and never reuse it for another job.
     std::unique_ptr<ChannelMapping> pending_destination_;
+    std::unique_ptr<ChannelMapping> pending_source_;
 };
 
 }  // namespace tegra

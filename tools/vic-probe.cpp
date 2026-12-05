@@ -7,6 +7,46 @@
 #include <fstream>
 #include <stdexcept>
 
+namespace {
+
+void check_nv12(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)
+{
+    constexpr tegra::Nv12Layout source_layout{64, 32, 256};
+    constexpr tegra::Nv12Layout target_layout{64, 32, 512};
+    auto source = std::make_shared<tegra::GemBuffer>(device, source_layout.size());
+    auto target = std::make_shared<tegra::GemBuffer>(device, target_layout.size() + 4096);
+    constexpr auto sentinel = std::byte{0x67};
+    std::fill_n(source->data(), source->size(), std::byte{0xfe});
+    std::fill_n(target->data(), target->size(), sentinel);
+    for (unsigned y = 0; y < source_layout.height * 3 / 2; ++y) {
+        for (unsigned x = 0; x < source_layout.width; ++x) {
+            const unsigned sample = y < source_layout.height ? 16 + (y * 13 + x * 7) % 220
+                : (x % 2 ? 160 : 48) + (y * 3 + x / 2) % 48;
+            source->data()[y * source_layout.stride + x] = static_cast<std::byte>(sample);
+        }
+    }
+
+    vic.blit_nv12(source, source_layout, target, target_layout);
+    for (unsigned y = 0; y < target_layout.height * 3 / 2; ++y) {
+        for (unsigned x = 0; x < target_layout.width; ++x) {
+            const auto actual = target->data()[y * target_layout.stride + x];
+            const auto expected = source->data()[y * source_layout.stride + x];
+            if (actual != expected) {
+                std::fprintf(stderr, "NV12 mismatch row=%u x=%u actual=%u expected=%u\n",
+                             y, x, std::to_integer<unsigned>(actual),
+                             std::to_integer<unsigned>(expected));
+                throw std::runtime_error("VIC NV12 copy differs from its source");
+            }
+        }
+    }
+    if (!std::all_of(target->data() + target_layout.size(), target->data() + target->size(),
+                     [](std::byte value) { return value == sentinel; }))
+        throw std::runtime_error("VIC NV12 copy wrote outside the image extent");
+    std::puts("VIC4.2 verified exact NV12 luma and UV copy with different pitches");
+}
+
+}  // namespace
+
 int main(int argc, char **argv)
 {
     if (argc > 2) {
@@ -48,6 +88,7 @@ int main(int argc, char **argv)
                          [=](std::byte value) { return value == sentinel; }))
             throw std::runtime_error("VIC wrote outside the image extent");
         std::printf("VIC4.2 verified 2048 ARGB pixels and 4096 unused guard bytes\n");
+        check_nv12(device, vic);
         return 0;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
