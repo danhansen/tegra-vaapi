@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_H264_FFMPEG DRM_OBSERVER FIXTURE_DIR VENDOR_TRACE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+export LIBVA_DRIVERS_PATH
+LIBVA_DRIVERS_PATH=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+vendor=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+driver="$LIBVA_DRIVERS_PATH/tegra_direct_drv_video.so"
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+"$ffmpeg" -hide_banner -decoders > "$out/decoders.txt"
+grep -Eq '^ V[^ ]* +h264 +' "$out/decoders.txt"
+
+for profile in baseline main high; do
+    input="$fixtures/avc-$profile.mkv"
+    pinned_software="$vendor/$profile-h264.framemd5"
+    pinned_vendor="$vendor/$profile-h264_nvmpi.framemd5"
+    expected=$(awk -v name="/avc-$profile.mkv" '$2 ~ name "$" {print $1}' "$vendor/manifest.txt")
+    printf '%s  %s\n' "$expected" "$input" | sha256sum --check
+    sha256sum "$input" "$pinned_software" "$pinned_vendor" >> "$out/manifest.txt"
+
+    timeout --kill-after=3 35 env LIBVA_TRACE="$out/$profile.va" \
+        LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/$profile.drm.log" \
+        "$ffmpeg" -nostdin -hide_banner -loglevel verbose -hwaccel vaapi \
+        -hwaccel_device "$node" -hwaccel_output_format vaapi -threads 1 -c:v h264 -i "$input" \
+        -an -vf 'hwdownload,format=nv12' -f rawvideo "$out/$profile.nv12" \
+        > "$out/$profile.log" 2>&1 || { tail -45 "$out/$profile.log" >&2; exit 1; }
+
+    grep -q 'h264 (native)' "$out/$profile.log"
+    grep -q 'pix_fmt: vaapi' "$out/$profile.log"
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out/$profile.va".* |
+             awk '{ sum += $1 } END { print sum }')" -eq 12
+    awk '
+        /ioctl.end/ && /rc=0 / && /class=0xf0 / {
+            for (i=1; i<=NF; i++) {
+                if ($i ~ /^fd=/) fd=$i
+                if ($i ~ /^ctx=/) nvdec[fd, $i]=1
+            }
+        }
+        /ioctl.end request=0xc0406454 rc=0 / {
+            for (i=1; i<=NF; i++) {
+                if ($i ~ /^fd=/) fd=$i
+                if ($i ~ /^ctx=/ && nvdec[fd, $i]) count++
+            }
+        }
+        END { exit count == 12 ? 0 : 1 }
+    ' "$out/$profile.drm.log"
+    python3 "$tools/check-h264-oracle.py" "$out/$profile.nv12" "$pinned_software" "$pinned_vendor"
+    sha256sum "$out/$profile.nv12" "$out/$profile.drm.log" >> "$out/manifest.txt"
+done
