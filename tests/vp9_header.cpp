@@ -45,8 +45,8 @@ std::vector<std::byte> keyframe(bool ten_bit)
     out.write(0, 1); // No segmentation.
     out.write(1, 1); // Two tile columns.
     out.write(0, 1); // One tile row.
-    out.write(1, 16); // Compressed header size.
-    const std::byte payload[]{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}, std::byte{2},
+    out.write(2, 16); // Compressed header size.
+    const std::byte payload[]{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}, std::byte{2},
                               std::byte{0xff}, std::byte{1}, std::byte{2}};
     out.bytes.insert(out.bytes.end(), std::begin(payload), std::end(payload));
     return out.bytes;
@@ -79,8 +79,11 @@ int main()
         truncated.pop_back();
         reject([&] { tegra::parse_vp9_keyframe(truncated); });
         auto bad_length = packet;
-        bad_length[frame.header_bytes + 1 + 3] = std::byte{255};
+        bad_length[frame.header_bytes + frame.compressed_bytes + 3] = std::byte{255};
         reject([&] { tegra::parse_vp9_keyframe(bad_length); });
+        auto bad_marker = packet;
+        bad_marker[frame.header_bytes] |= std::byte{128};
+        reject([&] { tegra::parse_vp9_keyframe(bad_marker); });
         packet[0] |= std::byte{8}; // show_existing_frame.
         reject([&] { tegra::parse_vp9_keyframe(packet); });
     }

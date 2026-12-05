@@ -8,13 +8,16 @@ namespace {
 
 class Bits {
 public:
-    explicit Bits(const std::vector<std::byte> &bytes) : bytes_(bytes) {}
+    explicit Bits(const std::vector<std::byte> &bytes) : Bits(bytes, 0, bytes.size()) {}
+
+    Bits(const std::vector<std::byte> &bytes, std::size_t start, std::size_t end)
+        : bytes_(bytes), end_(end), position_(start * 8) {}
 
     unsigned read(unsigned count)
     {
         unsigned value = 0;
         while (count--) {
-            if (position_ / 8 >= bytes_.size())
+            if (position_ / 8 >= end_)
                 throw std::invalid_argument("truncated VP9 uncompressed header");
             const auto byte = std::to_integer<unsigned>(bytes_[position_ / 8]);
             value = (value << 1) | ((byte >> (7 - position_ % 8)) & 1);
@@ -45,8 +48,48 @@ public:
 
 private:
     const std::vector<std::byte> &bytes_;
-    std::size_t position_ = 0;
+    std::size_t end_, position_;
 };
+
+class BoolDecoder {
+public:
+    BoolDecoder(const std::vector<std::byte> &bytes, std::size_t start, std::size_t end)
+        : raw_(bytes, start, end), value_(raw_.read(8)) {}
+
+    bool read(unsigned probability = 128)
+    {
+        const auto split = 1 + (((range_ - 1) * probability) >> 8);
+        const bool one = value_ >= split;
+        if (one) {
+            value_ -= split;
+            range_ -= split;
+        } else {
+            range_ = split;
+        }
+        while (range_ < 128) {
+            range_ <<= 1;
+            value_ = (value_ << 1) | raw_.read(1);
+        }
+        return one;
+    }
+
+private:
+    Bits raw_;
+    unsigned value_, range_ = 255;
+};
+
+unsigned read_transform_mode(const std::vector<std::byte> &bytes, const Vp9Keyframe &frame)
+{
+    BoolDecoder bools(bytes, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
+    if (bools.read())
+        throw std::invalid_argument("invalid VP9 compressed header marker");
+    if (!frame.quantizer && !frame.y_dc && !frame.uv_dc && !frame.uv_ac)
+        return 0; // Only 4x4 transforms for lossless frames.
+    const auto high = bools.read();
+    const auto low = bools.read();
+    const auto mode = (unsigned(high) << 1) | unsigned(low);
+    return mode == 3 ? mode + unsigned(bools.read()) : mode;
+}
 
 bool has_superframe_index(const std::vector<std::byte> &bytes)
 {
@@ -192,6 +235,7 @@ Vp9Keyframe parse_vp9_keyframe(const std::vector<std::byte> &bytes)
     frame.header_bytes = bits.end_header();
     if (!frame.compressed_bytes || frame.compressed_bytes >= bytes.size() - frame.header_bytes)
         throw std::invalid_argument("VP9 compressed header leaves no tile payload");
+    frame.transform_mode = read_transform_mode(bytes, frame);
     parse_tiles(bytes, frame);
     return frame;
 }

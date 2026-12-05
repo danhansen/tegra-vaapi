@@ -26,7 +26,7 @@ struct Vp9Keyframe {
     bool filter_deltas = false;
     std::array<int, 4> ref_filter{1, 0, -1, -1};
     std::array<int, 2> mode_filter{};
-    unsigned quantizer = 0;
+    unsigned quantizer = 0, transform_mode = 0;
     int y_dc = 0, uv_dc = 0, uv_ac = 0;
     bool segmented = false, segment_map = false, segment_temporal = false, segment_absolute = false;
     std::array<unsigned, 7> segment_tree{255, 255, 255, 255, 255, 255, 255};

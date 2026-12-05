@@ -24,7 +24,7 @@ int main(int argc, char **argv)
         std::cout << "profile=" << frame.profile << " depth=" << frame.depth
                   << " width=" << frame.width << " height=" << frame.height
                   << " header=" << frame.header_bytes << " compressed=" << frame.compressed_bytes
-                  << " quantizer=" << frame.quantizer << " y_dc=" << frame.y_dc
+                  << " transform=" << frame.transform_mode << " quantizer=" << frame.quantizer << " y_dc=" << frame.y_dc
                   << " uv_dc=" << frame.uv_dc << " uv_ac=" << frame.uv_ac
                   << " filter_level=" << frame.filter_level << " filter_sharpness=" << frame.filter_sharpness
                   << " tile_columns=" << (1U << frame.tile_columns_log2)
