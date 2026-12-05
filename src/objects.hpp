@@ -24,6 +24,8 @@ class ObjectRegistry {
 public:
     using Id = std::uint32_t;
 
+    ~ObjectRegistry() { close(); }
+
     Id insert(std::shared_ptr<T> object)
     {
         if (!object)

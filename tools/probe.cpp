@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <exception>
+#include <fstream>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -54,6 +55,14 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "usage: %s [DRM_NODE [--syncpoint-only]]\n", argv[0]);
         return 2;
     }
+    if (submit) {
+        std::ifstream soc_id("/sys/devices/soc0/soc_id");
+        unsigned id = 0;
+        if (!(soc_id >> id) || id != 25) {
+            std::fprintf(stderr, "syncpoint-only submission requires Tegra194\n");
+            return 1;
+        }
+    }
     const int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0) {
         std::perror(path);
@@ -91,11 +100,16 @@ int main(int argc, char **argv)
             std::printf("%s class=%#x ctx=%u version=%#x caps=%#x syncpoint=%u\n",
                         engine.name, engine.class_id, channel.id(), channel.version(),
                         channel.capabilities(), syncpoint.id());
-            if (submit)
+            if (submit) {
+                if (channel.version() != 0x19)
+                    throw std::runtime_error("unexpected Tegra194 channel version");
                 check_syncpoint_job(ioctl, channel, syncpoint);
+            }
         } catch (const std::exception &error) {
             std::fprintf(stderr, "%s class=%#x %s\n", engine.name, engine.class_id, error.what());
             ++failures;
+            if (submit)
+                break;
         }
     }
     return failures ? 1 : 0;

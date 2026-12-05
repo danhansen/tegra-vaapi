@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <future>
 #include <memory>
 #include <thread>
 
@@ -45,6 +46,31 @@ int main()
     for (auto &thread : threads)
         thread.join();
 
+    bool implicit_retired = false;
+    {
+        tegra::ObjectRegistry<int, ObjectKind::image> images;
+        images.insert(std::shared_ptr<int>(new int(1), [&](int *ptr) {
+            delete ptr;
+            CHECK(!images.lookup(0x50000001));
+            implicit_retired = true;
+        }));
+    }
+    CHECK(implicit_retired);
+
+    const auto raced = surfaces.insert(std::make_shared<int>(11));
+    std::promise<void> retained_signal;
+    std::promise<void> closed_signal;
+    std::thread reader([&] {
+        const auto retained = surfaces.lookup(raced);
+        CHECK(retained && *retained == 11);
+        retained_signal.set_value();
+        closed_signal.get_future().wait();
+        CHECK(!surfaces.lookup(raced) && *retained == 11);
+    });
+    retained_signal.get_future().wait();
+    std::thread destroyer([&] { surfaces.remove(raced); });
+    destroyer.join();
+
     bool retired = false;
     auto final_object = std::shared_ptr<int>(new int(2), [&](int *ptr) {
         delete ptr;
@@ -54,6 +80,8 @@ int main()
     surfaces.insert(std::move(final_object));
     surfaces.close();
     CHECK(retired);
+    closed_signal.set_value();
+    reader.join();
     surfaces.close();
     try {
         surfaces.insert(std::make_shared<int>(9));
