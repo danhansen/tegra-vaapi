@@ -26,6 +26,7 @@ static int (*real_ioctl)(int, unsigned long, ...);
 static FILE *log_file;
 static int buffer_capture;
 static int bitstream_capture;
+static int motion_capture;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
 
@@ -35,6 +36,7 @@ static void initialize(void)
     const char *path = getenv("TEGRA_DRM_TRACE");
     buffer_capture = getenv("TEGRA_DRM_BUFFERS") != NULL;
     bitstream_capture = getenv("TEGRA_DRM_H264_STREAM") != NULL;
+    motion_capture = getenv("TEGRA_DRM_H264_MOTION") != NULL;
     if (!path)
         return;
 
@@ -115,6 +117,9 @@ struct status_target {
     dev_t device;
     ino_t inode;
     int writer_slot, ambiguous;
+    int motion_fd;
+    uint32_t motion_mapping, motion_word;
+    uint64_t motion_offset;
 };
 
 static struct status_target *active_status[64];
@@ -219,7 +224,7 @@ static void record_payload(unsigned long id, int drm_fd, const char *label, int 
 
 static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t method,
                            const struct drm_tegra_submit_buf *reloc,
-                           struct status_target *status, uint32_t codec)
+                           struct status_target *status, uint32_t codec, uint32_t picture_index)
 {
     uint32_t engine = 0;
     for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i)
@@ -245,6 +250,14 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
     case 0xf5:
         if (method == 0x404)
             config_size = 1024;
+        // Diagnostic for the second picture of the pinned 1280x720 fixture.
+        // Its colocated slot is one and the slot span is 235520 bytes.
+        if (motion_capture && codec == 3 && picture_index == 1 && method == 0x414) {
+            status->motion_fd = mapped_fd(fd, context, reloc->mapping);
+            status->motion_offset = reloc->reloc.target_offset + 235520;
+            status->motion_mapping = reloc->mapping;
+            status->motion_word = reloc->reloc.gather_offset_words;
+        }
         // For a generated H.264 fixture only, keep the first 64 KiB of
         // the submitted slice region and the first slice-table entries.
         if (bitstream_capture && codec == 3 && (method == 0x408 || method == 0x410)) {
@@ -304,13 +317,16 @@ static void record_submit(unsigned long number, int fd,
         prefix(number, fd, "gather.unreadable");
         fputc('\n', log_file);
     }
-    uint32_t codec = 0;
+    uint32_t codec = 0, picture_index = UINT32_MAX;
     if (buffer_capture && have_words)
-        for (uint32_t word = 2; word < count; ++word)
-            if (words[word - 2] == 0x10100002 && words[word - 1] == 0x80) {
+        for (uint32_t word = 2; word < count; ++word) {
+            if (words[word - 2] != 0x10100002)
+                continue;
+            if (words[word - 1] == 0x80)
                 codec = words[word];
-                break;
-            }
+            else if (words[word - 1] == 0x103)
+                picture_index = words[word];
+        }
     if (job->bufs_ptr && job->num_bufs <= 1024) {
         for (uint32_t index = 0; index < job->num_bufs; ++index) {
             struct drm_tegra_submit_buf buf;
@@ -328,7 +344,7 @@ static void record_submit(unsigned long number, int fd,
             const uint32_t word = buf.reloc.gather_offset_words;
             if (buffer_capture && have_words && word >= 2 && word < count &&
                 words[word - 2] == 0x10100002)
-                select_payload(number, fd, job->context, words[word - 1] * 4, &buf, status, codec);
+                select_payload(number, fd, job->context, words[word - 1] * 4, &buf, status, codec, picture_index);
         }
     }
 
@@ -494,7 +510,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     int trace = arg && log_file && observes(request, fd);
     int submit = request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT ||
                  request == OBSERVED_EXTENDED_SUBMIT;
-    struct status_target status = {.fd = -1, .writer_slot = -1};
+    struct status_target status = {.fd = -1, .writer_slot = -1, .motion_fd = -1};
     unsigned long number = 0;
     if (trace) {
         number = atomic_fetch_add(&sequence, 1) + 1;
@@ -561,6 +577,16 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
             if (status.writer_slot >= 0)
                 active_status[status.writer_slot] = NULL;
             close(status.fd);
+        }
+        if (status.motion_fd >= 0) {
+            for (size_t index = 0; index < 235520; index += 65536) {
+                const size_t remaining = 235520 - index;
+                record_payload(number, fd, "motion.after",
+                               waited && !status.ambiguous ? status.motion_fd : -1,
+                               status.motion_offset + index, remaining > 65536 ? 65536 : remaining,
+                               0x414, status.motion_mapping, status.motion_word);
+            }
+            close(status.motion_fd);
         }
         fflush(log_file);
         funlockfile(log_file);

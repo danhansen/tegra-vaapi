@@ -195,7 +195,7 @@ NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_refer
 NvdecH264::~NvdecH264() = default;
 
 NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Picture &picture,
-                                  const H264SetupObserver &observer)
+                                  const H264SetupObserver &observer, const H264MotionObserver &motion)
 {
     validate(stream, picture);
     if (picture.refs.size() > max_references_)
@@ -317,6 +317,10 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         slot_pixels = done->pixels.buffer;
     else
         slot_pixels.reset();
+    if (motion) {
+        const auto map = workspace_->colocated.buffer->map_cpu();
+        motion(map.data() + plan.destination() * colocated_slot_bytes, colocated_slot_bytes);
+    }
     return {done->pixels.buffer, output_layout, macroblocks};
 }
 

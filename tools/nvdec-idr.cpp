@@ -151,7 +151,17 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
                     throw std::runtime_error("could not save the direct firmware setup");
             };
         }
-        const auto decoded = decoder.decode(streams[index], picture, observer);
+        tegra::H264MotionObserver motion;
+        if (const char *path = std::getenv("TEGRA_H264_MOTION_FILE"); path && index == 1) {
+            motion = [path](const std::byte *buffer, std::size_t size) {
+                std::ofstream stream(path, std::ios::binary);
+                stream.write(reinterpret_cast<const char *>(buffer), size);
+                stream.close();
+                if (!stream)
+                    throw std::runtime_error("could not save direct colocated motion data");
+            };
+        }
+        const auto decoded = decoder.decode(streams[index], picture, observer, motion);
         std::printf("NVDEC picture %u POC %d completed %u macroblocks with no reported errors\n",
                     index, picture.top_order, decoded.macroblocks);
         if (picture.reference && !surfaces.emplace(picture.top_order, decoded.pixels).second)

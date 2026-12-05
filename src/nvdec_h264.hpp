@@ -58,6 +58,7 @@ struct NvdecH264Result {
 
 using H264Setup = std::array<std::byte, 1024>;
 using H264SetupObserver = std::function<void(const H264Setup &)>;
+using H264MotionObserver = std::function<void(const std::byte *, std::size_t)>;
 
 class NvdecH264 {
 public:
@@ -67,7 +68,8 @@ public:
     NvdecH264 &operator=(const NvdecH264 &) = delete;
 
     NvdecH264Result decode(const H264SliceStream &stream, const H264Picture &picture,
-                           const H264SetupObserver &observer = {});
+                           const H264SetupObserver &observer = {},
+                           const H264MotionObserver &motion = {});
 
 private:
     struct Job;
