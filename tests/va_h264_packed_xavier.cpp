@@ -88,6 +88,10 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
     slice.slice_qp_delta = -1;
     slice.num_macroblocks = width / 16 * (height / 16);
     slice.macroblock_info = VA_INVALID_ID;
+    for (auto &ref : slice.RefPicList0)
+        ref.picture_id = VA_INVALID_SURFACE;
+    for (auto &ref : slice.RefPicList1)
+        ref.picture_id = VA_INVALID_SURFACE;
     VABufferID buffers[5];
     require_status(vaCreateBuffer(va, context, VAEncSequenceParameterBufferType, sizeof(sequence), 1, &sequence, buffers));
     require_status(vaCreateBuffer(va, context, VAEncPictureParameterBufferType, sizeof(picture), 1, &picture, buffers + 1));
@@ -129,15 +133,22 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
         slice.slice_type = 0;
         slice.pic_order_cnt_lsb = 2;
         slice.RefPicList0[0] = picture.ReferenceFrames[0];
-        require_status(vaCreateBuffer(va, context, VAEncPictureParameterBufferType, sizeof(picture), 1, &picture, buffers));
-        require_status(vaCreateBuffer(va, context, VAEncSliceParameterBufferType, sizeof(slice), 1, &slice, buffers + 1));
-        require_status(vaCreateBuffer(va, context, VAEncPackedHeaderParameterBufferType, sizeof(header), 1, &header, buffers + 2));
-        require_status(vaCreateBuffer(va, context, VAEncPackedHeaderDataBufferType, nal.size(), 1, nal.data(), buffers + 3));
-        require_status(vaBeginPicture(va, context, surfaces[0]));
-        require_status(vaRenderPicture(va, context, buffers, 4));
-        require_status(vaEndPicture(va, context));
-        for (unsigned i = 0; i < 4; ++i)
-            require_status(vaDestroyBuffer(va, buffers[i]));
+        const auto submit_p = [&](std::vector<std::byte> supplied) {
+            require_status(vaCreateBuffer(va, context, VAEncPictureParameterBufferType, sizeof(picture), 1, &picture, buffers));
+            require_status(vaCreateBuffer(va, context, VAEncSliceParameterBufferType, sizeof(slice), 1, &slice, buffers + 1));
+            require_status(vaCreateBuffer(va, context, VAEncPackedHeaderParameterBufferType, sizeof(header), 1, &header, buffers + 2));
+            require_status(vaCreateBuffer(va, context, VAEncPackedHeaderDataBufferType,
+                                          supplied.size(), 1, supplied.data(), buffers + 3));
+            require_status(vaBeginPicture(va, context, surfaces[0]));
+            require_status(vaRenderPicture(va, context, buffers, 4));
+            const auto status = vaEndPicture(va, context);
+            for (unsigned i = 0; i < 4; ++i)
+                require_status(vaDestroyBuffer(va, buffers[i]));
+            return status;
+        };
+        check(submit_p(sets.pps) == VA_STATUS_ERROR_INVALID_PARAMETER,
+              "changed packed PPS was accepted inside a GOP");
+        require_status(submit_p(nal));
         require_status(vaSyncBuffer(va, coded, VA_TIMEOUT_INFINITE));
         require_status(vaMapBuffer(va, coded, &mapped));
         const auto *p_segment = static_cast<const VACodedBufferSegment *>(mapped);
