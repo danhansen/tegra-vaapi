@@ -10,6 +10,8 @@ namespace {
 constexpr std::array start_code{std::byte{0}, std::byte{0}, std::byte{1}};
 constexpr std::array<std::byte, 16> stream_end{
     std::byte{0}, std::byte{0}, std::byte{1}, std::byte{11},
+    std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+    std::byte{0}, std::byte{0}, std::byte{1}, std::byte{11},
 };
 
 }  // namespace

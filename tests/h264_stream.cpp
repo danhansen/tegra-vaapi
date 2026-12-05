@@ -1,5 +1,6 @@
 #include "h264_stream.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <stdexcept>
@@ -39,7 +40,12 @@ int main()
     CHECK(stream.bytes.size() == 27);
     CHECK(stream.bytes.at(2) == std::byte{1} && stream.bytes.at(3) == std::byte{0x65});
     CHECK(stream.bytes.at(4) == std::byte{0x1a} && stream.bytes.at(9) == std::byte{0x41});
-    CHECK(stream.bytes.at(14) == std::byte{11});
+    const std::array<std::byte, 16> terminator{
+        std::byte{0}, std::byte{0}, std::byte{1}, std::byte{11},
+        std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+        std::byte{0}, std::byte{0}, std::byte{1}, std::byte{11},
+    };
+    CHECK(std::equal(terminator.begin(), terminator.end(), stream.bytes.begin() + 11));
 
     tegra::H264Slices bounded(20, 1);
     try {
