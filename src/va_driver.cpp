@@ -812,6 +812,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
             if (upload && surface->write_epoch == upload_epoch) {
                 surface->scheduled = old_id;
                 surface->scheduled_owner = old_owner;
+                --surface->write_epoch;
             }
             surface->cpu_busy = false;
             image->buffer->copying = false;

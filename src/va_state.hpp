@@ -52,7 +52,9 @@ struct DecodeSession {
 };
 
 struct EncodeSession {
-    std::unique_ptr<NvencH264> encoder; // Display worker only.
+    // These two fields are used only by the display worker.
+    std::unique_ptr<NvencH264> encoder;
+    bool needs_idr = false;
     std::weak_ptr<Surface> scheduled_reference;
     std::uint64_t reference_epoch = 0;
     unsigned frame_num = 0;

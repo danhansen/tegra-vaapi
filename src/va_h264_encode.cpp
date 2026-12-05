@@ -24,6 +24,17 @@ bool invalid_ref(const VAPictureH264 &ref)
     return ref.picture_id == VA_INVALID_SURFACE || (ref.flags & VA_PICTURE_H264_INVALID);
 }
 
+bool progressive_picture(const VAPictureH264 &picture, unsigned frame)
+{
+    constexpr auto forbidden = VA_PICTURE_H264_INVALID | VA_PICTURE_H264_TOP_FIELD |
+                               VA_PICTURE_H264_BOTTOM_FIELD | VA_PICTURE_H264_NON_EXISTING |
+                               VA_PICTURE_H264_LONG_TERM_REFERENCE;
+    const auto order = static_cast<int>(2 * frame);
+    return picture.picture_id != VA_INVALID_SURFACE && !(picture.flags & forbidden) &&
+           picture.frame_idx == frame && picture.TopFieldOrderCnt == order &&
+           picture.BottomFieldOrderCnt == order;
+}
+
 }  // namespace
 
 VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
@@ -77,6 +88,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     const bool idr = p.pic_fields.bits.idr_pic_flag != 0;
     if (p.pic_parameter_set_id || p.seq_parameter_set_id || !p.pic_fields.bits.reference_pic_flag ||
         (idr ? p.frame_num != 0 : !ip || !p.frame_num || p.frame_num >= seq.intra_period) ||
+        !progressive_picture(p.CurrPic, p.frame_num) ||
         !p.pic_fields.bits.entropy_coding_mode_flag ||
         p.pic_fields.bits.transform_8x8_mode_flag || p.pic_fields.bits.pic_order_present_flag ||
         p.pic_fields.bits.weighted_pred_flag || p.pic_fields.bits.weighted_bipred_idc ||
@@ -86,8 +98,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
         p.num_ref_idx_l1_active_minus1 || (ip && p.num_ref_idx_l0_active_minus1) ||
         !std::all_of(std::begin(p.ReferenceFrames) + (idr ? 0 : 1),
                      std::end(p.ReferenceFrames), invalid_ref) ||
-        (!idr && (invalid_ref(p.ReferenceFrames[0]) ||
-                  p.ReferenceFrames[0].flags & VA_PICTURE_H264_LONG_TERM_REFERENCE)))
+        (!idr && !progressive_picture(p.ReferenceFrames[0], p.frame_num - 1)))
         throw std::invalid_argument("unsupported H.264 encode picture fields");
     const int qp = static_cast<int>(p.pic_init_qp) + sl.slice_qp_delta;
     if ((idr ? sl.slice_type != 2 && sl.slice_type != 7 : sl.slice_type != 0 && sl.slice_type != 5) ||
@@ -96,7 +107,8 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
         sl.num_macroblocks != (layout.width / 16) * (layout.height / 16) ||
         (seq.seq_fields.bits.pic_order_cnt_type == 0 && sl.pic_order_cnt_lsb != 2U * p.frame_num) ||
         (!idr && (sl.RefPicList0[0].picture_id != p.ReferenceFrames[0].picture_id ||
-                  invalid_ref(sl.RefPicList0[0]) || sl.num_ref_idx_l0_active_minus1 ||
+                  !progressive_picture(sl.RefPicList0[0], p.frame_num - 1) ||
+                  sl.num_ref_idx_l0_active_minus1 ||
                   !std::all_of(std::begin(sl.RefPicList0) + 1, std::end(sl.RefPicList0), invalid_ref) ||
                   !std::all_of(std::begin(sl.RefPicList1), std::end(sl.RefPicList1), invalid_ref))) ||
         sl.disable_deblocking_filter_idc || sl.cabac_init_idc ||

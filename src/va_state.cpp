@@ -112,7 +112,8 @@ VAStatus Display::enqueue_encode(Picture &picture)
         reference = surfaces.lookup(input.picture->ReferenceFrames[0].picture_id);
         if (!reference || reference == reconstructed || reference == picture.destination ||
             reference != session.scheduled_reference.lock() ||
-            reference->write_epoch != session.reference_epoch)
+            reference->write_epoch != session.reference_epoch ||
+            (!reference->pending && reference->failure != VA_STATUS_SUCCESS))
             return VA_STATUS_ERROR_INVALID_SURFACE;
         if (input.picture->frame_num != session.frame_num + 1)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -273,7 +274,9 @@ void Display::process()
                 } else if (job.encode) {
                     auto &encoded = *job.encode;
                     auto &encoder = encoded.session->encoder;
-                    if (!encoder)
+                    if (encoded.session->needs_idr && encoded.reference)
+                        throw std::runtime_error("H.264 encoder requires a new IDR after a failed picture");
+                    if (!encoder || encoded.session->needs_idr)
                         encoder = std::make_unique<NvencH264>(device);
                     const auto layout = NvencH264::input_layout();
                     auto pixels = std::make_shared<GemBuffer>(device, layout.uv_offset + layout.chroma_size());
@@ -326,6 +329,7 @@ void Display::process()
         }
         if (job.encode) {
             auto &coded = *job.encode->coded;
+            job.encode->session->needs_idr = result != VA_STATUS_SUCCESS;
             if (result == VA_STATUS_SUCCESS) {
                 if (packet.size() <= coded.bytes.size()) {
                     std::copy(packet.begin(), packet.end(), coded.bytes.data());
