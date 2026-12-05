@@ -156,6 +156,10 @@ if {args.qualified_main!r} and "h264_vaapi" in argv:
     argv[pos:pos] = ["-profile:v", "main", "-coder", "cabac", "-rc_mode", "CQP", "-refs", "1"]
     if "-g" not in argv:
         argv[pos:pos] = ["-g", "48", "-bf", "0"]
+    if "-movflags" in argv:
+        # In-band SPS/PPS arrive with the first encoded IDR. Let the
+        # progressive muxer see them before writing the initial moov.
+        argv[argv.index("-movflags") + 1] = "frag_keyframe+delay_moov"
     base.with_suffix(".effective.json").write_text(json.dumps(argv))
 os.environ.update(LD_PRELOAD={str(args.observer)!r}, TEGRA_DRM_TRACE=str(base.with_suffix(".drm.log")),
                   LIBVA_TRACE=str(base) + ".va")
@@ -175,6 +179,7 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
                LIBVA_DRIVER_NAME="tegra_direct", LIBVA_DRIVERS_PATH=str(args.driver), TMPDIR=str(out / "tmp"))
     base = f"http://127.0.0.1:{port}"
     errors = []
+    completed = []
     try:
         with (out / "govod.log").open("wb") as log:
             child = subprocess.Popen([args.daemon, config], env=env, stdout=log, stderr=log,
@@ -212,6 +217,7 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
                             segment = out / f"{quality}-{index:06d}.mp4"
                             segment.write_bytes(init + media)
                             check_media(args.ffmpeg, args.ffprobe, segment, 480, 48)
+                        completed.append("hls")
                         print("HLS late, backward, forward and EOF requests decoded 48 frames each with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"HLS: {error}")
@@ -221,6 +227,7 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
                         mp4 = out / "progressive.mp4"
                         mp4.write_bytes(data)
                         check_media(args.ffmpeg, args.ffprobe, mp4, 480, 336)
+                        completed.append("mp4")
                         print("Progressive MP4 decoded all 336 frames with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"MP4: {error}")
@@ -238,6 +245,7 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
         origin.shutdown()
         origin.server_close()
         thread.join()
+    verify_engine_traces(out, args.software, completed)
     if errors:
         raise SystemExit("\n".join(errors))
 
