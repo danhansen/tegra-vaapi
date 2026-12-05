@@ -57,17 +57,20 @@ output = Path(sys.argv[1]).read_bytes()
 width, height, frames = 32, 16, 8
 plane = width * height
 frame_size = plane * 3 // 2
-assert len(output) == frames * frame_size
+if len(output) != frames * frame_size:
+    raise SystemExit("unexpected scaled frame count")
 for n in range(frames):
     frame = output[n * frame_size:(n + 1) * frame_size]
     for q in range(4):
         for dy in range(2):
             for dx in range(3):
                 y, x = 3 + (q // 2) * 8 + dy, 5 + (q % 2) * 16 + dx
-                assert frame[y * width + x] == (34, 92, 155, 206)[q] + n, (n, x, y)
+                if frame[y * width + x] != (34, 92, 155, 206)[q] + n:
+                    raise SystemExit(f"luma marker mismatch in frame {n} at ({x}, {y})")
         uv = plane + (2 + (q // 2) * 4) * width + 2 * (3 + (q % 2) * 8)
-        assert frame[uv:uv + 2] == bytes(((55, 97, 137, 177)[q] + n,
-                                         (172, 130, 89, 49)[q] - n)), (n, q)
+        expected = bytes(((55, 97, 137, 177)[q] + n, (172, 130, 89, 49)[q] - n))
+        if frame[uv:uv + 2] != expected:
+            raise SystemExit(f"chroma marker mismatch in frame {n}, quadrant {q}")
 PY
 grep -q 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out"/va-trace*
 sha256sum "$out/input.nv12" "$out/roundtrip.nv12" "$out/scale.nv12" >> "$out/manifest.txt"
