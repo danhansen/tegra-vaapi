@@ -23,6 +23,9 @@ unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HE
 for size in 320x240 854x480 1920x1080; do
     width=${size%x*}
     height=${size#*x}
+    gop=6
+    if [[ $size == 854x480 ]]; then gop=5; fi
+    frames=$((2 * gop))
     for depth in 8 10; do
         name="$out/$size-$depth"
         format=nv12
@@ -33,56 +36,82 @@ for size in 320x240 854x480 1920x1080; do
         fi
         rg 'MemAvailable|CmaFree' /proc/meminfo > "$name.meminfo"
         timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
-            "$probe" "$node" "$name.hevc" "$width" "$height" "$depth" 17 "$name" 12 6 \
+            "$probe" "$node" "$name.hevc" "$width" "$height" "$depth" 17 "$name" "$frames" "$gop" \
             > "$name.probe.log" 2>&1 || { cat "$name.probe.log" >&2; exit 1; }
         "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
             -pix_fmt "$format" -f rawvideo "$name.software"
         ffmpeg -nostdin -hide_banner -v info -xerror -i "$name.hevc" -c copy -bsf:v trace_headers \
             -f null - > "$name.headers.log" 2>&1
-        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 12
-        test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 24
-        test "$(grep -Ec 'HEVC P .* inter_cells=[1-9][0-9]*$' "$name.probe.log")" -eq 10
-        test "$(wc -c < "$name.linear")" -eq "$((frame_bytes * 12))"
+        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
+        test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$((2 * frames))"
+        test "$(grep -Ec 'HEVC P .* inter_cells=[1-9][0-9]*$' "$name.probe.log")" -eq "$((frames - 2))"
+        test "$(wc -c < "$name.linear")" -eq "$((frame_bytes * frames))"
         cmp "$name.linear" "$name.software"
 
-        python3 - "$name" <<'PY'
+        python3 - "$name" "$width" "$depth" "$gop" "$frame_bytes" <<'PY'
 from pathlib import Path
 import re
+from struct import unpack_from
 import sys
 
 base = Path(sys.argv[1])
+width, depth, length, frame_bytes = map(int, sys.argv[2:])
+frames = 2 * length
+inter = frames - 2
 data = base.with_suffix(".hevc").read_bytes()
 prefixes = list(re.finditer(rb"\x00\x00\x00?\x01", data))
 nal_types = [(data[p.end()] >> 1) & 63 for p in prefixes]
-gop = [32, 33, 34, 19, 1, 1, 1, 1, 1]
+gop = [32, 33, 34, 19] + [1] * (length - 1)
 if nal_types != gop * 2:
     raise SystemExit(f"{base}: unexpected HEVC NAL order {nal_types}")
 Path(f"{base}.second.hevc").write_bytes(data[prefixes[len(gop)].start():])
 headers = base.with_suffix(".headers.log").read_text()
 slices = [packet.split("Slice Segment Header", 1)[1] for packet in headers.split("Packet: ")
           if "Slice Segment Header" in packet]
-if len(slices) != 12:
-    raise SystemExit(f"{base}: expected twelve slice headers")
+if len(slices) != frames:
+    raise SystemExit(f"{base}: expected {frames} slice headers")
 fields = {
-    "slice_type": [2, 1, 1, 1, 1, 1] * 2,
-    "slice_pic_order_cnt_lsb": [1, 2, 3, 4, 5] * 2,
-    "num_ref_idx_l0_active_minus1": [0] * 10,
-    "short_term_ref_pic_set_sps_flag": [0] * 10,
-    "num_negative_pics": [1] * 10,
-    "num_positive_pics": [0] * 10,
-    "delta_poc_s0_minus1[0]": [0] * 10,
-    "used_by_curr_pic_s0_flag[0]": [1] * 10,
-    "slice_qp_delta": [-9] * 12,
+    "slice_type": ([2] + [1] * (length - 1)) * 2,
+    "slice_pic_order_cnt_lsb": list(range(1, length)) * 2,
+    "num_ref_idx_l0_active_minus1": [0] * inter,
+    "short_term_ref_pic_set_sps_flag": [0] * inter,
+    "num_negative_pics": [1] * inter,
+    "num_positive_pics": [0] * inter,
+    "delta_poc_s0_minus1[0]": [0] * inter,
+    "used_by_curr_pic_s0_flag[0]": [1] * inter,
+    "slice_qp_delta": [-9] * frames,
 }
 for field, expected in fields.items():
     pattern = rf" {re.escape(field)} +[01]+ = (-?\d+)"
     got = [int(value) for header in slices for value in re.findall(pattern, header)]
     if got != expected:
         raise SystemExit(f"{base}: {field} was {got}, expected {expected}")
+
+# Qualify the moving input as well as the reconstruction. If stale pixels
+# were uploaded, one of the other frames' marker positions would fit better.
+decoded = base.with_suffix(".software").read_bytes()
+points = [(x, y) for y in (39, 47, 55, 63, 67) for x in range(19, 118)]
+patterns = []
+for frame in range(frames):
+    edge = 24 + frame * 3
+    row = []
+    for x, y in points:
+        pattern = x * (23 + y % 11) + y * (13 + x % 7) + 336 + (139 if edge <= x < edge + 40 else 0)
+        row.append(16 + pattern % 219 if depth == 8 else 64 + pattern % 876)
+    patterns.append(row)
+for frame in range(frames):
+    start = frame * frame_bytes
+    if depth == 8:
+        values = [decoded[start + y * width + x] for x, y in points]
+    else:
+        values = [unpack_from("<H", decoded, start + 2 * (y * width + x))[0] >> 6 for x, y in points]
+    scores = [sum(abs(actual - expected) for actual, expected in zip(values, pattern)) for pattern in patterns]
+    if scores[frame] != min(scores) or scores.count(scores[frame]) != 1:
+        raise SystemExit(f"{base}: decoded picture {frame} does not uniquely match its input marker")
 PY
         "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$name.second.hevc" \
             -pix_fmt "$format" -f rawvideo "$name.second.software"
-        tail -c "$((frame_bytes * 6))" "$name.software" | cmp - "$name.second.software"
+        tail -c "$((frame_bytes * gop))" "$name.software" | cmp - "$name.second.software"
         sha256sum "$name.hevc" "$name.linear" "$name.software" "$name.drm.log" \
             "$name.headers.log" "$name.second.hevc" >> "$out/manifest.txt"
         printf '%s %s-bit two GOPs match native software, including standalone second GOP\n' "$size" "$depth"
