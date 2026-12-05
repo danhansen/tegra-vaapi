@@ -55,7 +55,7 @@ public:
     {
         if ((id & ~serial_mask) != prefix)
             return {};
-        decltype(objects_)::node_type entry;
+        typename decltype(objects_)::node_type entry;
         {
             std::lock_guard lock(mutex_);
             entry = objects_.extract(id);
