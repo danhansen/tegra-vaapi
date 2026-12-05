@@ -1,6 +1,7 @@
 // First direct Tegra194 NVENC qualification using the public C5B7 ABI.
 // The fixture is a 320x240 Main-profile IDR with constant NV12 planes.
 #include "gem.hpp"
+#include "h264_headers.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -225,7 +226,9 @@ void encode(const char *node, const char *output, const char *reference, bool re
     if ((prefix == 3 && (data[0] != 0 || data[1] != 0 || data[2] != 1)) ||
         end <= prefix + 1 || (data[prefix] & 0x9f) != 5 || !(data[prefix] & 0x60))
         throw std::runtime_error("NVENC packet is missing an Annex B IDR slice");
+    const auto headers = tegra::h264_main_headers({width, height, 21, 8, 8, 4, 4});
     std::ofstream stream(output, std::ios::binary);
+    stream.write(reinterpret_cast<const char *>(headers.data()), headers.size());
     stream.write(reinterpret_cast<const char *>(data), end);
     stream.close();
     if (!stream)
@@ -239,7 +242,7 @@ int main(int argc, char **argv)
     const bool reference_cqp = argc == 5 && std::string_view(argv[4]) == "--constant-qp";
     if (argc != 3 && argc != 4 && !reference_cqp) {
         std::cerr << "usage: " << argv[0]
-                  << " RENDER_NODE OUTPUT_VCL.264 [PINNED_REFERENCE_SETUP [--constant-qp]]\n";
+                  << " RENDER_NODE OUTPUT.264 [PINNED_REFERENCE_SETUP [--constant-qp]]\n";
         return 2;
     }
     try {
