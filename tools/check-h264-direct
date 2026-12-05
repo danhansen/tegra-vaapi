@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    printf 'usage: %s NVDEC_PROBE FIXTURE_DIR VENDOR_TRACE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+fixtures=$(realpath -- "$2")
+vendor=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+tools=$(dirname "$(realpath -- "$0")")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+{
+    uname -r
+    ffmpeg -version | sed -n '1p'
+    sha256sum "$probe"
+} > "$out/manifest.txt"
+
+result=0
+for profile in baseline main high; do
+    input="$fixtures/avc-$profile.mkv"
+    trace="$vendor/$profile-h264_nvmpi.drm.log"
+    hash=$(awk -v name="/avc-$profile.mkv" '$2 ~ name "$" {print $1}' "$vendor/manifest.txt")
+    test -n "$hash"
+    python3 "$tools/h264-fixture-plan.py" "$trace" --input "$input" --sha256 "$hash" > "$out/$profile.plan"
+    sha256sum "$input" "$trace" "$out/$profile.plan" >> "$out/manifest.txt"
+    ffmpeg -nostdin -hide_banner -loglevel error -i "$input" -map 0:v:0 -c:v copy \
+        -bsf:v h264_mp4toannexb -f h264 "$out/$profile.264"
+    ffmpeg -nostdin -hide_banner -loglevel error -i "$input" -pix_fmt nv12 \
+        -f rawvideo "$out/$profile.software.nv12"
+    if timeout --kill-after=3 25 "$probe" "$profile" "$out/$profile.264" \
+        "$out/$profile.software.nv12" "$out/$profile.direct.nv12" "$out/$profile.plan" "$node" \
+        > "$out/$profile.log" 2>&1 &&
+        cmp "$out/$profile.software.nv12" "$out/$profile.direct.nv12"; then
+        printf '%s exact\n' "$profile"
+    else
+        printf '%s failed\n' "$profile"
+        tail -6 "$out/$profile.log"
+        result=1
+    fi
+done
+exit "$result"
