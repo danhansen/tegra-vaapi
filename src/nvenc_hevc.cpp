@@ -2,6 +2,7 @@
 #include "rbsp.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <stdexcept>
 #include <string>
@@ -30,7 +31,7 @@ unsigned ceil_log2(unsigned value)
 
 struct Layout {
     BlockLinear420 input;
-    unsigned pitch_samples, input_uv_bytes, recon_uv_bytes, history, capacity, ctbs;
+    unsigned pitch_samples, input_uv_bytes, recon_uv_bytes, history, capacity, ctbs, me;
 };
 
 Layout make_layout(unsigned width, unsigned height, Pixel420 format)
@@ -44,7 +45,8 @@ Layout make_layout(unsigned width, unsigned height, Pixel420 format)
     const auto uv = align(pitch * align(h / 2, 64), plane_alignment);
     const auto recon_uv = main10 ? align(2 * pitch * align(h, 64), plane_alignment) : uv;
     return {{w, h, pitch, 1, y, false, format}, samples, uv, recon_uv,
-            align(192 * (w / 16) * (h / 16 + 1), 256), 3 * w * h, w * h / 1024};
+            align(192 * (w / 16) * (h / 16 + 1), 256), 3 * w * h, w * h / 1024,
+            align(4 * align(w / 16, 16) * (h / 16), page)};
 }
 
 struct Buffer {
@@ -165,7 +167,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     return output;
 }
 
-void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsigned qp)
+void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsigned qp, unsigned frame)
 {
     std::fill_n(data, size, std::byte{0});
     put(data, 0, 0xc5b70006);
@@ -194,21 +196,35 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
     std::fill_n(data + 0xd4, 16, std::byte{0xfe}); // No L0 or L1 entries.
     std::fill_n(data + 0xe4, 144, std::byte{0xff}); // Unused temporal distances and scales.
     put(data, 0x17c, layout.ctbs);
-    put(data, 0x184, 2); // Picture output.
+    put(data, 0x184, 2 | (frame << 16)); // Picture output and POC LSB.
     put(data, 0x18c, 0x400);
     put(data, 0x190, 0xe00);
     put(data, 0x194, 0xc00);
     put(data, 0x198, 0xd00);
     put(data, 0x19c, layout.history);
     put(data, 0x1a0, layout.capacity);
-    put(data, 0x1a8, 0x00ffc0a7 | (ceil_log2(layout.ctbs) << 8));
+    put(data, 0x1a8, (frame ? 0x00ffc0a4 : 0x00ffc0a7) | (ceil_log2(layout.ctbs) << 8));
     put(data, 0x1b0, 128); // Slice status follows HEVC picture status.
-    put(data, 0x1bc, 0x101301); // IDR_W_RADL, layer zero, temporal ID plus one.
+    put(data, 0x1bc, frame ? 0x100100 : 0x101301); // TRAIL_R or IDR_W_RADL, layer zero.
     put(data, 0x2b0, 0xf00);
     put(data, 0x2c8, 8);
     std::fill_n(data + 0x2cc, 16, std::byte{0xff}); // Unused POC-entry map.
     put(data, 0x400, layout.ctbs | (qp << 19));
-    put(data, 0x404, 0x18cc0304); // I slice, deblock off, SAO on, range of 0–51.
+    put(data, 0x404, frame ? 0x18cc0300 : 0x18cc0304);
+    if (frame) {
+        data[0xd4] = std::byte{0}; // One reference in L0 slot zero.
+        data[0xe4] = std::byte{1}; // One picture of temporal distance.
+        std::fill_n(data + 0xf4, 16, std::byte{0});
+        put(data, 0xf4, 256); // Unity temporal scaling for the single reference.
+        put(data, 0x174, 0xfefefefe);
+        put(data, 0x178, 0xfefefefe);
+        put(data, 0x1c8, 1); // One negative POC delta, minus one encoded as zero.
+        put(data, 0x1ec, 1); // Previous picture is used by the current one.
+        put(data, 0x288, 1); // NumPocTotalCurr.
+        data[0x2cc] = std::byte{0};
+        put(data, 0x2dc, 1);
+        put(data, 0x40c, 1); // Override the PPS default to one active reference.
+    }
 
     // One set of mode decision, quant and ME controls, measured for the
     // Xavier encoder's progressive I picture mode.
@@ -245,17 +261,31 @@ void bind(Gather &gather, unsigned address, BufferRange range, unsigned flags = 
 }  // namespace
 
 struct NvencHevc::Workspace {
+    struct Reconstruction {
+        Buffer y, uv;
+
+        Reconstruction(const std::shared_ptr<const DrmDevice> &device,
+                       const std::shared_ptr<EngineChannel> &channel, const Layout &layout)
+            : y(device, channel, layout.input.uv_offset, rw), uv(device, channel, layout.recon_uv_bytes, rw) {}
+
+        bool poisoned() const { return y.backing->poisoned() || uv.backing->poisoned(); }
+    };
+
     const Layout layout;
-    Buffer setup, status, packet, history, rate, input, recon_y, recon_uv;
+    Buffer setup, status, packet, history, rate, input;
+    std::array<std::unique_ptr<Reconstruction>, 2> recon;
+    std::array<std::unique_ptr<Buffer>, 2> me;
+    unsigned frame = 0;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
               Layout selected)
         : layout(selected), setup(device, channel, 2 * page, read),
           status(device, channel, 1052672, rw), packet(device, channel, align(layout.capacity, page), rw),
           history(device, channel, align(layout.history, page), rw), rate(device, channel, page, rw),
-          input(device, channel, layout.input.uv_offset + layout.input_uv_bytes, read),
-          recon_y(device, channel, layout.input.uv_offset, rw), recon_uv(device, channel, layout.recon_uv_bytes, rw)
+          input(device, channel, layout.input.uv_offset + layout.input_uv_bytes, read)
     {}
+
+    const Reconstruction &latest() const { return *recon[frame & 1]; }
 };
 
 NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, Pixel420 format)
@@ -282,10 +312,11 @@ NvencHevcReconstruction NvencHevc::snapshot_reconstruction()
     std::lock_guard lock(mutex_);
     if (failed_ || !index_)
         throw std::logic_error("HEVC encoder has no validated reconstruction");
-    const auto y = work_->recon_y.backing->map_cpu();
-    const auto uv = work_->recon_uv.backing->map_cpu();
-    return {{y.data(), y.data() + work_->recon_y.backing->size()},
-            {uv.data(), uv.data() + work_->recon_uv.backing->size()}};
+    const auto &recon = work_->latest();
+    const auto y = recon.y.backing->map_cpu();
+    const auto uv = recon.uv.backing->map_cpu();
+    return {{y.data(), y.data() + recon.y.backing->size()},
+            {uv.data(), uv.data() + recon.uv.backing->size()}};
 }
 
 std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic)
@@ -301,7 +332,8 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic)
     const auto row_bytes = width_ * (high_depth ? 2 : 1);
     const Nv12Layout output{width_, height_, align(row_bytes, 256)};
     auto linear = std::make_shared<GemBuffer>(device_, output.size());
-    vic.detile_planes_420(work.recon_y.backing, work.recon_uv.backing, layout, linear, output,
+    const auto &recon = work.latest();
+    vic.detile_planes_420(recon.y.backing, recon.uv.backing, layout, linear, output,
                           VicRect{0, 0, width_ - 1, height_ - 1});
     const auto pixels = linear->map_cpu();
     std::vector<std::byte> visible(row_bytes * height_ * 3 / 2);
@@ -312,14 +344,42 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic)
 
 std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
 {
+    return encode(vic, std::move(source), qp, false);
+}
+
+std::vector<std::byte> NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
+{
+    return encode(vic, std::move(source), qp, true);
+}
+
+std::vector<std::byte> NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+                                        unsigned qp, bool predicted)
+{
     if (qp > 51)
         throw std::invalid_argument("invalid HEVC constant QP");
     std::lock_guard lock(mutex_);
     auto &work = *work_;
-    if (failed_ || work.recon_y.backing->poisoned() || work.recon_uv.backing->poisoned())
+    if (failed_ || std::any_of(work.recon.begin(), work.recon.end(),
+                               [](const auto &recon) { return recon && recon->poisoned(); }))
         throw std::logic_error("HEVC encoder requires a new session after a failed submission");
+    if (predicted && (!index_ || work.frame == 255))
+        throw std::invalid_argument("HEVC P picture needs a current IDR prediction chain");
+    const unsigned frame = predicted ? work.frame + 1 : 0;
+    const unsigned target = frame & 1;
     const auto &layout = work.layout;
-    auto result = parameter_sets(layout, width_, height_);
+    if (!work.recon[target])
+        work.recon[target] = std::make_unique<Workspace::Reconstruction>(device_, channel_, layout);
+    const auto &recon = *work.recon[target];
+    if (predicted) {
+        for (auto &me : work.me)
+            if (!me)
+                me = std::make_unique<Buffer>(device_, channel_, layout.me, rw);
+        if (frame == 1) {
+            const auto initial = work.me[0]->backing->map_cpu();
+            std::fill_n(initial.data(), layout.me, std::byte{0});
+        }
+    }
+    auto result = predicted ? std::vector<std::byte>{} : parameter_sets(layout, width_, height_);
     const auto source_geometry = source_layout();
     if (layout.input.format == Pixel420::p010)
         vic.tile_p010(std::move(source), {source_geometry.width, source_geometry.height, source_geometry.stride},
@@ -328,11 +388,11 @@ std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
         vic.tile_420(std::move(source), source_geometry, work.input.backing, layout.input);
     {
         const auto mapped = work.setup.backing->map_cpu();
-        setup_picture(mapped.data(), work.setup.backing->size(), layout, qp);
+        setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, frame);
         const auto status = work.status.backing->map_cpu();
         std::fill_n(status.data(), 144, std::byte{0});
     }
-    Gather gather(44);
+    Gather gather(predicted ? 56 : 44);
     method(gather, 0x700, 0x1903); // CQP, output reconstruction, slice status and timer.
     method(gather, 0x704, index_);
     method(gather, 0x200, 3); // HEVC application.
@@ -345,8 +405,15 @@ std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     const auto uv = work.input.map.range(layout.input.uv_offset, layout.input_uv_bytes);
     bind(gather, 0x740, uv, sector);
     bind(gather, 0x744, uv, sector);
-    bind(gather, 0x730, work.recon_y.range(), sector);
-    bind(gather, 0x74c, work.recon_uv.range(), sector);
+    if (predicted) {
+        const auto &reference = work.latest();
+        bind(gather, 0x738, work.me[1 - target]->range());
+        bind(gather, 0x73c, work.me[target]->range());
+        bind(gather, 0x400, reference.y.range(), sector);
+        bind(gather, 0x440, reference.uv.range(), sector);
+    }
+    bind(gather, 0x730, recon.y.range(), sector);
+    bind(gather, 0x74c, recon.uv.range(), sector);
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync_.id());
@@ -376,20 +443,24 @@ std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     const auto bytes = bits / 8;
     const std::uint64_t coded_cells = 16ULL * word(report.data(), 40) + 4ULL * word(report.data(), 48) +
                                      word(report.data(), 56);
+    const std::uint64_t inter_cells = 16ULL * word(report.data(), 44) + 4ULL * word(report.data(), 52) +
+                                     word(report.data(), 60);
     if (word(report.data(), 0) != index_ || (status_word != 0 && status_word != 2) ||
-        word(report.data(), 16) != 0x10003 || word(report.data(), 32) ||
-        bits % 8 || bytes < 6 || bytes > layout.capacity || coded_cells != 16ULL * layout.ctbs ||
-        word(report.data(), 44) || word(report.data(), 52) || word(report.data(), 60))
+        word(report.data(), 16) != (predicted ? 0x10000U : 0x10003U) || word(report.data(), 32) ||
+        bits % 8 || bytes < 6 || bytes > layout.capacity ||
+        coded_cells + inter_cells != 16ULL * layout.ctbs || (!predicted && inter_cells))
         throw std::runtime_error("invalid HEVC picture status " + std::to_string(status_word) +
-                                 ", bits " + std::to_string(bits) + ", intra cells " + std::to_string(coded_cells));
+                                 ", bits " + std::to_string(bits) + ", intra cells " + std::to_string(coded_cells) +
+                                 ", inter cells " + std::to_string(inter_cells));
     const auto payload = work.packet.backing->map_cpu();
     const auto *data = reinterpret_cast<const unsigned char *>(payload.data());
     const auto prefix = data[2] == 1 ? 3U : 4U;
     if (data[0] || data[1] || (prefix == 4 && (data[2] || data[3] != 1)) ||
-        bytes <= prefix + 2 || data[prefix] != (19U << 1) || data[prefix + 1] != 1)
-        throw std::runtime_error("HEVC NVENC output is missing an IDR_W_RADL NAL unit");
+        bytes <= prefix + 2 || data[prefix] != ((predicted ? 1U : 19U) << 1) || data[prefix + 1] != 1)
+        throw std::runtime_error("HEVC NVENC output is missing the requested picture NAL unit");
 
     ++index_;
+    work.frame = frame;
     failed_ = false;
     result.insert(result.end(), payload.data(), payload.data() + bytes);
     return result;

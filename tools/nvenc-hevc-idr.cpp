@@ -16,20 +16,26 @@ unsigned number(std::string_view text)
         throw std::invalid_argument("invalid numeric argument");
     return value;
 }
+void write_bytes(std::ofstream &out, const std::vector<std::byte> &bytes)
+{
+    if (!out.write(reinterpret_cast<const char *>(bytes.data()), bytes.size()))
+        throw std::runtime_error("could not write probe output");
+}
+
 void write_output(const std::string &path, const std::vector<std::byte> &bytes)
 {
     std::ofstream out(path, std::ios::binary);
-    out.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    write_bytes(out, bytes);
     out.close();
     if (!out)
-        throw std::runtime_error("could not write " + path);
+        throw std::runtime_error("could not close " + path);
 }
 }  // namespace
 
 int main(int argc, char **argv)
 {
-    if (argc != 7 && argc != 8) {
-        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10} QP [RECONSTRUCTION_PREFIX]\n", argv[0]);
+    if (argc < 7 || argc > 10) {
+        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10} QP [RECONSTRUCTION_PREFIX [FRAME_COUNT [GOP]]]\n", argv[0]);
         return 2;
     }
     try {
@@ -37,7 +43,11 @@ int main(int argc, char **argv)
         unsigned id = 0;
         if (!(soc >> id) || id != 25)
             throw std::runtime_error("this probe requires Tegra194");
-        const bool inspect_reconstruction = argc == 8;
+        const bool inspect_reconstruction = argc >= 8;
+        const auto frames = argc >= 9 ? number(argv[8]) : 1U;
+        const auto gop = argc >= 10 ? number(argv[9]) : frames;
+        if (!frames || frames > 256 || !gop || gop > frames)
+            throw std::invalid_argument("invalid frame count or GOP");
         const auto width = number(argv[3]), height = number(argv[4]);
         const auto depth = number(argv[5]), qp = number(argv[6]);
         if (depth != 8 && depth != 10)
@@ -48,39 +58,59 @@ int main(int argc, char **argv)
                                depth == 10 ? tegra::Pixel420::p010 : tegra::Pixel420::nv12);
         const auto layout = encoder.source_layout();
         auto source = std::make_shared<tegra::GemBuffer>(device, layout.size());
-        {
-            auto pixels = source->map_cpu();
-            for (unsigned row = 0; row < layout.height * 3 / 2; ++row) {
-                const bool chroma = row >= layout.height;
-                const auto bottom = chroma ? row - layout.height >= height / 4 : row >= height / 2;
-                for (unsigned x = 0; x < layout.width; ++x) {
-                    const auto quadrant = 2 * bottom + (x / 2 >= width / 4);
-                    const auto base = !chroma ? 336U : (x % 2 ? 640U : 480U);
-                    unsigned value = depth == 10 ? base + quadrant : base / 4 + 8 * quadrant;
-                    if (inspect_reconstruction) {
-                        const auto pattern = (x / (chroma ? 2U : 1U)) * (23U + row % 11) +
-                                             row * (13U + x % 7) + base;
-                        value = depth == 10 ? 64 + pattern % 876 : 16 + pattern % 219;
+        std::ofstream coded(argv[2], std::ios::binary);
+        std::ofstream linear;
+        if (inspect_reconstruction)
+            linear.open(std::string(argv[7]) + ".linear", std::ios::binary);
+        if (!coded || (inspect_reconstruction && !linear))
+            throw std::runtime_error("could not open probe output");
+        for (unsigned frame = 0; frame < frames; ++frame) {
+            {
+                auto pixels = source->map_cpu();
+                for (unsigned row = 0; row < layout.height * 3 / 2; ++row) {
+                    const bool chroma = row >= layout.height;
+                    const auto bottom = chroma ? row - layout.height >= height / 4 : row >= height / 2;
+                    for (unsigned x = 0; x < layout.width; ++x) {
+                        const auto quadrant = 2 * bottom + (x / 2 >= width / 4);
+                        const auto base = !chroma ? 336U : (x % 2 ? 640U : 480U);
+                        unsigned value = depth == 10 ? base + quadrant : base / 4 + 8 * quadrant;
+                        if (inspect_reconstruction) {
+                            const auto y = chroma ? 2 * (row - layout.height) : row;
+                            const auto moving_edge = 24 + frame % 16 * 3;
+                            const bool marker = x >= moving_edge && x < moving_edge + 40 && y >= 30 && y < 70;
+                            const auto pattern = (x / (chroma ? 2U : 1U)) * (23U + row % 11) +
+                                                 row * (13U + x % 7) + base +
+                                                 (frames > 1 && marker ? 139U : 0U);
+                            value = depth == 10 ? 64 + pattern % 876 : 16 + pattern % 219;
+                        }
+                        if (depth == 10)
+                            value <<= 6;
+                        auto *out = pixels.data() + row * layout.stride + x * (depth == 10 ? 2 : 1);
+                        out[0] = static_cast<std::byte>(value);
+                        if (depth == 10)
+                            out[1] = static_cast<std::byte>(value >> 8);
                     }
-                    if (depth == 10)
-                        value <<= 6;
-                    auto *out = pixels.data() + row * layout.stride + x * (depth == 10 ? 2 : 1);
-                    out[0] = static_cast<std::byte>(value);
-                    if (depth == 10)
-                        out[1] = static_cast<std::byte>(value >> 8);
                 }
             }
+            const bool idr = frame % gop == 0;
+            const auto packet = idr ? encoder.encode_idr(vic, source, qp) : encoder.encode_p(vic, source, qp);
+            write_bytes(coded, packet);
+            if (inspect_reconstruction)
+                write_bytes(linear, encoder.download_reconstruction(vic));
+            std::printf("wrote %zu bytes for %u-bit %ux%u HEVC %s at requested QP %u\n",
+                        packet.size(), depth, width, height, idr ? "IDR" : "P", qp);
         }
-        const auto packet = encoder.encode_idr(vic, source, qp);
-        write_output(argv[2], packet);
         if (inspect_reconstruction) {
             const auto recon = encoder.snapshot_reconstruction();
             write_output(std::string(argv[7]) + ".luma", recon.luma);
             write_output(std::string(argv[7]) + ".chroma", recon.chroma);
-            write_output(std::string(argv[7]) + ".linear", encoder.download_reconstruction(vic));
+            linear.close();
+            if (!linear)
+                throw std::runtime_error("could not close reconstructed output");
         }
-        std::printf("wrote %zu bytes for %u-bit %ux%u HEVC IDR at requested QP %u\n",
-                    packet.size(), depth, width, height, qp);
+        coded.close();
+        if (!coded)
+            throw std::runtime_error("could not close coded output");
         return 0;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
