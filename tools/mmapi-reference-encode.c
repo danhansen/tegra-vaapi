@@ -11,11 +11,26 @@
 #define API(name) __typeof__(&name) name##_fn = dlsym(library, #name); \
                   if (!name##_fn) { fprintf(stderr, "%s\n", dlerror()); return 1; }
 
+static unsigned extent(const char *text, unsigned limit)
+{
+    char *end = NULL;
+    const unsigned long value = strtoul(text, &end, 10);
+    if (end == text || *end != '\0' || value < 16 || value > limit || value % 2)
+        return 0;
+    return (unsigned)value;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 5 || (strcmp(argv[1], "h264") && strcmp(argv[1], "hevc10")) ||
+    if ((argc != 5 && argc != 7) || (strcmp(argv[1], "h264") && strcmp(argv[1], "hevc10")) ||
         (strcmp(argv[4], "baseline") && strcmp(argv[4], "force"))) {
-        fprintf(stderr, "usage: %s {h264|hevc10} INPUT OUTPUT {baseline|force}\n", argv[0]);
+        fprintf(stderr, "usage: %s {h264|hevc10} INPUT OUTPUT {baseline|force} [WIDTH HEIGHT]\n", argv[0]);
+        return 2;
+    }
+    const unsigned width = argc == 7 ? extent(argv[5], 1920) : 320;
+    const unsigned height = argc == 7 ? extent(argv[6], 1088) : 240;
+    if (!width || !height) {
+        fprintf(stderr, "invalid reference encoder dimensions\n");
         return 2;
     }
     void *library = dlopen("libnvmpi.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -27,7 +42,7 @@ int main(int argc, char **argv)
     API(nvmpi_encoder_force_idr);
     API(nvmpi_encoder_close);
 
-    enum { width = 320, height = 240, frame_count = 8, packet_count = 4 };
+    enum { frame_count = 8, packet_count = 4 };
     int status = 1;
     const bool hevc = strcmp(argv[1], "hevc10") == 0;
     const bool force = strcmp(argv[4], "force") == 0;
