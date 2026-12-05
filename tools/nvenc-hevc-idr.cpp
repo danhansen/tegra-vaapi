@@ -77,6 +77,7 @@ int main(int argc, char **argv)
             const auto recon = encoder.snapshot_reconstruction();
             write_output(std::string(argv[7]) + ".luma", recon.luma);
             write_output(std::string(argv[7]) + ".chroma", recon.chroma);
+            write_output(std::string(argv[7]) + ".linear", encoder.download_reconstruction(vic));
         }
         std::printf("wrote %zu bytes for %u-bit %ux%u HEVC IDR at requested QP %u\n",
                     packet.size(), depth, width, height, qp);

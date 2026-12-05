@@ -19,6 +19,7 @@ public:
     std::vector<std::byte> encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);
     // Snapshot the most recent native reconstruction for format qualification.
     NvencHevcReconstruction snapshot_reconstruction();
+    std::vector<std::byte> download_reconstruction(Vic42 &vic);
 
 private:
     struct Workspace;

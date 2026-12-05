@@ -31,8 +31,10 @@ struct BlockLinear420 {
     std::size_t uv_offset;
     bool vu_order;
     Pixel420 format = Pixel420::nv12;
+    std::uint32_t chroma_stride = 0; // Zero means the same byte pitch as luma.
+    std::uint32_t uv_stride() const { return chroma_stride ? chroma_stride : stride; }
     std::size_t luma_size() const;
-    std::size_t chroma_size() const;
+    std::size_t chroma_size(bool separate = false) const;
 };
 
 struct VicRect {
@@ -77,19 +79,28 @@ public:
                      std::shared_ptr<GemBuffer> destination, P010Layout destination_layout,
                      std::optional<VicRect> source_region = std::nullopt);
 
+    void detile_planes_420(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
+                           BlockLinear420 source_layout, std::shared_ptr<GemBuffer> destination,
+                           Nv12Layout destination_layout, std::optional<VicRect> source_region);
+
 private:
     void tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
               std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
               std::optional<VicRect> source_region);
+
+    void detile(std::shared_ptr<GemBuffer> source, std::shared_ptr<GemBuffer> separate_chroma,
+                BlockLinear420 source_layout, std::shared_ptr<GemBuffer> destination,
+                Nv12Layout destination_layout, std::optional<VicRect> source_region);
 
     struct Planes {
         std::shared_ptr<GemBuffer> buffer;
         std::size_t luma = 0, chroma = 0;
         std::size_t chroma_offset = 0;
         std::uint32_t relocation_flags = 0;
+        std::shared_ptr<GemBuffer> separate_chroma{};
 
-        std::size_t uv() const { return chroma_offset ? chroma_offset : luma; }
-        std::size_t extent() const { return chroma ? uv() + chroma : luma; }
+        std::size_t uv() const { return separate_chroma ? 0 : chroma_offset ? chroma_offset : luma; }
+        std::size_t extent() const { return chroma && !separate_chroma ? uv() + chroma : luma; }
     };
     void submit(const Vic42Config &config, const Planes &destination, const Planes &source);
 
@@ -104,6 +115,7 @@ private:
     // until teardown and never reuse it for another job.
     std::unique_ptr<ChannelMapping> pending_destination_;
     std::unique_ptr<ChannelMapping> pending_source_;
+    std::unique_ptr<ChannelMapping> pending_chroma_;
 };
 
 }  // namespace tegra

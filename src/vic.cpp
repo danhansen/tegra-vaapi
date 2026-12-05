@@ -184,12 +184,18 @@ std::size_t BlockLinear420::luma_size() const
     return std::size_t(stride) * ((height + rows - 1) & ~(rows - 1));
 }
 
-std::size_t BlockLinear420::chroma_size() const
+std::size_t BlockLinear420::chroma_size(bool separate) const
 {
-    if (uv_offset < luma_size() || uv_offset % 256 || uv_offset > (1ULL << 32))
+    const auto luma = luma_size();
+    if ((separate && uv_offset) || (!separate && uv_offset < luma) ||
+        uv_offset % 256 || uv_offset > (1ULL << 32))
         throw std::invalid_argument("invalid block-linear VIC chroma offset");
+    const auto pitch = uv_stride();
+    const unsigned bytes_per_sample = format == Pixel420::p010 ? 2 : 1;
+    if (pitch > extent_limit || pitch % 64 || width > pitch / bytes_per_sample)
+        throw std::invalid_argument("invalid block-linear VIC chroma stride");
     const unsigned rows = 8U << block_height;
-    return std::size_t(stride) * ((height / 2 + rows - 1) & ~(rows - 1));
+    return std::size_t(pitch) * ((height / 2 + rows - 1) & ~(rows - 1));
 }
 
 Vic42::Vic42(std::shared_ptr<const DrmDevice> device)
@@ -265,6 +271,8 @@ void Vic42::tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                  std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
                  std::optional<VicRect> source_region)
 {
+    if (destination_layout.uv_stride() != destination_layout.stride)
+        throw std::invalid_argument("VIC upload requires a shared tiled pitch");
     const auto luma = destination_layout.luma_size();
     const auto chroma = destination_layout.chroma_size();
     const Nv12Layout tiled{destination_layout.width, destination_layout.height, destination_layout.stride};
@@ -280,48 +288,61 @@ void Vic42::tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
 }
 
 void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
-                        std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
-                        std::optional<VicRect> source_region)
+                       std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
+                       std::optional<VicRect> source_region)
 {
-    destination_layout.size();
     if (source_layout.format != Pixel420::nv12)
         throw std::invalid_argument("NV12 readback requires an 8-bit tiled source");
-    const auto luma = source_layout.luma_size();
-    const auto chroma = source_layout.chroma_size();
-    auto config = linear_420_config(
-        {source_layout.width, source_layout.height, source_layout.stride}, destination_layout, source_region);
-    constexpr unsigned cache_32x8 = 1U << 19;
-    const unsigned format = source_layout.vu_order ? 68 : nv12;
-    write_le(config, 0x20, surface_geometry(nv12, destination_layout.width, destination_layout.height));
-    write_le(config, 0xd0, surface_geometry(format | block_linear |
-             (source_layout.block_height << 15) | cache_32x8,
-             source_layout.width, source_layout.height));
-
-    const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
-    submit(config, {std::move(destination), destination_luma, destination_luma / 2},
-           {std::move(source), luma, chroma, source_layout.uv_offset,
-            DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT});
+    detile(std::move(source), {}, source_layout, std::move(destination), destination_layout, source_region);
 }
 
 void Vic42::detile_p010(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                         std::shared_ptr<GemBuffer> destination, P010Layout destination_layout,
                         std::optional<VicRect> source_region)
 {
-    destination_layout.size();
-    if (source_layout.format != Pixel420::p010 || source_layout.vu_order)
+    if (source_layout.format != Pixel420::p010)
         throw std::invalid_argument("P010 readback requires a tiled P010 source");
+    detile(std::move(source), {}, source_layout, std::move(destination),
+           {destination_layout.width, destination_layout.height, destination_layout.stride}, source_region);
+}
+
+void Vic42::detile_planes_420(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
+                             BlockLinear420 source_layout, std::shared_ptr<GemBuffer> destination,
+                             Nv12Layout destination_layout, std::optional<VicRect> source_region)
+{
+    if (!chroma)
+        throw std::invalid_argument("VIC detile requires both planes");
+    detile(std::move(luma), std::move(chroma), source_layout, std::move(destination),
+           destination_layout, source_region);
+}
+
+void Vic42::detile(std::shared_ptr<GemBuffer> source, std::shared_ptr<GemBuffer> separate_chroma,
+                   BlockLinear420 source_layout, std::shared_ptr<GemBuffer> destination,
+                   Nv12Layout destination_layout, std::optional<VicRect> source_region)
+{
+    const bool high_depth = source_layout.format == Pixel420::p010;
+    if (high_depth && (source_layout.vu_order || destination_layout.width > destination_layout.stride / 2))
+        throw std::invalid_argument("invalid P010 readback layout");
+    destination_layout.size();
     const auto luma = source_layout.luma_size();
-    const auto chroma = source_layout.chroma_size();
+    const auto chroma = source_layout.chroma_size(bool(separate_chroma));
     auto config = linear_420_config(
-        {source_layout.width, source_layout.height, source_layout.stride},
-        {destination_layout.width, destination_layout.height, destination_layout.stride},
-        source_region, Pixel420::p010);
-    write_le(config, 0xd0, surface_geometry(p010 | block_linear | (source_layout.block_height << 15) |
-                                          (2U << 19), source_layout.width, source_layout.height));
+        {source_layout.width, source_layout.height, source_layout.stride}, destination_layout,
+        source_region, source_layout.format);
+    const unsigned format = high_depth ? p010 : source_layout.vu_order ? 68 : nv12;
+    const unsigned cache = (high_depth ? 2U : 1U) << 19;
+    write_le(config, 0x20, surface_geometry(high_depth ? p010 : nv12,
+                                           destination_layout.width, destination_layout.height));
+    write_le(config, 0xd0, surface_geometry(format | block_linear |
+             (source_layout.block_height << 15) | cache, source_layout.width, source_layout.height));
+    const unsigned sample_bytes = high_depth ? 2 : 1;
+    write_le(config, 0xd8, plane_geometry(source_layout.stride / sample_bytes, source_layout.height,
+             source_layout.uv_stride() / (2 * sample_bytes), source_layout.height / 2));
+
     const auto output_luma = std::size_t(destination_layout.stride) * destination_layout.height;
     submit(config, {std::move(destination), output_luma, output_luma / 2},
            {std::move(source), luma, chroma, source_layout.uv_offset,
-            DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT});
+            DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT, std::move(separate_chroma)});
 }
 
 void Vic42::submit(const Vic42Config &config, const Planes &destination, const Planes &source)
@@ -331,20 +352,27 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     if (source.luma && (!source.buffer || source.buffer == destination.buffer ||
         source.buffer->size() < source.extent()))
         throw std::invalid_argument("invalid VIC input buffer");
+    if (source.separate_chroma && (source.separate_chroma == source.buffer ||
+        source.separate_chroma == destination.buffer || source.separate_chroma->size() < source.chroma))
+        throw std::invalid_argument("invalid separate VIC chroma buffer");
     std::lock_guard lock(mutex_);
     if (pending_destination_)
         throw std::logic_error("VIC session has an unresolved job");
 
     auto destination_use = destination.buffer->access_.reserve();
-    std::optional<BackingAccess::Reservation> source_use;
+    std::optional<BackingAccess::Reservation> source_use, chroma_use;
     if (source.luma)
         source_use.emplace(source.buffer->access_.reserve());
+    if (source.separate_chroma)
+        chroma_use.emplace(source.separate_chroma->access_.reserve());
 
     auto target = std::make_unique<ChannelMapping>(engine_, destination.buffer,
                                                     DRM_TEGRA_CHANNEL_MAP_WRITE);
-    std::unique_ptr<ChannelMapping> input;
+    std::unique_ptr<ChannelMapping> input, chroma;
     if (source.luma)
         input = std::make_unique<ChannelMapping>(engine_, source.buffer, DRM_TEGRA_CHANNEL_MAP_READ);
+    if (source.separate_chroma)
+        chroma = std::make_unique<ChannelMapping>(engine_, source.separate_chroma, DRM_TEGRA_CHANNEL_MAP_READ);
     {
         auto map = config_->map_cpu();
         std::copy(config.begin(), config.end(), map.data());
@@ -360,9 +388,11 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
                       destination.relocation_flags);
     if (input) {
         write_address(gather, input_luma, input->range(0, source.luma), source.relocation_flags);
-        if (source.chroma)
-            write_address(gather, input_chroma, input->range(source.uv(), source.chroma),
+        if (source.chroma) {
+            const auto &uv_mapping = chroma ? *chroma : *input;
+            write_address(gather, input_chroma, uv_mapping.range(source.uv(), source.chroma),
                           source.relocation_flags);
+        }
     }
     write_method(gather, execute, 1U << 8);
     gather.append(syncpoint_write);
@@ -384,6 +414,7 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
 
     pending_destination_ = std::move(target);
     pending_source_ = std::move(input);
+    pending_chroma_ = std::move(chroma);
     try {
         if (engine_->device().ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit VIC operation");
@@ -396,8 +427,11 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
         destination_use.poison();
         if (source_use)
             source_use->poison();
+        if (chroma_use)
+            chroma_use->poison();
         throw;
     }
+    pending_chroma_.reset();
     pending_source_.reset();
     pending_destination_.reset();
 }

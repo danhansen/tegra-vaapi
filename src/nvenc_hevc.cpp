@@ -288,14 +288,36 @@ NvencHevcReconstruction NvencHevc::snapshot_reconstruction()
             {uv.data(), uv.data() + work_->recon_uv.backing->size()}};
 }
 
+std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic)
+{
+    std::lock_guard lock(mutex_);
+    if (failed_ || !index_)
+        throw std::logic_error("HEVC encoder has no validated reconstruction");
+    const auto &work = *work_;
+    auto layout = work.layout.input;
+    const bool high_depth = layout.format == Pixel420::p010;
+    layout.uv_offset = 0;
+    layout.chroma_stride = layout.stride * (high_depth ? 2 : 1);
+    const auto row_bytes = width_ * (high_depth ? 2 : 1);
+    const Nv12Layout output{width_, height_, align(row_bytes, 256)};
+    auto linear = std::make_shared<GemBuffer>(device_, output.size());
+    vic.detile_planes_420(work.recon_y.backing, work.recon_uv.backing, layout, linear, output,
+                          VicRect{0, 0, width_ - 1, height_ - 1});
+    const auto pixels = linear->map_cpu();
+    std::vector<std::byte> visible(row_bytes * height_ * 3 / 2);
+    for (unsigned y = 0; y < height_ * 3 / 2; ++y)
+        std::copy_n(pixels.data() + y * output.stride, row_bytes, visible.data() + y * row_bytes);
+    return visible;
+}
+
 std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
 {
     if (qp > 51)
         throw std::invalid_argument("invalid HEVC constant QP");
     std::lock_guard lock(mutex_);
-    if (failed_)
-        throw std::logic_error("HEVC encoder requires a new session after a failed submission");
     auto &work = *work_;
+    if (failed_ || work.recon_y.backing->poisoned() || work.recon_uv.backing->poisoned())
+        throw std::logic_error("HEVC encoder requires a new session after a failed submission");
     const auto &layout = work.layout;
     auto result = parameter_sets(layout, width_, height_);
     const auto source_geometry = source_layout();
