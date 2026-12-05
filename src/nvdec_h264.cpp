@@ -126,7 +126,7 @@ constexpr auto scratch = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 }  // namespace
 
 struct NvdecH264::Job {
-    JobBuffer config, bitstream, slices, status, pixels, colocated, history, mbhist, histogram, auxiliary;
+    JobBuffer config, bitstream, slices, status, pixels, colocated, history, mbhist, histogram;
 
     Job(const std::shared_ptr<const EngineChannel> &channel,
         const std::shared_ptr<const DrmDevice> &device, const H264SliceStream &stream)
@@ -138,8 +138,7 @@ struct NvdecH264::Job {
           colocated(channel, device, 1024 * 1024, scratch),
           history(channel, device, history_bytes, scratch),
           mbhist(channel, device, mbhist_bytes, scratch),
-          histogram(channel, device, scratch_alignment, scratch),
-          auxiliary(channel, device, scratch_alignment, scratch) {}
+          histogram(channel, device, scratch_alignment, scratch) {}
 };
 
 NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device)
