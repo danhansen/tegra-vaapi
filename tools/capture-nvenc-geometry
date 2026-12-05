@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 3 ]]; then
-    printf 'usage: %s DRM_OBSERVER REFERENCE_ENCODER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 3 && $# != 4 ]]; then
+    printf 'usage: %s DRM_OBSERVER REFERENCE_ENCODER NEW_DISK_OUTPUT_DIR [h264|hevc|hevc10]\n' "$0" >&2
     exit 2
 fi
 observer=$(realpath -- "$1")
 encoder=$(realpath -- "$2")
 out=$(realpath -m -- "$3")
+codec=${4:-h264}
+case "$codec" in
+    h264) input=nv12; output=264; decoder=h264; profile=Main; pixels=yuv420p ;;
+    hevc) input=nv12; output=hevc; decoder=hevc; profile=Main; pixels=yuv420p ;;
+    hevc10) input=p010le; output=hevc; decoder=hevc; profile='Main 10'; pixels=yuv420p10le ;;
+    *) printf 'unknown reference encoder: %s\n' "$codec" >&2; exit 2 ;;
+esac
 image=ghcr.io/danhansen/go-vod-jetson@sha256:69e8600ccff3c4a0a60eb4296000b522db29f987f672a2913c8b263137051ee7
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 {
     uname -r
-    printf '%s\n' "$image"
+    printf '%s\n' "$image" "$codec"
     ffmpeg -version
     sha256sum "$observer" "$encoder"
 } > "$out/manifest.txt"
@@ -28,18 +35,23 @@ for size in 320x240 640x480 854x480 1280x720 1920x1080; do
     width=${size%x*}
     height=${size#*x}
     ffmpeg -nostdin -hide_banner -v error -f lavfi -i "testsrc2=size=$size:rate=24" \
-        -frames:v 8 -an -pix_fmt nv12 -f rawvideo "$out/$size.nv12"
-    sha256sum "$out/$size.nv12" >> "$out/manifest.txt"
+        -frames:v 8 -an -pix_fmt "$input" -f rawvideo "$out/$size.$input"
+    sha256sum "$out/$size.$input" >> "$out/manifest.txt"
     if ! "${run[@]}" /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 \
-         TEGRA_DRM_TRACE="/out/$size.drm.log" /reference-encode h264 "/out/$size.nv12" \
-         "/out/$size.264" baseline "$width" "$height" > "$out/$size.vendor.log" 2>&1; then
+         TEGRA_DRM_TRACE="/out/$size.drm.log" /reference-encode "$codec" "/out/$size.$input" \
+         "/out/$size.$output" baseline "$width" "$height" > "$out/$size.vendor.log" 2>&1; then
         printf '%s failed\n' "$size" >&2
         tail -10 "$out/$size.vendor.log" >&2
         result=1
         continue
     fi
-    "${run[@]}" /usr/bin/jetson-ffmpeg -nostdin -hide_banner -v error -xerror -c:v h264 \
-        -i "/out/$size.264" -an -c:v rawvideo -threads 1 -f framemd5 "/out/$size.framemd5"
+    "${run[@]}" /usr/bin/jetson-ffprobe -v error -show_entries stream=profile,pix_fmt,width,height \
+        -select_streams v:0 -of json "/out/$size.$output" > "$out/$size.stream.json"
+    jq -e --arg profile "$profile" --arg pixels "$pixels" --argjson width "$width" --argjson height "$height" \
+        '.streams[0] | .profile == $profile and .pix_fmt == $pixels and .width == $width and .height == $height' \
+        "$out/$size.stream.json" > /dev/null
+    "${run[@]}" /usr/bin/jetson-ffmpeg -nostdin -hide_banner -v error -xerror -c:v "$decoder" \
+        -i "/out/$size.$output" -an -c:v rawvideo -threads 1 -f framemd5 "/out/$size.framemd5"
     test "$(grep -c '^[0-9]' "$out/$size.framemd5")" -eq 8
     printf '%s captured and decoded eight vendor pictures\n' "$size"
 done
