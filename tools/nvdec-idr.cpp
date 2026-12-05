@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -42,12 +43,35 @@ tegra::H264SliceStream idr_slices(const std::vector<unsigned char> &annex_b)
     return picture.finish();
 }
 
+tegra::H264Idr fixture_parameters(std::string_view profile, const tegra::H264SliceStream &stream)
+{
+    tegra::H264Idr parameters;
+    parameters.ref_l0_minus1 = 2;
+    parameters.initial_qp_minus26 = -8;
+    parameters.chroma_qp_offset = parameters.second_chroma_qp_offset = -2;
+    std::size_t expected = 38373;
+    if (profile == "main" || profile == "high") {
+        parameters.cabac = true;
+        parameters.poc_type = 0;
+        parameters.log2_poc_minus4 = 2;
+        parameters.weighted_pred = true;
+        parameters.weighted_bipred = 2;
+        parameters.transform8x8 = profile == "high";
+        expected = profile == "high" ? 33809 : 33877;
+    } else if (profile != "baseline") {
+        throw std::invalid_argument("expected baseline, main, or high fixture profile");
+    }
+    if (stream.offsets.size() != 2 || stream.bytes.size() != expected)
+        throw std::runtime_error("IDR fixture does not match the selected profile");
+    return parameters;
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
-    if (argc != 4 && argc != 5) {
-        std::fprintf(stderr, "usage: %s IDR_ANNEX_B SOFTWARE_NV12 DIRECT_NV12 [DRM_NODE]\n", argv[0]);
+    if (argc != 5 && argc != 6) {
+        std::fprintf(stderr, "usage: %s PROFILE IDR_ANNEX_B SOFTWARE_NV12 DIRECT_NV12 [DRM_NODE]\n", argv[0]);
         return 2;
     }
     try {
@@ -56,19 +80,14 @@ int main(int argc, char **argv)
         if (!(soc_id >> soc) || soc != 25)
             throw std::runtime_error("this probe requires Tegra194");
 
-        const auto stream = idr_slices(read_file(argv[1]));
-        const auto expected = read_file(argv[2]);
+        const auto stream = idr_slices(read_file(argv[2]));
+        const auto expected = read_file(argv[3]);
         constexpr tegra::Nv12Layout layout{1280, 720, 1280};
         if (expected.size() != layout.size())
             throw std::runtime_error("software NV12 oracle has an unexpected size");
-        if (stream.offsets.size() != 2 || stream.bytes.size() != 38373)
-            throw std::runtime_error("expected the qualified Baseline IDR fixture");
-        tegra::H264Idr parameters;
-        parameters.ref_l0_minus1 = 2;
-        parameters.initial_qp_minus26 = -8;
-        parameters.chroma_qp_offset = parameters.second_chroma_qp_offset = -2;
+        const auto parameters = fixture_parameters(argv[1], stream);
 
-        auto device = std::make_shared<tegra::DrmDevice>(argc == 5 ? argv[4] : "/dev/dri/renderD128");
+        auto device = std::make_shared<tegra::DrmDevice>(argc == 6 ? argv[5] : "/dev/dri/renderD128");
         tegra::NvdecH264 decoder(device);
         const auto decoded = decoder.decode_idr(stream, parameters);
         std::printf("NVDEC completed %u macroblocks with no reported errors\n", decoded.macroblocks);
@@ -76,7 +95,7 @@ int main(int argc, char **argv)
         auto linear = std::make_shared<tegra::GemBuffer>(device, layout.size());
         vic.detile_420(decoded.pixels, decoded.layout, linear, layout);
         const auto map = linear->map_cpu();
-        std::ofstream output(argv[3], std::ios::binary);
+        std::ofstream output(argv[4], std::ios::binary);
         output.write(reinterpret_cast<const char *>(map.data()), expected.size());
         output.close();
         if (!output)
