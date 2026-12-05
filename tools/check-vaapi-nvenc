@@ -35,7 +35,12 @@ test "$("$tools/count-engine-submits" 0x5d "$out/encode.drm.log")" -eq 3
 grep -aq 'VAEntrypointEncSlice' "$out/encode.va".*
 "$reference" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \
     -c:v h264 -i "$out/encode.264" -an -pix_fmt nv12 -f rawvideo "$out/decoded.nv12" > "$out/decode.log" 2>&1
-grep -q 'h264 (Main).*320x240.*SAR 4:3.*24 fps' "$out/decode.log"
+grep -q 'h264 (Main).*320x240.*SAR 4:3' "$out/decode.log"
+"$ffmpeg" -nostdin -hide_banner -v info -i "$out/encode.264" -map 0:v:0 -c:v copy \
+    -bsf:v trace_headers -f null - > "$out/headers.log" 2>&1
+grep -Eq 'num_units_in_tick +[01]+ = 1$' "$out/headers.log"
+grep -Eq 'time_scale +[01]+ = 48$' "$out/headers.log"
+grep -Eq 'aspect_ratio_idc +[01]+ = 14$' "$out/headers.log"
 grep -q '3 frames decoded; 0 decode errors' "$out/decode.log"
 python3 - "$input" "$out/decoded.nv12" <<'PY'
 from pathlib import Path
