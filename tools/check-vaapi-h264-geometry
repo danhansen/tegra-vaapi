@@ -50,7 +50,8 @@ for name in "${sizes[@]}" asymmetric-crop; do
     for mode in download vpp; do
         filter=$download
         if [[ "$mode" == vpp ]]; then
-            filter="scale_vaapi=w=$width:h=$height:format=nv12,hwdownload,format=nv12"
+            # Reassert the fixtures' limited range so FFmpeg submits even an identity transform.
+            filter="scale_vaapi=w=$width:h=$height:format=nv12:out_range=limited,hwdownload,format=nv12"
         fi
         run="$out/$name.$mode"
         timeout --kill-after=3 25 env LIBVA_TRACE="$run.va" LD_PRELOAD="$observer" \
@@ -63,6 +64,11 @@ for name in "${sizes[@]}" asymmetric-crop; do
         grep -q 'pix_fmt: vaapi' "$run.log"
         test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 4
         test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 4
+        if [[ "$mode" == vpp ]]; then
+            grep -aq 'entrypoint = 10, VAEntrypointVideoProc' "$run.va".*
+            test "$(awk '/type = VAProcPipelineParameterBufferType/ { count++ }
+                         END { print count + 0 }' "$run.va".*)" -eq 4
+        fi
         cmp "$out/$name.software.nv12" "$run.nv12"
         sha256sum "$run.nv12" "$run.drm.log" >> "$out/manifest.txt"
         printf '%s %s matches native software\n' "$name" "$mode"
