@@ -1,0 +1,71 @@
+#include "nvenc_hevc.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cstdio>
+#include <fstream>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+unsigned number(std::string_view text)
+{
+    unsigned value;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (result.ec != std::errc{} || result.ptr != text.data() + text.size())
+        throw std::invalid_argument("invalid numeric argument");
+    return value;
+}
+}  // namespace
+
+int main(int argc, char **argv)
+{
+    if (argc != 7) {
+        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10} QP\n", argv[0]);
+        return 2;
+    }
+    try {
+        std::ifstream soc("/sys/devices/soc0/soc_id");
+        unsigned id = 0;
+        if (!(soc >> id) || id != 25)
+            throw std::runtime_error("this probe requires Tegra194");
+        const auto width = number(argv[3]), height = number(argv[4]);
+        const auto depth = number(argv[5]), qp = number(argv[6]);
+        if (depth != 8 && depth != 10)
+            throw std::invalid_argument("bit depth must be 8 or 10");
+        auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
+        tegra::Vic42 vic(device);
+        tegra::NvencHevc encoder(device, width, height,
+                               depth == 10 ? tegra::Pixel420::p010 : tegra::Pixel420::nv12);
+        const auto layout = encoder.source_layout();
+        auto source = std::make_shared<tegra::GemBuffer>(device, layout.size());
+        {
+            auto pixels = source->map_cpu();
+            for (unsigned row = 0; row < layout.height * 3 / 2; ++row) {
+                const bool chroma = row >= layout.height;
+                const auto bottom = chroma ? row - layout.height >= height / 4 : row >= height / 2;
+                for (unsigned x = 0; x < layout.width; ++x) {
+                    const auto quadrant = 2 * bottom + (x / 2 >= width / 4);
+                    const auto base = !chroma ? 336U : (x % 2 ? 640U : 480U);
+                    const auto value = depth == 10 ? (base + quadrant) << 6 : base / 4 + 8 * quadrant;
+                    auto *out = pixels.data() + row * layout.stride + x * (depth == 10 ? 2 : 1);
+                    out[0] = static_cast<std::byte>(value);
+                    if (depth == 10)
+                        out[1] = static_cast<std::byte>(value >> 8);
+                }
+            }
+        }
+        const auto packet = encoder.encode_idr(vic, source, qp);
+        std::ofstream out(argv[2], std::ios::binary);
+        out.write(reinterpret_cast<const char *>(packet.data()), packet.size());
+        out.close();
+        if (!out)
+            throw std::runtime_error("could not write HEVC output");
+        std::printf("wrote %zu bytes for %u-bit %ux%u HEVC IDR at requested QP %u\n",
+                    packet.size(), depth, width, height, qp);
+        return 0;
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}

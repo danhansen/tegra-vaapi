@@ -1,0 +1,363 @@
+#include "nvenc_hevc.hpp"
+#include "rbsp.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+
+namespace tegra {
+namespace {
+constexpr unsigned page = 4096;
+constexpr unsigned plane_alignment = 128 * 1024;
+constexpr unsigned read = DRM_TEGRA_CHANNEL_MAP_READ;
+constexpr unsigned rw = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
+constexpr unsigned sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
+
+unsigned align(unsigned value, unsigned multiple)
+{
+    return (value + multiple - 1) & ~(multiple - 1);
+}
+
+unsigned ceil_log2(unsigned value)
+{
+    unsigned bits = 0;
+    for (unsigned n = value - 1; n; n >>= 1)
+        ++bits;
+    return bits;
+}
+
+struct Layout {
+    BlockLinear420 input;
+    unsigned pitch_samples, input_uv_bytes, recon_uv_bytes, history, capacity, ctbs;
+};
+
+Layout make_layout(unsigned width, unsigned height, Pixel420 format)
+{
+    if (width < 320 || width > 1920 || height < 240 || height > 1080 || (width | height) % 2)
+        throw std::invalid_argument("unsupported Xavier HEVC encode dimensions");
+    const auto w = align(width, 32), h = align(height, 32), samples = align(w, 64);
+    const bool main10 = format == Pixel420::p010;
+    const auto pitch = samples * (main10 ? 2 : 1);
+    const auto y = align(pitch * align(h, 64), plane_alignment);
+    const auto uv = align(pitch * align(h / 2, 64), plane_alignment);
+    const auto recon_uv = main10 ? align(2 * pitch * align(h, 64), plane_alignment) : uv;
+    return {{w, h, pitch, 1, y, false, format}, samples, uv, recon_uv,
+            align(192 * (w / 16) * (h / 16 + 1), 256), 3 * w * h, w * h / 1024};
+}
+
+struct Buffer {
+    std::shared_ptr<GemBuffer> backing;
+    ChannelMapping map;
+
+    Buffer(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
+           std::size_t size, unsigned flags)
+        : backing(std::make_shared<GemBuffer>(device, size)), map(channel, backing, flags) {}
+
+    BufferRange range() const { return map.range(0, backing->size()); }
+};
+
+void put(std::byte *target, unsigned offset, unsigned value)
+{
+    for (unsigned i = 0; i < 4; ++i)
+        target[offset + i] = static_cast<std::byte>(value >> (8 * i));
+}
+
+unsigned word(const std::byte *source, unsigned offset)
+{
+    unsigned result = 0;
+    for (unsigned i = 0; i < 4; ++i)
+        result |= std::to_integer<unsigned>(source[offset + i]) << (8 * i);
+    return result;
+}
+
+void profile_tier_level(Rbsp &out, unsigned profile)
+{
+    out.bits(0, 3); // Profile space and Main tier.
+    out.bits(profile, 5);
+    out.bits(1U << (31 - profile), 32);
+    out.bits(0, 24);
+    out.bits(0, 24);
+    out.bits(153, 8); // Level 5.1, as used in the Xavier references.
+}
+
+void ordering(Rbsp &out)
+{
+    out.bit(true); // Sub-layer ordering information.
+    out.ue(4);    // Decode picture buffer minus one.
+    out.ue(0);    // No reordering.
+    out.ue(0);    // Unspecified maximum latency.
+}
+
+std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsigned height)
+{
+    const auto depth_offset = layout.input.format == Pixel420::p010 ? 2U : 0U;
+    const auto profile = depth_offset ? 2U : 1U;
+    std::vector<std::byte> output;
+    Rbsp vps;
+    vps.bits(0, 4); // VPS ID.
+    vps.bits(3, 2); // Base layer internal and available.
+    vps.bits(0, 9); // One layer and one sub-layer.
+    vps.bit(true);
+    vps.bits(0xffff, 16);
+    profile_tier_level(vps, profile);
+    ordering(vps);
+    vps.bits(0, 6); // Maximum layer ID.
+    vps.ue(0);     // One layer set.
+    vps.bits(0, 2); // Timing and extension absent.
+    vps.finish(output, {0x40, 1});
+
+    Rbsp sps;
+    sps.bits(1, 8); // VPS ID zero, one sub-layer, temporal nesting.
+    profile_tier_level(sps, profile);
+    sps.ue(0); // SPS ID.
+    sps.ue(1); // 4:2:0.
+    sps.ue(layout.input.width);
+    sps.ue(layout.input.height);
+    const auto right = (layout.input.width - width) / 2;
+    const auto bottom = (layout.input.height - height) / 2;
+    sps.bit(right || bottom);
+    if (right || bottom) {
+        sps.ue(0);
+        sps.ue(right);
+        sps.ue(0);
+        sps.ue(bottom);
+    }
+    sps.ue(depth_offset);
+    sps.ue(depth_offset);
+    sps.ue(4); // Eight POC bits.
+    ordering(sps);
+    sps.ue(0); // 8×8 minimum CU.
+    sps.ue(2); // 32×32 maximum CU.
+    sps.ue(0); // 4×4 minimum transform.
+    sps.ue(3); // 32×32 maximum transform.
+    sps.ue(3);
+    sps.ue(3);
+    sps.bits(6, 4); // Scaling list off, AMP on, SAO on, PCM off.
+    sps.ue(1); // One short-term RPS in the matched firmware policy.
+    sps.ue(4);
+    sps.ue(0);
+    for (unsigned i = 0; i < 4; ++i) {
+        sps.ue(0);
+        sps.bit(i == 0);
+    }
+    sps.bits(0, 5); // No long-term RPS, temporal MVP, smoothing, VUI or extension.
+    sps.finish(output, {0x42, 1});
+
+    Rbsp pps;
+    pps.ue(0);
+    pps.ue(0);
+    pps.bits(1, 7); // No dependent slices, output flag, extra bits or sign hiding. CABAC init present.
+    pps.ue(3);
+    pps.ue(0);
+    pps.se(0);     // Default QP 26.
+    pps.bits(3, 3); // Transform skip and CU QP deltas.
+    pps.ue(0);     // CU QP delta depth.
+    pps.se(0);
+    pps.se(0);
+    pps.bits(0, 6); // No chroma QP offsets in slice, weighting, bypass, tile or WPP.
+    pps.bits(0xd, 4); // Slice loop filter, deblock control, no override, deblock disabled.
+    pps.bits(1, 2); // No scaling list, list modification present.
+    pps.ue(0);      // Parallel merge level minus two.
+    pps.bits(0, 2);
+    pps.finish(output, {0x44, 1});
+    return output;
+}
+
+void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsigned qp)
+{
+    std::fill_n(data, size, std::byte{0});
+    put(data, 0, 0xc5b70006);
+    for (const unsigned offset : {0x04, 0x24, 0x44}) {
+        put(data, offset, (layout.input.width - 1) | ((layout.input.height - 1) << 16));
+        const auto chroma_pitch = offset == 0x24 ? layout.pitch_samples : layout.input.stride;
+        put(data, offset + 4, layout.pitch_samples | (chroma_pitch << 16));
+        put(data, offset + 28, 2); // 2 GOBs per block.
+    }
+    put(data, 0x64, 0x028f6421); // 4:2:0, 8 POC bits, 8–32 CUs, 4–32 TUs, AMP, one short-term RPS.
+    put(data, 0x68, 0x200 | (layout.input.format == Pixel420::p010 ? 0x40 : 0)); // SAO, bit depth.
+    put(data, 0x6c, 0x05d00300); // PPS tool flags and four default L0 entries.
+
+    // Firmware's CQP comes from the slice table. Retain the measured
+    // sequence-level constants for the auxiliary rate-control workspace.
+    constexpr std::pair<unsigned, unsigned> rc[] = {
+        {0x74, 0x19171c02}, {0x78, 0x33010101}, {0x7c, 0x03063333}, {0x80, 268},
+        {0x84, 377}, {0x88, 256}, {0x8c, 24 << 8}, {0x90, 2560000}, {0x94, 2560000},
+        {0x98, 1000000}, {0x9c, 2560000}, {0xa0, 1000000}, {0xa4, 8}, {0xa8, 7},
+        {0xbc, 0x01000000}, {0xc0, 0x10200},
+    };
+    for (const auto &field : rc)
+        put(data, field.first, field.second);
+    put(data, 0xac, 64000 / layout.ctbs);
+    put(data, 0xb4, 10416 / layout.ctbs);
+    std::fill_n(data + 0xd4, 16, std::byte{0xfe}); // No L0 or L1 entries.
+    std::fill_n(data + 0xe4, 144, std::byte{0xff}); // Unused temporal distances and scales.
+    put(data, 0x17c, layout.ctbs);
+    put(data, 0x184, 2); // Picture output.
+    put(data, 0x18c, 0x400);
+    put(data, 0x190, 0xe00);
+    put(data, 0x194, 0xc00);
+    put(data, 0x198, 0xd00);
+    put(data, 0x19c, layout.history);
+    put(data, 0x1a0, layout.capacity);
+    put(data, 0x1a8, 0x00ffc0a7 | (ceil_log2(layout.ctbs) << 8));
+    put(data, 0x1b0, 128); // Slice status follows HEVC picture status.
+    put(data, 0x1bc, 0x101301); // IDR_W_RADL, layer zero, temporal ID plus one.
+    put(data, 0x2b0, 0xf00);
+    put(data, 0x2c8, 8);
+    std::fill_n(data + 0x2cc, 16, std::byte{0xff}); // Unused POC-entry map.
+    put(data, 0x400, layout.ctbs | (qp << 19));
+    put(data, 0x404, 0x18cc0304); // I slice, deblock off, SAO on, range of 0–51.
+
+    // One set of mode decision, quant and ME controls, measured for the
+    // Xavier encoder's progressive I picture mode.
+    constexpr std::pair<unsigned, unsigned> tables[] = {
+        {0xc04, 0xffffffff}, {0xc08, 0xffffffff}, {0xc0c, 0xffffffff}, {0xc10, 0xffffffff},
+        {0xc18, 0x3fffffff}, {0xc1c, 0x0f00f70f}, {0xc20, 0x0001781f},
+        {0xc4c, 0x283a0000}, {0xc5c, 0x12222780}, {0xd00, 0xaaff056b},
+        {0xd04, 0x000fffaa}, {0xd08, 0x000f0f0f}, {0xe00, 0x00074002}, {0xe0c, 0x28000280},
+        {0xe14, 0xa0c00000}, {0xe90, 0x0ffe0400}, {0xe94, 0x06003694}, {0xe98, 0x46880000},
+    };
+    for (const auto &field : tables)
+        put(data, field.first, field.second);
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto offset = 0xe2c + 12 * i;
+        put(data, offset, i == 3 ? 0xff1e0c0c : 0xff0c0c00);
+        put(data, offset + 4, i == 3 ? 0x000c0c1e : 0x00000c0c);
+        put(data, offset + 8, 3);
+    }
+}
+
+void method(Gather &gather, unsigned address, unsigned value)
+{
+    gather.append(0x10100002);
+    gather.append(address / 4);
+    gather.append(value);
+}
+
+void bind(Gather &gather, unsigned address, BufferRange range, unsigned flags = 0)
+{
+    gather.append(0x10100002);
+    gather.append(address / 4);
+    gather.address(0, range, 8, flags);
+}
+}  // namespace
+
+struct NvencHevc::Workspace {
+    const Layout layout;
+    Buffer setup, status, packet, history, rate, input, recon_y, recon_uv;
+
+    Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
+              Layout selected)
+        : layout(selected), setup(device, channel, 2 * page, read),
+          status(device, channel, 1052672, rw), packet(device, channel, align(layout.capacity, page), rw),
+          history(device, channel, align(layout.history, page), rw), rate(device, channel, page, rw),
+          input(device, channel, layout.input.uv_offset + layout.input_uv_bytes, read),
+          recon_y(device, channel, layout.input.uv_offset, rw), recon_uv(device, channel, layout.recon_uv_bytes, rw)
+    {}
+};
+
+NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, Pixel420 format)
+    : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0x21)),
+      sync_(device_->ioctl()), width_(width), height_(height)
+{
+    if (channel_->channel().version() != 0x19 ||
+        !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
+        sync_.id() >= (1U << 10))
+        throw std::invalid_argument("NVENC channel does not match the qualified Xavier ABI");
+    work_ = std::make_unique<Workspace>(device_, channel_, make_layout(width, height, format));
+}
+
+NvencHevc::~NvencHevc() = default;
+
+Nv12Layout NvencHevc::source_layout() const
+{
+    const auto &input = work_->layout.input;
+    return {input.width, input.height, align(input.stride, 256)};
+}
+
+std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
+{
+    if (qp > 51)
+        throw std::invalid_argument("invalid HEVC constant QP");
+    std::lock_guard lock(mutex_);
+    if (unresolved_)
+        throw std::logic_error("HEVC encoder has an unresolved submission");
+    auto &work = *work_;
+    const auto &layout = work.layout;
+    const auto source_geometry = source_layout();
+    if (layout.input.format == Pixel420::p010)
+        vic.tile_p010(std::move(source), {source_geometry.width, source_geometry.height, source_geometry.stride},
+                      work.input.backing, layout.input);
+    else
+        vic.tile_420(std::move(source), source_geometry, work.input.backing, layout.input);
+    {
+        const auto mapped = work.setup.backing->map_cpu();
+        setup_picture(mapped.data(), work.setup.backing->size(), layout, qp);
+        const auto status = work.status.backing->map_cpu();
+        std::fill_n(status.data(), 144, std::byte{0});
+    }
+    Gather gather(44);
+    method(gather, 0x700, 0x1903); // CQP, output reconstruction, slice status and timer.
+    method(gather, 0x704, index_);
+    method(gather, 0x200, 3); // HEVC application.
+    bind(gather, 0x710, work.setup.range());
+    bind(gather, 0x718, work.status.range());
+    bind(gather, 0x71c, work.packet.range());
+    bind(gather, 0x720, work.history.range());
+    bind(gather, 0x724, work.rate.range());
+    bind(gather, 0x734, work.input.map.range(0, layout.input.uv_offset), sector);
+    const auto uv = work.input.map.range(layout.input.uv_offset, layout.input_uv_bytes);
+    bind(gather, 0x740, uv, sector);
+    bind(gather, 0x744, uv, sector);
+    bind(gather, 0x730, work.recon_y.range(), sector);
+    bind(gather, 0x74c, work.recon_uv.range(), sector);
+    method(gather, 0x300, 0x100);
+    gather.append(0x20000001);
+    gather.append((1U << 10) | sync_.id());
+
+    drm_tegra_submit_cmd command{};
+    command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;
+    command.gather_uptr.words = gather.words().size();
+    drm_tegra_channel_submit submit{};
+    submit.context = channel_->channel().id();
+    submit.num_bufs = gather.relocations().size();
+    submit.num_cmds = 1;
+    submit.gather_data_words = command.gather_uptr.words;
+    submit.bufs_ptr = reinterpret_cast<std::uintptr_t>(gather.relocations().data());
+    submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(&command);
+    submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
+    submit.syncpt.id = sync_.id();
+    submit.syncpt.increments = 1;
+    unresolved_ = true;
+    if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
+        throw std::system_error(errno, std::generic_category(), "submit HEVC NVENC picture");
+    if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
+        throw std::runtime_error("HEVC NVENC picture timed out");
+    unresolved_ = false;
+
+    const auto report = work.status.backing->map_cpu();
+    const auto bits = word(report.data(), 8);
+    const auto status_word = word(report.data(), 4);
+    const auto bytes = bits / 8;
+    const std::uint64_t coded_cells = 16ULL * word(report.data(), 40) + 4ULL * word(report.data(), 48) +
+                                     word(report.data(), 56);
+    if (word(report.data(), 0) != index_++ || (status_word != 0 && status_word != 2) ||
+        word(report.data(), 16) != 0x10003 || word(report.data(), 32) ||
+        bits % 8 || bytes < 6 || bytes > layout.capacity || coded_cells != 16ULL * layout.ctbs ||
+        word(report.data(), 44) || word(report.data(), 52) || word(report.data(), 60))
+        throw std::runtime_error("invalid HEVC picture status " + std::to_string(status_word) +
+                                 ", bits " + std::to_string(bits) + ", intra cells " + std::to_string(coded_cells));
+    const auto payload = work.packet.backing->map_cpu();
+    const auto *data = reinterpret_cast<const unsigned char *>(payload.data());
+    const auto prefix = data[2] == 1 ? 3U : 4U;
+    if (data[0] || data[1] || (prefix == 4 && (data[2] || data[3] != 1)) ||
+        bytes <= prefix + 2 || data[prefix] != (19U << 1) || data[prefix + 1] != 1)
+        throw std::runtime_error("HEVC NVENC output is missing an IDR_W_RADL NAL unit");
+
+    auto result = parameter_sets(layout, width_, height_);
+    result.insert(result.end(), payload.data(), payload.data() + bytes);
+    return result;
+}
+}  // namespace tegra

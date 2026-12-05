@@ -1,0 +1,29 @@
+#pragma once
+
+#include "vic.hpp"
+
+namespace tegra {
+
+// Direct progressive Main and Main10 IDR encoder. Source surfaces cover the
+// coded rectangle, including right and bottom padding.
+class NvencHevc {
+public:
+    NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, Pixel420 format);
+    ~NvencHevc();
+
+    Nv12Layout source_layout() const;
+    std::vector<std::byte> encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);
+
+private:
+    struct Workspace;
+    std::shared_ptr<const DrmDevice> device_;
+    std::shared_ptr<EngineChannel> channel_;
+    Syncpoint sync_;
+    const unsigned width_, height_;
+    std::unique_ptr<Workspace> work_;
+    std::mutex mutex_;
+    unsigned index_ = 0;
+    bool unresolved_ = false;
+};
+
+}  // namespace tegra

@@ -1,4 +1,5 @@
 #include "h264_headers.hpp"
+#include "rbsp.hpp"
 
 #include <algorithm>
 #include <array>
@@ -7,62 +8,6 @@
 
 namespace tegra {
 namespace {
-
-class Rbsp {
-public:
-    void bit(bool set)
-    {
-        if (used_ == 0)
-            bytes_.push_back(0);
-        if (set)
-            bytes_.back() |= 0x80U >> used_;
-        used_ = (used_ + 1) % 8;
-    }
-
-    void bits(unsigned value, unsigned count)
-    {
-        while (count)
-            bit((value >> --count) & 1);
-    }
-
-    void ue(unsigned value)
-    {
-        const unsigned code = value + 1;
-        unsigned length = 0;
-        for (auto remaining = code; remaining; remaining >>= 1)
-            ++length;
-        bits(0, length - 1);
-        bits(code, length);
-    }
-
-    void se(int value)
-    {
-        ue(value <= 0 ? static_cast<unsigned>(-2 * value)
-                      : static_cast<unsigned>(2 * value - 1));
-    }
-
-    void finish(std::vector<std::byte> &annex_b, unsigned header)
-    {
-        bit(true);
-        while (used_)
-            bit(false);
-        annex_b.insert(annex_b.end(), {std::byte{0}, std::byte{0}, std::byte{0},
-                                     std::byte{1}, static_cast<std::byte>(header)});
-        unsigned zeros = 0;
-        for (auto value : bytes_) {
-            if (zeros == 2 && value <= 3) {
-                annex_b.push_back(std::byte{3});
-                zeros = 0;
-            }
-            annex_b.push_back(static_cast<std::byte>(value));
-            zeros = value ? 0 : zeros + 1;
-        }
-    }
-
-private:
-    std::vector<std::uint8_t> bytes_;
-    unsigned used_ = 0;
-};
 
 void validate_level(const H264MainHeaders &headers, unsigned width_mb, unsigned height_mb)
 {
@@ -188,7 +133,7 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     sps.bit(headers.vui.has_value());
     if (headers.vui)
         write_vui(sps, *headers.vui, headers.max_references);
-    sps.finish(output, 0x67);
+    sps.finish(output, {0x67});
 
     Rbsp pps;
     pps.ue(0); // PPS and SPS IDs.
@@ -206,7 +151,7 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     pps.bit(headers.deblocking);
     pps.bit(false); // Constrained intra prediction.
     pps.bit(false); // Redundant pictures.
-    pps.finish(output, 0x68);
+    pps.finish(output, {0x68});
     return output;
 }
 
