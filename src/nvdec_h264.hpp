@@ -6,6 +6,18 @@
 
 namespace tegra {
 
+inline constexpr unsigned h264_min_width = 160, h264_min_height = 120;
+inline constexpr unsigned h264_max_width = 1920, h264_max_height = 1088;
+
+constexpr bool h264_extent(unsigned width, unsigned height)
+{
+    return width >= h264_min_width && width <= h264_max_width &&
+           height >= h264_min_height && height <= h264_max_height &&
+           width % 2 == 0 && height % 2 == 0;
+}
+
+constexpr unsigned h264_macroblocks(unsigned samples) { return (samples + 15) / 16; }
+
 // Progressive, 8-bit, 4:2:0 picture controls from parsed SPS/PPS.
 struct H264Controls {
     unsigned log2_frame_number_minus4 = 0;
@@ -62,7 +74,8 @@ using H264MotionObserver = std::function<void(const std::byte *, std::size_t)>;
 
 class NvdecH264 {
 public:
-    explicit NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references = 16);
+    NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
+              unsigned width, unsigned height);
     ~NvdecH264();
     NvdecH264(const NvdecH264 &) = delete;
     NvdecH264 &operator=(const NvdecH264 &) = delete;
@@ -79,6 +92,7 @@ private:
     Syncpoint syncpoint_;
     H264Slots slots_;
     unsigned max_references_;
+    BlockLinear420 layout_;
     std::uint32_t picture_index_ = 0;
     std::array<std::weak_ptr<GemBuffer>, H264Slots::slot_count> slot_pixels_;
     std::unique_ptr<Workspace> workspace_;

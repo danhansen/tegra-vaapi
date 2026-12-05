@@ -124,7 +124,8 @@ NvdecH264Result Display::decode(const Decode &job)
         if (picture.idr && (session.failed || !session.decoder ||
                             session.max_references != job.data.max_references)) {
             session.decoder.reset();
-            session.decoder = std::make_unique<NvdecH264>(device, job.data.max_references);
+            session.decoder = std::make_unique<NvdecH264>(device, job.data.max_references,
+                                                         session.width, session.height);
             session.max_references = job.data.max_references;
             session.failed = false;
         }

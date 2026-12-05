@@ -37,6 +37,8 @@ struct Config {
 };
 
 struct DecodeSession {
+    DecodeSession(unsigned width, unsigned height) : width(width), height(height) {}
+    const unsigned width, height;
     // Access restricted to the display worker.
     std::unique_ptr<NvdecH264> decoder;
     unsigned max_references = 0;

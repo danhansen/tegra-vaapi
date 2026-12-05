@@ -97,14 +97,16 @@ std::vector<VAPictureH264> H264Input::references() const
     return result;
 }
 
-H264DecodeData H264Input::finish(VASurfaceID target) const
+H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
 {
     if (!parameters_ || !first_slice_ || !idr_ || !slices_.empty())
         throw std::invalid_argument("incomplete H.264 picture");
     const auto &p = *parameters_;
     const auto &first = *first_slice_;
-    if (p.CurrPic.picture_id != target || p.picture_width_in_mbs_minus1 != 79 ||
-        p.picture_height_in_mbs_minus1 != 44 || p.bit_depth_luma_minus8 ||
+    if (p.CurrPic.picture_id != target ||
+        p.picture_width_in_mbs_minus1 + 1U != h264_macroblocks(layout.width) ||
+        p.picture_height_in_mbs_minus1 + 1U != h264_macroblocks(layout.height) ||
+        p.bit_depth_luma_minus8 ||
         p.bit_depth_chroma_minus8 || p.seq_fields.bits.chroma_format_idc != 1 ||
         !p.seq_fields.bits.frame_mbs_only_flag || p.seq_fields.bits.mb_adaptive_frame_field_flag ||
         p.seq_fields.bits.residual_colour_transform_flag || p.pic_fields.bits.field_pic_flag ||

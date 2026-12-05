@@ -121,7 +121,7 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
                                          const std::vector<tegra::H264SliceStream> &streams,
                                          tegra::H264Controls controls, std::istream *metadata, unsigned max_references)
 {
-    tegra::NvdecH264 decoder(device, max_references);
+    tegra::NvdecH264 decoder(device, max_references, fixture_layout.width, fixture_layout.height);
     tegra::Vic42 vic(device);
     const auto linear = std::make_shared<tegra::GemBuffer>(device, fixture_layout.size());
     std::map<int, std::shared_ptr<tegra::GemBuffer>> surfaces;

@@ -19,7 +19,7 @@ public:
     explicit H264Input(VAProfile profile) : profile_(profile) {}
     VAStatus append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes);
     std::vector<VAPictureH264> references() const;
-    H264DecodeData finish(VASurfaceID target) const;
+    H264DecodeData finish(VASurfaceID target, Nv12Layout layout) const;
 
 private:
     VAProfile profile_;

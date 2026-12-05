@@ -249,10 +249,10 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribPixelFormat, set, VA_FOURCC_NV12),
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
-        attribute(VASurfaceAttribMinWidth, get, decode ? 1280 : 16),
-        attribute(VASurfaceAttribMinHeight, get, decode ? 720 : 16),
-        attribute(VASurfaceAttribMaxWidth, get, decode ? 1280 : max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, decode ? 720 : max_extent),
+        attribute(VASurfaceAttribMinWidth, get, decode ? h264_min_width : 16),
+        attribute(VASurfaceAttribMinHeight, get, decode ? h264_min_height : 16),
+        attribute(VASurfaceAttribMaxWidth, get, decode ? h264_max_width : max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, decode ? h264_max_height : max_extent),
     };
     const VAStatus result = attrs && *count < std::size(available)
         ? VA_STATUS_ERROR_MAX_NUM_EXCEEDED : VA_STATUS_SUCCESS;
@@ -337,7 +337,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         if (!selected)
             return VA_STATUS_ERROR_INVALID_CONFIG;
         const bool decode = h264_profile(selected->profile);
-        if (decode && (width != 1280 || height != 720))
+        if (decode && !h264_extent(width, height))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         // VideoProc can declare no fixed dimensions or render targets.
         if ((width || height) && !valid_size(width, height))
@@ -348,13 +348,14 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
             const auto target = state.surfaces.lookup(targets[index]);
             if (!target)
                 return VA_STATUS_ERROR_INVALID_SURFACE;
-            if (decode && (target->layout.width != 1280 || target->layout.height != 720))
+            if (decode && (target->layout.width != static_cast<unsigned>(width) ||
+                           target->layout.height != static_cast<unsigned>(height)))
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
         }
         auto context = std::make_shared<Picture>();
         context->profile = selected->profile;
         if (decode)
-            context->decode = std::make_shared<DecodeSession>();
+            context->decode = std::make_shared<DecodeSession>(width, height);
         *id = state.contexts.insert(std::move(context));
         return VA_STATUS_SUCCESS;
     });
@@ -465,7 +466,8 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
     if (!destination)
         return VA_STATUS_ERROR_INVALID_SURFACE;
     if (picture->active || (picture->decode &&
-        (destination->layout.width != 1280 || destination->layout.height != 720)))
+        (destination->layout.width != picture->decode->width ||
+         destination->layout.height != picture->decode->height)))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     picture->active = true;
     picture->destination = destination;
@@ -567,7 +569,8 @@ VAStatus end_picture(VADriverContextP ctx, VAContextID id)
         VAStatus result = VA_STATUS_ERROR_INVALID_PARAMETER;
         try {
             if (picture->h264)
-                result = state.enqueue_h264(*picture, picture->h264->finish(picture->destination_id));
+                result = state.enqueue_h264(*picture, picture->h264->finish(picture->destination_id,
+                                          picture->destination->layout));
             else if (picture->active && picture->source)
                 result = state.enqueue(*picture);
         } catch (...) {

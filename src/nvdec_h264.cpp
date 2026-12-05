@@ -8,18 +8,40 @@
 namespace tegra {
 namespace {
 
-// Geometry and firmware scratch sizes verified against the 1280x720 Xavier
-// IDR captures. General picture layouts require separate qualification.
-constexpr BlockLinear420 output_layout{1280, 720, 1280, 4, 0x100000, false};
-constexpr unsigned width_mb = output_layout.width / 16;
-constexpr unsigned height_mb = output_layout.height / 16;
-constexpr unsigned mbhist_bytes = 8448;
-constexpr unsigned history_bytes = 178 * 256;
-// The firmware indexes persistent colocated motion data by picture slot.
-// Geometry is still the qualified 80x45 MB case, padded to 46 MB rows.
-constexpr unsigned colocated_slot_bytes = 235520;
 constexpr unsigned config_size = std::tuple_size<H264Setup>::value;
-constexpr unsigned status_size = 64;
+
+constexpr unsigned align(unsigned value, unsigned boundary)
+{
+    return (value + boundary - 1) & ~(boundary - 1);
+}
+
+BlockLinear420 decode_layout(unsigned width, unsigned height)
+{
+    if (!h264_extent(width, height))
+        throw std::invalid_argument("unsupported Tegra194 H.264 extent");
+    constexpr unsigned chroma_alignment = 128 * 1024;
+    const unsigned stride = align(h264_macroblocks(width) * 16, 64);
+    const unsigned block_height = height <= 128 ? 3 : 4;
+    const unsigned luma_bytes = stride * align(height, 8U << block_height);
+    return {width, height, stride, block_height, align(luma_bytes, chroma_alignment), false};
+}
+
+unsigned mbhist_bytes(const BlockLinear420 &layout)
+{
+    return align(h264_macroblocks(layout.width) * 104, 256);
+}
+
+unsigned history_bytes(const BlockLinear420 &layout)
+{
+    return align(h264_macroblocks(layout.width) * 512 + 0x1100, 512);
+}
+
+// Firmware indexes persistent colocated motion data by picture slot.
+unsigned colocated_slot_bytes(const BlockLinear420 &layout)
+{
+    const auto rows = align(h264_macroblocks(layout.height), 2);
+    return align(rows * h264_macroblocks(layout.width) * 64 - 63, 256);
+}
 constexpr unsigned scratch_alignment = 4096;
 constexpr unsigned max_stream = 4 * 1024 * 1024;
 
@@ -74,18 +96,19 @@ void validate(const H264SliceStream &stream, const H264Picture &picture)
 }
 
 void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &picture,
-          const H264Slots::Plan &plan)
+          const H264Slots::Plan &plan, const BlockLinear420 &layout)
 {
     const auto &p = picture.controls;
     std::fill_n(config, config_size, std::byte{0});
     store(config, 72, stream.bytes.size());
     store(config, 76, stream.offsets.size() - 1);
-    store(config, 80, mbhist_bytes);
+    store(config, 80, mbhist_bytes(layout));
     store(config, 88, p.log2_poc_minus4);
     store(config, 96, 1); // frame_mbs_only_flag
-    store(config, 100, width_mb);
-    store(config, 104, height_mb);
-    store(config, 108, 3U << 2); // TBL, NVDEC GOB_16 encoding (VIC block_height=4)
+    store(config, 100, h264_macroblocks(layout.width));
+    store(config, 104, h264_macroblocks(layout.height));
+    // NVDEC and VIC use different encodings for the number of GOB rows.
+    store(config, 108, (layout.block_height - 1) << 2);
     store(config, 112, p.cabac);
     store(config, 116, p.bottom_field_order_in_frame);
     store(config, 120, p.ref_l0_minus1);
@@ -93,9 +116,9 @@ void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &p
     store(config, 128, p.deblock_control);
     store(config, 132, p.redundant_pic_count);
     store(config, 136, p.transform8x8);
-    store(config, 140, output_layout.stride);
-    store(config, 144, output_layout.stride);
-    store(config, 172, history_bytes / 256);
+    store(config, 140, layout.stride);
+    store(config, 144, layout.stride);
+    store(config, 172, history_bytes(layout) / 256);
     store(config, 176,
           (std::uint32_t(p.direct8x8) << 1) | (std::uint32_t(p.weighted_pred) << 2) |
           (std::uint32_t(p.constrained_intra) << 3) | (std::uint32_t(picture.reference) << 4) |
@@ -159,10 +182,11 @@ struct NvdecH264::Workspace {
     JobBuffer colocated, history, mbhist, histogram;
 
     Workspace(const std::shared_ptr<const EngineChannel> &channel,
-              const std::shared_ptr<const DrmDevice> &device, unsigned reference_slots)
-        : colocated(channel, device, colocated_slot_bytes * reference_slots, scratch),
-          history(channel, device, history_bytes, scratch),
-          mbhist(channel, device, mbhist_bytes, scratch),
+              const std::shared_ptr<const DrmDevice> &device, const BlockLinear420 &layout,
+              unsigned reference_slots)
+        : colocated(channel, device, colocated_slot_bytes(layout) * reference_slots, scratch),
+          history(channel, device, history_bytes(layout), scratch),
+          mbhist(channel, device, mbhist_bytes(layout), scratch),
           histogram(channel, device, scratch_alignment, scratch) {}
 };
 
@@ -171,17 +195,19 @@ struct NvdecH264::Job {
     std::array<std::unique_ptr<ChannelMapping>, H264Slots::slot_count> refs;
 
     Job(const std::shared_ptr<const EngineChannel> &channel,
-        const std::shared_ptr<const DrmDevice> &device, const H264SliceStream &stream)
+        const std::shared_ptr<const DrmDevice> &device, const H264SliceStream &stream,
+        const BlockLinear420 &layout)
         : config(channel, device, scratch_alignment, input),
           bitstream(channel, device, stream.bytes.size() + scratch_alignment, input),
           slices(channel, device, scratch_alignment, input),
           status(channel, device, scratch_alignment, scratch),
-          pixels(channel, device, output_layout.uv_offset + output_layout.chroma_size(), scratch) {}
+          pixels(channel, device, layout.uv_offset + layout.chroma_size(), scratch) {}
 };
 
-NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references)
+NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
+                     unsigned width, unsigned height)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
-      syncpoint_(device_->ioctl()), max_references_(max_references)
+      syncpoint_(device_->ioctl()), max_references_(max_references), layout_(decode_layout(width, height))
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
@@ -189,7 +215,7 @@ NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_refer
         throw std::invalid_argument("NVDEC is not the qualified Tegra194 channel");
     if (max_references_ >= H264Slots::slot_count)
         throw std::invalid_argument("H.264 reference limit exceeds decoder slots");
-    workspace_ = std::make_unique<Workspace>(channel_, device_, max_references_ + 1);
+    workspace_ = std::make_unique<Workspace>(channel_, device_, layout_, max_references_ + 1);
 }
 
 NvdecH264::~NvdecH264() = default;
@@ -209,7 +235,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         reference_ids.push_back(ref.id);
     const auto plan = slots_.plan(picture.id, reference_ids, picture.idr, picture.reference);
 
-    auto job = std::make_unique<Job>(channel_, device_, stream);
+    auto job = std::make_unique<Job>(channel_, device_, stream, layout_);
     std::vector<BackingAccess::Reservation> reference_uses;
     reference_uses.reserve(picture.refs.size());
     for (std::size_t index = 0; index < picture.refs.size(); ++index) {
@@ -222,7 +248,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     }
     {
         H264Setup setup;
-        pack(setup.data(), stream, picture, plan);
+        pack(setup.data(), stream, picture, plan, layout_);
         if (observer)
             observer(setup);
         auto map = job->config.buffer->map_cpu();
@@ -259,8 +285,8 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     address(gather, 0x420, workspace_->histogram.whole());
     for (unsigned slot = 0; slot < H264Slots::slot_count; ++slot) {
         const auto &mapping = job->refs[slot] ? *job->refs[slot] : job->pixels.mapping;
-        const auto y = mapping.range(0, output_layout.luma_size());
-        const auto uv = mapping.range(output_layout.uv_offset, output_layout.chroma_size());
+        const auto y = mapping.range(0, layout_.luma_size());
+        const auto uv = mapping.range(layout_.uv_offset, layout_.chroma_size());
         address(gather, 0x430 + 4 * slot, y, DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
         address(gather, 0x474 + 4 * slot, uv, DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
     }
@@ -305,7 +331,8 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     const auto mb_errors = load(status.data(), 4);
     const auto firmware_error = load(status.data(), 12);
     const auto slice_error = load(status.data(), 52);
-    if (macroblocks != width_mb * height_mb || mb_errors || firmware_error || slice_error)
+    const auto expected = h264_macroblocks(layout_.width) * h264_macroblocks(layout_.height);
+    if (macroblocks != expected || mb_errors || firmware_error || slice_error)
         throw std::runtime_error("NVDEC H.264 status: macroblocks=" + std::to_string(macroblocks) +
                                  " mb_errors=" + std::to_string(mb_errors) +
                                  " firmware_error=" + std::to_string(firmware_error) +
@@ -319,9 +346,10 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         slot_pixels.reset();
     if (motion) {
         const auto map = workspace_->colocated.buffer->map_cpu();
-        motion(map.data() + plan.destination() * colocated_slot_bytes, colocated_slot_bytes);
+        const auto bytes = colocated_slot_bytes(layout_);
+        motion(map.data() + plan.destination() * bytes, bytes);
     }
-    return {done->pixels.buffer, output_layout, macroblocks};
+    return {done->pixels.buffer, layout_, macroblocks};
 }
 
 }  // namespace tegra

@@ -122,9 +122,8 @@ std::size_t Nv12Layout::size() const
     return std::size_t(stride) * height * 3 / 2;
 }
 
-Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination)
+static Vic42Config nv12_config(Nv12Layout source, Nv12Layout destination)
 {
-    source.size();
     destination.size();
     Vic42Config config{};
     const auto bounds = rectangle({0, 0, destination.width - 1, destination.height - 1});
@@ -149,10 +148,16 @@ Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination)
     return config;
 }
 
+Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination)
+{
+    source.size();
+    return nv12_config(source, destination);
+}
+
 std::size_t BlockLinear420::luma_size() const
 {
     if (!width || !height || width > stride || height > extent_limit || stride > extent_limit ||
-        width % 2 || height % 2 || stride % 256 || block_height > 5)
+        width % 2 || height % 2 || stride % 64 || block_height > 5)
         throw std::invalid_argument("invalid block-linear VIC source");
     const unsigned rows = 8U << block_height;
     return std::size_t(stride) * ((height + rows - 1) & ~(rows - 1));
@@ -200,7 +205,7 @@ void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_
 {
     const auto luma = source_layout.luma_size();
     const auto chroma = source_layout.chroma_size();
-    auto config = vic42_nv12_config(
+    auto config = nv12_config(
         {source_layout.width, source_layout.height, source_layout.stride}, destination_layout);
     constexpr unsigned block_linear = 1U << 11;
     constexpr unsigned cache_32x8 = 1U << 19;
