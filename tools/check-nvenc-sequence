@@ -48,7 +48,8 @@ root = Path(sys.argv[1])
 data = (root / "sequence.264").read_bytes()
 markers = list(re.finditer(b"\x00\x00(?:\x00)?\x01", data))
 types = [data[marker.end()] & 31 for marker in markers]
-assert types == [7, 8, 5] * 3, types
+if types != [7, 8, 5] * 3:
+    raise SystemExit(f"unexpected Annex B NAL sequence: {types}")
 units = [marker.start() for marker in markers[::3]] + [len(data)]
 for n, (start, end) in enumerate(zip(units, units[1:])):
     (root / f"idr-{n}.264").write_bytes(data[start:end])
@@ -70,11 +71,13 @@ original = (root / "input.nv12").read_bytes()
 decoded = (root / "sequence.nv12").read_bytes()
 size = 320 * 240 * 3 // 2
 luma = 320 * 240
-assert len(decoded) == len(original) == 3 * size
+if len(decoded) != len(original) or len(decoded) != 3 * size:
+    raise SystemExit("unexpected decoded NV12 size")
 for n in range(3):
     frame = decoded[n * size:(n + 1) * size]
     expected = original[n * size:(n + 1) * size]
-    assert (root / f"idr-{n}.nv12").read_bytes() == frame, n
+    if (root / f"idr-{n}.nv12").read_bytes() != frame:
+        raise SystemExit(f"independent decode differs in picture {n}")
     for plane, data, target in (
         ("Y", frame[:luma], expected[:luma]),
         ("U", frame[luma::2], expected[luma::2]),
@@ -83,6 +86,7 @@ for n in range(3):
         differences = [abs(x - y) for x, y in zip(data, target, strict=True)]
         mean = sum(differences) / len(differences)
         print(f"picture {n}, {plane}: mean error {mean:.3f}, maximum {max(differences)}")
-        assert mean <= 3 and max(differences) <= 32, (n, plane)
+        if mean > 3 or max(differences) > 32:
+            raise SystemExit(f"picture {n}, {plane} exceeded the error bounds")
 PY
 sha256sum "$out/input.nv12" "$out/sequence.264" "$out/sequence.nv12" "$out/sequence.drm.log" >> "$out/manifest.txt"

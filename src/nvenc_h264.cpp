@@ -196,6 +196,7 @@ std::shared_ptr<EngineChannel> open_encoder(const std::shared_ptr<const DrmDevic
 
 struct NvencH264::Workspace {
     Buffer config, status, packet, history, rate_control, colocated, rec_y, rec_uv;
+    std::shared_ptr<GemBuffer> tiled;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device,
               const std::shared_ptr<const EngineChannel> &channel)
@@ -203,7 +204,8 @@ struct NvencH264::Workspace {
           packet(device, channel, 233472, write), history(device, channel, 8192, write),
           rate_control(device, channel, 4096, write), colocated(device, channel, 20480, write),
           rec_y(device, channel, plane_allocation, write),
-          rec_uv(device, channel, plane_allocation, write) {}
+          rec_uv(device, channel, plane_allocation, write),
+          tiled(std::make_shared<GemBuffer>(device, 2 * plane_allocation)) {}
 };
 
 NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device)
@@ -221,32 +223,35 @@ BlockLinear420 NvencH264::input_layout()
     return {width, height, width, 1, plane_allocation, false};
 }
 
-std::vector<std::byte> NvencH264::encode_idr(std::shared_ptr<GemBuffer> tiled,
+std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+                                             Nv12Layout source_layout,
                                              const NvencIdrParameters &parameters)
 {
-    if (!tiled)
-        throw std::invalid_argument("missing NVENC input surface");
     const auto layout = input_layout();
     const auto &headers = parameters.headers;
-    if (headers.width != layout.width || headers.height != layout.height ||
-        headers.level != 21 || parameters.qp > 51 ||
+    if (!source || source_layout.width != layout.width || source_layout.height != layout.height ||
+        headers.width != layout.width || headers.height != layout.height ||
+        headers.level != 21 || parameters.qp < 1 || parameters.qp > 51 ||
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
         throw std::invalid_argument("picture is outside the qualified Main IDR configuration");
     auto output = h264_main_headers(headers);
-    if (tiled->size() < layout.uv_offset + layout.chroma_size())
-        throw std::invalid_argument("NVENC input allocation is smaller than its tiled layout");
-
     std::lock_guard lock(mutex_);
     if (pending_input_)
         throw std::logic_error("NVENC session has an unresolved submission");
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("NVENC picture index exhausted");
-    auto input_use = tiled->access_.reserve();
-    auto input = std::make_unique<ChannelMapping>(channel_, tiled, read);
+    const unsigned idr = parameters.idr_pic_id.value_or(last_idr_ == 0 ? 1 : 0);
+    if (last_idr_ == idr)
+        throw std::invalid_argument("consecutive H.264 IDRs must have distinct picture IDs");
+
     auto &memory = *workspace_;
+    if (memory.tiled->poisoned())
+        throw std::logic_error("NVENC upload backing has an unresolved operation");
+    vic.tile_420(std::move(source), source_layout, memory.tiled, layout);
+    auto input_use = memory.tiled->access_.reserve();
+    auto input = std::make_unique<ChannelMapping>(channel_, memory.tiled, read);
     memory.status.fill(std::byte{0});
-    make_setup(memory.config, 7680, packet_capacity, parameters,
-               parameters.idr_pic_id.value_or(index_ & 1));
+    make_setup(memory.config, 7680, packet_capacity, parameters, idr);
 
     tegra::Gather gather(64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
@@ -316,9 +321,10 @@ std::vector<std::byte> NvencH264::encode_idr(std::shared_ptr<GemBuffer> tiled,
     if ((prefix == 3 && (data[0] != 0 || data[1] != 0 || data[2] != 1)) ||
         end <= prefix + 1 || (data[prefix] & 0x9f) != 5 || !(data[prefix] & 0x60))
         throw std::runtime_error("NVENC packet is missing an Annex B IDR slice");
-    output.insert(output.end(), payload.data(), payload.data() + end);
     pending_input_.reset();
     ++index_;
+    last_idr_ = idr;
+    output.insert(output.end(), payload.data(), payload.data() + end);
     return output;
 }
 

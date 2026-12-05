@@ -39,10 +39,12 @@ import sys
 bitstream, decoded = map(Path, sys.argv[1:])
 data = bitstream.read_bytes()
 types = [data[m.end()] & 31 for m in re.finditer(b"\x00\x00(?:\x00)?\x01", data)]
-assert types == [7, 8, 5], types
+if types != [7, 8, 5]:
+    raise SystemExit(f"unexpected Annex B NAL sequence: {types}")
 luma = 320 * 240
 expected = bytes([96]) * luma + bytes([88]) * (luma // 4) + bytes([160]) * (luma // 4)
-assert decoded.read_bytes() == expected, decoded
+if decoded.read_bytes() != expected:
+    raise SystemExit(f"decoded image differs: {decoded}")
 PY
     sha256sum "$run.264" "$run.yuv" "$run.drm.log" >> "$out/manifest.txt"
 done

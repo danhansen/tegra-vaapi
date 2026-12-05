@@ -23,7 +23,6 @@ void encode(const char *node, const char *output, const char *filename)
     const auto layout = tegra::NvencH264::input_layout();
     const tegra::Nv12Layout planar{layout.width, layout.height, (layout.width + 255U) & ~255U};
     const auto linear = std::make_shared<tegra::GemBuffer>(device, planar.size());
-    const auto tiled = std::make_shared<tegra::GemBuffer>(device, 2 * layout.uv_offset);
     tegra::Vic42 vic(device);
     tegra::NvencH264 encoder(device);
     const auto luma_size = layout.width * layout.height;
@@ -52,8 +51,7 @@ void encode(const char *node, const char *output, const char *filename)
                 throw std::runtime_error("incomplete NV12 input picture");
         }
         upload(linear, planar, frame);
-        vic.tile_420(linear, planar, tiled, layout);
-        const auto packet = encoder.encode_idr(tiled);
+        const auto packet = encoder.encode_idr(vic, linear, planar);
         stream.write(reinterpret_cast<const char *>(packet.data()), packet.size());
         if (!stream)
             throw std::runtime_error("could not save NVENC packet");

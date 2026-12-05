@@ -23,7 +23,8 @@ public:
     ~NvencH264();
 
     static BlockLinear420 input_layout();
-    std::vector<std::byte> encode_idr(std::shared_ptr<GemBuffer> tiled,
+    std::vector<std::byte> encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+                                      Nv12Layout source_layout,
                                       const NvencIdrParameters &parameters = {});
 
 private:
@@ -35,6 +36,7 @@ private:
     std::unique_ptr<ChannelMapping> pending_input_;
     std::mutex mutex_;
     unsigned index_ = 0;
+    std::optional<unsigned> last_idr_;
 };
 
 }  // namespace tegra
