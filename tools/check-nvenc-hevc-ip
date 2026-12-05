@@ -59,15 +59,24 @@ if nal_types != gop * 2:
     raise SystemExit(f"{base}: unexpected HEVC NAL order {nal_types}")
 Path(f"{base}.second.hevc").write_bytes(data[prefixes[len(gop)].start():])
 headers = base.with_suffix(".headers.log").read_text()
+slices = [packet.split("Slice Segment Header", 1)[1] for packet in headers.split("Packet: ")
+          if "Slice Segment Header" in packet]
+if len(slices) != 12:
+    raise SystemExit(f"{base}: expected twelve slice headers")
 fields = {
     "slice_type": [2, 1, 1, 1, 1, 1] * 2,
     "slice_pic_order_cnt_lsb": [1, 2, 3, 4, 5] * 2,
     "num_ref_idx_l0_active_minus1": [0] * 10,
+    "short_term_ref_pic_set_sps_flag": [0] * 10,
+    "num_negative_pics": [1] * 10,
+    "num_positive_pics": [0] * 10,
+    "delta_poc_s0_minus1[0]": [0] * 10,
+    "used_by_curr_pic_s0_flag[0]": [1] * 10,
     "slice_qp_delta": [-9] * 12,
 }
 for field, expected in fields.items():
-    pattern = rf" {field} +[01]+ = (-?\d+)"
-    got = [int(value) for value in re.findall(pattern, headers)]
+    pattern = rf" {re.escape(field)} +[01]+ = (-?\d+)"
+    got = [int(value) for header in slices for value in re.findall(pattern, header)]
     if got != expected:
         raise SystemExit(f"{base}: {field} was {got}, expected {expected}")
 PY
