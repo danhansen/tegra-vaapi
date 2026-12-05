@@ -66,6 +66,12 @@ Represent coded output as a stable segment descriptor and separately owned immut
 
 Validate profile-level limits, frame cadence, format, packed-header negotiation, slice controls, and reference semantics at the VA boundary. Keep SPS and PPS fields consistent with the firmware picture setup. The single-slice Main IDR path currently lacks inter-frame support. Advertise encode entrypoints only after an actual client passes coded-buffer lifetime, upload, reconstruction and software decode checks. Extend the backend and acceptance rows to cover the remaining rate control, picture types, profiles and codecs.
 
+## HEVC state required for inter pictures
+
+The first HEVC transport uses one dedicated decode context and retains a common filter object and 17 colocated-motion slots. The filter offsets refer to one address space and must be checked with their complete spans. Publish output only after the HEVC-specific counters and firmware status pass. A failed or ambiguous submission prevents this session from reusing scratch. The validated P010 NVDEC and VIC bindings distinguish the firmware stride in samples from the byte extent of the GEM planes.
+
+For inter pictures, assign stable hardware slots to retained decoded pictures and their matching colocated-motion data. Resolve each VA reference list through its `ReferenceFrames` record and the committed hardware slot. Do not use a VA list index as a hardware slot. Preserve per-picture POC and snapshot all referenced backing generations while queueing. Resolve valid fallback bindings for unused firmware slots from measured behavior. Track the RPS bit span in the escaped input separately from the VA slice-data byte offset and emulation-prevention count. The Main/Main10 capture shows that the driver-parsed HEVC skip field is zero on the first IDR and nonzero on inter pictures. The validation gate for VA capability advertisement must include regular P/B playback, coded/reference order, and native Main10 readback. [Tegra HEVC parser and RPS submission reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328564.html)
+
 ## Implementation order
 
 1. Record the MMAPI traces and map public ABI declarations to observed values. Inventory the local kernel, engine classes and firmware. Establish a minimal direct job on both codec engines using generated inputs.
