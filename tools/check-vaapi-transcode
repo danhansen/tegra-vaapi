@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_VAAPI_FFMPEG DRM_OBSERVER INPUT_640x480_H264 EXPECTED_320x240_NV12 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+source=$(realpath -- "$4")
+expected=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$source" "$expected"
+} > "$out/manifest.txt"
+
+timeout --kill-after=2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/transcode.drm.log" \
+    LIBVA_TRACE="$out/transcode.va" "$ffmpeg" -nostdin -hide_banner -xerror -v verbose \
+    -init_hw_device vaapi=tegra:"$node" -filter_hw_device tegra \
+    -hwaccel vaapi -hwaccel_device tegra -hwaccel_output_format vaapi -threads 1 -c:v h264 -i "$source" \
+    -an -vf scale_vaapi=w=320:h=240:format=nv12 -c:v h264_vaapi -profile:v main -level:v 2.1 \
+    -coder cabac -g 1 -bf 0 -qp 25 -rc_mode CQP -f h264 "$out/transcode.264" \
+    > "$out/transcode.log" 2>&1 || { tail -45 "$out/transcode.log" >&2; exit 1; }
+for pair in '0xf0 3' '0x5d 6' '0x21 3'; do
+    read -r engine jobs <<< "$pair"
+    actual=$("$tools/count-engine-submits" "$engine" "$out/transcode.drm.log")
+    printf '%s: %s submissions\n' "$engine" "$actual"
+    test "$actual" -eq "$jobs"
+done
+grep -aq 'VAEntrypointEncSlice' "$out/transcode.va".*
+grep -aq 'VAProcPipelineParameterBufferType' "$out/transcode.va".*
+grep -aq 'VAEntrypointVLD' "$out/transcode.va".*
+
+"$ffmpeg" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \
+    -c:v h264 -i "$out/transcode.264" -an -pix_fmt nv12 -f rawvideo "$out/decoded.nv12" \
+    > "$out/decode.log" 2>&1 || { tail -35 "$out/decode.log" >&2; exit 1; }
+grep -q '3 frames decoded; 0 decode errors' "$out/decode.log"
+python3 - "$expected" "$out/decoded.nv12" <<'PY'
+from pathlib import Path
+import sys
+
+original, decoded = (Path(path).read_bytes() for path in sys.argv[1:])
+luma = 320 * 240
+frame_size = luma * 3 // 2
+if len(original) != 3 * frame_size or len(decoded) != len(original):
+    raise SystemExit("expected three transcoded 320x240 NV12 frames")
+for n in range(3):
+    source = original[n * frame_size:(n + 1) * frame_size]
+    frame = decoded[n * frame_size:(n + 1) * frame_size]
+    for label, region in (("Y", slice(0, luma)), ("U", slice(luma, None, 2)),
+                          ("V", slice(luma + 1, None, 2))):
+        errors = [abs(x - y) for x, y in zip(source[region], frame[region], strict=True)]
+        mean = sum(errors) / len(errors)
+        maximum = max(errors)
+        print(f"picture {n} {label}: mean error {mean:.3f}, maximum {maximum}")
+        if mean > 4 or maximum > 48:
+            raise SystemExit(f"picture {n} plane {label} exceeds the transcode fixture bounds")
+PY
+sha256sum "$out/transcode.264" "$out/decoded.nv12" "$out/transcode.drm.log" >> "$out/manifest.txt"
