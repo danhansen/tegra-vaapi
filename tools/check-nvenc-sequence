@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    printf 'usage: %s DIRECT_NVENC_PROBE NATIVE_H264_FFMPEG DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$probe" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+python3 - "$out/input.nv12" <<'PY'
+from pathlib import Path
+import sys
+
+with Path(sys.argv[1]).open("wb") as stream:
+    for frame in (0, 1, 0):
+        for row in range(240):
+            stream.write(bytes(32 + 16 * ((x // 32 + 3 * (row // 16) + 5 * frame) % 12)
+                               for x in range(320)))
+        for row in range(120):
+            for col in range(160):
+                stream.write(bytes((55 + 8 * ((col // 16 + row // 8 + 7 * frame) % 10),
+                                    170 - 7 * ((2 * (col // 16) + row // 8 + 3 * frame) % 10))))
+PY
+
+timeout --kill-after=2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/sequence.drm.log" \
+    "$probe" "$node" "$out/sequence.264" "$out/input.nv12" | tee "$out/encode.log"
+test "$("$tools/count-engine-submits" 0x5d "$out/sequence.drm.log")" -eq 3
+test "$("$tools/count-engine-submits" 0x21 "$out/sequence.drm.log")" -eq 3
+
+python3 - "$out" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1])
+data = (root / "sequence.264").read_bytes()
+markers = list(re.finditer(b"\x00\x00(?:\x00)?\x01", data))
+types = [data[marker.end()] & 31 for marker in markers]
+assert types == [7, 8, 5] * 3, types
+units = [marker.start() for marker in markers[::3]] + [len(data)]
+for n, (start, end) in enumerate(zip(units, units[1:])):
+    (root / f"idr-{n}.264").write_bytes(data[start:end])
+PY
+
+for name in sequence idr-0 idr-1 idr-2; do
+    "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \
+        -c:v h264 -i "$out/$name.264" -an -pix_fmt nv12 -f rawvideo "$out/$name.nv12" \
+        > "$out/$name.decode.log" 2>&1 || { tail -30 "$out/$name.decode.log" >&2; exit 1; }
+    grep -q 'h264 (native)' "$out/$name.decode.log"
+done
+
+python3 - "$out" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+original = (root / "input.nv12").read_bytes()
+decoded = (root / "sequence.nv12").read_bytes()
+size = 320 * 240 * 3 // 2
+luma = 320 * 240
+assert len(decoded) == len(original) == 3 * size
+for n in range(3):
+    frame = decoded[n * size:(n + 1) * size]
+    expected = original[n * size:(n + 1) * size]
+    assert (root / f"idr-{n}.nv12").read_bytes() == frame, n
+    for plane, data, target in (
+        ("Y", frame[:luma], expected[:luma]),
+        ("U", frame[luma::2], expected[luma::2]),
+        ("V", frame[luma + 1::2], expected[luma + 1::2]),
+    ):
+        differences = [abs(x - y) for x, y in zip(data, target, strict=True)]
+        mean = sum(differences) / len(differences)
+        print(f"picture {n}, {plane}: mean error {mean:.3f}, maximum {max(differences)}")
+        assert mean <= 3 and max(differences) <= 32, (n, plane)
+PY
+sha256sum "$out/input.nv12" "$out/sequence.264" "$out/sequence.nv12" "$out/sequence.drm.log" >> "$out/manifest.txt"
