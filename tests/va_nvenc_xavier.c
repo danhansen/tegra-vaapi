@@ -210,6 +210,11 @@ int main(int argc, char **argv)
     VABufferID coded[3];
     for (unsigned i = 0; i < 3; ++i)
         VA(vaCreateBuffer(display, context, VAEncCodedBufferType, i == 1 ? 4 : 4096, 1, NULL, &coded[i]));
+    VASurfaceID wrong_format;
+    VA(vaCreateSurfaces(display, VA_RT_FORMAT_YUV420_10, width, height, &wrong_format, 1, NULL, 0));
+    CHECK(submit(display, context, surfaces[0], wrong_format, coded[0],
+                 (struct geometry){width, height, width, height, 21, 0}) == VA_STATUS_ERROR_INVALID_SURFACE);
+    VA(vaDestroySurfaces(display, &wrong_format, 1));
     for (unsigned i = 0; i < 3; ++i)
         VA(submit(display, context, surfaces[0], surfaces[i + 1], coded[i],
                   (struct geometry){width, height, width, height, 21, 0}));

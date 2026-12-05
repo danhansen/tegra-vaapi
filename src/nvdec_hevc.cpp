@@ -172,6 +172,12 @@ NvdecHevc::NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth)
 
 NvdecHevc::~NvdecHevc() = default;
 
+bool NvdecHevc::requires_reset() const
+{
+    std::lock_guard lock(mutex_);
+    return pending_ != nullptr;
+}
+
 HevcDecoded NvdecHevc::decode_idr(const HevcSequence &sequence, const std::vector<std::byte> &annex_b)
 {
     return decode(sequence, HevcPicture{}, annex_b);

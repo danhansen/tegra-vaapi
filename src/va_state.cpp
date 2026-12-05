@@ -110,6 +110,7 @@ VAStatus Display::enqueue_encode(Picture &picture)
                                    picture.encode_frame_rate);
     const auto &source_layout = picture.destination->layout;
     if (!reconstructed || reconstructed == picture.destination ||
+        reconstructed->format != Pixel420::nv12 ||
         reconstructed->layout.width != session.coded_width ||
         reconstructed->layout.height != session.coded_height ||
         source_layout.width < parameters.headers.width || source_layout.height < parameters.headers.height ||
@@ -120,7 +121,7 @@ VAStatus Display::enqueue_encode(Picture &picture)
     if (!input.picture->pic_fields.bits.idr_pic_flag) {
         reference = surfaces.lookup(input.picture->ReferenceFrames[0].picture_id);
         if (!reference || reference == reconstructed || reference == picture.destination ||
-            reference != session.scheduled_reference.lock() ||
+            reference->format != Pixel420::nv12 || reference != session.scheduled_reference.lock() ||
             reference->write_epoch != session.reference_epoch ||
             (!reference->pending && reference->failure != VA_STATUS_SUCCESS))
             return VA_STATUS_ERROR_INVALID_SURFACE;
@@ -217,7 +218,7 @@ TiledSurface Display::decode(const Decode &job)
             auto output = session.hevc->decode(hevc->sequence, hevc->picture, hevc->stream);
             return {std::move(output.pixels), output.layout};
         } catch (...) {
-            session.failed = true;
+            session.failed = session.hevc->requires_reset();
             throw;
         }
     }

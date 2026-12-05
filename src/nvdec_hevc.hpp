@@ -37,6 +37,7 @@ class NvdecHevc {
 public:
     NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth);
     ~NvdecHevc();
+    bool requires_reset() const;
 
     HevcDecoded decode(const HevcSequence &sequence, const HevcPicture &picture,
                        const std::vector<std::byte> &annex_b);
@@ -58,7 +59,7 @@ private:
     const BlockLinear420 layout_;
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<Output> pending_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
 };
 
 }  // namespace tegra
