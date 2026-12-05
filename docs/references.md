@@ -366,3 +366,16 @@ The new 320×240 reference clips are in `vp9-320-reference-20261205T232900Z/`. E
 `tools/check-nvdec-vp9-keyframe` passed all four combinations in `vp9-direct-1de60af-20261205T233148Z/`. Each generated 3,744-byte table matches its vendor reference before submission. Each key frame decoded twice on one NVDEC session and kept both outputs alive through independent VIC readback. Every visible byte agrees with the corresponding software key frame. The flipped Boolean padding bit was rejected before hardware at both resolutions and depths. The compile and host unit-test gate passed.
 
 The direct key-frame qualification covers the measured allocation geometries, 4:2:0 Profile 0 and 10-bit Profile 2, and the tested transform modes. VP9 inter decoding still needs persistent reference slots, probability contexts and validated backward adaptation. Lossless, segmentation, 12-bit, and VA capability negotiation remain open.
+
+### VP9 forward entropy across inter pictures
+
+The probe `tegra-vp9-forward-contexts` parses an IVF sequence, applies
+compressed-header updates against its committed context, and writes one
+3,744-byte Xavier entropy table per picture. The four sequences in
+`vp9-forward-20261205T233730Z/` generate all 48 captured tables byte for
+byte, including motion vector and coefficient updates. The vendor traces
+exercise simultaneous LAST and GOLDEN refresh, which makes those logical
+slots refer to the same backing in the following picture. All 48
+pictures are visible and use frame-parallel context 0. This evidence
+does not cover count-driven backward adaptation, context switching,
+hidden pictures, or segmentation.

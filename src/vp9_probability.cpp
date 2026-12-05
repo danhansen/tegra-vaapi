@@ -3,6 +3,7 @@
 #include "vp9_header.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace tegra {
 namespace {
@@ -115,38 +116,26 @@ unsigned coefficient_row(unsigned plane, unsigned ref, unsigned band, unsigned c
     return (((plane * 2 + ref) * 6 + band) * 6 + context) * 4;
 }
 
-void pack_coefficients(Vp9ProbabilityTable &table, unsigned tx,
-                       const std::array<unsigned char, 396> &reference,
-                       Vp9BoolDecoder &bits, bool adapt)
+// A coefficient row has three probabilities followed by hardware padding.
+template<class Visit>
+void visit_coefficients(unsigned tx, Visit visit)
 {
-    unsigned i = 0;
     for (unsigned plane = 0; plane < 2; ++plane)
         for (unsigned ref = 0; ref < 2; ++ref)
             for (unsigned band = 0; band < 6; ++band)
                 for (unsigned context = 0; context < (band ? 6U : 3U); ++context) {
                     const auto offset = coefficients + tx * coefficient_bank_bytes +
                                         coefficient_row(plane, ref, band, context);
-                    for (unsigned node = 0; node < 3; ++node) {
-                        auto &probability = table[offset + node];
-                        probability = static_cast<std::byte>(reference[i++]);
-                        if (adapt)
-                            update(bits, probability);
-                    }
+                    for (unsigned node = 0; node < 3; ++node)
+                        visit(offset + node);
                 }
 }
 
-}  // namespace
+constexpr std::array coefficient_defaults{defaults::coeff_4, defaults::coeff_8,
+                                           defaults::coeff_16, defaults::coeff_32};
 
-Vp9ProbabilityTable vp9_keyframe_probabilities(const std::vector<std::byte> &packet)
+Vp9ProbabilityTable default_context()
 {
-    const auto frame = parse_vp9_keyframe(packet);
-    Vp9BoolDecoder bits(packet, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
-    bits.read(); // Marker and transform mode were validated by the parser.
-    if (frame.quantizer || frame.y_dc || frame.uv_dc || frame.uv_ac) {
-        const auto literal = bits.literal(2);
-        if (literal == 3)
-            bits.read(); // TX_MODE_SELECT flag.
-    }
     Vp9ProbabilityTable table{};
     split_modes(table, 0, key_y_extra, defaults::key_y_mode);
     split_modes(table, key_uv, key_uv_extra, defaults::key_uv_mode);
@@ -161,33 +150,156 @@ Vp9ProbabilityTable vp9_keyframe_probabilities(const std::vector<std::byte> &pac
     copy(table, single_ref, defaults::single_reference);
     copy(table, compound_ref, defaults::compound_reference);
     pack_motion(table);
+    copy(table, skip, defaults::skip);
+    // libvpx lists transform defaults in decreasing transform size.
+    for (const auto field : {std::array{tx8, 10U, 2U}, {tx16, 6U, 4U}, {tx32, 0U, 6U}})
+        for (unsigned i = 0; i < field[2]; ++i)
+            table[field[0] + i] = static_cast<std::byte>(defaults::transform[field[1] + i]);
+    for (unsigned tx = 0; tx < coefficient_defaults.size(); ++tx) {
+        unsigned i = 0;
+        visit_coefficients(tx, [&](unsigned offset) {
+            table[offset] = static_cast<std::byte>(coefficient_defaults[tx][i++]);
+        });
+    }
+    return table;
+}
+
+void update_motion(Vp9BoolDecoder &bits, Vp9ProbabilityTable &table, bool high_precision)
+{
+    const auto visit = [&](unsigned start, unsigned count) {
+        for (unsigned i = 0; i < count; ++i)
+            if (bits.read(252))
+                table[start + i] = static_cast<std::byte>((bits.literal(7) << 1) | 1);
+    };
+    // The bitstream groups fields by component while the firmware groups
+    // components by field. Motion updates carry odd literals.
+    visit(motion, 3);
+    for (unsigned component = 0; component < 2; ++component) {
+        visit(1342 + component, 1);       // Sign.
+        visit(1356 + 10 * component, 10); // Classes.
+        visit(1344 + component, 1);       // Class zero.
+        visit(1388 + 10 * component, 10); // Offset bits.
+    }
+    for (unsigned component = 0; component < 2; ++component) {
+        visit(1376 + 6 * component, 6); // Class zero fractional subsets.
+        visit(1346 + 3 * component, 3); // Fractional position.
+    }
+    if (high_precision)
+        for (unsigned component = 0; component < 2; ++component) {
+            visit(1352 + component, 1);
+            visit(1354 + component, 1);
+        }
+}
+
+void update_inter(Vp9BoolDecoder &bits, const Vp9Frame &frame, Vp9ForwardProbabilities &result)
+{
+    auto &table = result.table;
+    const auto visit = [&](unsigned start, unsigned count) {
+        for (unsigned i = 0; i < count; ++i)
+            update(bits, table[start + i]);
+    };
+    for (unsigned row = 0; row < 7; ++row)
+        visit(inter_mode + 4 * row, 3);
+    if (frame.interpolation_filter == 4)
+        visit(interp_filter, 8);
+    visit(intra_inter, 4);
+
+    const auto &bias = frame.sign_bias;
+    const bool compound_allowed = bias[0] != bias[1] || bias[0] != bias[2];
+    if (compound_allowed && bits.read()) {
+        result.reference_mode = bits.read() ? Vp9ReferenceMode::select : Vp9ReferenceMode::compound;
+        if (bias[0] == bias[1]) {
+            result.fixed_reference = 3;
+            result.variable_references = {1, 2};
+        } else if (bias[0] == bias[2]) {
+            result.fixed_reference = 2;
+            result.variable_references = {1, 3};
+        } else {
+            result.fixed_reference = 1;
+            result.variable_references = {2, 3};
+        }
+    }
+    if (result.reference_mode == Vp9ReferenceMode::select)
+        visit(compound_inter, 5);
+    if (result.reference_mode != Vp9ReferenceMode::compound)
+        visit(single_ref, 10);
+    if (result.reference_mode != Vp9ReferenceMode::single)
+        visit(compound_ref, 5);
+    for (unsigned row = 0; row < 4; ++row) {
+        visit(inter_y + 8 * row, 8);
+        visit(inter_y_extra + row, 1);
+    }
+    for (unsigned row = 0; row < 16; ++row)
+        visit(inter_partition + 4 * row, 3);
+    update_motion(bits, table, frame.high_precision_mv);
+}
+
+bool reset_all(const Vp9Frame &frame)
+{
+    return frame.key || frame.error_resilient;
+}
+
+unsigned context_index(const Vp9Frame &frame)
+{
+    return reset_all(frame) ? 0 : frame.context;
+}
+
+}  // namespace
+
+Vp9ForwardProbabilities Vp9ForwardContexts::prepare(const std::vector<std::byte> &packet,
+                                                    const Vp9Frame &frame) const
+{
+    const auto index = context_index(frame);
+    if (!frame.key && !frame.frame_parallel && frame.refresh_context)
+        throw std::invalid_argument("VP9 backward entropy adaptation is not supported");
+    // Inter pictures do not apply reset_frame_context unless they are
+    // intra-only. Those have a separate header path.
+    Vp9ForwardProbabilities result{reset_all(frame) || !initialized_[index]
+        ? default_context() : contexts_[index]};
+    auto &table = result.table;
     if (frame.segment_map) {
         for (unsigned i = 0; i < frame.segment_tree.size(); ++i)
             table[903 + i] = static_cast<std::byte>(frame.segment_tree[i]);
         for (unsigned i = 0; i < frame.segment_pred.size(); ++i)
             table[910 + i] = static_cast<std::byte>(frame.segment_pred[i]);
     }
-
-    // libvpx lists transform defaults in decreasing transform size.
-    for (const auto field : {std::array{tx8, 10U, 2U}, {tx16, 6U, 4U}, {tx32, 0U, 6U}})
-        for (unsigned i = 0; i < field[2]; ++i) {
-            auto &probability = table[field[0] + i];
-            probability = static_cast<std::byte>(defaults::transform[field[1] + i]);
-            if (frame.transform_mode == 4)
-                update(bits, probability);
-        }
-
-    constexpr std::array coefficient_defaults{defaults::coeff_4, defaults::coeff_8,
-                                                defaults::coeff_16, defaults::coeff_32};
-    for (unsigned tx = 0; tx < coefficient_defaults.size(); ++tx) {
-        const bool adapt = tx <= std::min(3U, frame.transform_mode) && bits.read();
-        pack_coefficients(table, tx, coefficient_defaults[tx], bits, adapt);
+    Vp9BoolDecoder bits(packet, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
+    bits.read(); // The parser validated the Boolean marker and transform mode.
+    if (frame.quantizer || frame.y_dc || frame.uv_dc || frame.uv_ac) {
+        const auto literal = bits.literal(2);
+        if (literal == 3)
+            bits.read();
     }
-    copy(table, skip, defaults::skip);
+    if (frame.transform_mode == 4)
+        for (unsigned i = tx8; i < tx32 + 6; ++i)
+            update(bits, table[i]);
+    for (unsigned tx = 0; tx <= std::min(3U, frame.transform_mode); ++tx)
+        if (bits.read())
+            visit_coefficients(tx, [&](unsigned offset) { update(bits, table[offset]); });
     for (unsigned i = 0; i < defaults::skip.size(); ++i)
         update(bits, table[skip + i]);
+    if (!frame.key)
+        update_inter(bits, frame, result);
     bits.finish();
-    return table;
+    return result;
+}
+
+void Vp9ForwardContexts::commit(const Vp9Frame &frame, const Vp9ForwardProbabilities &probabilities)
+{
+    if (!frame.frame_parallel && frame.refresh_context)
+        throw std::invalid_argument("VP9 backward entropy adaptation is not supported");
+    if (reset_all(frame))
+        initialized_.fill(false);
+    if (frame.refresh_context) {
+        const auto index = context_index(frame);
+        contexts_[index] = probabilities.table;
+        initialized_[index] = true;
+    }
+}
+
+Vp9ProbabilityTable vp9_keyframe_probabilities(const std::vector<std::byte> &packet)
+{
+    return Vp9ForwardContexts().prepare(packet, parse_vp9_keyframe(packet)).table;
 }
 
 }  // namespace tegra
