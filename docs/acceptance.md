@@ -1,0 +1,48 @@
+# Acceptance plan
+
+## Reproduction and result rules
+
+Pin the kernel, firmware/package identity, FFmpeg and libva builds, module revision, reference decoder and fixture hashes. Use synthetic or public samples with reproducible provenance. Store commands, device evidence, exit status, logs and hashes on disk. Separate capabilities advertised by the module from operations actually exercised. A case is complete when it either passes through the intended hardware path or has a documented, reproduced hardware/firmware limit and the tested caller takes its fallback. A skipped or unattempted case remains open.
+
+Run against Tegra194 on the target kernel. Use stock libva and an FFmpeg build with VA-API. Record a hardware job/fence for positive cases so an FFmpeg software fallback cannot qualify as hardware. Cross-check a known input with software and the currently qualified production MMAPI build. Absolute byte equality is expected where lossless decoding is deterministic under the same semantics. For codecs with permitted arithmetic differences, publish thresholds and prove any deviations are small and localized before qualifying. For lossy encode compare decoded frames and bitstream properties rather than encoded bytes.
+
+## Direct capture and unit tests
+
+| Area | Required cases and assertions |
+|---|---|
+| Vendor reference | One baseline and one forced-IDR H.264 encode, HEVC Main10 encode, and known-good H.264 and HEVC decode. Record V4L2 queues, DRM channel classes, exact gather words and relocation descriptors, completion status and timestamps. Map buffer lifetime and reference reuse across multiple pictures. |
+| DRM and engine objects | Device discovery, wrong device, invalid class, working channel and firmware checks, channel open/map/submit/wait teardown. Inject all allocation and ioctl failures in a fake transport. Confirm cleanup order and no ID/fd reuse with outstanding jobs. |
+| libva boundary | Vtable load via vainfo, correct capability pairs, invalid/stale and wrong-type IDs, invalid attributes and arithmetic bounds, partial batches, multi-call picture assembly, incomplete render data, map/unmap and image ownership. Run ASan/UBSan and separate TSan where supported. |
+| Buffer and sync | Linear NV12 and P010/P012 transfer when exposed, pitch and crop of odd/even sizes as applicable, PRIME import/export plane offsets and modifiers, multibuffer layouts if advertised, CPU cache ownership, finish/error/timeout, no post-timeout reuse, repeat startup, two simultaneous VA contexts and VIC/codec workloads. |
+| Video processing | NV12 scaling and rotations, aspect ratio, crop, padded planes, BT.601/BT.709 and full/limited range. Verify against known patterns. HDR metadata and supported-depth surfaces must survive processing to the CPU tone-map fallback. |
+
+## Decode inventory
+
+| Family | Coverage required |
+|---|---|
+| H.264 | Baseline, Main, High, both common container and Annex-B input, short and long GOP, multiple slices, B-frame order, mid-GOP seek, clean drain, interlacing/fields as supported, MVC base and explicit view behavior. |
+| HEVC | Main 8, Main10 and Main12 4:2:0, 4:4:4 variants at 8/10/12 as separate rows, multiple references and slices, B-frame seek and exact output order, dynamic resolution/range changes, optional multi-view base/right-view behavior. Treat workspace fixture qualification as input evidence, not as validation of the new driver. |
+| VP8 and VP9 | VP8 8-bit, VP9 profiles 0 and 2 with 8/10/12-bit fixtures as applicable. Ref-frame reuse and show-existing behavior, resolution changes, and depth confirmation. |
+| JPEG and MJPEG | 4:2:0, horizontal 4:2:2, vertical 4:2:2, 4:4:4 and gray, standalone and motion streams, abbreviated JPEG/table reuse, full range and chroma integrity. |
+| MPEG-1/2 and MPEG-4 | MPEG-1, MPEG-2 progressive/interlaced, MPEG-4 SP/ASP and available DivX-tagged controls. Test actual codec bytes and distinguish genuine legacy bitstreams from a tag variation. |
+| VC-1 and AV1 | Document availability of reproducible fixtures and probe advertised support. Exercise a known-good fixture through software fallback when the engine or frontend lacks support. Distinguish fixture gaps from a codec limitation. |
+
+Decode acceptance checks include actual pixel depth, frame count, expected output extent/range, sample checksums or accepted differences, and correct presentation order after seeks and changes. For an unsupported profile or a midstream failure, verify a deterministic error and successful playback through the general fallback where applicable.
+
+## Encode inventory
+
+| Family | Coverage required |
+|---|---|
+| H.264 | Baseline/Main/High for combinations exposed. Verify IDR cadence, forced IDR on the intended frame, SPS/PPS and signaled profile and level, P/B-frame and reference limits, rate-control modes, boundaries of accepted size and odd-size padding. Test full-range input and limited-range output samples. |
+| HEVC | Main and Main10, including P010 luma step fixture with decoder-side precision checks. Test 4:4:4 and 12-bit cases individually and record rejection or qualified support. |
+| VP8/VP9 and JPEG | Exercise each availability claim from the board inventory. For JPEG cover chroma and quality controls and verify frame-to-frame table behavior for MJPEG output where available. |
+| AV1 and remaining formats | Verify capability response and application fallback on unsupported combinations. Do not infer encode support from working decode. |
+
+For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
+
+## Integrated behavior
+
+- Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
+- Use Go-VOD with generated fixtures for HLS and progressive MP4. Verify forward and backward seeks, independently decodable HLS segments, clean EOF and truncated or stalled pipeline handling. Check that incomplete output is not published as a successful rendition.
+- Run repeat and concurrency cases with bounded memory, full cleanup and no persistent kernel allocations after all users release them. Compare the current nvmpi stack for per-rendition startup latency, throughput and copies. Record at least single-session and concurrent results.
+- Verify every required combination with tool output and a results manifest. Any uncovered cases remain in the matrix until exercised or classified with evidence.
