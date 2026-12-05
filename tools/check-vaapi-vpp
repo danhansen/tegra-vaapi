@@ -72,6 +72,6 @@ for n in range(frames):
         if frame[uv:uv + 2] != expected:
             raise SystemExit(f"chroma marker mismatch in frame {n}, quadrant {q}")
 PY
-grep -q 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out"/va-trace*
+grep -aq 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out"/va-trace*
 sha256sum "$out/input.nv12" "$out/roundtrip.nv12" "$out/scale.nv12" >> "$out/manifest.txt"
 printf 'VA-API verified eight exact NV12 round trips and eight hardware-scaled frames in %s\n' "$out"
