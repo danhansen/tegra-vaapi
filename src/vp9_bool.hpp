@@ -49,6 +49,15 @@ public:
         return result;
     }
 
+    void finish()
+    {
+        if (byte_ != end_ && (std::to_integer<unsigned>(bytes_[byte_++]) & (255U >> bit_)))
+            throw std::invalid_argument("nonzero VP9 compressed-header padding");
+        while (byte_ < end_)
+            if (bytes_[byte_++] != std::byte{0})
+                throw std::invalid_argument("nonzero VP9 compressed-header padding");
+    }
+
 private:
     const std::vector<std::byte> &bytes_;
     std::size_t byte_, end_;

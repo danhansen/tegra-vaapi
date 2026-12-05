@@ -43,9 +43,20 @@ oracle = (capture / f"vp9-{depth}.software").read_bytes()
 if len(oracle) != frame_bytes * validated["frames"]:
     raise SystemExit("reference decode does not contain the validated frame count")
 target.with_suffix(".software").write_bytes(oracle[:frame_bytes] * 2)
+bad_padding = bytearray((capture / f"key-{depth}.vp9").read_bytes())
+padding_byte = parsed["header"] + parsed["compressed"] - 1
+if bad_padding[padding_byte] & 1:
+    raise SystemExit("fixture is missing the expected zero Boolean padding bit")
+bad_padding[padding_byte] |= 1
+target.with_suffix(".bad-padding.vp9").write_bytes(bad_padding)
 PY
     "$probe" --probabilities-only "$capture/key-$depth.vp9" > "$run.preflight"
     cmp "$run.preflight" "$run.captured-probabilities"
+    if "$probe" --probabilities-only "$run.bad-padding.vp9" > "$run.bad-padding.result" 2>&1; then
+        printf 'VP9 malformed Boolean padding was accepted\n' >&2
+        exit 1
+    fi
+    grep -q 'nonzero VP9 compressed-header padding' "$run.bad-padding.result"
     timeout --kill-after=2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
         "$probe" "$node" "$capture/key-$depth.vp9" "$run.probabilities" "$run.direct" > "$run.decode.log" 2>&1 \
         || { cat "$run.decode.log" >&2; exit 1; }

@@ -186,6 +186,7 @@ Vp9ProbabilityTable vp9_keyframe_probabilities(const std::vector<std::byte> &pac
     copy(table, skip, defaults::skip);
     for (unsigned i = 0; i < defaults::skip.size(); ++i)
         update(bits, table[skip + i]);
+    bits.finish();
     return table;
 }
 
