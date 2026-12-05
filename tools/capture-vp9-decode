@@ -41,7 +41,11 @@ for depth in 8 10; do
     "${run[@]}" /ffmpeg -nostdin -hide_banner -v verbose -xerror -c:v vp9 -i "/$name.mkv" \
         -an -frames:v 12 -c:v rawvideo -threads 1 -pix_fmt "$format" -f rawvideo "/out/$name.software" \
         > "$out/$name.software.log" 2>&1
-    grep -q "pixfmt:$format" "$out/$name.hardware.log"
+    if [[ $depth == 10 ]]; then
+        grep -q 'pixfmt:p010le' "$out/$name.hardware.log"
+    else
+        grep -Eq 'pixfmt:(nv12|yuv420p)' "$out/$name.hardware.log"
+    fi
     dec0=$("$tools/count-engine-submits" 0xf0 "$out/$name.drm.log")
     dec1=$("$tools/count-engine-submits" 0xf5 "$out/$name.drm.log")
     test "$((dec0 + dec1))" -ge 12
