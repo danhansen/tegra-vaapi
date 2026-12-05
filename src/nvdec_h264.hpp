@@ -72,6 +72,7 @@ private:
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint syncpoint_;
     H264Slots slots_;
+    std::uint32_t picture_index_ = 0;
     std::array<std::weak_ptr<GemBuffer>, H264Slots::slot_count> slot_pixels_;
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<Job> pending_;

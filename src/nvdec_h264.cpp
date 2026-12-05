@@ -233,7 +233,9 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     // The order and method numbers agree with the qualified Baseline IDR
     // gather. The only reference slot used by an IDR is its destination.
     method(gather, 0x400, 0x2053);
-    method(gather, 0x40c, picture.frame_number);
+    // The engine submission ordinal is distinct from the H.264 frame_num,
+    // which can repeat for a B-picture and its successor.
+    method(gather, 0x40c, picture_index_);
     method(gather, 0x200, 3);
     address(gather, 0x404, job->config.whole());
     address(gather, 0x500, workspace_->mbhist.whole());
@@ -282,6 +284,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         throw;
     }
 
+    ++picture_index_;
     auto done = std::move(pending_);
     const auto status = done->status.buffer->map_cpu();
     const auto macroblocks = load(status.data(), 0);
