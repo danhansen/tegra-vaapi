@@ -129,6 +129,29 @@ def check_media(ffmpeg, ffprobe, path, height, expected_frames):
                    check=True)
 
 
+def verify_engine_traces(output, software, expected):
+    counter = Path(__file__).with_name("count-engine-submits")
+    totals = {"hls": [0, 0, 0], "mp4": [0, 0, 0]}
+    for args_path in sorted(output.glob("ffmpeg-*.args.json")):
+        argv = json.loads(args_path.read_text())
+        if "-f" not in argv:
+            continue
+        kind = argv[argv.index("-f") + 1]
+        trace = args_path.with_name(args_path.name.replace(".args.json", ".drm.log"))
+        if kind not in totals or not trace.exists():
+            continue
+        for index, engine in enumerate(("0xf0", "0x5d", "0x21")):
+            result = subprocess.run([counter, engine, trace], check=True, capture_output=True, text=True)
+            totals[kind][index] += int(result.stdout)
+    (output / "engine-counts.json").write_text(json.dumps(totals))
+    for kind in expected:
+        if software and any(totals[kind]):
+            raise RuntimeError(f"{kind}: software control submitted hardware jobs")
+        if not software and not all(totals[kind]):
+            raise RuntimeError(f"{kind}: incomplete NVDEC/VIC/NVENC evidence {totals[kind]}")
+        print(f"{kind}: NVDEC, VIC and NVENC counts {totals[kind]}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("daemon", "ffmpeg", "ffprobe", "driver", "observer", "clip", "output"):
