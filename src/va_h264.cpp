@@ -59,8 +59,8 @@ VAStatus H264Input::append(VABufferType type, unsigned element_size,
             if (!slice.slice_data_size || slice.slice_data_offset >= bytes.size() ||
                 slice.slice_data_size > bytes.size() - slice.slice_data_offset)
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
-            // This VA profile admits only progressive I/P slices.
-            if (slice.slice_type != 0 && slice.slice_type != 2)
+            if (slice.slice_type != 0 && slice.slice_type != 2 &&
+                !(slice.slice_type == 1 && profile_ != VAProfileH264ConstrainedBaseline))
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
             const auto fragment = piece(slice.slice_data_flag);
             if (fragment == SlicePiece::begin || fragment == SlicePiece::complete) {
@@ -108,12 +108,13 @@ H264DecodeData H264Input::finish(VASurfaceID target) const
         p.bit_depth_chroma_minus8 || p.seq_fields.bits.chroma_format_idc != 1 ||
         !p.seq_fields.bits.frame_mbs_only_flag || p.seq_fields.bits.mb_adaptive_frame_field_flag ||
         p.seq_fields.bits.residual_colour_transform_flag || p.pic_fields.bits.field_pic_flag ||
-        p.pic_fields.bits.entropy_coding_mode_flag || p.pic_fields.bits.transform_8x8_mode_flag ||
+        (p.pic_fields.bits.entropy_coding_mode_flag && profile_ == VAProfileH264ConstrainedBaseline) ||
+        (p.pic_fields.bits.transform_8x8_mode_flag && profile_ != VAProfileH264High) ||
         p.seq_fields.bits.pic_order_cnt_type == 1 ||
         (p.CurrPic.flags & (VA_PICTURE_H264_INVALID | VA_PICTURE_H264_TOP_FIELD |
                            VA_PICTURE_H264_BOTTOM_FIELD | VA_PICTURE_H264_NON_EXISTING)) ||
         p.num_ref_frames > 16)
-        throw std::invalid_argument("picture is outside the progressive Baseline decode path");
+        throw std::invalid_argument("picture is outside the supported progressive 8-bit H.264 path");
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -136,6 +137,8 @@ H264DecodeData H264Input::finish(VASurfaceID target) const
     c.initial_qp_minus26 = p.pic_init_qp_minus26;
     c.chroma_qp_offset = p.chroma_qp_index_offset;
     c.second_chroma_qp_offset = p.second_chroma_qp_index_offset;
+    c.cabac = p.pic_fields.bits.entropy_coding_mode_flag;
+    c.transform8x8 = p.pic_fields.bits.transform_8x8_mode_flag;
     c.bottom_field_order_in_frame = p.pic_fields.bits.pic_order_present_flag;
     c.deblock_control = p.pic_fields.bits.deblocking_filter_control_present_flag;
     c.redundant_pic_count = p.pic_fields.bits.redundant_pic_cnt_present_flag;
@@ -143,9 +146,12 @@ H264DecodeData H264Input::finish(VASurfaceID target) const
     c.direct8x8 = p.seq_fields.bits.direct_8x8_inference_flag;
     c.weighted_pred = p.pic_fields.bits.weighted_pred_flag;
     c.weighted_bipred = p.pic_fields.bits.weighted_bipred_idc;
-    if (weights_)
-        std::memcpy(data.picture.scaling.data(), weights_->ScalingList4x4,
-                    sizeof(weights_->ScalingList4x4));
+    if (weights_) {
+        constexpr auto size_4x4 = sizeof(weights_->ScalingList4x4);
+        std::memcpy(data.picture.scaling.data(), weights_->ScalingList4x4, size_4x4);
+        std::memcpy(data.picture.scaling.data() + size_4x4, weights_->ScalingList8x8,
+                    sizeof(weights_->ScalingList8x8));
+    }
     data.references = references();
     if (data.references.size() > p.num_ref_frames)
         throw std::invalid_argument("too many H.264 picture references");

@@ -16,11 +16,13 @@ struct H264DecodeData {
 
 class H264Input {
 public:
+    explicit H264Input(VAProfile profile) : profile_(profile) {}
     VAStatus append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes);
     std::vector<VAPictureH264> references() const;
     H264DecodeData finish(VASurfaceID target) const;
 
 private:
+    VAProfile profile_;
     std::optional<VAPictureParameterBufferH264> parameters_;
     std::optional<VAIQMatrixBufferH264> weights_;
     std::vector<VASliceParameterBufferH264> slices_;

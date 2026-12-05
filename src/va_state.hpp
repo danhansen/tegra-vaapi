@@ -44,6 +44,7 @@ struct DecodeReference {
 };
 
 struct Picture {
+    VAProfile profile = VAProfileNone;
     bool active = false;
     std::shared_ptr<Surface> destination;
     std::shared_ptr<Surface> source;

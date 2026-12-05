@@ -132,7 +132,13 @@ VAStatus terminate(VADriverContextP ctx)
     });
 }
 
-bool h264_profile(VAProfile profile) { return profile == VAProfileH264ConstrainedBaseline; }
+constexpr std::array h264_profiles{VAProfileH264ConstrainedBaseline, VAProfileH264Main,
+                                   VAProfileH264High};
+
+bool h264_profile(VAProfile profile)
+{
+    return std::find(h264_profiles.begin(), h264_profiles.end(), profile) != h264_profiles.end();
+}
 
 VAStatus supported_config(VAProfile profile, VAEntrypoint entrypoint)
 {
@@ -159,7 +165,8 @@ VAStatus profiles(VADriverContextP ctx, VAProfile *out, int *count)
     out[0] = VAProfileNone;
     *count = 1;
     if (display(ctx).h264_available)
-        out[(*count)++] = VAProfileH264ConstrainedBaseline;
+        for (const auto profile : h264_profiles)
+            out[(*count)++] = profile;
     return VA_STATUS_SUCCESS;
 }
 
@@ -345,6 +352,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
         }
         auto context = std::make_shared<Picture>();
+        context->profile = selected->profile;
         if (decode)
             context->decode = std::make_shared<DecodeSession>();
         *id = state.contexts.insert(std::move(context));
@@ -463,7 +471,7 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
     picture->destination = destination;
     picture->destination_id = target;
     if (picture->decode)
-        picture->h264.emplace();
+        picture->h264.emplace(picture->profile);
     return VA_STATUS_SUCCESS;
 }
 
@@ -786,7 +794,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         auto state = std::make_unique<Display>(drm->fd);
         ctx->version_major = VA_MAJOR_VERSION;
         ctx->version_minor = VA_MINOR_VERSION;
-        ctx->max_profiles = 2;
+        ctx->max_profiles = 1 + h264_profiles.size();
         ctx->max_entrypoints = 1;
         ctx->max_attributes = 2;
         ctx->max_image_formats = 1;
