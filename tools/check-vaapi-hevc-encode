@@ -97,6 +97,28 @@ if depth == 10 and qp == 4:
             for index in (position, chroma, chroma + 2):
                 if unpack_from("<H", source, index) != unpack_from("<H", output, index):
                     raise SystemExit(f"{prefix}: 10-bit precision step changed")
+else:
+    for plane in range(2):
+        errors = []
+        rows = height >> plane
+        for frame in range(8):
+            start = frame * frame_bytes + plane * height * stride
+            for y in (*range(0, rows, 11), rows - 1):
+                for x in (*range(0, width, 13), width - 1):
+                    if depth == 8:
+                        position = start + y * stride + x
+                        error = abs(source[position] - output[position])
+                    else:
+                        position = start + y * stride + 2 * x
+                        got = unpack_from("<H", output, position)[0] >> 6
+                        want = unpack_from("<H", source, position)[0] >> 6
+                        error = abs(got - want)
+                    errors.append(error)
+        mean = sum(errors) / len(errors)
+        if mean > (2 if depth == 8 else 8):
+            raise SystemExit(f"{prefix}: mean sample error {mean:.3f} on plane {plane}")
+        print(f"{prefix.name} plane {plane}: mean sample error {mean:.3f}")
+
 PY
         sha256sum "$name.input" "$name.hevc" "$name.software" "$name.drm.log" "$name.headers.log" >> "$out/manifest.txt"
         printf '%s %s via stock VA-API encoded and decoded eight pictures at level %s\n' "$size" "$profile" "$level"
