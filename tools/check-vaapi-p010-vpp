@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_VA_HEVC_FFMPEG DRM_OBSERVER MAIN10_STEPS_MKV NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+input=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$ffmpeg" -version
+    rg 'MemAvailable|CmaFree' /proc/meminfo
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$input"
+} > "$out/manifest.txt"
+
+timeout --kill-after=2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/drm.log" \
+    LIBVA_TRACE="$out/va" "$ffmpeg" -nostdin -hide_banner -v verbose -xerror \
+    -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -threads 1 -c:v hevc -i "$input" \
+    -an -frames:v 12 -vf 'scale_vaapi=w=160:h=120:format=p010le,hwdownload,format=p010le' \
+    -f rawvideo "$out/scaled.p010" > "$out/ffmpeg.log" 2>&1 || { tail -40 "$out/ffmpeg.log" >&2; exit 1; }
+test "$("$tools/count-engine-submits" 0xf0 "$out/drm.log")" -eq 12
+test "$("$tools/count-engine-submits" 0x5d "$out/drm.log")" -eq 12
+test "$(grep -ahc -- '--VAProcPipelineParameterBuffer' "$out/va".* |
+         awk '{ sum += $1 } END { print sum }')" -eq 12
+test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out/va".* |
+         awk '{ sum += $1 } END { print sum }')" -eq 24
+python3 "$tools/p010-vpp-steps.py" verify "$out/scaled.p010"
+sha256sum "$out/scaled.p010" "$out/drm.log" >> "$out/manifest.txt"

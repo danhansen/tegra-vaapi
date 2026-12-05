@@ -240,3 +240,19 @@ Revision `248f328` reuses one GEM staging object for tiled downloads on a displa
 Two runs of the baseline and two runs of the revised module alternated on the same 120-frame 720p Main10 stream. In both pairs the number of Tegra GEM creations dropped from 249 to 130, saving 119 creations after the first staging allocation. All four outputs matched the repeated native software decode in `repeat.sha256`. All four passed in those memory conditions. Each active VA display can retain its largest readback GEM until teardown.
 
 A separate 1080p Main attempt returned an allocation error before any NVDEC or VIC submission. The concurrent kernel log reports failure to allocate 2,220,032 bytes, the page-rounded size of the 17-slot HEVC motion buffer. A retry completed both profiles bit for bit. The Xavier kernel has IOMMU groups for NVDEC and VIC and exposes the system DMA heap to root. Qualifying page-backed DMA-BUFs through PRIME and the engine DMA domains is still open. Upstream GEM accepts a DMA-BUF, and each host1x channel's mapped address range must still be verified. [Linux Tegra GEM allocation and PRIME import](https://codebrowser.dev/linux/linux/drivers/gpu/drm/tegra/gem.c.html)
+
+## P010 video processing
+
+Revision `3b501ba` passed the SDK gate in `va-check-20261205T214606Z/`. The gate crops pitch-linear P010 from (12,6) at 320×32 into 64×16, with different physical pitches on input and output. Every visible Y, U and V sample matches the upload. It also verifies the P010-only context, rejects an NV12 target and a mixed-format operation, and checks that a decode context cannot answer VideoProc capability queries. The same module passes the NV12 processing regression.
+
+The stock FFmpeg test in `p010-vpp-reviewed-3b501ba-20261205T214644Z/` scaled 12 tiled 320×240 Main10 pictures to 160×120 P010. The traces record 12 NVDEC jobs, 12 VIC jobs and 12 VideoProc submissions. All measured quadrant centers retain the low two bits of the luma and chroma values, and every P010 word has zero in its six padding bits. The same revision passes mixed-depth shared-display downloads and exact 854×480 Main/Main10 decoding. Qualified operations preserve pixel format and color semantics. Tone mapping and explicit color conversion remain open.
+
+The precision stream inputs and hashes are in `hevc-p010-vpp-fixture-20261205T214419Z/`. Generate and encode the input with a build of FFmpeg that provides libx265, then pass the stream to `tools/check-vaapi-p010-vpp` on the Xavier.
+
+```sh
+python3 tools/p010-vpp-steps.py generate steps.yuv
+ffmpeg -nostdin -f rawvideo -pix_fmt yuv420p10le -s 320x240 -r 24 -i steps.yuv \
+    -c:v libx265 -profile:v main10 \
+    -x265-params 'qp=4:sao=0:deblock=0:pools=none:frame-threads=1:wpp=0:keyint=12:min-keyint=12:scenecut=0:ref=3:bframes=2' \
+    -frames:v 12 steps.mkv
+```
