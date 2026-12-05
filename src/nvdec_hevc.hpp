@@ -7,7 +7,7 @@
 namespace tegra {
 
 struct HevcIdr {
-    unsigned width = 1280, height = 720;
+    unsigned width = 1280, height = 720, depth = 8;
     unsigned min_cb = 3, max_cb = 6, min_tb = 2, max_tb = 5;
     unsigned transform_depth_inter = 0, transform_depth_intra = 0;
     unsigned initial_qp = 26, default_l0 = 1, default_l1 = 1;
@@ -23,7 +23,7 @@ struct HevcDecodedIdr {
     unsigned intra_blocks;
 };
 
-HevcDecodedIdr decode_hevc_main_idr(std::shared_ptr<const DrmDevice> device,
+HevcDecodedIdr decode_hevc_idr(std::shared_ptr<const DrmDevice> device,
                                     const HevcIdr &picture, const std::vector<std::byte> &annex_b);
 
 }  // namespace tegra

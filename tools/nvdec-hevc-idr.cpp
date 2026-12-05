@@ -3,11 +3,13 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 int main(int argc, char **argv)
 {
-    if (argc != 4) {
-        std::cerr << "usage: " << argv[0] << " RENDER_NODE IDR.annexb OUTPUT.nv12\n";
+    const bool main10 = argc == 5 && std::string_view(argv[4]) == "--main10";
+    if (argc != 4 && !main10) {
+        std::cerr << "usage: " << argv[0] << " RENDER_NODE IDR.annexb OUTPUT [--main10]\n";
         return 2;
     }
     try {
@@ -21,18 +23,23 @@ int main(int argc, char **argv)
             throw std::runtime_error("could not read Main HEVC IDR input");
 
         auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
-        const auto decoded = tegra::decode_hevc_main_idr(device, {}, stream);
-        const tegra::Nv12Layout linear{1280, 720, 1280};
-        auto image = std::make_shared<tegra::GemBuffer>(device, linear.size());
+        tegra::HevcIdr parameters;
+        parameters.depth = main10 ? 10 : 8;
+        const auto decoded = tegra::decode_hevc_idr(device, parameters, stream);
+        const auto bytes = decoded.layout.stride * decoded.layout.height * 3 / 2;
+        auto image = std::make_shared<tegra::GemBuffer>(device, bytes);
         tegra::Vic42 vic(device);
-        vic.detile_420(decoded.pixels, decoded.layout, image, linear);
+        if (main10)
+            vic.detile_p010(decoded.pixels, decoded.layout, image, {1280, 720, 2560});
+        else
+            vic.detile_420(decoded.pixels, decoded.layout, image, {1280, 720, 1280});
         const auto view = image->map_cpu();
         std::ofstream output(argv[3], std::ios::binary);
-        output.write(reinterpret_cast<const char *>(view.data()), linear.size());
+        output.write(reinterpret_cast<const char *>(view.data()), bytes);
         output.close();
         if (!output)
             throw std::runtime_error("could not save NVDEC output");
-        std::cout << "HEVC Main IDR verified " << decoded.intra_blocks << " intra blocks\n";
+        std::cout << "HEVC " << parameters.depth << "-bit IDR verified " << decoded.intra_blocks << " intra blocks\n";
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;

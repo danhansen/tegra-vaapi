@@ -18,6 +18,11 @@ struct Nv12Layout {
     std::size_t size() const;
 };
 
+struct P010Layout {
+    std::uint32_t width, height, stride; // Stride in bytes.
+    std::size_t size() const;
+};
+
 // Tegra194 4:2:0 surfaces in pitch-aligned, sector-swizzled GOB storage.
 struct BlockLinear420 {
     std::uint32_t width, height, stride, block_height;
@@ -56,6 +61,9 @@ public:
     void detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                     std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
                     std::optional<VicRect> source_region = std::nullopt);
+
+    void detile_p010(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
+                     std::shared_ptr<GemBuffer> destination, P010Layout destination_layout);
 
 private:
     struct Planes {

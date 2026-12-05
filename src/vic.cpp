@@ -15,6 +15,7 @@ constexpr unsigned vic_class = 0x5d;
 constexpr unsigned vic42_version = 0x19;
 constexpr unsigned argb8888 = 32;
 constexpr unsigned nv12 = 67;
+constexpr unsigned p010 = 82;
 constexpr unsigned centered_chroma = (1U << 7) | (1U << 9);
 constexpr unsigned block_linear = 1U << 11;
 constexpr unsigned application_id = 0x200;
@@ -121,6 +122,13 @@ std::size_t Nv12Layout::size() const
         stride > extent_limit || stride % 256 != 0 || width % 2 || height % 2)
         throw std::invalid_argument("invalid pitch-linear VIC NV12 layout");
     return std::size_t(stride) * height * 3 / 2;
+}
+
+std::size_t P010Layout::size() const
+{
+    if (!width || width > stride / 2)
+        throw std::invalid_argument("invalid pitch-linear VIC P010 stride");
+    return Nv12Layout{width, height, stride}.size();
 }
 
 static Vic42Config nv12_config(Nv12Layout source, Nv12Layout destination,
@@ -246,6 +254,27 @@ void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_
 
     const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
     submit(config, {std::move(destination), destination_luma, destination_luma / 2},
+           {std::move(source), luma, chroma, source_layout.uv_offset,
+            DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT});
+}
+
+void Vic42::detile_p010(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
+                        std::shared_ptr<GemBuffer> destination, P010Layout destination_layout)
+{
+    destination_layout.size();
+    if (source_layout.width > source_layout.stride / 2 || source_layout.vu_order)
+        throw std::invalid_argument("invalid tiled P010 input layout");
+    const auto luma = source_layout.luma_size();
+    const auto chroma = source_layout.chroma_size();
+    // The VIC plane widths count samples. Address ranges use bytes.
+    const Nv12Layout samples_in{source_layout.width, source_layout.height, source_layout.stride / 2};
+    const Nv12Layout samples_out{destination_layout.width, destination_layout.height, destination_layout.stride / 2};
+    auto config = nv12_config(samples_in, samples_out);
+    write_le(config, 0x20, surface_geometry(p010, samples_out.width, samples_out.height));
+    write_le(config, 0xd0, surface_geometry(p010 | block_linear | (source_layout.block_height << 15) |
+                                          (2U << 19), samples_in.width, samples_in.height));
+    const auto output_luma = std::size_t(destination_layout.stride) * destination_layout.height;
+    submit(config, {std::move(destination), output_luma, output_luma / 2},
            {std::move(source), luma, chroma, source_layout.uv_offset,
             DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT});
 }
