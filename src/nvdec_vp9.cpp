@@ -16,11 +16,6 @@ constexpr unsigned read = DRM_TEGRA_CHANNEL_MAP_READ;
 constexpr unsigned rw = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 constexpr unsigned sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
 
-// The first Xavier submissions use the verified 1280x720 geometry. The
-// additional filter region after the public 988-bytes-per-row workspace is
-// sized from both vendor captures. Do not infer it for unmeasured extents.
-constexpr unsigned width = 1280, height = 720, aligned_height = 768;
-constexpr unsigned motion_bytes = 245760, segment_bytes = 8192, filter_bytes = 876544;
 constexpr unsigned probability_bytes = 3744, count_bytes = 16384, tile_bytes = 1792;
 
 std::size_t align(std::size_t value, unsigned boundary)
@@ -28,17 +23,31 @@ std::size_t align(std::size_t value, unsigned boundary)
     return (value + boundary - 1) & ~(static_cast<std::size_t>(boundary) - 1);
 }
 
-BlockLinear420 picture_layout(const Vp9Keyframe &frame)
-{
-    const bool ten = frame.depth == 10;
-    if (frame.width != width || frame.height != height || (frame.depth != 8 && !ten) ||
-        frame.tile_columns_log2 != 2 || frame.tile_rows_log2 != 0 || frame.segmented ||
-        !frame.show_frame)
-        throw std::invalid_argument("VP9 key frame outside the observed Xavier transport geometry");
-    const unsigned pitch = width * (ten ? 2 : 1);
-    return {width, height, pitch, 4, align(pitch * aligned_height, plane_alignment),
-            false, ten ? Pixel420::p010 : Pixel420::nv12};
-}
+struct Geometry {
+    unsigned width, height, aligned_height, sb_count, filter_bytes;
+
+    explicit Geometry(const Vp9Keyframe &frame)
+        : width(frame.width), height(frame.height), aligned_height(align(height, 64)),
+          sb_count(align(width, 64) / 64 * (aligned_height / 64)), filter_bytes(0)
+    {
+        // Scratch after the above-filter offset is calibrated independently
+        // for both supported geometries and both bit depths.
+        if (width == 320 && height == 240 && frame.tile_columns_log2 == 0)
+            filter_bytes = 282624;
+        if (width == 1280 && height == 720 && frame.tile_columns_log2 == 2)
+            filter_bytes = 876544;
+        if (!filter_bytes || (frame.depth != 8 && frame.depth != 10) ||
+            frame.tile_rows_log2 || frame.segmented || !frame.show_frame)
+            throw std::invalid_argument("VP9 key frame outside the observed Xavier transport geometry");
+    }
+
+    BlockLinear420 layout(bool ten) const
+    {
+        const unsigned pitch = width * (ten ? 2 : 1);
+        return {width, height, pitch, 4, align(pitch * align(height, 128), plane_alignment),
+                false, ten ? Pixel420::p010 : Pixel420::nv12};
+    }
+};
 
 struct Buffer {
     std::shared_ptr<GemBuffer> pixels;
@@ -71,18 +80,18 @@ unsigned word(const std::byte *data, unsigned offset)
     return value;
 }
 
-void picture_setup(Buffer &setup, const Vp9Keyframe &frame, std::size_t length)
+void picture_setup(Buffer &setup, const Vp9Keyframe &frame, const Geometry &geometry, std::size_t length)
 {
     const auto mapped = setup.pixels->map_cpu();
     auto *data = mapped.data();
     std::fill_n(data, setup.pixels->size(), std::byte{0});
     put(data, 0x30, 4, length);
     put(data, 0x40, 1, 3U << 2); // Tiled GOB16 selector.
-    put(data, 0x44, 4, aligned_height * 912 / 256); // BSD control region.
+    put(data, 0x44, 4, geometry.aligned_height * 912 / 256); // BSD control region.
     put(data, 0x60, 2, frame.width);
     put(data, 0x62, 2, frame.height);
-    put(data, 0x64, 2, width); // Both firmware pitches count samples.
-    put(data, 0x66, 2, width);
+    put(data, 0x64, 2, geometry.width); // Both firmware pitches count samples.
+    put(data, 0x66, 2, geometry.width);
     put(data, 0x68, 1, 1 | (unsigned(frame.error_resilient) << 3));
     put(data, 0x70, 1, frame.filter_level);
     put(data, 0x71, 1, frame.filter_sharpness);
@@ -99,7 +108,7 @@ void picture_setup(Buffer &setup, const Vp9Keyframe &frame, std::size_t length)
         put(data, 0xe5 + i, 1, frame.ref_filter[i]);
     for (unsigned i = 0; i < frame.mode_filter.size(); ++i)
         put(data, 0xe9 + i, 1, frame.mode_filter[i]);
-    put(data, 0xec, 4, aligned_height * 988 / 256); // Above-filter region.
+    put(data, 0xec, 4, geometry.aligned_height * 988 / 256); // Above-filter region.
     put(data, 0xf0, 4, frame.depth << 1);
 }
 
@@ -120,15 +129,20 @@ void bind(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
 }  // namespace
 
 struct NvdecVp9::Workspace {
+    const Geometry geometry;
     Buffer setup, probabilities, counters, tiles, status, mv_write, mv_read, segment_read, segment_write, filter;
     std::unique_ptr<Buffer> stream;
 
-    Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel)
-        : setup(device, channel, page, read), probabilities(device, channel, page, read),
+    Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
+              Geometry config)
+        : geometry(config), setup(device, channel, page, read), probabilities(device, channel, page, read),
           counters(device, channel, count_bytes, rw), tiles(device, channel, page, read),
-          status(device, channel, page, rw), mv_write(device, channel, motion_bytes, rw),
-          mv_read(device, channel, motion_bytes, rw), segment_read(device, channel, segment_bytes, rw),
-          segment_write(device, channel, segment_bytes, rw), filter(device, channel, filter_bytes, rw)
+          status(device, channel, page, rw),
+          mv_write(device, channel, geometry.sb_count * 1024, rw),
+          mv_read(device, channel, geometry.sb_count * 1024, rw),
+          segment_read(device, channel, align(geometry.sb_count * 32, page), rw),
+          segment_write(device, channel, align(geometry.sb_count * 32, page), rw),
+          filter(device, channel, geometry.filter_bytes, rw)
     {}
 };
 
@@ -148,7 +162,6 @@ NvdecVp9::NvdecVp9(std::shared_ptr<const DrmDevice> device)
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
         sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVDEC channel does not match Xavier VP9 ABI");
-    work_ = std::make_unique<Workspace>(device_, channel_);
 }
 
 NvdecVp9::~NvdecVp9() = default;
@@ -158,13 +171,18 @@ Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet)
     if (packet.size() > 1572864 - page)
         throw std::invalid_argument("VP9 input exceeds the calibrated stream allocation");
     const auto frame = parse_vp9_keyframe(packet);
-    const auto layout = picture_layout(frame);
+    const Geometry geometry(frame);
+    const auto layout = geometry.layout(frame.depth == 10);
     const auto probabilities = vp9_keyframe_probabilities(packet);
     const auto payload = frame.header_bytes + frame.compressed_bytes;
     const auto length = packet.size() - payload;
     std::lock_guard lock(mutex_);
     if (pending_)
         throw std::logic_error("previous VP9 submission did not complete cleanly");
+    if (!work_ || work_->geometry.width != geometry.width || work_->geometry.height != geometry.height) {
+        work_.reset();
+        work_ = std::make_unique<Workspace>(device_, channel_, geometry);
+    }
     auto &work = *work_;
     const auto required = align(length + page, page);
     if (!work.stream || work.stream->pixels->size() < required) {
@@ -194,7 +212,7 @@ Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet)
     work.segment_write.clear();
     work.counters.clear();
     work.status.clear();
-    picture_setup(work.setup, frame, length);
+    picture_setup(work.setup, frame, geometry, length);
 
     Gather gather(68);
     method(gather, 0x200, 9); // VP9 application.
@@ -247,7 +265,7 @@ Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet)
     const auto error = word(status.data(), 12);
     const auto slice_error = word(status.data(), 52);
     if (word(status.data(), 4) || error || slice_error || inter ||
-        intra < width * height / 64 || intra > width * aligned_height / 64)
+        intra < geometry.width * geometry.height / 64 || intra > geometry.sb_count * 64)
         throw std::runtime_error("invalid NVDEC VP9 key-frame status: error=" + std::to_string(error) +
                                  " slice_error=" + std::to_string(slice_error) +
                                  " intra=" + std::to_string(intra) + " inter=" + std::to_string(inter));
