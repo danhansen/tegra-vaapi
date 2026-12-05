@@ -6,7 +6,21 @@
 
 namespace tegra::va {
 
-Display::Display(int fd) : device(std::make_shared<DrmDevice>(fd)), vic_(device),
+namespace {
+bool detect_h264(const std::shared_ptr<DrmDevice> &device)
+{
+    try {
+        Channel channel(device->ioctl(), 0xf0);
+        return channel.version() == 0x19 &&
+               (channel.capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT);
+    } catch (const std::system_error &) {
+        return false;
+    }
+}
+}
+
+Display::Display(int fd) : device(std::make_shared<DrmDevice>(fd)),
+                          h264_available(detect_h264(device)), vic_(device),
                           worker_(&Display::process, this) {}
 
 Display::~Display()
@@ -38,19 +52,21 @@ VAStatus Display::queue(Job job)
 {
     if (stopping_ || jobs_.size() >= 64)
         return VA_STATUS_ERROR_HW_BUSY;
-    if (job.destination->failure != VA_STATUS_SUCCESS ||
-        (job.source && job.source->failure != VA_STATUS_SUCCESS))
+    if (job.source && !job.source->pending && job.source->failure != VA_STATUS_SUCCESS)
         return VA_STATUS_ERROR_OPERATION_FAILED;
     jobs_.push_back(std::move(job));
     auto &queued = jobs_.back();
     if (queued.source)
         ++queued.source->pending;
+    ++queued.destination->write_epoch;
     if (queued.decode) {
         for (auto &ref : queued.decode->refs)
             ++ref.surface->pending;
         queued.destination->scheduled = queued.decode->data.picture.id;
+        queued.destination->scheduled_owner = queued.decode->session;
     } else {
         queued.destination->scheduled = 0;
+        queued.destination->scheduled_owner.reset();
     }
     ++queued.destination->pending;
     ready_.notify_all();
@@ -62,19 +78,30 @@ VAStatus Display::enqueue(Picture &picture)
     return queue({picture.source, picture.destination, std::nullopt});
 }
 
+VAStatus Display::retain_h264_references(Picture &picture)
+{
+    for (const auto &ref : picture.h264->references()) {
+        auto surface = surfaces.lookup(ref.picture_id);
+        if (!surface || surface == picture.destination || !surface->scheduled ||
+            surface->scheduled_owner.lock() != picture.decode ||
+            (!surface->pending && surface->failure != VA_STATUS_SUCCESS))
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        const auto identity = surface->scheduled;
+        picture.retained.push_back({std::move(surface), identity});
+    }
+    return VA_STATUS_SUCCESS;
+}
+
 VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
 {
     if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
         return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
-    Decode decode_job{picture.decode, std::move(data), {}};
-    for (const auto &ref : decode_job.data.references) {
-        auto surface = surfaces.lookup(ref.picture_id);
-        if (!surface || surface == picture.destination || !surface->scheduled ||
-            surface->failure != VA_STATUS_SUCCESS)
+    if (data.references.size() != picture.retained.size())
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    for (const auto &ref : picture.retained)
+        if (ref.surface->scheduled != ref.identity)
             return VA_STATUS_ERROR_INVALID_SURFACE;
-        const auto identity = surface->scheduled;
-        decode_job.refs.push_back({std::move(surface), identity});
-    }
+    Decode decode_job{picture.decode, std::move(data), std::move(picture.retained)};
     decode_job.data.picture.id = ++next_picture_id_;
     return queue({nullptr, picture.destination, std::move(decode_job)});
 }
@@ -139,13 +166,13 @@ void Display::process()
             if (job.destination->cpu_busy || (job.source && job.source->cpu_busy))
                 return false;
             return !job.decode || std::none_of(job.decode->refs.begin(), job.decode->refs.end(),
-                [](const Reference &ref) { return ref.surface->cpu_busy; });
+                [](const DecodeReference &ref) { return ref.surface->cpu_busy; });
         });
         if (jobs_.empty())
             return;
         auto job = std::move(jobs_.front());
         jobs_.pop_front();
-        auto result = job.destination->failure;
+        VAStatus result = VA_STATUS_SUCCESS;
         if (job.source && job.source->failure != VA_STATUS_SUCCESS)
             result = job.source->failure;
         if (job.decode)
@@ -161,7 +188,7 @@ void Display::process()
                     decoded = decode(*job.decode);
                 } else {
                     output = job.destination->backing;
-                    if (!output)
+                    if (!output || output->poisoned())
                         output = allocate(job.destination->layout);
                     if (job.source->decoded)
                         vic_.detile_420(job.source->decoded->pixels, job.source->decoded->layout,
@@ -171,7 +198,7 @@ void Display::process()
                                        output, job.destination->layout);
                 }
             } catch (...) {
-                result = VA_STATUS_ERROR_OPERATION_FAILED;
+                result = job.decode ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_ERROR_OPERATION_FAILED;
             }
         }
         lock.lock();
@@ -179,6 +206,7 @@ void Display::process()
             job.destination->decoded = std::move(decoded);
             job.destination->backing = std::move(output);
             job.destination->resident = job.decode ? job.decode->data.picture.id : 0;
+            job.destination->failure = VA_STATUS_SUCCESS;
         } else {
             if (job.source && job.source->backing && job.source->backing->poisoned())
                 job.source->failure = result;

@@ -12,11 +12,15 @@
 
 namespace tegra::va {
 
+struct DecodeSession;
+
 struct Surface {
     Nv12Layout layout;
     std::shared_ptr<GemBuffer> backing;
     std::optional<NvdecH264Result> decoded;
     H264Slots::PictureId scheduled = 0, resident = 0;
+    std::weak_ptr<DecodeSession> scheduled_owner;
+    std::uint64_t write_epoch = 0;
     unsigned pending = 0;
     bool cpu_busy = false;
     VAStatus failure = VA_STATUS_SUCCESS;
@@ -34,6 +38,11 @@ struct DecodeSession {
     bool failed = false;
 };
 
+struct DecodeReference {
+    std::shared_ptr<Surface> surface;
+    H264Slots::PictureId identity;
+};
+
 struct Picture {
     bool active = false;
     std::shared_ptr<Surface> destination;
@@ -41,6 +50,7 @@ struct Picture {
     VASurfaceID destination_id = VA_INVALID_SURFACE;
     std::shared_ptr<DecodeSession> decode;
     std::optional<H264Input> h264;
+    std::vector<DecodeReference> retained;
 
     void reset()
     {
@@ -49,6 +59,7 @@ struct Picture {
         destination_id = VA_INVALID_SURFACE;
         source.reset();
         h264.reset();
+        retained.clear();
     }
 };
 
@@ -81,11 +92,13 @@ public:
     ObjectRegistry<Image, ObjectKind::image> images;
 
     std::shared_ptr<DrmDevice> device;
+    const bool h264_available;
     // These two fields are protected by the libva callback admission lock.
     unsigned calls = 0;
     bool closing = false;
 
     VAStatus enqueue(Picture &picture);
+    VAStatus retain_h264_references(Picture &picture);
     VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
     std::shared_ptr<GemBuffer> linear_for_readback(const Surface &surface);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
@@ -93,14 +106,10 @@ public:
     VAStatus wait(Surface &surface, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
 
 private:
-    struct Reference {
-        std::shared_ptr<Surface> surface;
-        H264Slots::PictureId identity;
-    };
     struct Decode {
         std::shared_ptr<DecodeSession> session;
         H264DecodeData data;
-        std::vector<Reference> refs;
+        std::vector<DecodeReference> refs;
     };
     struct Job {
         std::shared_ptr<Surface> source;

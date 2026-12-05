@@ -152,19 +152,20 @@ unsigned config_value(VAProfile profile, VAConfigAttribType type)
     return VA_ATTRIB_NOT_SUPPORTED;
 }
 
-VAStatus profiles(VADriverContextP, VAProfile *out, int *count)
+VAStatus profiles(VADriverContextP ctx, VAProfile *out, int *count)
 {
     if (!out || !count)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     out[0] = VAProfileNone;
-    out[1] = VAProfileH264ConstrainedBaseline;
-    *count = 2;
+    *count = 1;
+    if (display(ctx).h264_available)
+        out[(*count)++] = VAProfileH264ConstrainedBaseline;
     return VA_STATUS_SUCCESS;
 }
 
-VAStatus entrypoints(VADriverContextP, VAProfile profile, VAEntrypoint *out, int *count)
+VAStatus entrypoints(VADriverContextP ctx, VAProfile profile, VAEntrypoint *out, int *count)
 {
-    if (profile != VAProfileNone && !h264_profile(profile))
+    if (profile != VAProfileNone && (!h264_profile(profile) || !display(ctx).h264_available))
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     if (!out || !count)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -173,9 +174,11 @@ VAStatus entrypoints(VADriverContextP, VAProfile profile, VAEntrypoint *out, int
     return VA_STATUS_SUCCESS;
 }
 
-VAStatus config_attributes(VADriverContextP, VAProfile profile, VAEntrypoint entrypoint,
+VAStatus config_attributes(VADriverContextP ctx, VAProfile profile, VAEntrypoint entrypoint,
                            VAConfigAttrib *attrs, int count)
 {
+    if (h264_profile(profile) && !display(ctx).h264_available)
+        return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     const auto result = supported_config(profile, entrypoint);
     if (result != VA_STATUS_SUCCESS)
         return result;
@@ -189,6 +192,8 @@ VAStatus config_attributes(VADriverContextP, VAProfile profile, VAEntrypoint ent
 VAStatus create_config(VADriverContextP ctx, VAProfile profile, VAEntrypoint entrypoint,
                        VAConfigAttrib *attrs, int count, VAConfigID *id)
 {
+    if (h264_profile(profile) && !display(ctx).h264_available)
+        return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     const auto result = supported_config(profile, entrypoint);
     if (result != VA_STATUS_SUCCESS)
         return result;
@@ -332,9 +337,13 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if (!id || count < 0 || (count && !targets))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
-        for (int index = 0; index < count; ++index)
-            if (!state.surfaces.lookup(targets[index]))
+        for (int index = 0; index < count; ++index) {
+            const auto target = state.surfaces.lookup(targets[index]);
+            if (!target)
                 return VA_STATUS_ERROR_INVALID_SURFACE;
+            if (decode && (target->layout.width != 1280 || target->layout.height != 720))
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
         auto context = std::make_shared<Picture>();
         if (decode)
             context->decode = std::make_shared<DecodeSession>();
@@ -447,7 +456,8 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     if (!destination)
         return VA_STATUS_ERROR_INVALID_SURFACE;
-    if (picture->active)
+    if (picture->active || (picture->decode &&
+        (destination->layout.width != 1280 || destination->layout.height != 720)))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     picture->active = true;
     picture->destination = destination;
@@ -489,14 +499,25 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     if (!picture->active || count <= 0 || !ids)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (picture->h264) {
-        for (int index = 0; index < count; ++index) {
-            const auto buffer = state.buffers.lookup(ids[index]);
-            if (!buffer || buffer->owner.lock() != picture || buffer->maps)
-                return VA_STATUS_ERROR_INVALID_BUFFER;
-            const auto result = picture->h264->append(buffer->type, buffer->element_size,
-                                                       buffer->bytes);
-            if (result != VA_STATUS_SUCCESS)
-                return result;
+        try {
+            for (int index = 0; index < count; ++index) {
+                const auto buffer = state.buffers.lookup(ids[index]);
+                if (!buffer || buffer->owner.lock() != picture || buffer->maps) {
+                    picture->reset();
+                    return VA_STATUS_ERROR_INVALID_BUFFER;
+                }
+                auto result = picture->h264->append(buffer->type, buffer->element_size,
+                                                      buffer->bytes);
+                if (result == VA_STATUS_SUCCESS && buffer->type == VAPictureParameterBufferType)
+                    result = state.retain_h264_references(*picture);
+                if (result != VA_STATUS_SUCCESS) {
+                    picture->reset();
+                    return result;
+                }
+            }
+        } catch (...) {
+            picture->reset();
+            throw;
         }
         return VA_STATUS_SUCCESS;
     }
@@ -651,20 +672,26 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
             image->layout.width != width || image->layout.height != height)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         const auto result = state.wait(*surface, lock, VA_TIMEOUT_INFINITE);
-        if (result != VA_STATUS_SUCCESS)
+        if (result != VA_STATUS_SUCCESS && !upload)
             return result;
         if (image->buffer->maps || image->buffer->copying)
             return VA_STATUS_ERROR_SURFACE_BUSY;
         surface->cpu_busy = true;
         image->buffer->copying = true;
-        if (upload)
+        const auto old_id = surface->scheduled;
+        const auto old_owner = surface->scheduled_owner;
+        auto upload_epoch = surface->write_epoch;
+        if (upload) {
+            upload_epoch = ++surface->write_epoch;
             surface->scheduled = 0;
+            surface->scheduled_owner.reset();
+        }
         lock.unlock();
 
         std::shared_ptr<GemBuffer> linear;
         try {
             linear = upload ? surface->backing : state.linear_for_readback(*surface);
-            if (!linear)
+            if (!linear || linear->poisoned())
                 linear = state.allocate(surface->layout);
             const auto map = linear->map_cpu();
             for (unsigned row = 0; row < height * 3 / 2; ++row) {
@@ -677,6 +704,10 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
             }
         } catch (...) {
             lock.lock();
+            if (upload && surface->write_epoch == upload_epoch) {
+                surface->scheduled = old_id;
+                surface->scheduled_owner = old_owner;
+            }
             surface->cpu_busy = false;
             image->buffer->copying = false;
             state.completed_cpu_access();
@@ -687,6 +718,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
             surface->backing = std::move(linear);
             surface->decoded.reset();
             surface->resident = 0;
+            surface->failure = VA_STATUS_SUCCESS;
         }
         surface->cpu_busy = false;
         image->buffer->copying = false;

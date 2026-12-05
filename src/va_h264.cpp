@@ -33,12 +33,14 @@ VAStatus H264Input::append(VABufferType type, unsigned element_size,
 {
     switch (type) {
     case VAPictureParameterBufferType:
-        if (parameters_ || bytes.size() != sizeof(VAPictureParameterBufferH264))
+        if (parameters_ || bytes.size() != sizeof(VAPictureParameterBufferH264) ||
+            element_size != sizeof(VAPictureParameterBufferH264))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         parameters_ = read<VAPictureParameterBufferH264>(bytes.data());
         return VA_STATUS_SUCCESS;
     case VAIQMatrixBufferType:
-        if (weights_ || bytes.size() != sizeof(VAIQMatrixBufferH264))
+        if (weights_ || bytes.size() != sizeof(VAIQMatrixBufferH264) ||
+            element_size != sizeof(VAIQMatrixBufferH264))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         weights_ = read<VAIQMatrixBufferH264>(bytes.data());
         return VA_STATUS_SUCCESS;
@@ -79,6 +81,22 @@ VAStatus H264Input::append(VABufferType type, unsigned element_size,
     }
 }
 
+std::vector<VAPictureH264> H264Input::references() const
+{
+    if (!parameters_)
+        throw std::invalid_argument("missing H.264 picture parameters");
+    std::vector<VAPictureH264> result;
+    for (const auto &ref : parameters_->ReferenceFrames) {
+        if (ref.picture_id == VA_INVALID_SURFACE || ref.flags & VA_PICTURE_H264_INVALID)
+            continue;
+        if (ref.flags & (VA_PICTURE_H264_TOP_FIELD | VA_PICTURE_H264_BOTTOM_FIELD |
+                         VA_PICTURE_H264_NON_EXISTING) || ref.frame_idx > UINT16_MAX)
+            throw std::invalid_argument("unsupported H.264 reference picture");
+        result.push_back(ref);
+    }
+    return result;
+}
+
 H264DecodeData H264Input::finish(VASurfaceID target) const
 {
     if (!parameters_ || !first_slice_ || !idr_ || !slices_.empty())
@@ -91,9 +109,17 @@ H264DecodeData H264Input::finish(VASurfaceID target) const
         !p.seq_fields.bits.frame_mbs_only_flag || p.seq_fields.bits.mb_adaptive_frame_field_flag ||
         p.seq_fields.bits.residual_colour_transform_flag || p.pic_fields.bits.field_pic_flag ||
         p.pic_fields.bits.entropy_coding_mode_flag || p.pic_fields.bits.transform_8x8_mode_flag ||
+        p.seq_fields.bits.pic_order_cnt_type == 1 ||
+        (p.CurrPic.flags & (VA_PICTURE_H264_INVALID | VA_PICTURE_H264_TOP_FIELD |
+                           VA_PICTURE_H264_BOTTOM_FIELD | VA_PICTURE_H264_NON_EXISTING)) ||
         p.num_ref_frames > 16)
         throw std::invalid_argument("picture is outside the progressive Baseline decode path");
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    if (p.num_slice_groups_minus1)
+        throw std::invalid_argument("H.264 flexible macroblock ordering is unsupported");
+#pragma GCC diagnostic pop
     H264DecodeData data;
     data.max_references = p.num_ref_frames;
     data.picture.idr = *idr_;
@@ -120,14 +146,9 @@ H264DecodeData H264Input::finish(VASurfaceID target) const
     if (weights_)
         std::memcpy(data.picture.scaling.data(), weights_->ScalingList4x4,
                     sizeof(weights_->ScalingList4x4));
-    for (const auto &ref : p.ReferenceFrames) {
-        if (ref.picture_id == VA_INVALID_SURFACE || ref.flags & VA_PICTURE_H264_INVALID)
-            continue;
-        if (ref.flags & (VA_PICTURE_H264_TOP_FIELD | VA_PICTURE_H264_BOTTOM_FIELD |
-                         VA_PICTURE_H264_NON_EXISTING) || ref.frame_idx > UINT16_MAX)
-            throw std::invalid_argument("unsupported H.264 reference picture");
-        data.references.push_back(ref);
-    }
+    data.references = references();
+    if (data.references.size() > p.num_ref_frames)
+        throw std::invalid_argument("too many H.264 picture references");
     data.stream = stream_.finish();
     return data;
 }

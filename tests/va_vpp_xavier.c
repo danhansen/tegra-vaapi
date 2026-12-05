@@ -45,10 +45,16 @@ int main(int argc, char **argv)
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
     CHECK(strstr(vaQueryVendorString(va), "Tegra194 Direct VIC") != NULL);
-    VAProfile profiles[1];
+    const int profile_capacity = vaMaxNumProfiles(va);
+    CHECK(profile_capacity >= 1 && profile_capacity <= 16);
+    VAProfile profiles[16];
     int count = 0;
     VA(vaQueryConfigProfiles(va, profiles, &count));
-    CHECK(count == 1 && profiles[0] == VAProfileNone);
+    CHECK(count == 2 && count <= profile_capacity);
+    CHECK(profiles[0] == VAProfileNone && profiles[1] == VAProfileH264ConstrainedBaseline);
+    VAEntrypoint entrypoint[1];
+    VA(vaQueryConfigEntrypoints(va, profiles[1], entrypoint, &count));
+    CHECK(count == 1 && entrypoint[0] == VAEntrypointVLD);
 
     VAConfigID config;
     VA(vaCreateConfig(va, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &config));

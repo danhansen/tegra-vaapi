@@ -17,6 +17,7 @@ struct H264DecodeData {
 class H264Input {
 public:
     VAStatus append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes);
+    std::vector<VAPictureH264> references() const;
     H264DecodeData finish(VASurfaceID target) const;
 
 private:
