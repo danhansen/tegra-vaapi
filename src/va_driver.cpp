@@ -307,10 +307,10 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribPixelFormat, set, fourcc(profile_format(config->profile))),
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
-        attribute(VASurfaceAttribMinWidth, get, encode ? NvencH264::min_width : hevc ? 1280 : decode ? h264_min_width : 16),
-        attribute(VASurfaceAttribMinHeight, get, encode ? NvencH264::min_height : hevc ? 720 : decode ? h264_min_height : 16),
-        attribute(VASurfaceAttribMaxWidth, get, encode ? NvencH264::max_width : hevc ? 1280 : decode ? h264_max_width : max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_coded_height : hevc ? 720 : decode ? h264_max_height : max_extent),
+        attribute(VASurfaceAttribMinWidth, get, encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : decode ? h264_min_width : 16),
+        attribute(VASurfaceAttribMinHeight, get, encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : decode ? h264_min_height : 16),
+        attribute(VASurfaceAttribMaxWidth, get, encode ? NvencH264::max_width : hevc ? NvdecHevc::max_width : decode ? h264_max_width : max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_coded_height : hevc ? NvdecHevc::max_coded_height : decode ? h264_max_height : max_extent),
     };
     const VAStatus result = attrs && *count < std::size(available)
         ? VA_STATUS_ERROR_MAX_NUM_EXCEEDED : VA_STATUS_SUCCESS;
@@ -405,7 +405,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
                        height > static_cast<int>(NvencH264::max_coded_height) ||
                        width % 16 || height % 16))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
-        if (hevc_profile(selected->profile) && (width != 1280 || height != 720))
+        if (hevc_profile(selected->profile) && !NvdecHevc::valid_extent(width, height))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if (decode && !h264_extent(width, height))
             return VA_STATUS_ERROR_INVALID_PARAMETER;

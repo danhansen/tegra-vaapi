@@ -12,16 +12,34 @@
 namespace tegra {
 namespace {
 
-// This first transport qualification uses the observed 1280x720 Xavier
-// HEVC workspace. The setup offsets are in 256-byte units.
-constexpr unsigned sao_offset = 0x720, bsd_offset = 0x4020;
-constexpr unsigned filter_above_offset = 0x4104, sao_above_offset = 0xe814;
-constexpr unsigned slice_edge_offset = 0x11514, filter_bytes = 18161664;
-constexpr unsigned mv_slot_bytes = 61440, picture_slots = H264Slots::slot_count, page = 4096;
+constexpr unsigned picture_slots = H264Slots::slot_count, page = 4096;
 constexpr unsigned rd = DRM_TEGRA_CHANNEL_MAP_READ;
 constexpr unsigned rw = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 constexpr auto sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
-static_assert(filter_bytes >= slice_edge_offset * 256 + 3072);
+
+unsigned align(unsigned value, unsigned boundary)
+{
+    return (value + boundary - 1) & ~(boundary - 1);
+}
+
+// Xavier HEVC filter regions derived from the Main/Main10 geometry captures.
+// All offsets use one contiguous address space and 256-byte firmware units.
+struct HevcScratch {
+    explicit HevcScratch(const BlockLinear420 &layout)
+    {
+        const auto w = align(layout.width, 64);
+        const auto h = align(layout.height, 64);
+        motion_slot = w * h / 16;
+        sao = 608 * h;
+        bsd = sao + 4864 * h;
+        filter_above = bsd + 76 * h;
+        sao_above = filter_above + h * (11 * w + 176);
+        slice_edge = sao_above + 3 * w * h;
+        filter_bytes = align(slice_edge + 4 * h, page);
+    }
+
+    unsigned motion_slot, sao, bsd, filter_above, sao_above, slice_edge, filter_bytes;
+};
 
 struct Buffer {
     std::shared_ptr<GemBuffer> pixels;
@@ -64,8 +82,9 @@ void address(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0
 
 void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice &slice)
 {
-    if (p.width != 1280 || p.height != 720 || (p.depth != 8 && p.depth != 10) || p.min_cb < 3 ||
-        p.max_cb != 6 || p.min_cb > p.max_cb || p.min_tb < 2 || p.max_tb > 5 ||
+    if (!NvdecHevc::valid_extent(p.width, p.height) || (p.depth != 8 && p.depth != 10) ||
+        p.min_cb < 3 || p.max_cb != 6 || p.min_cb > p.max_cb ||
+        p.width % (1U << p.min_cb) || p.height % (1U << p.min_cb) || p.min_tb < 2 || p.max_tb > 5 ||
         p.min_tb > p.max_tb || p.min_tb > p.min_cb ||
         p.transform_depth_inter > p.max_cb - p.min_tb || p.transform_depth_intra > p.max_cb - p.min_tb ||
         p.initial_qp < -6 * (static_cast<int>(p.depth) - 8) || p.initial_qp > 51 ||
@@ -80,17 +99,19 @@ void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice
 }
 
 void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
-          const H264Slots::Plan &plan, const HevcSlice &slice, unsigned stream_bytes)
+          const H264Slots::Plan &plan, const HevcSlice &slice,
+          const BlockLinear420 &layout, const HevcScratch &scratch, unsigned stream_bytes)
 {
     // C5B0 nvdec_hevc_pic_s. Scaling lists and encryption are disabled.
     put(out, 0x30, stream_bytes);
     // Selector one preserves Main10 samples instead of downconverting.
     put(out, 0x40, (3U << 2) | (1U << 8) | (unsigned(p.depth == 10) << 16));
-    put(out, 0x44, p.width);
-    put(out, 0x48, p.width);
-    put(out, 0x4c, mv_slot_bytes / 256);
-    put(out, 0x50, sao_offset);
-    put(out, 0x54, bsd_offset);
+    const unsigned pitch = layout.stride / (p.depth == 10 ? 2 : 1);
+    put(out, 0x44, pitch);
+    put(out, 0x48, pitch);
+    put(out, 0x4c, scratch.motion_slot / 256);
+    put(out, 0x50, scratch.sao / 256);
+    put(out, 0x54, scratch.bsd / 256);
     put(out, 0x58, p.width | (p.height << 16));
     put(out, 0x5c, 1 | (p.depth << 4) | (p.depth << 8) | (p.min_cb << 12) | (p.max_cb << 16) |
                    (p.min_tb << 20) | (p.max_tb << 24));
@@ -109,34 +130,37 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
     // Xavier reference setup uses these extra above-region offsets even
     // for ordinary 4:2:0 picture data.
     put(out, 0xe0, 2);
-    put(out, 0xf0, filter_above_offset);
-    put(out, 0xf4, sao_above_offset);
+    put(out, 0xf0, scratch.filter_above / 256);
+    put(out, 0xf4, scratch.sao_above / 256);
     put(out, 0xf8, 1U << 16); // Firmware error-recovery start position.
     // The firmware slice selector encodes P=0, B=1, I=2.
     const unsigned slice_selector = slice.type == HevcSliceType::i ? 2 : slice.type == HevcSliceType::b ? 1 : 0;
     put(out, 0x100, slice_selector << 5);
-    put(out, 0x104, slice_edge_offset);
+    put(out, 0x104, scratch.slice_edge / 256);
 }
 
-BlockLinear420 hevc_layout(unsigned depth)
+BlockLinear420 hevc_layout(unsigned depth, unsigned width, unsigned height)
 {
-    if (depth != 8 && depth != 10)
-        throw std::invalid_argument("invalid HEVC output bit depth");
-    return {1280, 720, depth == 10 ? 2560U : 1280U, 4,
-            depth == 10 ? 1966080U : 1048576U, false, depth == 10 ? Pixel420::p010 : Pixel420::nv12};
+    if ((depth != 8 && depth != 10) || !NvdecHevc::valid_extent(width, height))
+        throw std::invalid_argument("invalid Xavier HEVC dimensions or bit depth");
+    const bool p010 = depth == 10;
+    const unsigned pitch = align(width * (p010 ? 2 : 1), 64);
+    return {width, height, pitch, 4, align(pitch * align(height, 128), 128 * 1024),
+            false, p010 ? Pixel420::p010 : Pixel420::nv12};
 }
 
 }  // namespace
 
 struct NvdecHevc::Workspace {
+    const HevcScratch sizes;
     Buffer setup, scaling, tiles, filter, motion, status;
     std::unique_ptr<Buffer> stream;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device,
-              const std::shared_ptr<EngineChannel> &channel)
-        : setup(device, channel, page, rd), scaling(device, channel, page, rd),
-          tiles(device, channel, page, rd), filter(device, channel, filter_bytes, rw),
-          motion(device, channel, mv_slot_bytes * picture_slots, rw),
+              const std::shared_ptr<EngineChannel> &channel, const BlockLinear420 &layout)
+        : sizes(layout), setup(device, channel, page, rd), scaling(device, channel, page, rd),
+          tiles(device, channel, page, rd), filter(device, channel, sizes.filter_bytes, rw),
+          motion(device, channel, sizes.motion_slot * picture_slots, rw),
           status(device, channel, page, rw) {}
 };
 
@@ -156,15 +180,22 @@ struct NvdecHevc::Output {
     }
 };
 
-NvdecHevc::NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth)
+bool NvdecHevc::valid_extent(unsigned width, unsigned height)
+{
+    return width >= min_width && width <= max_width && height >= min_height &&
+           height <= max_coded_height && width % 8 == 0 && height % 8 == 0;
+}
+
+NvdecHevc::NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth,
+                     unsigned width, unsigned height)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
-      sync_(device_->ioctl()), depth_(depth), layout_(hevc_layout(depth))
+      sync_(device_->ioctl()), depth_(depth), layout_(hevc_layout(depth, width, height))
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
         sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVDEC channel does not match the Xavier HEVC ABI");
-    workspace_ = std::make_unique<Workspace>(device_, channel_);
+    workspace_ = std::make_unique<Workspace>(device_, channel_, layout_);
     const auto memory = workspace_->tiles.pixels->map_cpu();
     // One tile spans the frame in HEVC coding-tree units.
     put(memory.data(), 0, ((layout_.width + 63U) / 64) | (((layout_.height + 63U) / 64) << 16));
@@ -188,8 +219,8 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
 {
     const auto slice = parse_hevc_slice(annex_b);
     validate(sequence, picture, slice);
-    if (sequence.depth != depth_)
-        throw std::invalid_argument("HEVC output bit depth changed within the session");
+    if (sequence.depth != depth_ || sequence.width != layout_.width || sequence.height != layout_.height)
+        throw std::invalid_argument("HEVC output layout changed within the session");
     std::lock_guard lock(mutex_);
     if (pending_)
         throw std::logic_error("NVDEC HEVC session has an unresolved submission");
@@ -244,7 +275,7 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     {
         const auto memory = work.setup.pixels->map_cpu();
         std::fill_n(memory.data(), page, std::byte{0});
-        pack(memory.data(), sequence, picture, plan, slice, annex_b.size());
+        pack(memory.data(), sequence, picture, plan, slice, layout_, work.sizes, annex_b.size());
         std::copy(lists.begin(), lists.end(), memory.data() + 0x74);
         if (!picture.idr)
             for (unsigned slot = 0; slot < 16; ++slot) {

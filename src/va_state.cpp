@@ -181,7 +181,8 @@ VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
 VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
 {
     const bool high_depth = picture.profile == VAProfileHEVCMain10;
-    if (data.sequence.depth != (high_depth ? 10U : 8U))
+    if (data.sequence.depth != (high_depth ? 10U : 8U) ||
+        data.sequence.width != picture.decode->width || data.sequence.height != picture.decode->height)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
         return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
@@ -209,7 +210,8 @@ TiledSurface Display::decode(const Decode &job)
         auto &session = *job.session;
         if (hevc->picture.idr && (!session.hevc || session.failed)) {
             session.hevc.reset();
-            session.hevc = std::make_unique<NvdecHevc>(device, hevc->sequence.depth);
+            session.hevc = std::make_unique<NvdecHevc>(device, hevc->sequence.depth,
+                                                      hevc->sequence.width, hevc->sequence.height);
             session.failed = false;
         }
         if (!session.hevc || session.failed)

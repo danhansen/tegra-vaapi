@@ -54,7 +54,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     constexpr unsigned unsupported_reference = VA_PICTURE_HEVC_INVALID | VA_PICTURE_HEVC_FIELD_PIC |
                                                VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE;
     if (p.CurrPic.picture_id != destination || p.CurrPic.flags & unsupported_reference ||
-        p.pic_width_in_luma_samples != 1280 || p.pic_height_in_luma_samples != 720 ||
+        !NvdecHevc::valid_extent(p.pic_width_in_luma_samples, p.pic_height_in_luma_samples) ||
         (p.bit_depth_luma_minus8 != 0 && p.bit_depth_luma_minus8 != 2) ||
         p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
         f.chroma_format_idc != 1 || f.separate_colour_plane_flag || f.pcm_enabled_flag ||
@@ -80,6 +80,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
 
     HevcDecodeData result;
     auto &seq = result.sequence;
+    seq.width = p.pic_width_in_luma_samples;
+    seq.height = p.pic_height_in_luma_samples;
     seq.depth = 8 + p.bit_depth_luma_minus8;
     seq.min_cb = 3 + p.log2_min_luma_coding_block_size_minus3;
     seq.max_cb = seq.min_cb + p.log2_diff_max_min_luma_coding_block_size;
