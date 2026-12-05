@@ -16,12 +16,20 @@ unsigned number(std::string_view text)
         throw std::invalid_argument("invalid numeric argument");
     return value;
 }
+void write_output(const std::string &path, const std::vector<std::byte> &bytes)
+{
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    out.close();
+    if (!out)
+        throw std::runtime_error("could not write " + path);
+}
 }  // namespace
 
 int main(int argc, char **argv)
 {
-    if (argc != 7) {
-        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10} QP\n", argv[0]);
+    if (argc != 7 && argc != 8) {
+        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10} QP [RECONSTRUCTION_PREFIX]\n", argv[0]);
         return 2;
     }
     try {
@@ -29,6 +37,7 @@ int main(int argc, char **argv)
         unsigned id = 0;
         if (!(soc >> id) || id != 25)
             throw std::runtime_error("this probe requires Tegra194");
+        const bool inspect_reconstruction = argc == 8;
         const auto width = number(argv[3]), height = number(argv[4]);
         const auto depth = number(argv[5]), qp = number(argv[6]);
         if (depth != 8 && depth != 10)
@@ -47,7 +56,14 @@ int main(int argc, char **argv)
                 for (unsigned x = 0; x < layout.width; ++x) {
                     const auto quadrant = 2 * bottom + (x / 2 >= width / 4);
                     const auto base = !chroma ? 336U : (x % 2 ? 640U : 480U);
-                    const auto value = depth == 10 ? (base + quadrant) << 6 : base / 4 + 8 * quadrant;
+                    unsigned value = depth == 10 ? base + quadrant : base / 4 + 8 * quadrant;
+                    if (inspect_reconstruction) {
+                        const auto pattern = (x / (chroma ? 2U : 1U)) * (23U + row % 11) +
+                                             row * (13U + x % 7) + base;
+                        value = depth == 10 ? 64 + pattern % 876 : 16 + pattern % 219;
+                    }
+                    if (depth == 10)
+                        value <<= 6;
                     auto *out = pixels.data() + row * layout.stride + x * (depth == 10 ? 2 : 1);
                     out[0] = static_cast<std::byte>(value);
                     if (depth == 10)
@@ -56,11 +72,12 @@ int main(int argc, char **argv)
             }
         }
         const auto packet = encoder.encode_idr(vic, source, qp);
-        std::ofstream out(argv[2], std::ios::binary);
-        out.write(reinterpret_cast<const char *>(packet.data()), packet.size());
-        out.close();
-        if (!out)
-            throw std::runtime_error("could not write HEVC output");
+        write_output(argv[2], packet);
+        if (inspect_reconstruction) {
+            const auto recon = encoder.snapshot_reconstruction();
+            write_output(std::string(argv[7]) + ".luma", recon.luma);
+            write_output(std::string(argv[7]) + ".chroma", recon.chroma);
+        }
         std::printf("wrote %zu bytes for %u-bit %ux%u HEVC IDR at requested QP %u\n",
                     packet.size(), depth, width, height, qp);
         return 0;

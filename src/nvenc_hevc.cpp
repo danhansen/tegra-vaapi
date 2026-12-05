@@ -277,6 +277,17 @@ Nv12Layout NvencHevc::source_layout() const
     return {input.width, input.height, align(input.stride, 256)};
 }
 
+NvencHevcReconstruction NvencHevc::snapshot_reconstruction()
+{
+    std::lock_guard lock(mutex_);
+    if (failed_ || !index_)
+        throw std::logic_error("HEVC encoder has no validated reconstruction");
+    const auto y = work_->recon_y.backing->map_cpu();
+    const auto uv = work_->recon_uv.backing->map_cpu();
+    return {{y.data(), y.data() + work_->recon_y.backing->size()},
+            {uv.data(), uv.data() + work_->recon_uv.backing->size()}};
+}
+
 std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
 {
     if (qp > 51)

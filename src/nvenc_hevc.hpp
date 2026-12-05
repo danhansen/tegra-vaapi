@@ -4,6 +4,10 @@
 
 namespace tegra {
 
+struct NvencHevcReconstruction {
+    std::vector<std::byte> luma, chroma;
+};
+
 // Direct progressive Main and Main10 IDR encoder. Source surfaces cover the
 // coded rectangle, including right and bottom padding.
 class NvencHevc {
@@ -13,6 +17,8 @@ public:
 
     Nv12Layout source_layout() const;
     std::vector<std::byte> encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);
+    // Snapshot the most recent native reconstruction for format qualification.
+    NvencHevcReconstruction snapshot_reconstruction();
 
 private:
     struct Workspace;
