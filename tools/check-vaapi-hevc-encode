@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 && $# != 7 ]]; then
+    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_SDK_PROBE NEW_DISK_OUTPUT_DIR [SIZE]\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+native=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+sdk=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+sizes=(320x240 854x480)
+if [[ $# == 7 ]]; then
+    if [[ ! $7 =~ ^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$ ]]; then
+        printf 'invalid test size: %s\n' "$7" >&2
+        exit 2
+    fi
+    sizes=("$7")
+fi
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$ffmpeg" -version
+    "$native" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$observer" "$sdk"
+} > "$out/manifest.txt"
+
+for size in "${sizes[@]}"; do
+    width=${size%x*}
+    height=${size#*x}
+    for depth in 8 10; do
+        name="$out/$size-$depth"
+        level=3.1
+        level_idc=93
+        qp=17
+        if ((width * height > 983040)); then level=4; level_idc=120; fi
+        format=nv12
+        profile=main
+        if [[ $depth == 10 ]]; then format=p010le; profile=main10; fi
+        if [[ $size == 320x240 && $depth == 10 ]]; then
+            qp=4
+            python3 "$tools/p010-vpp-steps.py" generate "$name.planar"
+            "$ffmpeg" -nostdin -v error -xerror -f rawvideo -pixel_format yuv420p10le -video_size "$size" \
+                -i "$name.planar" -an -frames:v 8 -pix_fmt "$format" -f rawvideo "$name.input"
+        else
+            "$ffmpeg" -nostdin -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24" \
+                -an -frames:v 8 -pix_fmt "$format" -f rawvideo "$name.input"
+        fi
+
+        timeout -k 2 25 env LD_PRELOAD="$observer" LIBVA_TRACE="$name.va" TEGRA_DRM_TRACE="$name.drm.log" \
+            "$ffmpeg" -nostdin -hide_banner -xerror -v verbose -init_hw_device "vaapi=tegra:$node" \
+            -filter_hw_device tegra -f rawvideo -pixel_format "$format" -video_size "$size" -framerate 24 \
+            -i "$name.input" -an -vf hwupload -c:v hevc_vaapi -profile:v "$profile" -level:v "$level" \
+            -g 4 -bf 0 -refs 1 -i_qfactor 1 -i_qoffset 0 -qp "$qp" -rc_mode CQP -async_depth 1 \
+            -frames:v 8 -f hevc "$name.hevc" > "$name.ffmpeg.log" 2>&1 || { tail -40 "$name.ffmpeg.log" >&2; exit 1; }
+        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 8
+        test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 8
+        grep -aq 'VAEntrypointEncSlice' "$name.va".*
+        "$native" -nostdin -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
+            -pix_fmt "$format" -f rawvideo "$name.software"
+        "$ffmpeg" -nostdin -hide_banner -v info -xerror -i "$name.hevc" -c copy -bsf:v trace_headers \
+            -f null - > "$name.headers.log" 2>&1
+        python3 - "$name" "$width" "$height" "$depth" "$qp" "$level_idc" <<'PY'
+from pathlib import Path
+from struct import unpack_from
+import re
+import sys
+
+prefix = Path(sys.argv[1])
+width, height, depth, qp, level = map(int, sys.argv[2:])
+headers = prefix.with_suffix(".headers.log").read_text()
+fields = {name: [int(value) for value in re.findall(rf" {name} +[01]+ = (-?\d+)", headers)]
+          for name in ("general_level_idc", "general_profile_idc", "slice_type", "slice_qp_delta")}
+if (set(fields["general_level_idc"]) != {level} or
+        set(fields["general_profile_idc"]) != {1 if depth == 8 else 2} or
+        fields["slice_type"] != [2, 1, 1, 1] * 2 or fields["slice_qp_delta"] != [qp - 26] * 8):
+    raise SystemExit(f"{prefix}: unexpected HEVC headers {fields}")
+source = prefix.with_suffix(".input").read_bytes()
+output = prefix.with_suffix(".software").read_bytes()
+stride = width if depth == 8 else 2 * width
+frame_bytes = stride * height * 3 // 2
+if len(source) != frame_bytes * 8 or len(output) != len(source):
+    raise SystemExit(f"{prefix}: wrong visible frame dimensions or count")
+if depth == 10 and qp == 4:
+    for frame in range(8):
+        for step in range(4):
+            x = width * (1 + 2 * (step % 2)) // 4
+            y = height * (1 + 2 * (step // 2)) // 4
+            base = frame * frame_bytes
+            position = base + y * stride + x * 2
+            chroma = base + height * stride + y // 2 * stride + x * 2
+            for index in (position, chroma, chroma + 2):
+                if unpack_from("<H", source, index) != unpack_from("<H", output, index):
+                    raise SystemExit(f"{prefix}: 10-bit precision step changed")
+PY
+        sha256sum "$name.input" "$name.hevc" "$name.software" "$name.drm.log" "$name.headers.log" >> "$out/manifest.txt"
+        printf '%s %s via stock VA-API encoded and decoded eight pictures at level %s\n' "$size" "$profile" "$level"
+    done
+done
+
+for depth in 8 10; do
+    name="$out/sdk-$depth"
+    format=nv12
+    bytes=$((320 * 256 * 3 / 2 * 4))
+    if [[ $depth == 10 ]]; then format=p010le; bytes=$((bytes * 2)); fi
+    timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
+        "$sdk" "$node" "$depth" "$name.hevc" "$name.reconstruction"
+    "$native" -nostdin -v error -xerror -apply_cropping 0 -threads 1 -c:v hevc -i "$name.hevc" \
+        -pix_fmt "$format" -f rawvideo "$name.software"
+    cmp "$name.reconstruction" "$name.software"
+    test "$(wc -c < "$name.reconstruction")" -eq "$bytes"
+    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 4
+    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 8
+    sha256sum "$name.hevc" "$name.reconstruction" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
+    printf 'VA SDK %s-bit reconstructions match all coded rows after context teardown\n' "$depth"
+done
