@@ -2,11 +2,14 @@
 
 #include <cerrno>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <system_error>
 
+#include <fcntl.h>
 #include <sys/ioctl.h>
 #include <time.h>
+#include <unistd.h>
 
 namespace tegra {
 namespace {
@@ -14,6 +17,27 @@ namespace {
 [[noreturn]] void ioctl_error(const char *operation)
 {
     throw std::system_error(errno, std::generic_category(), operation);
+}
+
+struct DrmFile {
+    explicit DrmFile(int source) : fd(fcntl(source, F_DUPFD_CLOEXEC, 0))
+    {
+        if (fd < 0)
+            ioctl_error("duplicate Tegra DRM fd");
+    }
+
+    ~DrmFile() { ::close(fd); }
+    const int fd;
+};
+
+void release(const Ioctl &ioctl, unsigned long request, void *value) noexcept
+{
+    try {
+        ioctl(request, value);
+    } catch (...) {
+        // The system callback returns an errno. An injected callback must
+        // never unwind through an owning object's destructor.
+    }
 }
 
 std::int64_t deadline(std::chrono::nanoseconds timeout)
@@ -33,10 +57,13 @@ std::int64_t deadline(std::chrono::nanoseconds timeout)
 
 Ioctl system_ioctl(int fd)
 {
-    return [fd](unsigned long request, void *arg) { return ::ioctl(fd, request, arg); };
+    auto file = std::make_shared<DrmFile>(fd);
+    return [file = std::move(file)](unsigned long request, void *arg) {
+        return ::ioctl(file->fd, request, arg);
+    };
 }
 
-Channel::Channel(const Ioctl &ioctl, std::uint32_t class_id) : ioctl_(ioctl)
+Channel::Channel(Ioctl ioctl, std::uint32_t class_id) : ioctl_(std::move(ioctl))
 {
     channel_.host1x_class = class_id;
     if (ioctl_(DRM_IOCTL_TEGRA_CHANNEL_OPEN, &channel_) < 0)
@@ -47,10 +74,10 @@ Channel::~Channel()
 {
     drm_tegra_channel_close close{};
     close.context = channel_.context;
-    ioctl_(DRM_IOCTL_TEGRA_CHANNEL_CLOSE, &close);
+    release(ioctl_, DRM_IOCTL_TEGRA_CHANNEL_CLOSE, &close);
 }
 
-Syncpoint::Syncpoint(const Ioctl &ioctl) : ioctl_(ioctl)
+Syncpoint::Syncpoint(Ioctl ioctl) : ioctl_(std::move(ioctl))
 {
     if (ioctl_(DRM_IOCTL_TEGRA_SYNCPOINT_ALLOCATE, &syncpoint_) < 0)
         ioctl_error("allocate Tegra syncpoint");
@@ -58,9 +85,9 @@ Syncpoint::Syncpoint(const Ioctl &ioctl) : ioctl_(ioctl)
 
 Syncpoint::~Syncpoint()
 {
-    drm_tegra_syncpoint_free release{};
-    release.id = syncpoint_.id;
-    ioctl_(DRM_IOCTL_TEGRA_SYNCPOINT_FREE, &release);
+    drm_tegra_syncpoint_free args{};
+    args.id = syncpoint_.id;
+    release(ioctl_, DRM_IOCTL_TEGRA_SYNCPOINT_FREE, &args);
 }
 
 bool Syncpoint::wait(std::uint32_t threshold, std::chrono::nanoseconds timeout) const

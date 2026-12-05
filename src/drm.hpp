@@ -14,13 +14,13 @@
 
 namespace tegra {
 
-// The caller owns the DRM fd and must keep it open for all transport objects.
+// system_ioctl retains a close-on-exec duplicate of the DRM file.
 using Ioctl = std::function<int(unsigned long, void *)>;
 Ioctl system_ioctl(int fd);
 
 class Channel {
 public:
-    Channel(const Ioctl &ioctl, std::uint32_t class_id);
+    Channel(Ioctl ioctl, std::uint32_t class_id);
     ~Channel();
     Channel(const Channel &) = delete;
     Channel &operator=(const Channel &) = delete;
@@ -30,13 +30,13 @@ public:
     std::uint32_t capabilities() const { return channel_.capabilities; }
 
 private:
-    const Ioctl &ioctl_;
+    Ioctl ioctl_;
     drm_tegra_channel_open channel_{};
 };
 
 class Syncpoint {
 public:
-    explicit Syncpoint(const Ioctl &ioctl);
+    explicit Syncpoint(Ioctl ioctl);
     ~Syncpoint();
     Syncpoint(const Syncpoint &) = delete;
     Syncpoint &operator=(const Syncpoint &) = delete;
@@ -46,7 +46,7 @@ public:
     bool wait(std::uint32_t threshold, std::chrono::nanoseconds timeout) const;
 
 private:
-    const Ioctl &ioctl_;
+    Ioctl ioctl_;
     drm_tegra_syncpoint_allocate syncpoint_{};
 };
 

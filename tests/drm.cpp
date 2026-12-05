@@ -61,6 +61,12 @@ int main()
     CHECK(requests.at(requests.size() - 2) == DRM_IOCTL_TEGRA_SYNCPOINT_FREE);
     CHECK(requests.back() == DRM_IOCTL_TEGRA_CHANNEL_CLOSE);
 
+    {
+        const auto adapter = [&] { return tegra::Ioctl(fake); };
+        tegra::Channel owns_temporary(adapter(), 0xf0);
+        CHECK(owns_temporary.id() == 3);
+    }
+
     unsigned calls = 0;
     const tegra::Ioctl failure = [&](unsigned long request, void *) {
         CHECK(request == DRM_IOCTL_TEGRA_CHANNEL_OPEN);
