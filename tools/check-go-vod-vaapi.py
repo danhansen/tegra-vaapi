@@ -137,6 +137,55 @@ def read_progressive(response, begun, output):
     return bytes(data)
 
 
+def verify_initial_avc_sample(ffprobe, path, output):
+    boxes = json.loads((output / "progressive-boxes.json").read_text())["boxes"]
+    moov = next(box for box in boxes if box["kind"] == "moov")
+    with path.open("rb") as file:
+        file.seek(moov["offset"])
+        header = file.read(moov["bytes"])
+        avcc = header.index(b"avcC")
+        length = struct.unpack_from(">I", header, avcc - 4)[0]
+        config = header[avcc + 4:avcc - 4 + length]
+        position = 6
+        expected = []
+        for kind, count in ((7, config[5] & 31), (8, None)):
+            if count is None:
+                count = config[position]
+                position += 1
+            for _ in range(count):
+                size = struct.unpack_from(">H", config, position)[0]
+                position += 2
+                nal = config[position:position + size]
+                if len(nal) != size or not nal or (nal[0] & 31) != kind:
+                    raise RuntimeError("invalid SPS/PPS in initial AVC configuration")
+                expected.append(nal)
+                position += size
+        if len(expected) != 2:
+            raise RuntimeError("expected exactly one SPS and one PPS in initial AVC configuration")
+        probe = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
+                                "-show_packets", "-show_entries", "packet=pos,size,flags", "-of", "json", path],
+                               check=True, capture_output=True)
+        packet = json.loads(probe.stdout)["packets"][0]
+        if "K" not in packet["flags"]:
+            raise RuntimeError("the first progressive video sample is not independently decodable")
+        file.seek(int(packet["pos"]))
+        sample = file.read(int(packet["size"]))
+    pos = 0
+    actual = []
+    while pos < len(sample):
+        size = struct.unpack_from(">I", sample, pos)[0]
+        pos += 4
+        nal = sample[pos:pos + size]
+        if len(nal) != size or not nal:
+            raise RuntimeError("invalid AVC sample NAL length")
+        if nal[0] & 31 in (7, 8):
+            actual.append(nal)
+        pos += size
+    if actual != expected:
+        raise RuntimeError("the initial AVC parameter sets differ from the first video sample")
+    print("Initial AVC SPS/PPS exactly match the first encoded video sample")
+
+
 def fetch(base, leaf, client, quality, vaapi, out):
     spec = {"client": client, "fileid": 1, "etag": "fixture1", "serviceToken": "fixture",
             "profile": leaf, "config": {"chunkSize": 2, "qf": 22, "vaapi": vaapi,
@@ -307,6 +356,8 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
                         mp4 = out / "progressive.mp4"
                         mp4.write_bytes(data)
                         check_media(args.ffmpeg, args.ffprobe, mp4, 480, 336, profile)
+                        if vaapi:
+                            verify_initial_avc_sample(args.ffprobe, mp4, out)
                         completed.append("mp4")
                         print("Progressive MP4 decoded all 336 frames with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
