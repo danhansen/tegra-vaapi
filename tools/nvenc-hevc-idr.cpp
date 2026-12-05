@@ -98,6 +98,21 @@ int main(int argc, char **argv)
                 }
             }
             const bool idr = frame % gop == 0;
+            if (check_lifetime && frame == 3 && !idr) {
+                // This IDR asks to replace a published slot but fails during
+                // VIC preparation. The preceding picture must remain usable.
+                auto too_small = std::make_shared<tegra::GemBuffer>(device, 4096);
+                bool rejected = false;
+                try {
+                    encoder->encode_idr(vic, too_small, qp);
+                } catch (const std::invalid_argument &error) {
+                    if (std::string_view(error.what()) != "invalid VIC input buffer")
+                        throw;
+                    rejected = true;
+                }
+                if (!rejected)
+                    throw std::runtime_error("undersized HEVC input was accepted");
+            }
             const auto picture = idr ? encoder->encode_idr(vic, source, qp) : encoder->encode_p(vic, source, qp);
             write_bytes(coded, picture.packet);
             if (check_lifetime && frame < 4)

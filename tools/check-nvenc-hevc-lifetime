@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+native=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$native" -version
+    rg 'MemAvailable|CmaFree' /proc/meminfo
+    sha256sum "$probe" "$observer" "$native"
+} > "$out/manifest.txt"
+
+for depth in 8 10; do
+    name="$out/320x240-$depth"
+    format=nv12
+    bytes=115200
+    if [[ $depth == 10 ]]; then format=p010le; bytes=230400; fi
+    timeout -k 2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
+        "$probe" "$node" "$name.hevc" 320 240 "$depth" 17 "$name" 6 4 --retain \
+        > "$name.probe.log" 2>&1 || { cat "$name.probe.log" >&2; exit 1; }
+    "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
+        -pix_fmt "$format" -f rawvideo "$name.software"
+    test "$(wc -c < "$name.retained")" -eq "$((4 * bytes))"
+    test "$(wc -c < "$name.linear")" -eq "$((6 * bytes))"
+    cmp "$name.linear" "$name.software"
+    cmp --bytes="$((4 * bytes))" "$name.retained" "$name.software"
+    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 6
+    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 16
+    sha256sum "$name.hevc" "$name.linear" "$name.retained" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
+    printf '%s-bit HEVC held generations across reference reuse, failed IDR preparation and encoder destruction\n' "$depth"
+done
