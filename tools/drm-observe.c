@@ -25,6 +25,7 @@ static atomic_ulong sequence;
 static int (*real_ioctl)(int, unsigned long, ...);
 static FILE *log_file;
 static int buffer_capture;
+static int bitstream_capture;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
 
@@ -33,6 +34,7 @@ static void initialize(void)
     real_ioctl = dlsym(RTLD_NEXT, "ioctl");
     const char *path = getenv("TEGRA_DRM_TRACE");
     buffer_capture = getenv("TEGRA_DRM_BUFFERS") != NULL;
+    bitstream_capture = getenv("TEGRA_DRM_H264_STREAM") != NULL;
     if (!path)
         return;
 
@@ -179,12 +181,13 @@ static void record_payload(unsigned long id, int drm_fd, const char *label, int 
                            uint64_t offset, size_t length, uint32_t method,
                            uint32_t mapping, uint32_t word)
 {
-    unsigned char bytes[2960];
+    enum { max_capture = 65536 };
+    unsigned char *bytes = length > 0 && length <= max_capture ? malloc(length) : NULL;
     struct stat info = {0};
     const long page = sysconf(_SC_PAGESIZE);
     int ok = 0;
 
-    if (dma_fd >= 0 && page > 0 && length <= sizeof(bytes) &&
+    if (bytes && dma_fd >= 0 && page > 0 &&
         fstat(dma_fd, &info) == 0 && info.st_size > 0 &&
         offset <= (uint64_t)info.st_size && length <= (uint64_t)info.st_size - offset) {
         const size_t delta = offset % (uint64_t)page;
@@ -211,11 +214,12 @@ static void record_payload(unsigned long id, int drm_fd, const char *label, int 
     else
         fputs(" unavailable", log_file);
     fputc('\n', log_file);
+    free(bytes);
 }
 
 static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t method,
                            const struct drm_tegra_submit_buf *reloc,
-                           struct status_target *status)
+                           struct status_target *status, uint32_t codec)
 {
     uint32_t engine = 0;
     for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i)
@@ -241,6 +245,21 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
     case 0xf5:
         if (method == 0x404)
             config_size = 1024;
+        // For a generated H.264 fixture only, keep the first 64 KiB of
+        // the submitted slice region and the first slice-table entries.
+        if (bitstream_capture && codec == 3 && (method == 0x408 || method == 0x410)) {
+            const int dma = mapped_fd(fd, context, reloc->mapping);
+            size_t bytes = method == 0x408 ? 65536 : 64;
+            struct stat info;
+            const uint64_t offset = reloc->reloc.target_offset;
+            if (dma >= 0 && fstat(dma, &info) == 0 && info.st_size > 0 &&
+                offset < (uint64_t)info.st_size && (uint64_t)info.st_size - offset < bytes)
+                bytes = (size_t)((uint64_t)info.st_size - offset);
+            record_payload(id, fd, method == 0x408 ? "stream.before" : "slices.before",
+                           dma, offset, bytes, method, reloc->mapping, reloc->reloc.gather_offset_words);
+            if (dma >= 0)
+                close(dma);
+        }
         if (method == 0x424 && status->fd < 0) {
             status->fd = mapped_fd(fd, context, reloc->mapping);
             status->offset = reloc->reloc.target_offset;
@@ -285,6 +304,13 @@ static void record_submit(unsigned long number, int fd,
         prefix(number, fd, "gather.unreadable");
         fputc('\n', log_file);
     }
+    uint32_t codec = 0;
+    if (buffer_capture && have_words)
+        for (uint32_t word = 2; word < count; ++word)
+            if (words[word - 2] == 0x10100002 && words[word - 1] == 0x80) {
+                codec = words[word];
+                break;
+            }
     if (job->bufs_ptr && job->num_bufs <= 1024) {
         for (uint32_t index = 0; index < job->num_bufs; ++index) {
             struct drm_tegra_submit_buf buf;
@@ -302,7 +328,7 @@ static void record_submit(unsigned long number, int fd,
             const uint32_t word = buf.reloc.gather_offset_words;
             if (buffer_capture && have_words && word >= 2 && word < count &&
                 words[word - 2] == 0x10100002)
-                select_payload(number, fd, job->context, words[word - 1] * 4, &buf, status);
+                select_payload(number, fd, job->context, words[word - 1] * 4, &buf, status, codec);
         }
     }
 
