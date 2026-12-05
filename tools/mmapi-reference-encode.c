@@ -13,11 +13,15 @@
 
 static unsigned extent(const char *text, unsigned limit)
 {
-    char *end = NULL;
-    const unsigned long value = strtoul(text, &end, 10);
-    if (end == text || *end != '\0' || value < 16 || value > limit || value % 2)
-        return 0;
-    return (unsigned)value;
+    unsigned value = 0;
+    for (const char *digit = text; *digit; ++digit) {
+        if (*digit < '0' || *digit > '9')
+            return 0;
+        value = value * 10 + (unsigned)(*digit - '0');
+        if (value > limit)
+            return 0;
+    }
+    return value >= 16 && value % 2 == 0 ? value : 0;
 }
 
 int main(int argc, char **argv)
