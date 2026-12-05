@@ -285,6 +285,9 @@ void Display::process()
                     if (new_size && encoded.reference)
                         throw std::invalid_argument("the H.264 visible dimensions changed within a GOP");
                     if (!encoder || encoded.session->needs_idr || new_size) {
+                        // A fresh IDR replaces the prior prediction chain.
+                        // Release that workspace before requesting contiguous memory.
+                        encoder.reset();
                         encoder = std::make_unique<NvencH264>(device, headers.width, headers.height);
                         encoded.session->encoder_width = headers.width;
                         encoded.session->encoder_height = headers.height;
