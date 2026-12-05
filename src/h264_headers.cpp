@@ -1,5 +1,7 @@
 #include "h264_headers.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <stdexcept>
 
@@ -62,6 +64,34 @@ private:
     unsigned used_ = 0;
 };
 
+void validate_level(const H264MainHeaders &headers, unsigned width_mb, unsigned height_mb)
+{
+    // H.264 Annex A maximum picture size, macroblocks/s, and DPB capacity.
+    // Level 1b needs separate constraint-set signalling.
+    struct Level { unsigned id, frame, rate, dpb; };
+    constexpr std::array levels{
+        Level{10, 99, 1485, 396}, Level{11, 396, 3000, 900}, Level{12, 396, 6000, 2376},
+        Level{13, 396, 11880, 2376}, Level{20, 396, 11880, 2376},
+        Level{21, 792, 19800, 4752}, Level{22, 1620, 20250, 8100},
+        Level{30, 1620, 40500, 8100}, Level{31, 3600, 108000, 18000},
+        Level{32, 5120, 216000, 20480}, Level{40, 8192, 245760, 32768},
+        Level{41, 8192, 245760, 32768}, Level{42, 8704, 522240, 34816},
+        Level{50, 22080, 589824, 110400}, Level{51, 36864, 983040, 184320},
+        Level{52, 36864, 2073600, 184320}, Level{60, 139264, 4177920, 696320},
+        Level{61, 139264, 8355840, 696320}, Level{62, 139264, 16711680, 696320},
+    };
+    const auto level = std::find_if(levels.begin(), levels.end(),
+                                    [&](const Level &entry) { return headers.level == entry.id; });
+    const auto macroblocks = width_mb * height_mb;
+    if (level == levels.end() || macroblocks > level->frame ||
+        width_mb * width_mb > 8 * level->frame || height_mb * height_mb > 8 * level->frame ||
+        macroblocks * headers.max_references > level->dpb)
+        throw std::invalid_argument("picture dimensions or references exceed the H.264 level");
+    if (headers.vui && headers.vui->timing &&
+        std::uint64_t(macroblocks) * headers.vui->scale > 2ULL * headers.vui->tick * level->rate)
+        throw std::invalid_argument("picture rate exceeds the H.264 level");
+}
+
 void write_vui(Rbsp &sps, const H264Vui &vui, unsigned references)
 {
     sps.bit(vui.aspect);
@@ -120,6 +150,7 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
 
     const auto mb_width = (width + 15) / 16;
     const auto mb_height = (height + 15) / 16;
+    validate_level(headers, mb_width, mb_height);
     const auto right = (mb_width * 16 - width) / 2;
     const auto bottom = (mb_height * 16 - height) / 2;
     std::vector<std::byte> output;

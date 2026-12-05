@@ -1,6 +1,7 @@
 #include "nvenc_h264.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -19,14 +20,14 @@ void upload(std::shared_ptr<tegra::GemBuffer> linear, tegra::Nv12Layout layout,
 }
 
 void encode(const char *node, const char *output, const char *filename, bool ip,
-            const char *reconstruction_path)
+            const char *reconstruction_path, unsigned width, unsigned height, unsigned level)
 {
     const auto device = std::make_shared<tegra::DrmDevice>(node);
-    const auto layout = tegra::NvencH264::input_layout();
+    const auto layout = tegra::NvencH264::input_layout(width, height);
     const tegra::Nv12Layout planar{layout.width, layout.height, (layout.width + 255U) & ~255U};
     const auto linear = std::make_shared<tegra::GemBuffer>(device, planar.size());
     tegra::Vic42 vic(device);
-    tegra::NvencH264 encoder(device);
+    tegra::NvencH264 encoder(device, width, height);
     const auto luma_size = layout.width * layout.height;
     std::vector<std::byte> frame(luma_size * 3 / 2);
 
@@ -44,12 +45,15 @@ void encode(const char *node, const char *output, const char *filename, bool ip,
     }
     std::ofstream stream(output, std::ios::binary);
     tegra::NvencIdrParameters parameters;
+    parameters.headers.width = width;
+    parameters.headers.height = height;
+    parameters.headers.level = level;
     std::array<std::shared_ptr<tegra::GemBuffer>, 2> reconstruction;
     if (ip) {
         parameters.headers.max_references = 1;
         parameters.headers.default_l0_references = 1;
         for (auto &surface : reconstruction)
-            surface = std::make_shared<tegra::GemBuffer>(device, layout.uv_offset + layout.chroma_size());
+            surface = std::make_shared<tegra::GemBuffer>(device, tegra::NvencH264::reconstruction_size(layout));
     }
     std::ofstream reconstructed;
     std::shared_ptr<tegra::GemBuffer> readback;
@@ -95,17 +99,39 @@ void encode(const char *node, const char *output, const char *filename, bool ip,
     std::cout << "Encoded " << count << " NVENC picture(s)\n";
 }
 
+unsigned number(std::string_view text)
+{
+    unsigned value;
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value);
+    if (result.ec != std::errc{} || result.ptr != end)
+        throw std::invalid_argument("invalid NVENC geometry argument");
+    return value;
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
-    const bool ip = (argc == 5 || argc == 6) && std::string_view(argv[4]) == "--ip";
-    if (argc != 3 && argc != 4 && !ip) {
-        std::cerr << "usage: " << argv[0] << " RENDER_NODE OUTPUT.264 [INPUT_320x240.nv12 [--ip [RECONSTRUCTION.nv12]]]\n";
-        return 2;
-    }
     try {
-        encode(argv[1], argv[2], argc >= 4 ? argv[3] : nullptr, ip, argc == 6 ? argv[5] : nullptr);
+        unsigned width = 320, height = 240, level = 21;
+        int first = 3;
+        if (argc >= 7 && std::string_view(argv[3]) == "--geometry") {
+            width = number(argv[4]);
+            height = number(argv[5]);
+            level = number(argv[6]);
+            first += 4;
+        }
+        const int remaining = argc - first;
+        const bool ip = (remaining == 2 || remaining == 3) && std::string_view(argv[first + 1]) == "--ip";
+        if (remaining < 0 || (remaining > 1 && !ip)) {
+            std::cerr << "usage: " << argv[0]
+                      << " RENDER_NODE OUTPUT.264 [--geometry WIDTH HEIGHT LEVEL_IDC]"
+                      << " [INPUT.nv12 [--ip [RECONSTRUCTION.nv12]]]\n";
+            return 2;
+        }
+        encode(argv[1], argv[2], remaining ? argv[first] : nullptr, ip,
+               remaining == 3 ? argv[first + 2] : nullptr, width, height, level);
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;
