@@ -246,9 +246,13 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
         throw std::logic_error("NVENC session has an unresolved submission");
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("NVENC picture index exhausted");
-    const unsigned idr = parameters.idr_pic_id.value_or(last_idr_ == 0 ? 1 : 0);
-    if (last_idr_ == idr)
-        throw std::invalid_argument("consecutive H.264 IDRs must have distinct picture IDs");
+    const unsigned next_idr = last_idr_ == 0 ? 1 : 0;
+    unsigned idr = parameters.idr_pic_id.value_or(next_idr);
+    if (last_idr_ == idr) {
+        if (!parameters.repair_repeated_idr_id)
+            throw std::invalid_argument("consecutive H.264 IDRs must have distinct picture IDs");
+        idr = next_idr;
+    }
 
     std::optional<BackingAccess::Reservation> reconstruction_use;
     std::unique_ptr<ChannelMapping> reconstructed;

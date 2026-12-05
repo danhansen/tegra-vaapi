@@ -121,6 +121,9 @@ int main(int argc, char **argv)
         VA(vaUnmapBuffer(display, coded[i]));
     }
     for (unsigned i = 0; i < 4; ++i) {
+        VA(vaMapBuffer(display, image.buf, &mapped));
+        memset(mapped, 0xff, image.data_size);
+        VA(vaUnmapBuffer(display, image.buf));
         VA(vaGetImage(display, surfaces[i], 0, 0, width, height, image.image_id));
         VA(vaMapBuffer(display, image.buf, &mapped));
         CHECK(memcmp(mapped, expected, sizeof(expected)) == 0);

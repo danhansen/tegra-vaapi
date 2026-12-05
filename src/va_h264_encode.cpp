@@ -80,7 +80,8 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
         !std::all_of(std::begin(p.ReferenceFrames), std::end(p.ReferenceFrames), invalid_ref))
         throw std::invalid_argument("unsupported H.264 encode picture fields");
     const int qp = static_cast<int>(p.pic_init_qp) + sl.slice_qp_delta;
-    if (sl.slice_type != 2 || sl.pic_parameter_set_id || sl.macroblock_address ||
+    if ((sl.slice_type != 2 && sl.slice_type != 7) || sl.macroblock_info != VA_INVALID_ID ||
+        sl.pic_parameter_set_id || sl.macroblock_address ||
         sl.num_macroblocks != (layout.width / 16) * (layout.height / 16) ||
         sl.pic_order_cnt_lsb || sl.disable_deblocking_filter_idc ||
         sl.slice_alpha_c0_offset_div2 || sl.slice_beta_offset_div2 ||
@@ -93,9 +94,9 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
          seq.max_num_ref_frames, 1U + p.num_ref_idx_l0_active_minus1, p.pic_init_qp,
          seq.seq_fields.bits.pic_order_cnt_type,
          p.pic_fields.bits.deblocking_filter_control_present_flag != 0},
-        // The driver emits the slice header. Give each consecutive IDR
-        // a distinct ID even when a client repeats the same request value.
-        static_cast<unsigned>(qp), std::nullopt,
+        // Preserve valid IDs. The driver owns slice headers and can correct
+        // a repeated ID when a client submits one on successive IDRs.
+        static_cast<unsigned>(qp), sl.idr_pic_id, true,
     };
     if (seq.vui_parameters_present_flag) {
         const auto flags = seq.vui_fields.bits;

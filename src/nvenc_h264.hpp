@@ -15,6 +15,7 @@ struct NvencIdrParameters {
     H264MainHeaders headers{320, 240, 21, 8, 8, 4, 4};
     unsigned qp = 25;
     std::optional<unsigned> idr_pic_id;
+    bool repair_repeated_idr_id = false;
 };
 
 class NvencH264 {
