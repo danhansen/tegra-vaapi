@@ -1,0 +1,199 @@
+#include "vp9_header.hpp"
+
+#include <cstdint>
+#include <stdexcept>
+
+namespace tegra {
+namespace {
+
+class Bits {
+public:
+    explicit Bits(const std::vector<std::byte> &bytes) : bytes_(bytes) {}
+
+    unsigned read(unsigned count)
+    {
+        unsigned value = 0;
+        while (count--) {
+            if (position_ / 8 >= bytes_.size())
+                throw std::invalid_argument("truncated VP9 uncompressed header");
+            const auto byte = std::to_integer<unsigned>(bytes_[position_ / 8]);
+            value = (value << 1) | ((byte >> (7 - position_ % 8)) & 1);
+            ++position_;
+        }
+        return value;
+    }
+
+    bool flag() { return read(1) != 0; }
+
+    int signed_magnitude(unsigned count)
+    {
+        const auto value = static_cast<int>(read(count));
+        return flag() ? -value : value;
+    }
+
+    int delta(unsigned count) { return flag() ? signed_magnitude(count) : 0; }
+
+    unsigned probability() { return flag() ? read(8) : 255; }
+
+    std::size_t end_header()
+    {
+        while (position_ % 8)
+            if (flag())
+                throw std::invalid_argument("nonzero VP9 header alignment bit");
+        return position_ / 8;
+    }
+
+private:
+    const std::vector<std::byte> &bytes_;
+    std::size_t position_ = 0;
+};
+
+bool has_superframe_index(const std::vector<std::byte> &bytes)
+{
+    const auto marker = std::to_integer<unsigned>(bytes.back());
+    if ((marker & 0xe0) != 0xc0)
+        return false;
+    const auto count = (marker & 7) + 1;
+    const auto magnitude = ((marker >> 3) & 3) + 1;
+    const auto index_bytes = 2 + count * magnitude;
+    if (bytes.size() < index_bytes || bytes[bytes.size() - index_bytes] != bytes.back())
+        return false;
+    std::size_t cursor = bytes.size() - index_bytes + 1;
+    std::uint64_t sum = 0;
+    for (unsigned frame = 0; frame < count; ++frame) {
+        std::uint32_t length = 0;
+        for (unsigned shift = 0; shift < magnitude; ++shift)
+            length |= std::to_integer<std::uint32_t>(bytes[cursor++]) << (shift * 8);
+        if (!length)
+            return false;
+        sum += length;
+    }
+    return sum == bytes.size() - index_bytes;
+}
+
+void parse_segment(Bits &bits, Vp9Keyframe &frame)
+{
+    if (!(frame.segmented = bits.flag()))
+        return;
+    if ((frame.segment_map = bits.flag())) {
+        for (auto &p : frame.segment_tree)
+            p = bits.probability();
+        if ((frame.segment_temporal = bits.flag()))
+            for (auto &p : frame.segment_pred)
+                p = bits.probability();
+    }
+    if (!bits.flag()) // No segment feature replacement.
+        return;
+    frame.segment_absolute = bits.flag();
+    for (auto &segment : frame.segments)
+        for (unsigned i = 0; i < segment.enabled.size(); ++i) {
+            if (!(segment.enabled[i] = bits.flag()))
+                continue;
+            switch (i) {
+            case 0: segment.value[i] = bits.signed_magnitude(8); break;
+            case 1: segment.value[i] = bits.signed_magnitude(6); break;
+            case 2: segment.value[i] = bits.read(2); break;
+            default: break; // Skip has no value.
+            }
+        }
+}
+
+void parse_tiles(const std::vector<std::byte> &bytes, Vp9Keyframe &frame)
+{
+    const auto sb_columns = (frame.width + 63) / 64;
+    const auto sb_rows = (frame.height + 63) / 64;
+    const auto columns = 1U << frame.tile_columns_log2;
+    const auto rows = 1U << frame.tile_rows_log2;
+    auto start = frame.header_bytes + frame.compressed_bytes;
+    for (unsigned row = 0; row < rows; ++row)
+        for (unsigned col = 0; col < columns; ++col) {
+            const auto tile_width = ((col + 1) * sb_columns / columns) - (col * sb_columns / columns);
+            const auto tile_height = ((row + 1) * sb_rows / rows) - (row * sb_rows / rows);
+            if (!tile_width || !tile_height)
+                throw std::invalid_argument("VP9 tile has empty superblock geometry");
+            std::size_t length = bytes.size() - start;
+            if (row + 1 != rows || col + 1 != columns) {
+                if (length < 4)
+                    throw std::invalid_argument("truncated VP9 tile length");
+                length = 0;
+                for (unsigned i = 0; i < 4; ++i)
+                    length = (length << 8) | std::to_integer<unsigned>(bytes[start++]);
+            }
+            if (!length || length > bytes.size() - start)
+                throw std::invalid_argument("VP9 tile exceeds frame bounds");
+            frame.tiles.push_back({start, length, tile_width, tile_height});
+            start += length;
+        }
+}
+}  // namespace
+
+Vp9Keyframe parse_vp9_keyframe(const std::vector<std::byte> &bytes)
+{
+    if (bytes.empty() || has_superframe_index(bytes))
+        throw std::invalid_argument("expected a single VP9 frame without a superframe index");
+    Bits bits(bytes);
+    if (bits.read(2) != 2)
+        throw std::invalid_argument("invalid VP9 frame marker");
+    Vp9Keyframe frame;
+    const auto profile_low = bits.read(1);
+    frame.profile = profile_low | (bits.read(1) << 1);
+    if (frame.profile != 0 && frame.profile != 2)
+        throw std::invalid_argument("unsupported VP9 profile");
+    if (bits.flag() || bits.flag())
+        throw std::invalid_argument("VP9 show-existing and inter pictures require decoder context");
+    frame.show_frame = bits.flag();
+    frame.error_resilient = bits.flag();
+    if (bits.read(24) != 0x498342)
+        throw std::invalid_argument("invalid VP9 key frame sync");
+    if (frame.profile == 2)
+        frame.depth = bits.flag() ? 12 : 10;
+    frame.color_space = bits.read(3);
+    if (frame.color_space == 7)
+        throw std::invalid_argument("RGB is invalid for the VP9 4:2:0 profiles");
+    frame.full_range = bits.flag();
+    frame.width = bits.read(16) + 1;
+    frame.height = bits.read(16) + 1;
+    if (bits.flag()) {
+        frame.render_width = bits.read(16) + 1;
+        frame.render_height = bits.read(16) + 1;
+    } else {
+        frame.render_width = frame.width;
+        frame.render_height = frame.height;
+    }
+    if (!frame.error_resilient) {
+        frame.refresh_context = bits.flag();
+        frame.frame_parallel = bits.flag();
+    }
+    frame.context = bits.read(2);
+    frame.filter_level = bits.read(6);
+    frame.filter_sharpness = bits.read(3);
+    if ((frame.filter_deltas = bits.flag()) && bits.flag()) {
+        for (auto &d : frame.ref_filter)
+            if (bits.flag())
+                d = bits.signed_magnitude(6);
+        for (auto &d : frame.mode_filter)
+            if (bits.flag())
+                d = bits.signed_magnitude(6);
+    }
+    frame.quantizer = bits.read(8);
+    frame.y_dc = bits.delta(4);
+    frame.uv_dc = bits.delta(4);
+    frame.uv_ac = bits.delta(4);
+    parse_segment(bits, frame);
+
+    const auto sb_columns = (frame.width + 63) / 64;
+    while ((64U << frame.tile_columns_log2) < sb_columns)
+        ++frame.tile_columns_log2;
+    while ((sb_columns >> (frame.tile_columns_log2 + 1)) >= 4 && bits.flag())
+        ++frame.tile_columns_log2;
+    if (bits.flag())
+        frame.tile_rows_log2 = 1 + bits.read(1);
+    frame.compressed_bytes = bits.read(16);
+    frame.header_bytes = bits.end_header();
+    if (!frame.compressed_bytes || frame.compressed_bytes >= bytes.size() - frame.header_bytes)
+        throw std::invalid_argument("VP9 compressed header leaves no tile payload");
+    parse_tiles(bytes, frame);
+    return frame;
+}
+
+}  // namespace tegra
