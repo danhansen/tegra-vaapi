@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER VALIDATED_VP9_CAPTURE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+capture=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_VP9_SETUP TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    rg 'MemAvailable|CmaFree' /proc/meminfo
+    sha256sum "$probe" "$observer" "$capture/validated-keyframes.json"
+} > "$out/manifest.txt"
+
+for depth in 8 10; do
+    run="$out/vp9-$depth"
+    python3 - "$capture" "$depth" "$run" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+capture, depth, target = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+validated = json.loads((capture / "validated-keyframes.json").read_text())[depth]
+trace = capture / f"vp9-{depth}.drm.log"
+record = next(line for line in trace.read_text().splitlines()
+              if f" {validated['keyframe_job']} " in line and " probabilities.before " in line)
+probabilities = bytes.fromhex(record.split(" data ", 1)[1])
+if hashlib.sha256(probabilities).hexdigest() != validated["probability_sha256"]:
+    raise SystemExit("first probability table differs from validated capture")
+target.with_suffix(".probabilities").write_bytes(probabilities)
+parsed = validated["parser"]
+samples = parsed["width"] * parsed["height"] * 3 // 2
+frame_bytes = samples * (2 if parsed["depth"] == 10 else 1)
+oracle = (capture / f"vp9-{depth}.software").read_bytes()
+if len(oracle) != frame_bytes * validated["frames"]:
+    raise SystemExit("reference decode does not contain the validated frame count")
+target.with_suffix(".software").write_bytes(oracle[:frame_bytes] * 2)
+PY
+    timeout --kill-after=2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
+        "$probe" "$node" "$capture/key-$depth.vp9" "$run.probabilities" "$run.direct" > "$run.decode.log" 2>&1 \
+        || { cat "$run.decode.log" >&2; exit 1; }
+    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 2
+    test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 2
+    cmp "$run.direct" "$run.software"
+    sha256sum "$capture/key-$depth.vp9" "$run.probabilities" "$run.direct" "$run.software" "$run.drm.log" >> "$out/manifest.txt"
+    printf '%s-bit VP9 key frame matches native software across two independent submissions\n' "$depth"
+done
