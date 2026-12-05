@@ -35,8 +35,8 @@ void write_output(const std::string &path, const std::vector<std::byte> &bytes)
 
 int main(int argc, char **argv)
 {
-    if (argc < 7 || argc > 10) {
-        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10} QP [RECONSTRUCTION_PREFIX [FRAME_COUNT [GOP]]]\n", argv[0]);
+    if (argc < 7 || argc > 11) {
+        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10} QP [RECONSTRUCTION_PREFIX [FRAME_COUNT [GOP [--retain]]]]\n", argv[0]);
         return 2;
     }
     try {
@@ -45,9 +45,12 @@ int main(int argc, char **argv)
         if (!(soc >> id) || id != 25)
             throw std::runtime_error("this probe requires Tegra194");
         const bool inspect_reconstruction = argc >= 8;
+        const bool check_lifetime = argc == 11;
+        if (check_lifetime && std::string_view(argv[10]) != "--retain")
+            throw std::invalid_argument("unknown reconstruction lifetime option");
         const auto frames = argc >= 9 ? number(argv[8]) : 1U;
         const auto gop = argc >= 10 ? number(argv[9]) : frames;
-        if (!frames || frames > 256 || !gop || gop > frames)
+        if (!frames || frames > 256 || !gop || gop > frames || (check_lifetime && frames < 4))
             throw std::invalid_argument("invalid frame count or GOP");
         const auto width = number(argv[3]), height = number(argv[4]);
         const auto depth = number(argv[5]), qp = number(argv[6]);
@@ -55,9 +58,10 @@ int main(int argc, char **argv)
             throw std::invalid_argument("bit depth must be 8 or 10");
         auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
         tegra::Vic42 vic(device);
-        tegra::NvencHevc encoder(device, width, height,
-                               depth == 10 ? tegra::Pixel420::p010 : tegra::Pixel420::nv12);
-        const auto layout = encoder.source_layout();
+        auto encoder = std::make_unique<tegra::NvencHevc>(device, width, height,
+                                   depth == 10 ? tegra::Pixel420::p010 : tegra::Pixel420::nv12);
+        const auto layout = encoder->source_layout();
+        std::vector<std::shared_ptr<const tegra::NvencHevcSurface>> retained;
         auto source = std::make_shared<tegra::GemBuffer>(device, layout.size());
         std::ofstream coded(argv[2], std::ios::binary);
         std::ofstream linear;
@@ -94,22 +98,40 @@ int main(int argc, char **argv)
                 }
             }
             const bool idr = frame % gop == 0;
-            const auto picture = idr ? encoder.encode_idr(vic, source, qp) : encoder.encode_p(vic, source, qp);
+            const auto picture = idr ? encoder->encode_idr(vic, source, qp) : encoder->encode_p(vic, source, qp);
             write_bytes(coded, picture.packet);
+            if (check_lifetime && frame < 4)
+                retained.push_back(picture.reconstruction);
             if (inspect_reconstruction)
-                write_bytes(linear, encoder.download_reconstruction(vic));
+                write_bytes(linear, encoder->download_reconstruction(vic, picture.reconstruction));
             std::printf("wrote %zu bytes for %u-bit %ux%u HEVC %s at requested QP %u"
                         " intra_cells=%" PRIu64 " inter_cells=%" PRIu64 "\n",
                         picture.packet.size(), depth, width, height, idr ? "IDR" : "P", qp,
                         picture.intra_cells, picture.inter_cells);
         }
         if (inspect_reconstruction) {
-            const auto recon = encoder.snapshot_reconstruction();
+            const auto recon = encoder->snapshot_reconstruction();
             write_output(std::string(argv[7]) + ".luma", recon.luma);
             write_output(std::string(argv[7]) + ".chroma", recon.chroma);
             linear.close();
             if (!linear)
                 throw std::runtime_error("could not close reconstructed output");
+        }
+        if (check_lifetime) {
+            encoder.reset();
+            std::ofstream late(std::string(argv[7]) + ".retained", std::ios::binary);
+            const auto row_bytes = width * (depth == 10 ? 2 : 1);
+            const tegra::Nv12Layout visible{width, height, (row_bytes + 255) & ~255U};
+            auto output = std::make_shared<tegra::GemBuffer>(device, visible.size());
+            for (const auto &picture : retained) {
+                picture->detile(vic, output, visible, tegra::VicRect{0, 0, width - 1, height - 1});
+                const auto pixels = output->map_cpu();
+                for (unsigned y = 0; y < height * 3 / 2; ++y)
+                    late.write(reinterpret_cast<const char *>(pixels.data() + y * visible.stride), row_bytes);
+            }
+            late.close();
+            if (!late)
+                throw std::runtime_error("could not save retained reconstructions");
         }
         coded.close();
         if (!coded)

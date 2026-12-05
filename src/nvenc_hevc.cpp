@@ -50,6 +50,14 @@ Layout make_layout(unsigned width, unsigned height, Pixel420 format)
             align(4 * align(w / 16, 16) * (h / 16), page)};
 }
 
+BlockLinear420 reconstruction_layout(const Layout &layout)
+{
+    auto native = layout.input;
+    native.uv_offset = 0;
+    native.chroma_stride = native.stride * (native.format == Pixel420::p010 ? 2 : 1);
+    return native;
+}
+
 struct Buffer {
     std::shared_ptr<GemBuffer> backing;
     ChannelMapping map;
@@ -261,9 +269,21 @@ void bind(Gather &gather, unsigned address, BufferRange range, unsigned flags = 
 }
 }  // namespace
 
+bool NvencHevcSurface::poisoned() const
+{
+    return luma_->poisoned() || chroma_->poisoned();
+}
+
+void NvencHevcSurface::detile(Vic42 &vic, std::shared_ptr<GemBuffer> destination,
+                              Nv12Layout destination_layout, std::optional<VicRect> source_region) const
+{
+    vic.detile_planes_420(luma_, chroma_, layout_, std::move(destination), destination_layout, source_region);
+}
+
 struct NvencHevc::Workspace {
     struct Reconstruction {
         Buffer y, uv;
+        std::weak_ptr<const NvencHevcSurface> published;
 
         Reconstruction(const std::shared_ptr<const DrmDevice> &device,
                        const std::shared_ptr<EngineChannel> &channel, const Layout &layout)
@@ -275,6 +295,7 @@ struct NvencHevc::Workspace {
     const Layout layout;
     Buffer setup, status, packet, history, rate, input;
     std::array<std::unique_ptr<Reconstruction>, 2> recon;
+    std::unique_ptr<Reconstruction> pending;
     std::array<std::unique_ptr<Buffer>, 2> me;
     unsigned frame = 0;
 
@@ -321,23 +342,25 @@ NvencHevcReconstruction NvencHevc::snapshot_reconstruction()
             {uv.data(), uv.data() + recon.uv.backing->size()}};
 }
 
-std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic)
+std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
+                                                           std::shared_ptr<const NvencHevcSurface> retained)
 {
     std::lock_guard lock(mutex_);
     if (failed_ || !index_)
         throw std::logic_error("HEVC encoder has no validated reconstruction");
     auto &work = *work_;
-    auto layout = work.layout.input;
-    const bool high_depth = layout.format == Pixel420::p010;
-    layout.uv_offset = 0;
-    layout.chroma_stride = layout.stride * (high_depth ? 2 : 1);
-    const auto row_bytes = width_ * (high_depth ? 2 : 1);
+    const auto &latest = work.latest();
+    const NvencHevcSurface current(latest.y.backing, latest.uv.backing, reconstruction_layout(work.layout));
+    const auto &recon = retained ? *retained : current;
+    const auto layout = recon.layout();
+    if (layout.width != work.layout.input.width || layout.height != work.layout.input.height ||
+        layout.format != work.layout.input.format)
+        throw std::invalid_argument("HEVC reconstruction does not match this encoder geometry");
+    const auto row_bytes = width_ * (layout.format == Pixel420::p010 ? 2 : 1);
     const Nv12Layout output{width_, height_, align(row_bytes, 256)};
     // The source tile is private and idle after NVENC completion. VIC
     // overwrites it again on the next encode.
-    const auto &recon = work.latest();
-    vic.detile_planes_420(recon.y.backing, recon.uv.backing, layout, work.input.backing, output,
-                          VicRect{0, 0, width_ - 1, height_ - 1});
+    recon.detile(vic, work.input.backing, output, VicRect{0, 0, width_ - 1, height_ - 1});
     const auto pixels = work.input.backing->map_cpu();
     std::vector<std::byte> visible(row_bytes * height_ * 3 / 2);
     for (unsigned y = 0; y < height_ * 3 / 2; ++y)
@@ -362,19 +385,23 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw std::invalid_argument("invalid HEVC constant QP");
     std::lock_guard lock(mutex_);
     auto &work = *work_;
-    if (failed_ || std::any_of(work.recon.begin(), work.recon.end(),
-                               [](const auto &recon) { return recon && recon->poisoned(); }))
+    if (failed_ || work.input.backing->poisoned())
         throw std::logic_error("HEVC encoder requires a new session after a failed submission");
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("HEVC encoder picture index exhausted");
-    if (predicted && (!index_ || work.frame == 255))
+    if (predicted && (!index_ || work.frame == 255 || work.latest().poisoned()))
         throw std::invalid_argument("HEVC P picture needs a current IDR prediction chain");
     const unsigned frame = predicted ? work.frame + 1 : 0;
     const unsigned target = frame & 1;
     const auto &layout = work.layout;
-    if (!work.recon[target])
-        work.recon[target] = std::make_unique<Workspace::Reconstruction>(device_, channel_, layout);
-    const auto &recon = *work.recon[target];
+    auto &slot = work.recon[target];
+    std::unique_ptr<Workspace::Reconstruction> replacement;
+    // Weak expiry prevents an old picture from being locked after we decide
+    // to reuse its allocation. No caller can acquire the planes separately.
+    if (!slot || !slot->published.expired() || slot->poisoned())
+        replacement = std::make_unique<Workspace::Reconstruction>(device_, channel_, layout);
+    auto &recon = replacement ? *replacement : *slot;
+    const auto *reference = predicted ? &work.latest() : nullptr;
     if (predicted) {
         for (auto &me : work.me)
             if (!me)
@@ -397,6 +424,14 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         const auto status = work.status.backing->map_cpu();
         std::fill_n(status.data(), 144, std::byte{0});
     }
+    auto input_use = work.input.backing->access_.reserve();
+    auto y_use = recon.y.backing->access_.reserve();
+    auto uv_use = recon.uv.backing->access_.reserve();
+    std::optional<BackingAccess::Reservation> reference_y, reference_uv;
+    if (reference) {
+        reference_y.emplace(reference->y.backing->access_.reserve());
+        reference_uv.emplace(reference->uv.backing->access_.reserve());
+    }
     Gather gather(predicted ? 56 : 44);
     method(gather, 0x700, 0x1903); // CQP, output reconstruction, slice status and timer.
     method(gather, 0x704, index_);
@@ -410,12 +445,11 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto uv = work.input.map.range(layout.input.uv_offset, layout.input_uv_bytes);
     bind(gather, 0x740, uv, sector);
     bind(gather, 0x744, uv, sector);
-    if (predicted) {
-        const auto &reference = work.latest();
+    if (reference) {
         bind(gather, 0x738, work.me[1 - target]->range());
         bind(gather, 0x73c, work.me[target]->range());
-        bind(gather, 0x400, reference.y.range(), sector);
-        bind(gather, 0x440, reference.uv.range(), sector);
+        bind(gather, 0x400, reference->y.range(), sector);
+        bind(gather, 0x440, reference->uv.range(), sector);
     }
     bind(gather, 0x730, recon.y.range(), sector);
     bind(gather, 0x74c, recon.uv.range(), sector);
@@ -437,10 +471,22 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     submit.syncpt.id = sync_.id();
     submit.syncpt.increments = 1;
     failed_ = true;
-    if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
-        throw std::system_error(errno, std::generic_category(), "submit HEVC NVENC picture");
-    if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
-        throw std::runtime_error("HEVC NVENC picture timed out");
+    work.pending = std::move(replacement);
+    try {
+        if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
+            throw std::system_error(errno, std::generic_category(), "submit HEVC NVENC picture");
+        if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
+            throw std::runtime_error("HEVC NVENC picture timed out");
+    } catch (...) {
+        input_use.poison();
+        y_use.poison();
+        uv_use.poison();
+        if (reference_y) {
+            reference_y->poison();
+            reference_uv->poison();
+        }
+        throw;
+    }
 
     const auto report = work.status.backing->map_cpu();
     const auto bits = word(report.data(), 8);
@@ -466,9 +512,14 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
 
     // Commit prediction state only after the caller's access unit is ready.
     result.insert(result.end(), payload.data(), payload.data() + bytes);
+    auto published = std::shared_ptr<const NvencHevcSurface>(new NvencHevcSurface(
+        recon.y.backing, recon.uv.backing, reconstruction_layout(layout)));
+    recon.published = published;
+    if (work.pending)
+        slot = std::move(work.pending);
     ++index_;
     work.frame = frame;
     failed_ = false;
-    return {std::move(result), coded_cells, inter_cells};
+    return {std::move(result), coded_cells, inter_cells, std::move(published)};
 }
 }  // namespace tegra
