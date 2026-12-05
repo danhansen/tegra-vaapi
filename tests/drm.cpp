@@ -83,12 +83,22 @@ int main()
 
     tegra::Gather gather(2);
     gather.append(0x10100002);
-    gather.address(0, 2, 1024, 8);
+    for (const auto invalid : {tegra::BufferRange{2, 4096, 1, 1},
+                               tegra::BufferRange{2, 4096, 4096, 1}}) {
+        try {
+            gather.address(0, invalid, 8);
+            std::abort();
+        } catch (const std::invalid_argument &) {
+            CHECK(gather.words().size() == 1 && gather.relocations().empty());
+        }
+    }
+    gather.address(0, {2, 4096, 1024, 2048}, 8, DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
     CHECK(gather.relocations().at(0).mapping == 2);
+    CHECK(gather.relocations().at(0).flags == DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
     CHECK(gather.relocations().at(0).reloc.gather_offset_words == 1);
     CHECK(gather.relocations().at(0).reloc.target_offset == 1024);
     try {
-        gather.address(0, 2, 0, 8);
+        gather.address(0, {2, 4096, 0, 1}, 8);
         std::abort();
     } catch (const std::length_error &) {
         CHECK(gather.words().size() == 2 && gather.relocations().size() == 1);

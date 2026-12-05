@@ -113,14 +113,19 @@ void Gather::append(std::uint32_t word)
     words_.push_back(word);
 }
 
-void Gather::address(std::uint32_t word, std::uint32_t mapping, std::uint64_t offset,
-                     std::uint32_t shift)
+void Gather::address(std::uint32_t word, BufferRange range, std::uint32_t shift,
+                     std::uint32_t flags)
 {
-    if (mapping == 0 || shift >= 64)
+    if (range.mapping == 0 || shift >= 64 ||
+        (flags & ~DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT) != 0 ||
+        (range.offset & ((std::uint64_t(1) << shift) - 1)) != 0 ||
+        range.offset > range.extent || range.bytes == 0 ||
+        range.bytes > range.extent - range.offset)
         throw std::invalid_argument("invalid Tegra relocation");
     drm_tegra_submit_buf relocation{};
-    relocation.mapping = mapping;
-    relocation.reloc.target_offset = offset;
+    relocation.mapping = range.mapping;
+    relocation.flags = flags;
+    relocation.reloc.target_offset = range.offset;
     relocation.reloc.shift = shift;
     const auto previous_length = words_.size();
     append(word);

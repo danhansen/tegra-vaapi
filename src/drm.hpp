@@ -50,13 +50,20 @@ private:
     drm_tegra_syncpoint_allocate syncpoint_{};
 };
 
+struct BufferRange {
+    std::uint32_t mapping;
+    std::uint64_t extent;
+    std::uint64_t offset;
+    std::uint64_t bytes;
+};
+
 // Word bounds apply to the complete command stream, including placeholders.
 class Gather {
 public:
     explicit Gather(std::size_t limit) : limit_(limit) {}
     void append(std::uint32_t word);
-    void address(std::uint32_t word, std::uint32_t mapping, std::uint64_t offset,
-                 std::uint32_t shift);
+    void address(std::uint32_t word, BufferRange range, std::uint32_t shift,
+                 std::uint32_t flags = 0);
     const std::vector<std::uint32_t> &words() const { return words_; }
     const std::vector<drm_tegra_submit_buf> &relocations() const { return relocations_; }
 

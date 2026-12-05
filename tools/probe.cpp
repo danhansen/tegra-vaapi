@@ -21,7 +21,12 @@ int main(int argc, char **argv)
     drm_version version{};
     version.name = name;
     version.name_len = sizeof(name) - 1;
-    if (ioctl(DRM_IOCTL_VERSION, &version) < 0 || std::string_view(name) != "tegra") {
+    if (ioctl(DRM_IOCTL_VERSION, &version) < 0) {
+        std::perror("DRM version query");
+        close(fd);
+        return 1;
+    }
+    if (std::string_view(name) != "tegra") {
         std::fprintf(stderr, "%s is not a Tegra DRM node\n", path);
         close(fd);
         return 1;
@@ -35,6 +40,7 @@ int main(int argc, char **argv)
         {"NVENC", 0x21}, {"NVENC1", 0x22},
     }};
     int failures = 0;
+    close(fd);
     for (const auto &engine : engines) {
         try {
             tegra::Channel channel(ioctl, engine.class_id);
@@ -47,6 +53,5 @@ int main(int argc, char **argv)
             ++failures;
         }
     }
-    close(fd);
     return failures ? 1 : 0;
 }
