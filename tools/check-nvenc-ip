@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DIRECT_NVENC_PROBE NATIVE_H264_FFMPEG HEADER_FFMPEG DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+header_ffmpeg=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$ffmpeg" -version
+    "$header_ffmpeg" -version
+    sha256sum "$probe" "$ffmpeg" "$header_ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+python3 - "$out/input.nv12" <<'PY'
+from pathlib import Path
+import sys
+
+with Path(sys.argv[1]).open("wb") as stream:
+    for frame in range(12):
+        for y in range(240):
+            stream.write(bytes(208 if 48 <= y < 112 and 16 * frame <= x < 16 * frame + 64
+                               else 40 + 12 * ((x // 32 + 3 * (y // 16)) % 12)
+                               for x in range(320)))
+        for y in range(120):
+            for x in range(160):
+                tile = (x // 16 + (y // 8)) % 8
+                stream.write(bytes((55 + 8 * tile, 175 - 7 * tile)))
+PY
+
+timeout --kill-after=2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/encode.drm.log" \
+    "$probe" "$node" "$out/ip.264" "$out/input.nv12" --ip "$out/reconstructed.nv12" | tee "$out/encode.log"
+test "$("$tools/count-engine-submits" 0x21 "$out/encode.drm.log")" -eq 12
+test "$("$tools/count-engine-submits" 0x5d "$out/encode.drm.log")" -eq 24
+"$header_ffmpeg" -nostdin -hide_banner -v info -i "$out/ip.264" -map 0:v:0 -c:v copy \
+    -bsf:v trace_headers -f null - > "$out/headers.log" 2>&1
+python3 - "$out" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1])
+headers = (root / "headers.log").read_text()
+slices, frames, orders = (
+    [int(value) for value in re.findall(rf"\s{field}\s+[01]+ = (\d+)$", headers, re.M)]
+    for field in ("slice_type", "frame_num", "pic_order_cnt_lsb")
+)
+expected_frames = list(range(8)) + list(range(4))
+if slices != [2] + [0] * 7 + [2] + [0] * 3 or frames != expected_frames:
+    raise SystemExit("unexpected slice types or H.264 frame numbering")
+if orders != [2 * n for n in expected_frames]:
+    raise SystemExit("unexpected H.264 picture order")
+if set(re.findall(r"\smax_num_ref_frames\s+[01]+ = (\d+)$", headers, re.M)) != {"1"}:
+    raise SystemExit("SPS does not specify one reference frame")
+
+counts = [tuple(map(int, item)) for item in re.findall(
+    r"picture=(\d+) intra=(\d+) inter=(\d+) avg_qp=(\d+)", (root / "encode.log").read_text()
+)]
+if [item[0] for item in counts] != list(range(12)):
+    raise SystemExit("missing per-picture firmware status")
+for n, intra, inter, qp in counts:
+    if intra + inter != 300 or qp != 25 or (inter == 0) != (n in (0, 8)):
+        raise SystemExit(f"picture {n} did not use the expected picture type or quantizer")
+
+stream = (root / "ip.264").read_bytes()
+starts = [m.start() for m in re.finditer(b"\x00\x00(?:\x00)?\x01", stream) if stream[m.end()] & 31 == 7]
+if len(starts) != 2:
+    raise SystemExit("the stream does not contain two independently decodable GOPs")
+(root / "second-gop.264").write_bytes(stream[starts[1]:])
+PY
+for input in ip second-gop; do
+    "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \
+        -c:v h264 -i "$out/$input.264" -an -pix_fmt nv12 -f rawvideo "$out/$input.decoded.nv12" \
+        > "$out/$input.decode.log" 2>&1 || { tail -30 "$out/$input.decode.log" >&2; exit 1; }
+    grep -q 'h264 (native)' "$out/$input.decode.log"
+done
+cmp "$out/reconstructed.nv12" "$out/ip.decoded.nv12"
+python3 - "$out" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+luma = 320 * 240
+size = luma * 3 // 2
+source = (root / "input.nv12").read_bytes()
+decoded = (root / "ip.decoded.nv12").read_bytes()
+if len(source) != 12 * size or len(decoded) != len(source):
+    raise SystemExit("unexpected NV12 frame count")
+if (root / "second-gop.decoded.nv12").read_bytes() != decoded[8 * size:]:
+    raise SystemExit("decoding from the second IDR differs from continuous playback")
+for n in range(12):
+    original = source[n * size:(n + 1) * size]
+    result = decoded[n * size:(n + 1) * size]
+    for name, region in (("Y", slice(0, luma)), ("U", slice(luma, None, 2)), ("V", slice(luma + 1, None, 2))):
+        errors = [abs(x - y) for x, y in zip(original[region], result[region], strict=True)]
+        if sum(errors) / len(errors) > 2 or max(errors) > 16:
+            raise SystemExit(f"picture {n} {name} exceeds the IP fixture error bounds")
+PY
+sha256sum "$out/input.nv12" "$out/ip.264" "$out/ip.decoded.nv12" "$out/reconstructed.nv12" >> "$out/manifest.txt"
+printf 'Verified 12 H.264 IP pictures, hardware inter prediction, reconstruction, and second-GOP playback\n'
