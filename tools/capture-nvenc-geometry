@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# -lt 3 || $# -gt 5 ]]; then
-    printf 'usage: %s DRM_OBSERVER REFERENCE_ENCODER NEW_DISK_OUTPUT_DIR [h264|hevc|hevc10 [SIZE]]\n' "$0" >&2
+    printf 'usage: %s DRM_OBSERVER REFERENCE_ENCODER NEW_DISK_OUTPUT_DIR [h264|h264high|hevc|hevc10 [SIZE]]\n' "$0" >&2
     exit 2
 fi
 observer=$(realpath -- "$1")
@@ -10,6 +10,7 @@ out=$(realpath -m -- "$3")
 codec=${4:-h264}
 case "$codec" in
     h264) input=nv12; output=264; decoder=h264; profile=Main; pixels=yuv420p ;;
+    h264high) input=nv12; output=264; decoder=h264; profile=High; pixels=yuv420p ;;
     hevc) input=nv12; output=hevc; decoder=hevc; profile=Main; pixels=yuv420p ;;
     hevc10) input=p010le; output=hevc; decoder=hevc; profile='Main 10'; pixels=yuv420p10le ;;
     *) printf 'unknown reference encoder: %s\n' "$codec" >&2; exit 2 ;;

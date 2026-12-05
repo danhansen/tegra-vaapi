@@ -26,9 +26,10 @@ static unsigned extent(const char *text, unsigned limit)
 
 int main(int argc, char **argv)
 {
-    if ((argc != 5 && argc != 7) || (strcmp(argv[1], "h264") && strcmp(argv[1], "hevc") && strcmp(argv[1], "hevc10")) ||
+    if ((argc != 5 && argc != 7) || (strcmp(argv[1], "h264") && strcmp(argv[1], "h264high") &&
+         strcmp(argv[1], "hevc") && strcmp(argv[1], "hevc10")) ||
         (strcmp(argv[4], "baseline") && strcmp(argv[4], "force"))) {
-        fprintf(stderr, "usage: %s {h264|hevc|hevc10} INPUT OUTPUT {baseline|force} [WIDTH HEIGHT]\n", argv[0]);
+        fprintf(stderr, "usage: %s {h264|h264high|hevc|hevc10} INPUT OUTPUT {baseline|force} [WIDTH HEIGHT]\n", argv[0]);
         return 2;
     }
     const unsigned width = argc == 7 ? extent(argv[5], 1920) : 320;
@@ -48,8 +49,9 @@ int main(int argc, char **argv)
 
     enum { frame_count = 8, packet_count = 4 };
     int status = 1;
-    const bool hevc = strcmp(argv[1], "h264") != 0;
     const bool main10 = strcmp(argv[1], "hevc10") == 0;
+    const bool hevc = main10 || strcmp(argv[1], "hevc") == 0;
+    const bool high = strcmp(argv[1], "h264high") == 0;
     const bool force = strcmp(argv[4], "force") == 0;
     const size_t luma = width * height * (main10 ? 2 : 1);
     const size_t frame_size = luma * 3 / 2;
@@ -65,7 +67,7 @@ int main(int argc, char **argv)
         .width = width, .height = height, .bitrate = 1000000,
         .codingType = hevc ? NV_VIDEO_CodingHEVC : NV_VIDEO_CodingH264,
         .pixFormat = main10 ? NV_PIX_P010 : NV_PIX_NV12,
-        .profile = main10 ? NVMPI_HEVC_PROFILE_MAIN10 : hevc ? NVMPI_HEVC_PROFILE_MAIN : 77,
+        .profile = main10 ? NVMPI_HEVC_PROFILE_MAIN10 : hevc ? NVMPI_HEVC_PROFILE_MAIN : high ? 100 : 77,
         .insert_spspps_idr = 1, .insert_vui = 1, .insert_aud = 1,
         .iframe_interval = frame_count, .idr_interval = frame_count,
         .fps_n = 24, .fps_d = 1, .capture_num = 10, .wait_timeout = 2000,
