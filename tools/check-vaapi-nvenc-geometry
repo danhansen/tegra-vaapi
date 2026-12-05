@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR VAAPI_FFMPEG NATIVE_H264_FFMPEG DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+reference=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$ffmpeg" -version
+    "$reference" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$reference" "$observer"
+} > "$out/manifest.txt"
+
+result=0
+for spec in '640 480 30' '854 480 30' '1280 720 31' '1920 1080 40'; do
+    read -r width height level <<< "$spec"
+    size="${width}x${height}"
+    run="$out/$size"
+    rg 'CmaFree|MemAvailable' /proc/meminfo > "$run.memory.txt"
+    python3 - "$run.input.nv12" "$width" "$height" <<'PY'
+from pathlib import Path
+import sys
+
+target = Path(sys.argv[1])
+width, height = map(int, sys.argv[2:])
+with target.open("wb") as stream:
+    for frame in range(4):
+        for y in range(height):
+            stream.write(bytes(212 if x >= width - 12 or y >= height - 12 else
+                               186 if 48 <= y < 112 and frame * 16 <= x < frame * 16 + 64 else
+                               32 + 16 * ((x // 32 + 3 * (y // 16)) % 8) for x in range(width)))
+        for y in range(height // 2):
+            row = bytearray()
+            for x in range(width // 2):
+                c = (y // 8 + x // 16) % 10
+                row.extend((60 + 8 * c, 181 - 6 * c))
+            stream.write(row)
+PY
+
+    if ! timeout --kill-after=2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
+        LIBVA_TRACE="$run.va" "$ffmpeg" -nostdin -hide_banner -xerror -v verbose \
+        -init_hw_device vaapi=tegra:"$node" -filter_hw_device tegra \
+        -f rawvideo -pixel_format nv12 -video_size "$size" -framerate 24 -i "$run.input.nv12" \
+        -an -vf hwupload -c:v h264_vaapi -profile:v main -level:v "$level" -coder cabac \
+        -async_depth 1 -g 4 -bf 0 -refs 1 -qp 25 -rc_mode CQP -f h264 "$run.264" > "$run.encode.log" 2>&1; then
+        tail -26 "$run.encode.log" >&2
+        result=1
+        continue
+    fi
+
+    test "$("$tools/count-engine-submits" 0x21 "$run.drm.log")" -eq 4
+    test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 4
+    "$reference" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \
+        -c:v h264 -i "$run.264" -an -pix_fmt nv12 -f rawvideo "$run.decoded.nv12" > "$run.decode.log" 2>&1
+    grep -q "h264 (Main).*$size" "$run.decode.log"
+    grep -q '4 frames decoded; 0 decode errors' "$run.decode.log"
+    "$ffmpeg" -nostdin -hide_banner -v info -i "$run.264" -map 0:v:0 -c:v copy \
+        -bsf:v trace_headers -f null - > "$run.headers.log" 2>&1
+    grep -Eq "level_idc +[01]+ = $level$" "$run.headers.log"
+    python3 - "$run.input.nv12" "$run.decoded.nv12" "$run.headers.log" "$width" "$height" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+source, output = (Path(p).read_bytes() for p in sys.argv[1:3])
+headers = Path(sys.argv[3]).read_text()
+width, height = map(int, sys.argv[4:])
+n = width * height
+length = n * 3 // 2
+if len(source) != 4 * length or len(output) != len(source):
+    raise SystemExit("incorrect visible NV12 output dimensions or frame count")
+types = [int(v) % 5 for v in re.findall(r"\sslice_type +[01]+ = (\d+)$", headers, re.M)]
+if types != [2, 0, 0, 0]:
+    raise SystemExit(f"unexpected encoded slice types: {types}")
+for frame in range(4):
+    begin = frame * length
+    pixels = output[begin:begin + n]
+    for row in (4, height // 2, height - 4):
+        if abs(pixels[row * width + width - 3] - 212) > 12:
+            raise SystemExit(f"right edge marker lost in picture {frame}")
+    for col in (4, width // 2, width - 4):
+        if abs(pixels[(height - 3) * width + col] - 212) > 12:
+            raise SystemExit(f"bottom edge marker lost in picture {frame}")
+    for label, plane in (("Y", slice(0, n)), ("U", slice(n, None, 2)), ("V", slice(n + 1, None, 2))):
+        a = source[begin:begin + length][plane]
+        b = output[begin:begin + length][plane]
+        average = sum(abs(x - y) for x, y in zip(a, b, strict=True)) / len(a)
+        print(f"{width}x{height} picture {frame} {label}: mean error {average:.3f}")
+        if average > 4:
+            raise SystemExit(f"{label} exceeds the moving-pattern error bound")
+PY
+    sha256sum "$run.input.nv12" "$run.264" "$run.decoded.nv12" "$run.drm.log" >> "$out/manifest.txt"
+done
+exit "$result"
