@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cinttypes>
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -93,12 +94,14 @@ int main(int argc, char **argv)
                 }
             }
             const bool idr = frame % gop == 0;
-            const auto packet = idr ? encoder.encode_idr(vic, source, qp) : encoder.encode_p(vic, source, qp);
-            write_bytes(coded, packet);
+            const auto picture = idr ? encoder.encode_idr(vic, source, qp) : encoder.encode_p(vic, source, qp);
+            write_bytes(coded, picture.packet);
             if (inspect_reconstruction)
                 write_bytes(linear, encoder.download_reconstruction(vic));
-            std::printf("wrote %zu bytes for %u-bit %ux%u HEVC %s at requested QP %u\n",
-                        packet.size(), depth, width, height, idr ? "IDR" : "P", qp);
+            std::printf("wrote %zu bytes for %u-bit %ux%u HEVC %s at requested QP %u"
+                        " intra_cells=%" PRIu64 " inter_cells=%" PRIu64 "\n",
+                        picture.packet.size(), depth, width, height, idr ? "IDR" : "P", qp,
+                        picture.intra_cells, picture.inter_cells);
         }
         if (inspect_reconstruction) {
             const auto recon = encoder.snapshot_reconstruction();

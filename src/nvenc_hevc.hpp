@@ -8,6 +8,11 @@ struct NvencHevcReconstruction {
     std::vector<std::byte> luma, chroma;
 };
 
+struct NvencHevcResult {
+    std::vector<std::byte> packet;
+    std::uint64_t intra_cells, inter_cells; // Counts in 8×8 units.
+};
+
 // Direct progressive Main and Main10 encoder with one L0 reference. Source surfaces cover the
 // coded rectangle, including right and bottom padding.
 class NvencHevc {
@@ -16,14 +21,14 @@ public:
     ~NvencHevc();
 
     Nv12Layout source_layout() const;
-    std::vector<std::byte> encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);
-    std::vector<std::byte> encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);
+    NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);
+    NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);
     // Snapshot the most recent native reconstruction for format qualification.
     NvencHevcReconstruction snapshot_reconstruction();
     std::vector<std::byte> download_reconstruction(Vic42 &vic);
 
 private:
-    std::vector<std::byte> encode(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, bool predicted);
+    NvencHevcResult encode(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, bool predicted);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;

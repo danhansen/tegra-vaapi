@@ -342,17 +342,17 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic)
     return visible;
 }
 
-std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
+NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
 {
     return encode(vic, std::move(source), qp, false);
 }
 
-std::vector<std::byte> NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
+NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
 {
     return encode(vic, std::move(source), qp, true);
 }
 
-std::vector<std::byte> NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                         unsigned qp, bool predicted)
 {
     if (qp > 51)
@@ -463,6 +463,6 @@ std::vector<std::byte> NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> 
     work.frame = frame;
     failed_ = false;
     result.insert(result.end(), payload.data(), payload.data() + bytes);
-    return result;
+    return {std::move(result), coded_cells, inter_cells};
 }
 }  // namespace tegra
