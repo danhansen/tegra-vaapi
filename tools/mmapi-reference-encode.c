@@ -27,13 +27,13 @@ int main(int argc, char **argv)
     API(nvmpi_encoder_force_idr);
     API(nvmpi_encoder_close);
 
-    enum { width = 320, height = 240, frame_count = 8, packet_count = 16 };
+    enum { width = 320, height = 240, frame_count = 8, packet_count = 4 };
     int status = 1;
     const bool hevc = strcmp(argv[1], "hevc10") == 0;
     const bool force = strcmp(argv[4], "force") == 0;
     const size_t luma = width * height * (hevc ? 2 : 1);
     const size_t frame_size = luma * 3 / 2;
-    const size_t packet_size = 1024 * 1024;
+    const size_t packet_size = NVMPI_ENC_CHUNK_SIZE;
     unsigned char *pixels = malloc(frame_size);
     unsigned char *payloads = malloc(packet_count * packet_size);
     FILE *input = fopen(argv[2], "rb");
