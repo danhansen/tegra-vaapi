@@ -223,7 +223,8 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
         switch (type) {
         case VAConfigAttribRateControl: return VA_RC_CQP;
         case VAConfigAttribEncMaxRefFrames: return 1;
-        case VAConfigAttribEncPackedHeaders: return 0;
+        case VAConfigAttribEncPackedHeaders:
+            return h264_profile(profile) ? VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_PICTURE : 0;
         case VAConfigAttribEncMaxSlices: return 1;
         default: break;
         }
@@ -288,19 +289,25 @@ VAStatus create_config(VADriverContextP ctx, VAProfile profile, VAEntrypoint ent
     if (!id || count < 0 || (count && !attrs))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     auto formats = config_value(profile, entrypoint, VAConfigAttribRTFormat);
+    unsigned packed_headers = 0;
     for (int index = 0; index < count; ++index) {
         const auto &requested = attrs[index];
         if (requested.type == VAConfigAttribRTFormat) {
             if (!requested.value || (requested.value & ~formats))
                 return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
             formats = requested.value;
+        } else if (requested.type == VAConfigAttribEncPackedHeaders) {
+            const auto available = config_value(profile, entrypoint, requested.type);
+            if (available == VA_ATTRIB_NOT_SUPPORTED || (requested.value & ~available))
+                return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
+            packed_headers = requested.value;
         } else {
             const auto value = config_value(profile, entrypoint, requested.type);
             if (value == VA_ATTRIB_NOT_SUPPORTED || value != requested.value)
                 return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
         }
     }
-    *id = display(ctx).configs.insert(std::make_shared<Config>(Config{profile, entrypoint, formats}));
+    *id = display(ctx).configs.insert(std::make_shared<Config>(Config{profile, entrypoint, formats, packed_headers}));
     return VA_STATUS_SUCCESS;
 }
 
@@ -322,7 +329,8 @@ VAStatus query_config(VADriverContextP ctx, VAConfigID id, VAProfile *profile,
     *count = 0;
     for (auto type : config_types) {
         const auto value = type == VAConfigAttribRTFormat
-            ? config->formats : config_value(*profile, *entrypoint, type);
+            ? config->formats : type == VAConfigAttribEncPackedHeaders && *entrypoint == VAEntrypointEncSlice
+                ? config->packed_headers : config_value(*profile, *entrypoint, type);
         if (value != VA_ATTRIB_NOT_SUPPORTED)
             attrs[(*count)++] = {type, value};
     }
@@ -476,6 +484,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         auto context = std::make_shared<Picture>();
         context->profile = selected->profile;
         context->formats = selected->formats;
+        context->packed_headers = selected->packed_headers;
         if (decode)
             context->decode = std::make_shared<DecodeSession>(width, height);
         if (encode)
@@ -516,6 +525,13 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
             case VAEncPictureParameterBufferType:
             case VAEncSliceParameterBufferType:
             case VAEncMiscParameterBufferType:
+                break;
+            case VAEncPackedHeaderParameterBufferType:
+            case VAEncPackedHeaderDataBufferType:
+                if (!picture->packed_headers)
+                    return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+                if (elements != 1 || size > 8192)
+                    return VA_STATUS_ERROR_INVALID_PARAMETER;
                 break;
             case VAEncCodedBufferType:
                 if (data || elements != 1)
@@ -705,7 +721,8 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
                     : picture->hevc
                         ? picture->hevc->append(buffer->type, buffer->element_size, buffer->bytes)
                         : picture->h264_encode
-                            ? picture->h264_encode->append(buffer->type, buffer->element_size, buffer->bytes)
+                            ? picture->h264_encode->append(buffer->type, buffer->element_size, buffer->bytes,
+                                                           picture->packed_headers)
                             : picture->hevc_encode->append(buffer->type, buffer->element_size, buffer->bytes);
                 if (result == VA_STATUS_SUCCESS && (picture->h264 || picture->hevc) &&
                     buffer->type == VAPictureParameterBufferType)

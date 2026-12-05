@@ -51,6 +51,7 @@ struct Config {
     VAProfile profile;
     VAEntrypoint entrypoint;
     unsigned formats;
+    unsigned packed_headers;
 };
 
 struct DecodeSession {
@@ -89,6 +90,7 @@ struct DecodeReference {
 struct Picture {
     VAProfile profile = VAProfileNone;
     unsigned formats = 0;
+    unsigned packed_headers = 0;
     bool active = false;
     std::shared_ptr<Surface> destination;
     std::shared_ptr<Surface> source;
@@ -102,6 +104,7 @@ struct Picture {
     std::optional<HevcEncodeInput> hevc_encode;
     std::optional<VAEncSequenceParameterBufferHEVC> hevc_encode_sequence;
     std::optional<VAEncSequenceParameterBufferH264> encode_sequence;
+    H264PackedHeaders encode_headers;
     std::optional<std::uint32_t> encode_frame_rate;
     std::vector<DecodeReference> retained;
 

@@ -174,7 +174,7 @@ VAStatus Display::enqueue_encode(Picture &picture)
     auto reconstructed = surfaces.lookup(input.picture->CurrPic.picture_id);
     auto &session = *picture.encode;
     auto parameters = input.finish(*seq, picture.profile, session.coded_width, session.coded_height,
-                                   picture.encode_frame_rate);
+                                   picture.encode_frame_rate, picture.packed_headers, picture.encode_headers);
     const auto &source_layout = picture.destination->layout;
     if (!reconstructed || reconstructed == picture.destination ||
         reconstructed->format != Pixel420::nv12 ||
@@ -195,10 +195,12 @@ VAStatus Display::enqueue_encode(Picture &picture)
         if (input.picture->frame_num != session.frame_num + 1)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
+    auto headers = parameters.packed;
     const auto result = queue({picture.destination, reconstructed, std::nullopt, std::nullopt,
                                Encode{picture.encode, coded, std::move(parameters), reference}});
     if (result == VA_STATUS_SUCCESS) {
         picture.encode_sequence = seq;
+        picture.encode_headers = std::move(headers);
         if (input.frame_rate)
             picture.encode_frame_rate = input.frame_rate;
         session.scheduled_reference = reconstructed;

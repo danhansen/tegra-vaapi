@@ -1,6 +1,6 @@
 #pragma once
 
-#include "h264_headers.hpp"
+#include "h264_packed.hpp"
 #include "vic.hpp"
 
 #include <memory>
@@ -15,6 +15,7 @@ struct NvencIdrParameters {
     unsigned qp = 25;
     std::optional<unsigned> idr_pic_id;
     bool repair_repeated_idr_id = false;
+    H264PackedHeaders packed{};
 };
 
 struct NvencH264Result {

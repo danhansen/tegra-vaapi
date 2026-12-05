@@ -316,7 +316,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         parameters.qp < 1 || parameters.qp > 51 ||
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
         throw std::invalid_argument("picture is outside the qualified H.264 encode configuration");
-    auto header_bytes = h264_headers(headers);
+    auto header_bytes = h264_headers(headers, parameters.packed);
     std::vector<std::byte> output;
     if (!predicted)
         output = header_bytes;

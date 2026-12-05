@@ -38,8 +38,10 @@ bool progressive_picture(const VAPictureH264 &picture, unsigned frame)
 }  // namespace
 
 VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
-                                  const std::vector<std::byte> &bytes)
+                                  const std::vector<std::byte> &bytes, unsigned packed_modes)
 {
+    if (packed_parameter && type != VAEncPackedHeaderDataBufferType)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     switch (type) {
     case VAEncSequenceParameterBufferType:
         return copy_record(sequence, element_size, bytes);
@@ -47,6 +49,36 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
         return copy_record(picture, element_size, bytes);
     case VAEncSliceParameterBufferType:
         return copy_record(slice, element_size, bytes);
+    case VAEncPackedHeaderParameterBufferType: {
+        if (!packed_modes)
+            return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+        if (copy_record(packed_parameter, element_size, bytes) == VA_STATUS_SUCCESS) {
+            const auto &meta = *packed_parameter;
+            const bool sequence = meta.type == VAEncPackedHeaderSequence &&
+                                  (packed_modes & VA_ENC_PACKED_HEADER_SEQUENCE);
+            const bool picture = meta.type == VAEncPackedHeaderPicture &&
+                                 (packed_modes & VA_ENC_PACKED_HEADER_PICTURE);
+            if ((sequence || picture) && meta.has_emulation_bytes <= 1 && meta.bit_length &&
+                meta.bit_length <= 8192 * 8 && meta.bit_length % 8 == 0)
+                return VA_STATUS_SUCCESS;
+        }
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    case VAEncPackedHeaderDataBufferType: {
+        if (!packed_parameter || element_size != bytes.size() || bytes.size() != packed_parameter->bit_length / 8)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        auto incoming = split_h264_packed_headers(bytes, packed_parameter->has_emulation_bytes);
+        const bool sequence = packed_parameter->type == VAEncPackedHeaderSequence;
+        if ((sequence && incoming.sps.empty()) || (!sequence && !incoming.sps.empty()) ||
+            (!incoming.sps.empty() && !packed.sps.empty()) || (!incoming.pps.empty() && !packed.pps.empty()))
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        if (!incoming.sps.empty())
+            packed.sps = std::move(incoming.sps);
+        if (!incoming.pps.empty())
+            packed.pps = std::move(incoming.pps);
+        packed_parameter.reset();
+        return VA_STATUS_SUCCESS;
+    }
     case VAEncMiscParameterBufferType: {
         VAEncMiscParameterType misc{};
         if (bytes.size() < sizeof(misc) || element_size != bytes.size())
@@ -70,7 +102,8 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
 
 NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH264 &seq, VAProfile profile,
                                             unsigned coded_width, unsigned coded_height,
-                                            std::optional<std::uint32_t> previous_rate) const
+                                            std::optional<std::uint32_t> previous_rate, unsigned packed_modes,
+                                            const H264PackedHeaders &previous_headers) const
 {
     unsigned width = coded_width;
     unsigned height = coded_height;
@@ -173,6 +206,14 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     parameters.headers.profile_idc = high ? 100 : 77;
     parameters.headers.transform8x8 = p.pic_fields.bits.transform_8x8_mode_flag;
     validate_h264_headers(parameters.headers);
+    if (packed_parameter || ((packed_modes & VA_ENC_PACKED_HEADER_SEQUENCE) && sequence && packed.sps.empty()))
+        throw std::invalid_argument("missing packed H.264 sequence data");
+    parameters.packed.sps = packed.sps.empty() ? previous_headers.sps : packed.sps;
+    parameters.packed.pps = packed.pps.empty() ? previous_headers.pps : packed.pps;
+    if ((packed_modes & VA_ENC_PACKED_HEADER_PICTURE) && parameters.packed.pps.empty())
+        throw std::invalid_argument("missing packed H.264 picture data");
+    if (!parameters.packed.sps.empty() || !parameters.packed.pps.empty())
+        static_cast<void>(h264_headers(parameters.headers, parameters.packed));
     return parameters;
 }
 
