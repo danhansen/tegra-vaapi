@@ -261,6 +261,7 @@ void Display::process()
         lock.unlock();
         std::optional<TiledSurface> tiled;
         std::vector<std::byte> packet;
+        unsigned average_qp = 0;
         std::shared_ptr<GemBuffer> output;
         if (result == VA_STATUS_SUCCESS) {
             const auto failed = job.decode ? VA_STATUS_ERROR_DECODING_ERROR :
@@ -319,6 +320,8 @@ void Display::process()
                 for (const auto &ref : job.decode->refs)
                     if (ref.surface->poisoned())
                         ref.surface->failure = result;
+            if (job.encode && job.encode->reference && job.encode->reference->poisoned())
+                job.encode->reference->failure = result;
             job.destination->failure = result;
         }
         if (job.encode) {
