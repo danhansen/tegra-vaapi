@@ -1,0 +1,624 @@
+#include "va_state.hpp"
+
+#include <va/va_backend_vpp.h>
+#include <va/va_drmcommon.h>
+
+#include <algorithm>
+#include <cstring>
+#include <limits>
+#include <memory>
+
+namespace tegra::va {
+namespace {
+
+constexpr unsigned max_extent = 4096;
+constexpr std::size_t max_buffer_bytes = 32 * 1024 * 1024;
+
+template<class F>
+VAStatus protect(F &&run) noexcept
+{
+    try {
+        return run();
+    } catch (const std::bad_alloc &) {
+        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    } catch (const std::invalid_argument &) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    } catch (const std::system_error &error) {
+        if (error.code() == std::errc::device_or_resource_busy)
+            return VA_STATUS_ERROR_HW_BUSY;
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    } catch (...) {
+        return VA_STATUS_ERROR_OPERATION_FAILED;
+    }
+}
+
+template<class... Args>
+VAStatus unsupported(Args...)
+{
+    return VA_STATUS_ERROR_UNIMPLEMENTED;
+}
+
+Display &display(VADriverContextP ctx)
+{
+    return *static_cast<Display *>(ctx->pDriverData);
+}
+
+bool valid_size(unsigned width, unsigned height)
+{
+    return width >= 16 && height >= 16 && width <= max_extent && height <= max_extent &&
+           width % 2 == 0 && height % 2 == 0;
+}
+
+VAImageFormat image_format()
+{
+    VAImageFormat format{};
+    format.fourcc = VA_FOURCC_NV12;
+    format.byte_order = VA_LSB_FIRST;
+    format.bits_per_pixel = 12;
+    return format;
+}
+
+VASurfaceAttrib attribute(VASurfaceAttribType type, unsigned flags, int value)
+{
+    VASurfaceAttrib attr{};
+    attr.type = type;
+    attr.flags = flags;
+    attr.value.type = VAGenericValueTypeInteger;
+    attr.value.value.i = value;
+    return attr;
+}
+
+VAStatus terminate(VADriverContextP ctx)
+{
+    auto *state = static_cast<Display *>(ctx->pDriverData);
+    ctx->pDriverData = nullptr;
+    delete state;
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus profiles(VADriverContextP, VAProfile *out, int *count)
+{
+    out[0] = VAProfileNone;
+    *count = 1;
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus entrypoints(VADriverContextP, VAProfile profile, VAEntrypoint *out, int *count)
+{
+    if (profile != VAProfileNone)
+        return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
+    out[0] = VAEntrypointVideoProc;
+    *count = 1;
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus config_attributes(VADriverContextP, VAProfile profile, VAEntrypoint entrypoint,
+                           VAConfigAttrib *attrs, int count)
+{
+    if (profile != VAProfileNone)
+        return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
+    if (entrypoint != VAEntrypointVideoProc)
+        return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+    for (int index = 0; index < count; ++index)
+        attrs[index].value = attrs[index].type == VAConfigAttribRTFormat
+            ? VA_RT_FORMAT_YUV420 : VA_ATTRIB_NOT_SUPPORTED;
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus create_config(VADriverContextP ctx, VAProfile profile, VAEntrypoint entrypoint,
+                       VAConfigAttrib *attrs, int count, VAConfigID *id)
+{
+    if (profile != VAProfileNone)
+        return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
+    if (entrypoint != VAEntrypointVideoProc)
+        return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+    for (int index = 0; index < count; ++index)
+        if (attrs[index].type != VAConfigAttribRTFormat || attrs[index].value != VA_RT_FORMAT_YUV420)
+            return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
+    return protect([&] {
+        *id = display(ctx).configs.insert(std::make_shared<Config>());
+        return VA_STATUS_SUCCESS;
+    });
+}
+
+VAStatus destroy_config(VADriverContextP ctx, VAConfigID id)
+{
+    return display(ctx).configs.remove(id) ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_CONFIG;
+}
+
+VAStatus query_config(VADriverContextP ctx, VAConfigID id, VAProfile *profile,
+                      VAEntrypoint *entrypoint, VAConfigAttrib *attrs, int *count)
+{
+    if (!display(ctx).configs.lookup(id))
+        return VA_STATUS_ERROR_INVALID_CONFIG;
+    *profile = VAProfileNone;
+    *entrypoint = VAEntrypointVideoProc;
+    attrs[0] = {VAConfigAttribRTFormat, VA_RT_FORMAT_YUV420};
+    *count = 1;
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus query_surfaces(VADriverContextP ctx, VAConfigID config, VASurfaceAttrib *attrs,
+                        unsigned *count)
+{
+    if (!display(ctx).configs.lookup(config))
+        return VA_STATUS_ERROR_INVALID_CONFIG;
+    constexpr unsigned get = VA_SURFACE_ATTRIB_GETTABLE;
+    constexpr unsigned set = get | VA_SURFACE_ATTRIB_SETTABLE;
+    const VASurfaceAttrib available[] = {
+        attribute(VASurfaceAttribPixelFormat, set, VA_FOURCC_NV12),
+        attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
+        attribute(VASurfaceAttribMinWidth, get, 16),
+        attribute(VASurfaceAttribMinHeight, get, 16),
+        attribute(VASurfaceAttribMaxWidth, get, max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, max_extent),
+    };
+    const VAStatus result = attrs && *count < std::size(available)
+        ? VA_STATUS_ERROR_MAX_NUM_EXCEEDED : VA_STATUS_SUCCESS;
+    *count = std::size(available);
+    if (attrs && result == VA_STATUS_SUCCESS)
+        std::copy(std::begin(available), std::end(available), attrs);
+    return result;
+}
+
+VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, unsigned height,
+                         VASurfaceID *ids, unsigned count, VASurfaceAttrib *attrs, unsigned attr_count)
+{
+    if (format != VA_RT_FORMAT_YUV420)
+        return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+    if (!valid_size(width, height) || !count || !ids)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    for (unsigned index = 0; index < attr_count; ++index) {
+        const auto &attr = attrs[index];
+        if (!(attr.flags & VA_SURFACE_ATTRIB_SETTABLE))
+            continue;
+        if (attr.value.type != VAGenericValueTypeInteger)
+            return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
+        if (attr.type == VASurfaceAttribPixelFormat && attr.value.value.i == VA_FOURCC_NV12)
+            continue;
+        if (attr.type == VASurfaceAttribMemoryType && attr.value.value.i == VA_SURFACE_ATTRIB_MEM_TYPE_VA)
+            continue;
+        if (attr.type == VASurfaceAttribUsageHint)
+            continue;
+        return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
+    }
+
+    return protect([&] {
+        auto &state = display(ctx);
+        const Nv12Layout layout{width, height, (width + 255) & ~255U};
+        unsigned created = 0;
+        try {
+            for (; created < count; ++created) {
+                auto surface = std::make_shared<Surface>();
+                surface->layout = layout;
+                surface->backing = std::make_shared<GemBuffer>(state.device, layout.size());
+                ids[created] = state.surfaces.insert(std::move(surface));
+            }
+        } catch (...) {
+            while (created)
+                state.surfaces.remove(ids[--created]);
+            throw;
+        }
+        return VA_STATUS_SUCCESS;
+    });
+}
+
+VAStatus create_legacy_surfaces(VADriverContextP ctx, int width, int height, int format,
+                                int count, VASurfaceID *out)
+{
+    if (width < 0 || height < 0 || count <= 0)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    return create_surfaces(ctx, format, width, height, out, count, nullptr, 0);
+}
+
+VAStatus destroy_surfaces(VADriverContextP ctx, VASurfaceID *ids, int count)
+{
+    if (count < 0 || (count && !ids))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    auto &state = display(ctx);
+    std::lock_guard lock(state.mutex);
+    for (int index = 0; index < count; ++index) {
+        if (!state.surfaces.lookup(ids[index]))
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        if (std::find(ids, ids + index, ids[index]) != ids + index)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    for (int index = 0; index < count; ++index)
+        state.surfaces.remove(ids[index]);
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int height, int,
+                        VASurfaceID *targets, int count, VAContextID *id)
+{
+    return protect([&] {
+        auto &state = display(ctx);
+        if (!state.configs.lookup(config))
+            return VA_STATUS_ERROR_INVALID_CONFIG;
+        // VideoProc can declare no fixed dimensions or render targets.
+        if ((width || height) && !valid_size(width, height))
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        if (count < 0 || (count && !targets))
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        for (int index = 0; index < count; ++index)
+            if (!state.surfaces.lookup(targets[index]))
+                return VA_STATUS_ERROR_INVALID_SURFACE;
+        *id = state.contexts.insert(std::make_shared<Picture>());
+        return VA_STATUS_SUCCESS;
+    });
+}
+
+VAStatus destroy_context(VADriverContextP ctx, VAContextID id)
+{
+    auto &state = display(ctx);
+    std::lock_guard lock(state.mutex);
+    return state.contexts.remove(id) ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_CONTEXT;
+}
+
+VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, unsigned size,
+                       unsigned elements, void *data, VABufferID *out)
+{
+    return protect([&] {
+        auto &state = display(ctx);
+        std::lock_guard lock(state.mutex);
+        auto picture = state.contexts.lookup(id);
+        if (!picture)
+            return VA_STATUS_ERROR_INVALID_CONTEXT;
+        if (type != VAProcPipelineParameterBufferType)
+            return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+        if (size != sizeof(VAProcPipelineParameterBuffer) || elements != 1)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        auto buffer = std::make_shared<Buffer>();
+        buffer->owner = picture;
+        buffer->element_size = size;
+        buffer->bytes.resize(size);
+        if (data)
+            std::memcpy(buffer->bytes.data(), data, size);
+        *out = state.buffers.insert(std::move(buffer));
+        return VA_STATUS_SUCCESS;
+    });
+}
+
+VAStatus map_buffer(VADriverContextP ctx, VABufferID id, void **out)
+{
+    auto &state = display(ctx);
+    std::lock_guard lock(state.mutex);
+    const auto buffer = state.buffers.lookup(id);
+    if (!buffer)
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    if (buffer->maps)
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    ++buffer->maps;
+    *out = buffer->bytes.data();
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus unmap_buffer(VADriverContextP ctx, VABufferID id)
+{
+    auto &state = display(ctx);
+    std::lock_guard lock(state.mutex);
+    const auto buffer = state.buffers.lookup(id);
+    if (!buffer || !buffer->maps)
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    --buffer->maps;
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus destroy_buffer(VADriverContextP ctx, VABufferID id)
+{
+    auto &state = display(ctx);
+    std::lock_guard lock(state.mutex);
+    const auto buffer = state.buffers.lookup(id);
+    if (!buffer)
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    if (buffer->maps)
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    state.buffers.remove(id);
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
+{
+    auto &state = display(ctx);
+    std::lock_guard lock(state.mutex);
+    const auto picture = state.contexts.lookup(id);
+    const auto destination = state.surfaces.lookup(target);
+    if (!picture)
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
+    if (!destination)
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    if (picture->active)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    picture->active = true;
+    picture->destination = destination;
+    return VA_STATUS_SUCCESS;
+}
+
+bool full_region(const VARectangle *region, Nv12Layout layout)
+{
+    return !region || (region->x == 0 && region->y == 0 &&
+                       region->width == layout.width && region->height == layout.height);
+}
+
+VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, int count)
+{
+    auto &state = display(ctx);
+    std::lock_guard lock(state.mutex);
+    const auto picture = state.contexts.lookup(id);
+    if (!picture)
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
+    if (!picture->active || picture->source || count != 1 || !ids)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const auto buffer = state.buffers.lookup(ids[0]);
+    if (!buffer || buffer->owner.lock() != picture || buffer->maps)
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    VAProcPipelineParameterBuffer params{};
+    std::memcpy(&params, buffer->bytes.data(), sizeof(params));
+    const auto source = state.surfaces.lookup(params.surface);
+    if (!source)
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    if (source == picture->destination || params.num_filters || params.blend_state ||
+        params.num_forward_references || params.num_backward_references ||
+        params.num_additional_outputs || params.rotation_state != VA_ROTATION_NONE ||
+        params.mirror_state != VA_MIRROR_NONE || params.output_hdr_metadata ||
+        params.filter_flags ||
+        !full_region(params.surface_region, source->layout) ||
+        !full_region(params.output_region, picture->destination->layout))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    // Consume only supported fields now. No pointers into client buffers
+    // are held by the queued processing job.
+    picture->source = source;
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus end_picture(VADriverContextP ctx, VAContextID id)
+{
+    return protect([&] {
+        auto &state = display(ctx);
+        std::lock_guard lock(state.mutex);
+        const auto picture = state.contexts.lookup(id);
+        if (!picture)
+            return VA_STATUS_ERROR_INVALID_CONTEXT;
+        if (!picture->active || !picture->source) {
+            *picture = {};
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
+        const auto result = state.enqueue(*picture);
+        if (result != VA_STATUS_SUCCESS)
+            *picture = {};
+        return result;
+    });
+}
+
+VAStatus sync_surface2(VADriverContextP ctx, VASurfaceID id, std::uint64_t timeout)
+{
+    return protect([&] {
+        auto &state = display(ctx);
+        std::unique_lock lock(state.mutex);
+        const auto surface = state.surfaces.lookup(id);
+        return surface ? state.wait(*surface, lock, timeout) : VA_STATUS_ERROR_INVALID_SURFACE;
+    });
+}
+
+VAStatus sync_surface(VADriverContextP ctx, VASurfaceID id)
+{
+    return sync_surface2(ctx, id, VA_TIMEOUT_INFINITE);
+}
+
+VAStatus surface_status(VADriverContextP ctx, VASurfaceID id, VASurfaceStatus *out)
+{
+    auto &state = display(ctx);
+    std::lock_guard lock(state.mutex);
+    const auto surface = state.surfaces.lookup(id);
+    if (!surface)
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    *out = surface->pending ? VASurfaceRendering : VASurfaceReady;
+    return surface->failure;
+}
+
+VAStatus image_formats(VADriverContextP, VAImageFormat *formats, int *count)
+{
+    formats[0] = image_format();
+    *count = 1;
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus create_image(VADriverContextP ctx, VAImageFormat *format, int width, int height, VAImage *out)
+{
+    if (!valid_size(width, height) || format->fourcc != VA_FOURCC_NV12)
+        return VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
+    return protect([&] {
+        auto &state = display(ctx);
+        std::lock_guard lock(state.mutex);
+        auto image = std::make_shared<Image>();
+        image->layout.format = image_format();
+        image->layout.width = width;
+        image->layout.height = height;
+        image->layout.num_planes = 2;
+        image->layout.pitches[0] = width;
+        image->layout.pitches[1] = width;
+        image->layout.offsets[1] = width * height;
+        image->layout.data_size = width * height * 3 / 2;
+        image->buffer = std::make_shared<Buffer>();
+        image->buffer->bytes.resize(image->layout.data_size);
+        image->buffer->element_size = image->layout.data_size;
+        image->layout.buf = state.buffers.insert(image->buffer);
+        try {
+            image->layout.image_id = state.images.insert(image);
+        } catch (...) {
+            state.buffers.remove(image->layout.buf);
+            throw;
+        }
+        *out = image->layout;
+        return VA_STATUS_SUCCESS;
+    });
+}
+
+VAStatus destroy_image(VADriverContextP ctx, VAImageID id)
+{
+    auto &state = display(ctx);
+    std::lock_guard lock(state.mutex);
+    const auto image = state.images.lookup(id);
+    if (!image)
+        return VA_STATUS_ERROR_INVALID_IMAGE;
+    if (image->buffer->maps)
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    state.images.remove(id);
+    state.buffers.remove(image->layout.buf);
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, unsigned width,
+                        unsigned height, bool upload)
+{
+    return protect([&] {
+        auto &state = display(ctx);
+        std::unique_lock lock(state.mutex);
+        const auto surface = state.surfaces.lookup(sid);
+        const auto image = state.images.lookup(iid);
+        if (!surface)
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        if (!image)
+            return VA_STATUS_ERROR_INVALID_IMAGE;
+        if (surface->layout.width != width || surface->layout.height != height ||
+            image->layout.width != width || image->layout.height != height)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        const auto result = state.wait(*surface, lock, VA_TIMEOUT_INFINITE);
+        if (result != VA_STATUS_SUCCESS)
+            return result;
+        if (image->buffer->maps)
+            return VA_STATUS_ERROR_SURFACE_BUSY;
+        auto map = surface->backing->map_cpu();
+        for (unsigned row = 0; row < height * 3 / 2; ++row) {
+            auto *device = map.data() + row * surface->layout.stride;
+            auto *host = image->buffer->bytes.data() + row * width;
+            if (upload)
+                std::memcpy(device, host, width);
+            else
+                std::memcpy(host, device, width);
+        }
+        return VA_STATUS_SUCCESS;
+    });
+}
+
+VAStatus get_image(VADriverContextP ctx, VASurfaceID surface, int x, int y,
+                   unsigned w, unsigned h, VAImageID image)
+{
+    if (x || y)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    return transfer_image(ctx, surface, image, w, h, false);
+}
+
+VAStatus put_image(VADriverContextP ctx, VASurfaceID surface, VAImageID image, int sx, int sy,
+                   unsigned sw, unsigned sh, int dx, int dy, unsigned dw, unsigned dh)
+{
+    if (sx || sy || dx || dy || sw != dw || sh != dh)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    return transfer_image(ctx, surface, image, dw, dh, true);
+}
+
+VAStatus filters(VADriverContextP, VAContextID, VAProcFilterType *, unsigned *count)
+{
+    *count = 0;
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus pipeline_caps(VADriverContextP ctx, VAContextID id, VABufferID *, unsigned count,
+                       VAProcPipelineCaps *out)
+{
+    if (!display(ctx).contexts.lookup(id))
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
+    if (count)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    *out = {};
+    // These arrays are retained by libva's caller after return.
+    static VAProcColorStandardType color[] = {VAProcColorStandardNone};
+    static std::uint32_t pixels[] = {VA_FOURCC_NV12};
+    out->input_color_standards = color;
+    out->output_color_standards = color;
+    out->num_input_color_standards = 1;
+    out->num_output_color_standards = 1;
+    out->input_pixel_format = pixels;
+    out->output_pixel_format = pixels;
+    out->num_input_pixel_formats = 1;
+    out->num_output_pixel_formats = 1;
+    out->min_input_width = out->min_input_height = out->min_output_width = out->min_output_height = 16;
+    out->max_input_width = out->max_input_height = out->max_output_width = out->max_output_height = max_extent;
+    return VA_STATUS_SUCCESS;
+}
+
+}  // namespace
+}  // namespace tegra::va
+
+#define TEGRA_VA_INIT_SYMBOL_IMPL(major, minor) __vaDriverInit_##major##_##minor
+#define TEGRA_VA_INIT_SYMBOL(major, minor) TEGRA_VA_INIT_SYMBOL_IMPL(major, minor)
+
+extern "C" __attribute__((visibility("default")))
+VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContextP ctx)
+{
+    using namespace tegra::va;
+    return protect([&] {
+        const auto *drm = static_cast<const drm_state *>(ctx->drm_state);
+        if (!drm || !ctx->vtable || !ctx->vtable_vpp)
+            return VA_STATUS_ERROR_INVALID_DISPLAY;
+        auto state = std::make_unique<Display>(drm->fd);
+        ctx->version_major = VA_MAJOR_VERSION;
+        ctx->version_minor = VA_MINOR_VERSION;
+        ctx->max_profiles = 1;
+        ctx->max_entrypoints = 1;
+        ctx->max_attributes = 1;
+        ctx->max_image_formats = 1;
+        ctx->max_subpic_formats = 1;
+        ctx->max_display_attributes = 1;
+        ctx->str_vendor = "Tegra194 Direct VIC";
+        auto &table = *ctx->vtable;
+        table.vaTerminate = terminate;
+        table.vaQueryConfigProfiles = profiles;
+        table.vaQueryConfigEntrypoints = entrypoints;
+        table.vaGetConfigAttributes = config_attributes;
+        table.vaCreateConfig = create_config;
+        table.vaDestroyConfig = destroy_config;
+        table.vaQueryConfigAttributes = query_config;
+        table.vaCreateSurfaces = create_legacy_surfaces;
+        table.vaCreateSurfaces2 = create_surfaces;
+        table.vaQuerySurfaceAttributes = query_surfaces;
+        table.vaDestroySurfaces = destroy_surfaces;
+        table.vaCreateContext = create_context;
+        table.vaDestroyContext = destroy_context;
+        table.vaCreateBuffer = create_buffer;
+        table.vaBufferSetNumElements = unsupported;
+        table.vaMapBuffer = map_buffer;
+        table.vaUnmapBuffer = unmap_buffer;
+        table.vaDestroyBuffer = destroy_buffer;
+        table.vaBeginPicture = begin_picture;
+        table.vaRenderPicture = render_picture;
+        table.vaEndPicture = end_picture;
+        table.vaSyncSurface = sync_surface;
+        table.vaSyncSurface2 = sync_surface2;
+        table.vaQuerySurfaceStatus = surface_status;
+        table.vaQueryImageFormats = image_formats;
+        table.vaCreateImage = create_image;
+        table.vaDeriveImage = unsupported;
+        table.vaDestroyImage = destroy_image;
+        table.vaGetImage = get_image;
+        table.vaPutImage = put_image;
+        table.vaSetImagePalette = unsupported;
+        table.vaQuerySubpictureFormats = unsupported;
+        table.vaCreateSubpicture = unsupported;
+        table.vaDestroySubpicture = unsupported;
+        table.vaSetSubpictureImage = unsupported;
+        table.vaSetSubpictureChromakey = unsupported;
+        table.vaSetSubpictureGlobalAlpha = unsupported;
+        table.vaAssociateSubpicture = unsupported;
+        table.vaDeassociateSubpicture = unsupported;
+        table.vaQueryDisplayAttributes = unsupported;
+        table.vaGetDisplayAttributes = unsupported;
+        table.vaSetDisplayAttributes = unsupported;
+        ctx->vtable_vpp->version = VA_DRIVER_VTABLE_VPP_VERSION;
+        ctx->vtable_vpp->vaQueryVideoProcFilters = filters;
+        ctx->vtable_vpp->vaQueryVideoProcFilterCaps = unsupported;
+        ctx->vtable_vpp->vaQueryVideoProcPipelineCaps = pipeline_caps;
+        ctx->pDriverData = state.release();
+        return VA_STATUS_SUCCESS;
+    });
+}
