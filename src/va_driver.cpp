@@ -155,6 +155,10 @@ VAStatus supported_config(Display &state, VAProfile profile, VAEntrypoint entryp
     return VA_STATUS_SUCCESS;
 }
 
+constexpr std::array config_types{VAConfigAttribRTFormat, VAConfigAttribDecSliceMode,
+                                  VAConfigAttribRateControl, VAConfigAttribEncMaxRefFrames,
+                                  VAConfigAttribEncPackedHeaders, VAConfigAttribEncMaxSlices};
+
 unsigned config_value(VAEntrypoint entrypoint, VAConfigAttribType type)
 {
     if (type == VAConfigAttribRTFormat)
@@ -225,9 +229,11 @@ VAStatus create_config(VADriverContextP ctx, VAProfile profile, VAEntrypoint ent
         return result;
     if (!id || count < 0 || (count && !attrs))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    for (int index = 0; index < count; ++index)
-        if (config_value(entrypoint, attrs[index].type) != attrs[index].value)
+    for (int index = 0; index < count; ++index) {
+        const auto value = config_value(entrypoint, attrs[index].type);
+        if (value == VA_ATTRIB_NOT_SUPPORTED || value != attrs[index].value)
             return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
+    }
     *id = display(ctx).configs.insert(std::make_shared<Config>(Config{profile, entrypoint}));
     return VA_STATUS_SUCCESS;
 }
@@ -247,12 +253,12 @@ VAStatus query_config(VADriverContextP ctx, VAConfigID id, VAProfile *profile,
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     *profile = config->profile;
     *entrypoint = config->entrypoint;
-    attrs[0] = {VAConfigAttribRTFormat, VA_RT_FORMAT_YUV420};
-    *count = 1;
-    if (*entrypoint == VAEntrypointVLD)
-        attrs[(*count)++] = {VAConfigAttribDecSliceMode, VA_DEC_SLICE_MODE_NORMAL};
-    if (*entrypoint == VAEntrypointEncSlice)
-        attrs[(*count)++] = {VAConfigAttribRateControl, VA_RC_CQP};
+    *count = 0;
+    for (auto type : config_types) {
+        const auto value = config_value(*entrypoint, type);
+        if (value != VA_ATTRIB_NOT_SUPPORTED)
+            attrs[(*count)++] = {type, value};
+    }
     return VA_STATUS_SUCCESS;
 }
 
@@ -887,7 +893,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         ctx->version_minor = VA_MINOR_VERSION;
         ctx->max_profiles = 1 + h264_profiles.size();
         ctx->max_entrypoints = 2;
-        ctx->max_attributes = 2;
+        ctx->max_attributes = config_types.size();
         ctx->max_image_formats = 1;
         ctx->max_subpic_formats = 1;
         ctx->max_display_attributes = 1;

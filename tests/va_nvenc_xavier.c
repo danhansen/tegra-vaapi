@@ -71,6 +71,17 @@ int main(int argc, char **argv)
     VAConfigAttrib cqp = {.type = VAConfigAttribRateControl, .value = VA_RC_CQP};
     VAConfigID config;
     VA(vaCreateConfig(display, VAProfileH264Main, VAEntrypointEncSlice, &cqp, 1, &config));
+    VAConfigAttrib reported[16];
+    VAProfile profile;
+    VAEntrypoint entrypoint;
+    int attributes;
+    CHECK(vaMaxNumConfigAttributes(display) <= 16);
+    VA(vaQueryConfigAttributes(display, config, &profile, &entrypoint, reported, &attributes));
+    CHECK(profile == VAProfileH264Main && entrypoint == VAEntrypointEncSlice && attributes == 5);
+    VAConfigAttrib unsupported = {.type = VAConfigAttribEncQualityRange, .value = VA_ATTRIB_NOT_SUPPORTED};
+    VAConfigID rejected;
+    CHECK(vaCreateConfig(display, VAProfileH264Main, VAEntrypointEncSlice,
+                         &unsupported, 1, &rejected) == VA_STATUS_ERROR_ATTR_NOT_SUPPORTED);
     VASurfaceID surfaces[4];
     VA(vaCreateSurfaces(display, VA_RT_FORMAT_YUV420, width, height, surfaces, 4, NULL, 0));
     VAContextID context;
