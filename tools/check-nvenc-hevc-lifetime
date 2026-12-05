@@ -36,6 +36,10 @@ for depth in 8 10; do
     cmp --bytes="$((4 * bytes))" "$name.retained" "$name.software"
     test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 6
     test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 16
-    sha256sum "$name.hevc" "$name.linear" "$name.retained" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
+    timeout -k 2 15 "$probe" "$node" "$name.control.hevc" 320 240 "$depth" 17 "$name.control" 6 4 \
+        > "$name.control.log" 2>&1
+    cmp "$name.hevc" "$name.control.hevc"
+    cmp "$name.linear" "$name.control.linear"
+    sha256sum "$name.hevc" "$name.linear" "$name.retained" "$name.software" "$name.control.hevc" "$name.drm.log" >> "$out/manifest.txt"
     printf '%s-bit HEVC held generations across reference reuse, failed IDR preparation and encoder destruction\n' "$depth"
 done
