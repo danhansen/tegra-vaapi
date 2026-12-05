@@ -101,7 +101,8 @@ VAStatus Display::enqueue_encode(Picture &picture)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     auto reconstructed = surfaces.lookup(input.picture->CurrPic.picture_id);
     auto &session = *picture.encode;
-    auto parameters = input.finish(*seq, session.coded_width, session.coded_height);
+    auto parameters = input.finish(*seq, session.coded_width, session.coded_height,
+                                   picture.encode_frame_rate);
     const auto &source_layout = picture.destination->layout;
     if (!reconstructed || reconstructed == picture.destination ||
         reconstructed->layout.width != session.coded_width ||
@@ -125,6 +126,8 @@ VAStatus Display::enqueue_encode(Picture &picture)
                                Encode{picture.encode, coded, std::move(parameters), reference}});
     if (result == VA_STATUS_SUCCESS) {
         picture.encode_sequence = seq;
+        if (input.frame_rate)
+            picture.encode_frame_rate = input.frame_rate;
         session.scheduled_reference = reconstructed;
         session.reference_epoch = reconstructed->write_epoch;
         session.frame_num = input.picture->frame_num;

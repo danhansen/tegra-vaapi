@@ -52,11 +52,16 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
         if (bytes.size() < sizeof(misc) || element_size != bytes.size())
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         std::memcpy(&misc, bytes.data(), sizeof(misc));
-        // CQP encodes each picture independently of timing or bitrate.
-        if (misc == VAEncMiscParameterTypeFrameRate &&
-            bytes.size() == sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterFrameRate))
-            return VA_STATUS_SUCCESS;
-        return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+        if (misc != VAEncMiscParameterTypeFrameRate)
+            return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+        if (frame_rate || bytes.size() != sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterFrameRate))
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        VAEncMiscParameterFrameRate rate{};
+        std::memcpy(&rate, bytes.data() + sizeof(VAEncMiscParameterBuffer), sizeof(rate));
+        if (!(rate.framerate & 0xffff) || rate.framerate_flags.value)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        frame_rate = rate.framerate;
+        return VA_STATUS_SUCCESS;
     }
     default:
         return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
@@ -64,7 +69,8 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
 }
 
 NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH264 &seq,
-                                            unsigned coded_width, unsigned coded_height) const
+                                            unsigned coded_width, unsigned coded_height,
+                                            std::optional<std::uint32_t> previous_rate) const
 {
     unsigned width = coded_width;
     unsigned height = coded_height;
@@ -147,6 +153,23 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
             flags.log2_max_mv_length_horizontal, flags.log2_max_mv_length_vertical,
         };
     }
+    const auto rate = frame_rate ? frame_rate : previous_rate;
+    if (rate) {
+        const unsigned numerator = *rate & 0xffff;
+        const unsigned denominator = std::max(1U, *rate >> 16);
+        if (!parameters.headers.vui)
+            parameters.headers.vui.emplace();
+        auto &vui = *parameters.headers.vui;
+        if (vui.timing) {
+            if (std::uint64_t(vui.scale) * denominator != 2ULL * numerator * vui.tick)
+                throw std::invalid_argument("VA frame rate disagrees with H.264 timing");
+        } else {
+            vui.timing = true;
+            vui.tick = denominator;
+            vui.scale = 2 * numerator;
+        }
+    }
+    validate_h264_main_headers(parameters.headers);
     return parameters;
 }
 

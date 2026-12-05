@@ -81,6 +81,7 @@ struct Picture {
     std::shared_ptr<EncodeSession> encode;
     std::optional<H264EncodeInput> h264_encode;
     std::optional<VAEncSequenceParameterBufferH264> encode_sequence;
+    std::optional<std::uint32_t> encode_frame_rate;
     std::vector<DecodeReference> retained;
 
     void reset()

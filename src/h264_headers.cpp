@@ -136,7 +136,7 @@ void write_vui(Rbsp &sps, const H264Vui &vui, unsigned references)
 
 }  // namespace
 
-std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
+void validate_h264_main_headers(const H264MainHeaders &headers)
 {
     const auto width = headers.width;
     const auto height = headers.height;
@@ -151,6 +151,15 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     const auto mb_width = (width + 15) / 16;
     const auto mb_height = (height + 15) / 16;
     validate_level(headers, mb_width, mb_height);
+}
+
+std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
+{
+    validate_h264_main_headers(headers);
+    const auto width = headers.width;
+    const auto height = headers.height;
+    const auto mb_width = (width + 15) / 16;
+    const auto mb_height = (height + 15) / 16;
     const auto right = (mb_width * 16 - width) / 2;
     const auto bottom = (mb_height * 16 - height) / 2;
     std::vector<std::byte> output;

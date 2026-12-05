@@ -31,6 +31,7 @@ struct H264MainHeaders {
     std::optional<H264Vui> vui{};
 };
 
+void validate_h264_main_headers(const H264MainHeaders &headers);
 std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers);
 
 }  // namespace tegra
