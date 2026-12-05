@@ -282,10 +282,11 @@ std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     if (qp > 51)
         throw std::invalid_argument("invalid HEVC constant QP");
     std::lock_guard lock(mutex_);
-    if (unresolved_)
-        throw std::logic_error("HEVC encoder has an unresolved submission");
+    if (failed_)
+        throw std::logic_error("HEVC encoder requires a new session after a failed submission");
     auto &work = *work_;
     const auto &layout = work.layout;
+    auto result = parameter_sets(layout, width_, height_);
     const auto source_geometry = source_layout();
     if (layout.input.format == Pixel420::p010)
         vic.tile_p010(std::move(source), {source_geometry.width, source_geometry.height, source_geometry.stride},
@@ -330,12 +331,11 @@ std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
     submit.syncpt.id = sync_.id();
     submit.syncpt.increments = 1;
-    unresolved_ = true;
+    failed_ = true;
     if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
         throw std::system_error(errno, std::generic_category(), "submit HEVC NVENC picture");
     if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
         throw std::runtime_error("HEVC NVENC picture timed out");
-    unresolved_ = false;
 
     const auto report = work.status.backing->map_cpu();
     const auto bits = word(report.data(), 8);
@@ -343,7 +343,7 @@ std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     const auto bytes = bits / 8;
     const std::uint64_t coded_cells = 16ULL * word(report.data(), 40) + 4ULL * word(report.data(), 48) +
                                      word(report.data(), 56);
-    if (word(report.data(), 0) != index_++ || (status_word != 0 && status_word != 2) ||
+    if (word(report.data(), 0) != index_ || (status_word != 0 && status_word != 2) ||
         word(report.data(), 16) != 0x10003 || word(report.data(), 32) ||
         bits % 8 || bytes < 6 || bytes > layout.capacity || coded_cells != 16ULL * layout.ctbs ||
         word(report.data(), 44) || word(report.data(), 52) || word(report.data(), 60))
@@ -356,7 +356,8 @@ std::vector<std::byte> NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
         bytes <= prefix + 2 || data[prefix] != (19U << 1) || data[prefix + 1] != 1)
         throw std::runtime_error("HEVC NVENC output is missing an IDR_W_RADL NAL unit");
 
-    auto result = parameter_sets(layout, width_, height_);
+    ++index_;
+    failed_ = false;
     result.insert(result.end(), payload.data(), payload.data() + bytes);
     return result;
 }

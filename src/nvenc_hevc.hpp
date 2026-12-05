@@ -23,7 +23,7 @@ private:
     std::unique_ptr<Workspace> work_;
     std::mutex mutex_;
     unsigned index_ = 0;
-    bool unresolved_ = false;
+    bool failed_ = false; // Retire this workspace after an ambiguous or invalid completion.
 };
 
 }  // namespace tegra
