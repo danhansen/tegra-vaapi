@@ -78,10 +78,9 @@ tegra::H264Controls fixture_parameters(std::string_view profile, const tegra::H2
 
 constexpr tegra::Nv12Layout fixture_layout{1280, 720, 1280};
 
-std::vector<unsigned char> detile(const std::shared_ptr<tegra::DrmDevice> &device,
-                                  tegra::Vic42 &vic, const tegra::NvdecH264Result &decoded)
+std::vector<unsigned char> detile(tegra::Vic42 &vic, const tegra::NvdecH264Result &decoded,
+                                  const std::shared_ptr<tegra::GemBuffer> &linear)
 {
-    auto linear = std::make_shared<tegra::GemBuffer>(device, fixture_layout.size());
     vic.detile_420(decoded.pixels, decoded.layout, linear, fixture_layout);
     const auto map = linear->map_cpu();
     const auto *begin = reinterpret_cast<const unsigned char *>(map.data());
@@ -124,6 +123,7 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
 {
     tegra::NvdecH264 decoder(device, max_references);
     tegra::Vic42 vic(device);
+    const auto linear = std::make_shared<tegra::GemBuffer>(device, fixture_layout.size());
     std::map<int, std::shared_ptr<tegra::GemBuffer>> surfaces;
     std::map<int, std::vector<unsigned char>> presentation;
     for (unsigned index = 0; index < streams.size(); ++index) {
@@ -166,7 +166,7 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
                     index, picture.top_order, decoded.macroblocks);
         if (picture.reference && !surfaces.emplace(picture.top_order, decoded.pixels).second)
             throw std::runtime_error("duplicate fixture reference picture order");
-        if (!presentation.emplace(picture.top_order, detile(device, vic, decoded)).second)
+        if (!presentation.emplace(picture.top_order, detile(vic, decoded, linear)).second)
             throw std::runtime_error("duplicate fixture output picture order");
     }
     std::vector<unsigned char> frames;
