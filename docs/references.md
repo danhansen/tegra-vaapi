@@ -453,3 +453,28 @@ above-filter offset and 92 bytes per superblock-aligned column
 sample. The same relationship fits the two previously qualified
 geometries. Cropped direct hardware decode, other picture syntax,
 and VA-API integration remain open.
+
+### VP9 854-pixel coded width
+
+Direct NVDEC and VIC now deliver all 12 backward-adaptive pictures
+at both depths with the 854×480 coded dimensions, including the
+partial rightmost superblock. Every visible luma and chroma sample
+matches both native FFmpeg and libvpx. The new build repeats the
+320×240 and 1280×720 adaptive gates with exact output at both depths.
+The verifier requires at least 6,420 reported 8×8 blocks at
+854×480, covering the rightmost partial block. These results are in
+`vp9-crop-direct-20261205T235037Z/verified/`. Separate VP9 render
+dimensions and render-size scaling remain untested.
+
+Firmware pitches are expressed in samples. The 64-byte-aligned
+physical pitches are 896 bytes for NV12 and 1,728 bytes for P010.
+The corresponding UV offsets are 524,288 and 917,504 bytes. Both
+follow the existing rule of aligning the pitch times the 128-row
+padded luma height to 128 KiB. The filter scratch follows the measured
+relation at all three geometries.
+
+The older vendor path's 854×480 divergence affects visible samples
+on both planes. Its nearby 864×480 control in
+`vp9-width-control-20261205T235048Z/` matches software at both depths.
+The direct-driver result establishes a working path for the measured
+854-wide case. It does not locate the vendor failure.

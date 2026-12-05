@@ -29,22 +29,26 @@ struct Geometry {
 
     explicit Geometry(const Vp9Frame &frame)
         : width(frame.width), height(frame.height), aligned_height(align(height, 64)),
-          sb_count(align(width, 64) / 64 * (aligned_height / 64)), filter_bytes(0)
+          sb_count(align(width, 64) / 64 * (aligned_height / 64)),
+          filter_bytes(align(aligned_height * 988 + align(width, 64) * 92, page))
     {
-        // Scratch after the above-filter offset is calibrated independently
-        // for both supported geometries and both bit depths.
-        if (width == 320 && height == 240 && frame.tile_columns_log2 == 0)
-            filter_bytes = 282624;
-        if (width == 1280 && height == 720 && frame.tile_columns_log2 == 2)
-            filter_bytes = 876544;
-        if (!filter_bytes || (frame.depth != 8 && frame.depth != 10) ||
+        const bool measured = (width == 320 && height == 240 && frame.tile_columns_log2 == 0) ||
+                              (width == 854 && height == 480 && frame.tile_columns_log2 == 1) ||
+                              (width == 1280 && height == 720 && frame.tile_columns_log2 == 2);
+        if (!measured || (frame.depth != 8 && frame.depth != 10) ||
             frame.tile_rows_log2 || frame.segmented || !frame.show_frame || frame.uv_ac != frame.uv_dc)
             throw std::invalid_argument("VP9 picture outside the observed Xavier transport geometry");
     }
 
+    unsigned pitch_samples(unsigned depth) const
+    {
+        const unsigned bytes_per_sample = depth == 8 ? 1 : 2;
+        return align(width * bytes_per_sample, 64) / bytes_per_sample;
+    }
+
     BlockLinear420 layout(bool ten) const
     {
-        const unsigned pitch = width * (ten ? 2 : 1);
+        const unsigned pitch = pitch_samples(ten ? 10 : 8) * (ten ? 2 : 1);
         return {width, height, pitch, 4, align(pitch * align(height, 128), plane_alignment),
                 false, ten ? Pixel420::p010 : Pixel420::nv12};
     }
@@ -96,14 +100,14 @@ void picture_setup(Buffer &setup, const Vp9Frame &frame, const Geometry &geometr
             const auto offset = 0x48 + ref * 8;
             put(data, offset, 2, frame.width);
             put(data, offset + 2, 2, frame.height);
-            put(data, offset + 4, 2, geometry.width);
-            put(data, offset + 6, 2, geometry.width);
+            put(data, offset + 4, 2, geometry.pitch_samples(frame.depth));
+            put(data, offset + 6, 2, geometry.pitch_samples(frame.depth));
             put(data, 0x6d + ref, 1, frame.sign_bias[ref]);
         }
     put(data, 0x60, 2, frame.width);
     put(data, 0x62, 2, frame.height);
-    put(data, 0x64, 2, geometry.width); // Both firmware pitches count samples.
-    put(data, 0x66, 2, geometry.width);
+    put(data, 0x64, 2, geometry.pitch_samples(frame.depth)); // Both firmware pitches count samples.
+    put(data, 0x66, 2, geometry.pitch_samples(frame.depth));
     const auto prev = frame.key ? nullptr : previous;
     put(data, 0x68, 1, unsigned(frame.key) | (unsigned(prev && prev->key) << 1) |
                        (unsigned(frame.error_resilient) << 3) |
@@ -348,8 +352,9 @@ Vp9Decoded NvdecVp9::decode_packet(const std::vector<std::byte> &packet, bool ke
         const auto error = word(status.data(), 12);
         const auto slice_error = word(status.data(), 52);
         const auto blocks = std::uint64_t(intra) + inter;
+        const auto visible_blocks = ((geometry.width + 7) / 8) * ((geometry.height + 7) / 8);
         if (word(status.data(), 4) || error || slice_error || (frame.key && inter) ||
-            blocks < geometry.width * geometry.height / 64 || blocks > geometry.sb_count * 64)
+            blocks < visible_blocks || blocks > geometry.sb_count * 64)
             throw std::runtime_error("invalid NVDEC VP9 picture status: error=" + std::to_string(error) +
                                      " slice_error=" + std::to_string(slice_error) +
                                      " intra=" + std::to_string(intra) + " inter=" + std::to_string(inter));
