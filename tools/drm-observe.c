@@ -417,6 +417,11 @@ static void record_result(unsigned long number, int fd, unsigned long request,
                         mappings[i] = (struct mapping_record){
                             1, fd, rc == 0 ? export.fd : -1, op.context, op.mapping,
                         };
+                        struct stat backing;
+                        if (rc == 0 && fstat(export.fd, &backing) == 0)
+                            fprintf(log_file, " backing_dev=%ju backing_ino=%ju backing_bytes=%jd",
+                                    (uintmax_t)backing.st_dev, (uintmax_t)backing.st_ino,
+                                    (intmax_t)backing.st_size);
                         break;
                     }
             fprintf(log_file, " ctx=%u handle=%u mapping=%u flags=%#x", op.context,
