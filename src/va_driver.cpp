@@ -486,10 +486,10 @@ VAStatus map_buffer(VADriverContextP ctx, VABufferID id, void **out)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (buffer->type == VAEncCodedBufferType) {
         const auto result = state.wait_coded(*buffer, lock, VA_TIMEOUT_INFINITE);
-        if (result != VA_STATUS_SUCCESS)
-            return result;
         if (state.buffers.lookup(id) != buffer)
             return VA_STATUS_ERROR_INVALID_BUFFER;
+        if (result != VA_STATUS_SUCCESS)
+            return result;
     }
     if (buffer->maps || buffer->copying)
         return VA_STATUS_ERROR_SURFACE_BUSY;

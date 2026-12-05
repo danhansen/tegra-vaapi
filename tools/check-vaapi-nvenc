@@ -41,6 +41,8 @@ grep -q 'h264 (Main).*320x240.*SAR 4:3' "$out/decode.log"
 grep -Eq 'num_units_in_tick +[01]+ = 1$' "$out/headers.log"
 grep -Eq 'time_scale +[01]+ = 48$' "$out/headers.log"
 grep -Eq 'aspect_ratio_idc +[01]+ = 14$' "$out/headers.log"
+test "$(grep -Ec 'idr_pic_id +[01]+ = [0-9]+$' "$out/headers.log")" -eq 3
+awk '/idr_pic_id/ { if (seen && id == $NF) exit 1; id = $NF; seen = 1 }' "$out/headers.log"
 grep -q '3 frames decoded; 0 decode errors' "$out/decode.log"
 python3 - "$input" "$out/decoded.nv12" <<'PY'
 from pathlib import Path
