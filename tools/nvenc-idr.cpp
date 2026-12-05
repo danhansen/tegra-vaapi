@@ -9,6 +9,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 namespace {
@@ -129,7 +130,7 @@ void read_reference_setup(Buffer &config, const char *filename)
         throw std::invalid_argument("reference setup does not match the synthetic IDR capture");
 }
 
-void encode(const char *node, const char *output, const char *reference)
+void encode(const char *node, const char *output, const char *reference, bool reference_cqp)
 {
     const auto device = std::make_shared<tegra::DrmDevice>(node);
     const auto channel = std::make_shared<tegra::EngineChannel>(device, 0x21);
@@ -166,7 +167,7 @@ void encode(const char *node, const char *output, const char *reference)
 
     tegra::Gather gather(64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
-    method(gather, 0x700, reference ? 0x12001903 : const_qp_control);
+    method(gather, 0x700, reference && !reference_cqp ? 0x12001903 : const_qp_control);
     method(gather, 0x704, 0);
     method(gather, 0x200, 1);
     address(gather, 0x710, config);
@@ -235,12 +236,14 @@ void encode(const char *node, const char *output, const char *reference)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3 && argc != 4) {
-        std::cerr << "usage: " << argv[0] << " RENDER_NODE OUTPUT_VCL.264 [PINNED_REFERENCE_SETUP]\n";
+    const bool reference_cqp = argc == 5 && std::string_view(argv[4]) == "--constant-qp";
+    if (argc != 3 && argc != 4 && !reference_cqp) {
+        std::cerr << "usage: " << argv[0]
+                  << " RENDER_NODE OUTPUT_VCL.264 [PINNED_REFERENCE_SETUP [--constant-qp]]\n";
         return 2;
     }
     try {
-        encode(argv[1], argv[2], argc == 4 ? argv[3] : nullptr);
+        encode(argv[1], argv[2], argc >= 4 ? argv[3] : nullptr, reference_cqp);
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;
