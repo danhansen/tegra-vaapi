@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DIRECT_PROBE NATIVE_FFMPEG DRM_OBSERVER NV12_320x240 NV12_854x480 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+native=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+small=$(realpath -- "$4")
+cropped=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$native" -version
+    ffmpeg -version
+    sha256sum "$probe" "$native" "$observer" "$small" "$cropped"
+} > "$out/manifest.txt"
+
+for size in 320x240 854x480; do
+    width=${size%x*}
+    height=${size#*x}
+    if [[ $size == 320x240 ]]; then input="$small"; level=21; else input="$cropped"; level=30; fi
+    for mode in high high-4x4; do
+        run="$out/$size-$mode"
+        if [[ $mode == high ]]; then transform=1; else transform=0; fi
+        timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
+            "$probe" "$node" "$run.264" --geometry "$width" "$height" "$level" "--$mode" \
+            "$input" --ip "$run.reconstruction" > "$run.probe.log" 2>&1 || { cat "$run.probe.log"; exit 1; }
+        "$native" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$run.264" -pix_fmt nv12 \
+            -f rawvideo "$run.software"
+        cmp "$run.reconstruction" "$run.software"
+        test "$(wc -c < "$run.software")" -eq "$((width * height * 3 / 2 * 8))"
+        test "$("$tools/count-engine-submits" 0x21 "$run.drm.log")" -eq 8
+        test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 16
+        ffmpeg -nostdin -v info -xerror -i "$run.264" -c copy -bsf:v trace_headers -f null - > "$run.headers.log" 2>&1
+        grep -qE 'profile_idc +[01]+ = 100$' "$run.headers.log"
+        grep -qE "transform_8x8_mode_flag +[01]+ = $transform\$" "$run.headers.log"
+        sha256sum "$run.264" "$run.reconstruction" "$run.software" "$run.drm.log" >> "$out/manifest.txt"
+        printf '%s High transform_8x8=%s: all eight reconstructions match native software\n' "$size" "$transform"
+    done
+done
