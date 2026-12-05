@@ -75,7 +75,7 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
         !fields.amp_enabled_flag || !fields.sample_adaptive_offset_enabled_flag ||
         fields.scaling_list_enabled_flag || fields.pcm_enabled_flag || fields.sps_temporal_mvp_enabled_flag ||
         seq.log2_min_luma_coding_block_size_minus3 || seq.log2_diff_max_min_luma_coding_block_size != 2 ||
-        seq.log2_min_transform_block_size_minus2 || seq.log2_diff_max_min_luma_transform_block_size != 3 ||
+        seq.log2_min_transform_block_size_minus2 || seq.log2_diff_max_min_transform_block_size != 3 ||
         seq.max_transform_hierarchy_depth_inter != 3 || seq.max_transform_hierarchy_depth_intra != 3 ||
         !seq.intra_period || seq.intra_period > 256 || seq.intra_idr_period != seq.intra_period ||
         seq.ip_period > 1)

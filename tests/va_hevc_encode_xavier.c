@@ -23,7 +23,7 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
         .intra_period = frames, .intra_idr_period = frames, .ip_period = 1,
         .pic_width_in_luma_samples = width, .pic_height_in_luma_samples = coded_height,
         .log2_diff_max_min_luma_coding_block_size = 2,
-        .log2_diff_max_min_luma_transform_block_size = 3,
+        .log2_diff_max_min_transform_block_size = 3,
         .max_transform_hierarchy_depth_inter = 3,
         .max_transform_hierarchy_depth_intra = 3,
     };
