@@ -202,7 +202,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     reference_ids.reserve(picture.refs.size());
     for (const auto &ref : picture.refs)
         reference_ids.push_back(ref.id);
-    const auto plan = slots_.plan(picture.id, reference_ids, picture.idr);
+    const auto plan = slots_.plan(picture.id, reference_ids, picture.idr, picture.reference);
 
     auto job = std::make_unique<Job>(channel_, device_, stream);
     std::vector<BackingAccess::Reservation> reference_uses;
@@ -285,8 +285,10 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     }
 
     ++picture_index_;
-    auto done = std::move(pending_);
-    const auto status = done->status.buffer->map_cpu();
+    // Do not clear pending until status is accepted. A failed picture may
+    // have changed the destination COLOC slot, so this session cannot
+    // continue with the previous reference state.
+    const auto status = pending_->status.buffer->map_cpu();
     const auto macroblocks = load(status.data(), 0);
     const auto mb_errors = load(status.data(), 4);
     const auto firmware_error = load(status.data(), 12);
@@ -296,8 +298,13 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
                                  " mb_errors=" + std::to_string(mb_errors) +
                                  " firmware_error=" + std::to_string(firmware_error) +
                                  " slice_error=" + std::to_string(slice_error));
+    auto done = std::move(pending_);
     slots_.commit(plan);
-    slot_pixels_[plan.destination()] = done->pixels.buffer;
+    auto &slot_pixels = slot_pixels_[plan.destination()];
+    if (picture.reference)
+        slot_pixels = done->pixels.buffer;
+    else
+        slot_pixels.reset();
     return {done->pixels.buffer, output_layout, macroblocks};
 }
 

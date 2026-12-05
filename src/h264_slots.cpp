@@ -6,7 +6,7 @@
 namespace tegra {
 
 H264Slots::Plan H264Slots::plan(PictureId destination, const std::vector<PictureId> &refs,
-                                 bool idr) const
+                                 bool idr, bool reference) const
 {
     if (!destination || refs.size() >= slot_count || (idr && !refs.empty()))
         throw std::invalid_argument("invalid H.264 reference picture set");
@@ -33,7 +33,9 @@ H264Slots::Plan H264Slots::plan(PictureId destination, const std::vector<Picture
     const auto slot = std::find(next.pictures_.begin(), next.pictures_.end(), 0);
     if (slot == next.pictures_.end())
         throw std::logic_error("no unused H.264 reconstruction slot");
-    *slot = destination;
+    // A non-reference picture uses the spare slot for this job only.
+    if (reference)
+        *slot = destination;
     next.destination_ = static_cast<unsigned>(slot - next.pictures_.begin());
     return next;
 }

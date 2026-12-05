@@ -35,6 +35,15 @@ int main()
     CHECK(reordered.reference_slots() == (std::vector<unsigned>{1, 0}));
     slots.commit(reordered);
 
+    const auto disposable = slots.plan(14, {11, 13}, false, false);
+    CHECK(disposable.destination() == 0);
+    slots.commit(disposable);
+    try {
+        slots.plan(15, {14}, false);
+        std::abort();
+    } catch (const std::invalid_argument &) {}
+    CHECK(slots.plan(15, {11, 13}, false).destination() == 0);
+
     const auto reset = slots.plan(20, {}, true);
     slots.commit(reset);
     CHECK(reset.destination() == 0);

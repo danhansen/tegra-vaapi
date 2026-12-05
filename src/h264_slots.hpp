@@ -27,7 +27,8 @@ public:
         const H264Slots *owner_ = nullptr;
     };
 
-    Plan plan(PictureId destination, const std::vector<PictureId> &refs, bool idr) const;
+    Plan plan(PictureId destination, const std::vector<PictureId> &refs, bool idr,
+              bool reference = true) const;
     void commit(const Plan &plan);
 
 private:
