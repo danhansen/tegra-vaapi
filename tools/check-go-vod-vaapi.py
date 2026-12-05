@@ -156,7 +156,7 @@ def fetch(base, leaf, client, quality, vaapi, out):
 
 def check_media(ffmpeg, ffprobe, path, height, expected_frames):
     args = [ffprobe, "-v", "error", "-count_frames", "-show_entries",
-            "stream=codec_name,codec_type,height,pix_fmt,channels,nb_read_frames", "-of", "json", path]
+            "stream=codec_name,codec_type,profile,height,pix_fmt,channels,nb_read_frames", "-of", "json", path]
     meta = subprocess.run(args, check=True, capture_output=True).stdout
     path.with_suffix(".json").write_bytes(meta)
     streams = json.loads(meta)["streams"]
@@ -205,6 +205,8 @@ def main():
     mode.add_argument("--software", action="store_true")
     mode.add_argument("--qualified-main", action="store_true",
                       help="explicitly select the qualified Main CQP encoder configuration")
+    parser.add_argument("--delay-progressive-moov", action="store_true",
+                        help="delay the progressive MP4 header without changing encoder arguments")
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
     args = parser.parse_args()
     out = args.output
@@ -224,10 +226,11 @@ if {args.qualified_main!r} and "h264_vaapi" in argv:
     argv[pos:pos] = ["-profile:v", "main", "-coder", "cabac", "-rc_mode", "CQP", "-refs", "1"]
     if "-g" not in argv:
         argv[pos:pos] = ["-g", "48", "-bf", "0"]
-    if "-movflags" in argv:
-        # In-band SPS/PPS arrive with the first encoded IDR. Let the
-        # progressive muxer see them before writing the initial moov.
-        argv[argv.index("-movflags") + 1] = "frag_keyframe+delay_moov"
+if {bool(args.qualified_main or args.delay_progressive_moov)!r} and "h264_vaapi" in argv and "-movflags" in argv:
+    # In-band SPS/PPS arrive with the first encoded IDR. Let the
+    # progressive muxer see them before writing the initial moov.
+    argv[argv.index("-movflags") + 1] = "frag_keyframe+delay_moov"
+if argv != sys.argv[1:]:
     base.with_suffix(".effective.json").write_text(json.dumps(argv))
 os.environ.update(LD_PRELOAD={str(args.observer)!r}, TEGRA_DRM_TRACE=str(base.with_suffix(".drm.log")),
                   LIBVA_TRACE=str(base) + ".va")
