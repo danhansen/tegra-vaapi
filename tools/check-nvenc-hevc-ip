@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 4 ]]; then
-    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 4 && $# != 6 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR [SIZE DEPTH]\n' "$0" >&2
     exit 2
 fi
 probe=$(realpath -- "$1")
@@ -10,6 +10,16 @@ native=$(realpath -- "$3")
 out=$(realpath -m -- "$4")
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+sizes=(320x240 854x480 1920x1080)
+depths=(8 10)
+if [[ $# == 6 ]]; then
+    if [[ ! $5 =~ ^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$ || ( $6 != 8 && $6 != 10 ) ]]; then
+        printf 'invalid HEVC test size or bit depth\n' >&2
+        exit 2
+    fi
+    sizes=("$5")
+    depths=("$6")
+fi
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
@@ -20,13 +30,13 @@ unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HE
     sha256sum "$probe" "$observer" "$native" "$(command -v ffmpeg)"
 } > "$out/manifest.txt"
 
-for size in 320x240 854x480 1920x1080; do
+for size in "${sizes[@]}"; do
     width=${size%x*}
     height=${size#*x}
     gop=6
     if [[ $size == 854x480 ]]; then gop=5; fi
     frames=$((2 * gop))
-    for depth in 8 10; do
+    for depth in "${depths[@]}"; do
         name="$out/$size-$depth"
         format=nv12
         frame_bytes=$((width * height * 3 / 2))
