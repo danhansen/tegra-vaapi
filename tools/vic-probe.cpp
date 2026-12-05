@@ -81,6 +81,36 @@ void check_tiled_nv12(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vi
     std::puts("VIC4.2 verified exact patterned 320x240 tiled NV12 round trip");
 }
 
+void check_tiled_p010(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)
+{
+    constexpr tegra::P010Layout input_layout{320, 256, 768}, output_layout{320, 256, 1024};
+    constexpr tegra::BlockLinear420 layout{320, 256, 640, 1, 262144, false, tegra::Pixel420::p010};
+    auto source = std::make_shared<tegra::GemBuffer>(device, input_layout.size());
+    auto tiled = std::make_shared<tegra::GemBuffer>(device, layout.uv_offset + 131072);
+    auto target = std::make_shared<tegra::GemBuffer>(device, output_layout.size());
+    {
+        auto map = source->map_cpu();
+        for (unsigned y = 0; y < input_layout.height * 3 / 2; ++y)
+            for (unsigned x = 0; x < input_layout.width; ++x) {
+                const unsigned base = y < input_layout.height ? 64 : x % 2 ? 640 : 400;
+                const unsigned value = (base + (y * (x / 2 + 3) + x) % 111) << 6;
+                auto *pixel = map.data() + y * input_layout.stride + 2 * x;
+                pixel[0] = static_cast<std::byte>(value);
+                pixel[1] = static_cast<std::byte>(value >> 8);
+            }
+    }
+    vic.tile_p010(source, input_layout, tiled, layout);
+    vic.detile_p010(tiled, layout, target, output_layout);
+    const auto input = source->map_cpu();
+    const auto output = target->map_cpu();
+    for (unsigned y = 0; y < output_layout.height * 3 / 2; ++y) {
+        const auto *first = input.data() + y * input_layout.stride;
+        if (!std::equal(first, first + 2 * input_layout.width, output.data() + y * output_layout.stride))
+            throw std::runtime_error("VIC tiled P010 round trip differs at row " + std::to_string(y));
+    }
+    std::puts("VIC4.2 verified exact patterned 320x256 tiled P010 round trip");
+}
+
 void check_scale(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)
 {
     constexpr tegra::Nv12Layout source_layout{64, 32, 256};
@@ -186,6 +216,7 @@ int main(int argc, char **argv)
         check_nv12(device, vic);
         check_scale(device, vic);
         check_tiled_nv12(device, vic);
+        check_tiled_p010(device, vic);
         return 0;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());

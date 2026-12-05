@@ -65,6 +65,10 @@ public:
                   std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
                   std::optional<VicRect> source_region = std::nullopt);
 
+    void tile_p010(std::shared_ptr<GemBuffer> source, P010Layout source_layout,
+                   std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
+                   std::optional<VicRect> source_region = std::nullopt);
+
     void detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                     std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
                     std::optional<VicRect> source_region = std::nullopt);
@@ -74,6 +78,10 @@ public:
                      std::optional<VicRect> source_region = std::nullopt);
 
 private:
+    void tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
+              std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
+              std::optional<VicRect> source_region);
+
     struct Planes {
         std::shared_ptr<GemBuffer> buffer;
         std::size_t luma = 0, chroma = 0;

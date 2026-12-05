@@ -247,12 +247,31 @@ void Vic42::tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout
     source_layout.size();
     if (destination_layout.format != Pixel420::nv12)
         throw std::invalid_argument("NV12 upload requires an 8-bit tiled destination");
+    tile(std::move(source), source_layout, std::move(destination), destination_layout, source_region);
+}
+
+void Vic42::tile_p010(std::shared_ptr<GemBuffer> source, P010Layout source_layout,
+                     std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
+                     std::optional<VicRect> source_region)
+{
+    source_layout.size();
+    if (destination_layout.format != Pixel420::p010 || destination_layout.vu_order)
+        throw std::invalid_argument("P010 upload requires a tiled P010 destination");
+    tile(std::move(source), {source_layout.width, source_layout.height, source_layout.stride},
+         std::move(destination), destination_layout, source_region);
+}
+
+void Vic42::tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
+                 std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
+                 std::optional<VicRect> source_region)
+{
     const auto luma = destination_layout.luma_size();
     const auto chroma = destination_layout.chroma_size();
     const Nv12Layout tiled{destination_layout.width, destination_layout.height, destination_layout.stride};
-    auto config = linear_420_config(source_layout, tiled, source_region);
-    const unsigned format = destination_layout.vu_order ? 68 : nv12;
-    write_le(config, 0x20, surface_geometry(format | centered_chroma | block_linear |
+    auto config = linear_420_config(source_layout, tiled, source_region, destination_layout.format);
+    const auto format = destination_layout.format == Pixel420::p010 ? p010 :
+        (destination_layout.vu_order ? 68 : nv12) | centered_chroma;
+    write_le(config, 0x20, surface_geometry(format | block_linear |
              (destination_layout.block_height << 15), tiled.width, tiled.height));
     const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
     submit(config, {std::move(destination), luma, chroma, destination_layout.uv_offset,
