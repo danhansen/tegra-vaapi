@@ -276,7 +276,6 @@ struct NvencHevc::Workspace {
     Buffer setup, status, packet, history, rate, input;
     std::array<std::unique_ptr<Reconstruction>, 2> recon;
     std::array<std::unique_ptr<Buffer>, 2> me;
-    std::shared_ptr<GemBuffer> readback;
     unsigned frame = 0;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
@@ -284,7 +283,8 @@ struct NvencHevc::Workspace {
         : layout(selected), setup(device, channel, 2 * page, read),
           status(device, channel, 1052672, rw), packet(device, channel, align(layout.capacity, page), rw),
           history(device, channel, align(layout.history, page), rw), rate(device, channel, page, rw),
-          input(device, channel, layout.input.uv_offset + layout.input_uv_bytes, read)
+          input(device, channel, std::max(layout.input.uv_offset + layout.input_uv_bytes,
+                Nv12Layout{layout.input.width, layout.input.height, align(layout.input.stride, 256)}.size()), read)
     {}
 
     const Reconstruction &latest() const { return *recon[frame & 1]; }
@@ -333,12 +333,12 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic)
     layout.chroma_stride = layout.stride * (high_depth ? 2 : 1);
     const auto row_bytes = width_ * (high_depth ? 2 : 1);
     const Nv12Layout output{width_, height_, align(row_bytes, 256)};
-    if (!work.readback)
-        work.readback = std::make_shared<GemBuffer>(device_, output.size());
+    // The source tile is private and idle after NVENC completion. VIC
+    // overwrites it again on the next encode.
     const auto &recon = work.latest();
-    vic.detile_planes_420(recon.y.backing, recon.uv.backing, layout, work.readback, output,
+    vic.detile_planes_420(recon.y.backing, recon.uv.backing, layout, work.input.backing, output,
                           VicRect{0, 0, width_ - 1, height_ - 1});
-    const auto pixels = work.readback->map_cpu();
+    const auto pixels = work.input.backing->map_cpu();
     std::vector<std::byte> visible(row_bytes * height_ * 3 / 2);
     for (unsigned y = 0; y < height_ * 3 / 2; ++y)
         std::copy_n(pixels.data() + y * output.stride, row_bytes, visible.data() + y * row_bytes);
