@@ -86,7 +86,8 @@ void validate_h264_headers(const H264Headers &headers)
     const auto width = headers.width;
     const auto height = headers.height;
     if (!width || !height || width > 4096 || height > 4096 || (width | height) % 2 ||
-        (headers.profile_idc != 77 && !headers.high()) || !headers.level || headers.level > 62 || (headers.poc_type != 0 && headers.poc_type != 2) ||
+        (headers.profile_idc != 77 && !headers.high()) || (headers.transform8x8 && !headers.high()) ||
+        !headers.level || headers.level > 62 || (headers.poc_type != 0 && headers.poc_type != 2) ||
         headers.frame_number_bits < 4 ||
         headers.frame_number_bits > 16 || headers.poc_bits < 4 || headers.poc_bits > 16 ||
         headers.max_references > 16 || !headers.default_l0_references ||
@@ -159,7 +160,7 @@ std::vector<std::byte> h264_headers(const H264Headers &headers)
     pps.bit(false); // Constrained intra prediction.
     pps.bit(false); // Redundant pictures.
     if (headers.high()) {
-        pps.bit(true);  // Enable 8x8 transform.
+        pps.bit(headers.transform8x8);
         pps.bit(false); // Default scaling lists.
         pps.se(0);      // Second chroma QP offset.
     }

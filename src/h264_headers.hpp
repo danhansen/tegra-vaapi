@@ -29,6 +29,7 @@ struct H264Headers {
     bool deblocking = true;
     std::optional<H264Vui> vui{};
     unsigned profile_idc = 77;
+    bool transform8x8 = false;
     bool high() const { return profile_idc == 100; }
 };
 
