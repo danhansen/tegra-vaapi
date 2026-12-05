@@ -62,6 +62,48 @@ private:
     unsigned used_ = 0;
 };
 
+void write_vui(Rbsp &sps, const H264Vui &vui, unsigned references)
+{
+    sps.bit(vui.aspect);
+    if (vui.aspect) {
+        if (vui.aspect_idc > 16 && vui.aspect_idc != 255)
+            throw std::invalid_argument("unknown H.264 aspect ratio");
+        sps.bits(vui.aspect_idc, 8);
+        if (vui.aspect_idc == 255) {
+            if (!vui.sar_width || !vui.sar_height || vui.sar_width > 65535 || vui.sar_height > 65535)
+                throw std::invalid_argument("invalid H.264 extended sample aspect ratio");
+            sps.bits(vui.sar_width, 16);
+            sps.bits(vui.sar_height, 16);
+        }
+    }
+    sps.bit(false); // Overscan.
+    sps.bit(false); // Video signal type.
+    sps.bit(false); // Chroma location.
+    sps.bit(vui.timing);
+    if (vui.timing) {
+        if (!vui.tick || !vui.scale)
+            throw std::invalid_argument("invalid H.264 timing information");
+        sps.bits(vui.tick, 32);
+        sps.bits(vui.scale, 32);
+        sps.bit(vui.fixed_rate);
+    }
+    sps.bit(false); // NAL HRD parameters.
+    sps.bit(false); // VCL HRD parameters.
+    sps.bit(false); // Picture structure.
+    sps.bit(vui.restriction);
+    if (vui.restriction) {
+        if (vui.mv_horizontal > 16 || vui.mv_vertical > 16)
+            throw std::invalid_argument("invalid H.264 motion-vector restriction");
+        sps.bit(vui.motion_over_boundaries);
+        sps.ue(2); // Default maximum bytes per picture denominator.
+        sps.ue(1); // Default maximum bits per macroblock denominator.
+        sps.ue(vui.mv_horizontal);
+        sps.ue(vui.mv_vertical);
+        sps.ue(0); // IDR-only pictures never reorder.
+        sps.ue(references);
+    }
+}
+
 }  // namespace
 
 std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
@@ -69,7 +111,8 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     const auto width = headers.width;
     const auto height = headers.height;
     if (!width || !height || width > 4096 || height > 4096 || (width | height) % 2 ||
-        !headers.level || headers.level > 62 || headers.frame_number_bits < 4 ||
+        !headers.level || headers.level > 62 || (headers.poc_type != 0 && headers.poc_type != 2) ||
+        headers.frame_number_bits < 4 ||
         headers.frame_number_bits > 16 || headers.poc_bits < 4 || headers.poc_bits > 16 ||
         headers.max_references > 16 || !headers.default_l0_references ||
         headers.default_l0_references > 16 || headers.initial_qp > 51)
@@ -86,8 +129,9 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     sps.bits(headers.level, 8);
     sps.ue(0); // SPS ID.
     sps.ue(headers.frame_number_bits - 4);
-    sps.ue(0); // Picture order count type.
-    sps.ue(headers.poc_bits - 4);
+    sps.ue(headers.poc_type);
+    if (headers.poc_type == 0)
+        sps.ue(headers.poc_bits - 4);
     sps.ue(headers.max_references);
     sps.bit(false); // Gaps in frame numbers.
     sps.ue(mb_width - 1);
@@ -101,7 +145,9 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
         sps.ue(0);
         sps.ue(bottom);
     }
-    sps.bit(false); // VUI.
+    sps.bit(headers.vui.has_value());
+    if (headers.vui)
+        write_vui(sps, *headers.vui, headers.max_references);
     sps.finish(output, 0x67);
 
     Rbsp pps;
@@ -117,7 +163,7 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     pps.se(static_cast<int>(headers.initial_qp) - 26);
     pps.se(0); // Initial QS.
     pps.se(0); // Chroma QP offset.
-    pps.bit(true); // Deblocking control.
+    pps.bit(headers.deblocking);
     pps.bit(false); // Constrained intra prediction.
     pps.bit(false); // Redundant pictures.
     pps.finish(output, 0x68);

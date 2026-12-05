@@ -120,13 +120,13 @@ void make_setup(Buffer &config, unsigned history, unsigned packet,
         set_le(data, surface + 28, 2); // Xavier GOB layout from the reference trace.
     }
     // This firmware writes slice data. Level signalling lives in the SPS.
-    set_le(data, 0x64, headers.profile_idc | (1U << 16) |
+    set_le(data, 0x64, headers.profile_idc | (1U << 16) | (headers.poc_type << 18) |
                        ((headers.frame_number_bits - 4) << 20) |
                        ((headers.poc_bits - 4) << 24) | (1U << 28));
     set_le(data, 0x68, (unsigned(headers.cabac) << 8) |
                        ((headers.default_l0_references - 1) << 9) |
                        ((static_cast<unsigned>(static_cast<int>(headers.initial_qp) - 26) & 63) << 21));
-    set_le(data, 0x6c, 1U << 6); // Deblocking control is present.
+    set_le(data, 0x6c, unsigned(headers.deblocking) << 6);
     // Constant QP uses the I entry of the public PPS/RC controls.
     set_le(data, 0x70, 2 | (28U << 8) | (30U << 16) | (qp << 24));
     set_le(data, 0x74, 51U << 24);
