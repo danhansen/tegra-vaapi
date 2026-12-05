@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    echo "usage: $0 OBSERVER_SO MMAPI_REFERENCE_ENCODE HEVC_REFERENCE_MP4 NEW_OUTPUT_DIR" >&2
+    exit 2
+fi
+observer=$(realpath -- "$1")
+encoder=$(realpath -- "$2")
+fixture=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+mkdir -m 700 -- "$out"
+mkdir -m 700 -- "$out/tmp"
+export TMPDIR="$out/tmp"
+
+image=ghcr.io/danhansen/go-vod-jetson@sha256:69e8600ccff3c4a0a60eb4296000b522db29f987f672a2913c8b263137051ee7
+python3 - "$out" <<'PY'
+from array import array
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+width, height = 320, 240
+with (root / "input.nv12").open("wb") as nv12, (root / "input.p010").open("wb") as p010:
+    for frame in range(8):
+        nv12.write(bytes(16 + ((col + row * 3 + frame * 13) % 220)
+                         for row in range(height) for col in range(width)))
+        nv12.write(bytes([96 + frame, 160 - frame]) * (width * height // 4))
+        luma = array("H", ((64 + (row * 5 + col * 3 + frame * 13) % 877) << 6
+                           for row in range(height) for col in range(width)))
+        chroma = array("H", [510 << 6, 514 << 6]) * (width * height // 4)
+        if sys.byteorder != "little":
+            luma.byteswap()
+            chroma.byteswap()
+        luma.tofile(p010)
+        chroma.tofile(p010)
+PY
+{
+    uname -r
+    printf '%s\n' "$image"
+    sha256sum "$observer" "$encoder" "$fixture" "$out/input.nv12" "$out/input.p010"
+} > "$out/manifest.txt"
+
+run=(podman run --rm --network none --cap-drop ALL --group-add keep-groups
+    --security-opt label=disable --security-opt no-new-privileges
+    --device /dev/dri/renderD128 --device /dev/host1x-fence --device /dev/nvmap --device /dev/nvsciipc
+    --device /dev/nvgpu/igpu0/ctrl --device /dev/nvgpu/igpu0/power
+    --device /dev/null:/dev/v4l2-nvdec --device /dev/null:/dev/v4l2-nvenc
+    -v "$out:/out" -v "$fixture:/reference-hevc.mp4:ro"
+    -v "$observer:/observer.so:ro" -v "$encoder:/reference-encode:ro"
+    --entrypoint /usr/bin/timeout "$image" -k 2 30)
+
+for workload in 'h264 baseline nv12 h264' 'h264 force nv12 h264' 'hevc10 baseline p010 hevc'; do
+    read -r codec mode input ext <<< "$workload"
+    name="mmapi-$codec-$mode"
+    "${run[@]}" /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_TRACE="/out/$name.drm.log" \
+        /reference-encode "$codec" "/out/input.$input" "/out/$name.$ext" "$mode" > "$out/$name.log" 2>&1
+    "${run[@]}" /usr/bin/jetson-ffprobe -v error -show_frames -show_streams -select_streams v:0 \
+        -show_entries frame=key_frame,pict_type:stream=profile,pix_fmt,width,height -of json "/out/$name.$ext" \
+        > "$out/$name.json"
+    expected_format=yuv420p
+    expected_keys='[0]'
+    if [[ "$codec" == hevc10 ]]; then expected_format=yuv420p10le; fi
+    if [[ "$mode" == force ]]; then expected_keys='[0,3]'; fi
+    jq -e --arg fmt "$expected_format" --argjson keys "$expected_keys" \
+        '(.frames | length) == 8 and .streams[0].pix_fmt == $fmt and
+         ([ .frames | to_entries[] | select(.value.key_frame == 1) | .key ] == $keys)' \
+        "$out/$name.json" >/dev/null
+done
+
+for codec in hevc_nvmpi hevc; do
+    observation=()
+    if [[ "$codec" == hevc_nvmpi ]]; then
+        observation=(LD_PRELOAD=/observer.so TEGRA_DRM_TRACE=/out/hevc.drm.log)
+    fi
+    "${run[@]}" /usr/bin/env "${observation[@]}" /usr/bin/jetson-ffmpeg -nostdin -hide_banner -loglevel warning \
+        -max_error_rate 0 -c:v "$codec" -i /reference-hevc.mp4 -an -frames:v 12 -abort_on empty_output \
+        -c:v rawvideo -threads 1 -pix_fmt yuv420p -f framemd5 "/out/$codec.framemd5" > "$out/$codec.log" 2>&1
+done
+cmp "$out/hevc_nvmpi.framemd5" "$out/hevc.framemd5"
+test "$(grep -cE '^[[:space:]]*[0-9]+,' "$out/hevc.framemd5")" -eq 12
+for trace in "$out"/*.drm.log; do
+    grep -q 'submit.begin' "$trace"
+    if grep -q 'unreadable' "$trace"; then exit 1; fi
+done
+printf 'Verified reference captures in %s\n' "$out"

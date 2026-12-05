@@ -37,3 +37,12 @@ The second capture is under `~/Containers/recognize-backend/state/vaapi-tegra-re
 - The 12-frame HEVC decode matched software checksums exactly. The hardware process submitted 24 jobs across NVDEC classes 0xf0 and 0xf5 and 19 VIC jobs. The engine may queue more work than the number of frames FFmpeg writes.
 - The FFmpeg forced-keyframe attempt at frame three produced an identical bitstream to the baseline. It did not exercise a distinct forced IDR through the vendor API. The direct MMAPI control must be called and verified independently.
 - Gathers, relocation descriptors and returned syncpoint values are captured. Firmware configuration and status buffer contents remain to be captured and tied to those jobs. A capture of the gather alone cannot establish the firmware picture ABI.
+
+## Verified direct submission and reference runs
+
+- The independent transport probe opened NVDEC (0xf0, 0xf5), VIC (0x5d) and NVENC (0x21, 0x22) on the Xavier render node. All reported version 0x19 and capability flags 0x1. The 64-byte public ioctl accepted a two-word Host1x gather on each class, and each returned completion threshold was reached. The gather advanced the job's own syncpoint and performed no codec work. See `direct-submit-probe.log` in the second capture directory.
+- Safe observer captures are in `~/Containers/recognize-backend/state/vaapi-tegra-review/safe-drm-20261205T173209Z/`. The full submit ioctl arguments and referenced gather/relocation arrays are logged. The read-validation checks reported no unreadable records in this run.
+- The direct MMAPI utility verified H.264 Main baseline output at picture 0 and forced keyframes at pictures 0 and 3. Each decoded to eight frames. Its HEVC Main10 path produced eight 320×240 frames reported as yuv420p10le. These are vendor reference outputs for the eventual driver comparison.
+- Configuration and status buffer contents, per-variant firmware identity and an independent codec job remain open. No VA driver capability is qualified by the transport probe.
+
+For repeat runs, build the observer and reference utility with CMake. Set `NVMPI_REFERENCE_INCLUDE` to an include directory containing `nvmpi.h` from the pinned nvmpi revision. Run `tools/capture-reference BUILD/libtegra-drm-observe.so BUILD/mmapi-reference-encode HEVC_FIXTURE NEW_DISK_OUTPUT_DIR` on Xavier. The reference HEVC fixture used here has SHA-256 `3ec0aa675395a96627b683fc8bf5d70e2954aa4366594af054774cb61d59eda5`.
