@@ -46,14 +46,16 @@ void write_picture(tegra::Vic42 &vic, const tegra::HevcDecoded &decoded,
         throw std::runtime_error("could not save HEVC picture");
 }
 
-void decode_sequence(tegra::NvdecHevc &decoder, const tegra::HevcSequence &sequence,
-                     const std::vector<std::byte> &stream, tegra::Vic42 &vic,
-                     const std::shared_ptr<tegra::GemBuffer> &image, std::ofstream &output)
+struct FixturePicture {
+    std::vector<std::byte> annex_b;
+    tegra::HevcSlice slice;
+};
+
+std::vector<FixturePicture> prepare_sequence(const std::vector<std::byte> &stream)
 {
     const auto nals = prefixes(stream);
-    std::map<int, tegra::H264Slots::PictureId> retained;
-    std::set<int> displayed;
-    tegra::H264Slots::PictureId next_id = 1;
+    std::set<unsigned> pocs;
+    std::vector<FixturePicture> pictures;
     for (std::size_t i = 0; i < nals.size(); ++i) {
         const auto payload = nals[i].position + nals[i].size;
         const auto end = i + 1 < nals.size() ? nals[i + 1].position : stream.size();
@@ -63,15 +65,29 @@ void decode_sequence(tegra::NvdecHevc &decoder, const tegra::HevcSequence &seque
             continue;
         std::vector<std::byte> annex_b{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
         annex_b.insert(annex_b.end(), stream.begin() + payload, stream.begin() + end);
-        const auto slice = tegra::parse_hevc_slice(annex_b);
+        auto slice = tegra::parse_hevc_slice(annex_b);
+        if (slice.idr != pictures.empty() || !pocs.insert(slice.poc_lsb).second)
+            throw std::runtime_error("the standalone sequence fixture must have one IDR and unwrapped POCs");
+        pictures.push_back({std::move(annex_b), std::move(slice)});
+    }
+    if (pocs.empty() || *pocs.rbegin() + 1 != pocs.size())
+        throw std::runtime_error("HEVC fixture does not contain contiguous display POCs");
+    return pictures;
+}
+
+void decode_sequence(tegra::NvdecHevc &decoder, const tegra::HevcSequence &sequence,
+                     const std::vector<FixturePicture> &pictures, tegra::Vic42 &vic,
+                     const std::shared_ptr<tegra::GemBuffer> &image, std::ofstream &output)
+{
+    std::map<int, tegra::H264Slots::PictureId> retained;
+    tegra::H264Slots::PictureId next_id = 1;
+    for (const auto &frame : pictures) {
+        const auto &slice = frame.slice;
         tegra::HevcPicture picture;
         picture.id = next_id++;
         picture.poc = slice.poc_lsb;
         picture.idr = slice.idr;
         picture.reference = slice.reference;
-        if (picture.idr != displayed.empty() || !displayed.insert(picture.poc).second)
-            throw std::runtime_error("the standalone sequence fixture must have one IDR and unwrapped POCs");
-
         std::map<int, tegra::H264Slots::PictureId> next_refs;
         for (const auto &ref : slice.short_term) {
             const int poc = picture.poc + ref.delta_poc;
@@ -81,7 +97,7 @@ void decode_sequence(tegra::NvdecHevc &decoder, const tegra::HevcSequence &seque
             picture.references.push_back(existing->second);
             next_refs.emplace(poc, existing->second);
         }
-        const auto decoded = decoder.decode(sequence, picture, annex_b);
+        const auto decoded = decoder.decode(sequence, picture, frame.annex_b);
         write_picture(vic, decoded, image, output, picture.poc);
         if (picture.reference)
             next_refs.emplace(picture.poc, picture.id);
@@ -90,8 +106,6 @@ void decode_sequence(tegra::NvdecHevc &decoder, const tegra::HevcSequence &seque
                   << " skip_bits=" << slice.skip_bits << " intra=" << decoded.intra_blocks
                   << " inter=" << decoded.inter_blocks << '\n';
     }
-    if (displayed.empty() || *displayed.rbegin() + 1 != static_cast<int>(displayed.size()))
-        throw std::runtime_error("HEVC fixture does not contain contiguous display POCs");
 }
 
 }  // namespace
@@ -125,6 +139,7 @@ int main(int argc, char **argv)
         if (!input.read(reinterpret_cast<char *>(stream.data()), size))
             throw std::runtime_error("could not read Main HEVC input");
 
+        const auto pictures = sequence ? prepare_sequence(stream) : std::vector<FixturePicture>{};
         auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
         tegra::HevcSequence parameters;
         parameters.depth = main10 ? 10 : 8;
@@ -134,7 +149,7 @@ int main(int argc, char **argv)
         tegra::Vic42 vic(device);
         std::ofstream output(argv[3], std::ios::binary);
         if (sequence) {
-            decode_sequence(decoder, parameters, stream, vic, image, output);
+            decode_sequence(decoder, parameters, pictures, vic, image, output);
         } else {
             const auto first = decoder.decode_idr(parameters, stream);
             const auto decoded = repeat ? decoder.decode_idr(parameters, stream) : first;

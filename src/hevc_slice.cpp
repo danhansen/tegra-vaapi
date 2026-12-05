@@ -36,6 +36,7 @@ public:
     }
 
     unsigned position() const { return position_; }
+    bool has_more_bytes() const { return next_ != end_; }
 
 private:
     void next_byte()
@@ -48,6 +49,8 @@ private:
                 throw std::invalid_argument("invalid HEVC emulation-prevention byte");
             byte_ = std::to_integer<unsigned>(*next_++);
             zeros_ = 0;
+        } else if (zeros_ == 2 && byte_ < 3) {
+            throw std::invalid_argument("forbidden unescaped HEVC bytes");
         }
         zeros_ = byte_ == 0 ? zeros_ + 1 : 0;
         bits_left_ = 8;
@@ -83,8 +86,11 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b)
         throw std::invalid_argument("HEVC slice type contradicts the NAL type");
 
     HevcSlice slice{type, idr, idr || nal == 2, 0, 0, {}};
-    if (idr)
+    if (idr) {
+        if (!bits.has_more_bytes())
+            throw std::invalid_argument("HEVC IDR has no slice data");
         return slice;
+    }
 
     const auto start_bit = bits.position();
     slice.poc_lsb = bits.read(8);
@@ -103,6 +109,8 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b)
         slice.short_term.push_back({delta, bits.read(1) != 0});
     }
     slice.skip_bits = bits.position() - start_bit;
+    if (!bits.has_more_bytes())
+        throw std::invalid_argument("HEVC predictive picture has no slice data");
     return slice;
 }
 
