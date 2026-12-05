@@ -12,7 +12,6 @@ namespace tegra::va {
 namespace {
 
 constexpr unsigned max_extent = 4096;
-constexpr std::size_t max_buffer_bytes = 32 * 1024 * 1024;
 
 template<class F>
 VAStatus protect(F &&run) noexcept
@@ -271,12 +270,27 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
         auto buffer = std::make_shared<Buffer>();
         buffer->owner = picture;
         buffer->element_size = size;
+        buffer->type = type;
         buffer->bytes.resize(size);
         if (data)
             std::memcpy(buffer->bytes.data(), data, size);
         *out = state.buffers.insert(std::move(buffer));
         return VA_STATUS_SUCCESS;
     });
+}
+
+VAStatus buffer_info(VADriverContextP ctx, VABufferID id, VABufferType *type,
+                     unsigned *size, unsigned *count)
+{
+    auto &state = display(ctx);
+    std::lock_guard lock(state.mutex);
+    const auto buffer = state.buffers.lookup(id);
+    if (!buffer)
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    *type = buffer->type;
+    *size = buffer->element_size;
+    *count = 1;
+    return VA_STATUS_SUCCESS;
 }
 
 VAStatus map_buffer(VADriverContextP ctx, VABufferID id, void **out)
@@ -340,6 +354,22 @@ bool full_region(const VARectangle *region, Nv12Layout layout)
                        region->width == layout.width && region->height == layout.height);
 }
 
+bool changes_color(const VAProcPipelineParameterBuffer &params)
+{
+    const auto &in = params.input_color_properties;
+    const auto &out = params.output_color_properties;
+    const auto differs = [](unsigned src, unsigned dst, unsigned unspecified) {
+        return dst != unspecified && dst != src;
+    };
+    return (params.output_color_standard != VAProcColorStandardNone &&
+            params.output_color_standard != params.surface_color_standard) ||
+           differs(in.color_range, out.color_range, 0) ||
+           differs(in.chroma_sample_location, out.chroma_sample_location, 0) ||
+           differs(in.colour_primaries, out.colour_primaries, 2) ||
+           differs(in.transfer_characteristics, out.transfer_characteristics, 2) ||
+           differs(in.matrix_coefficients, out.matrix_coefficients, 2);
+}
+
 VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, int count)
 {
     auto &state = display(ctx);
@@ -361,7 +391,10 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
         params.num_forward_references || params.num_backward_references ||
         params.num_additional_outputs || params.rotation_state != VA_ROTATION_NONE ||
         params.mirror_state != VA_MIRROR_NONE || params.output_hdr_metadata ||
-        params.filter_flags ||
+        (params.filter_flags != VA_FILTER_SCALING_DEFAULT &&
+         params.filter_flags != VA_FILTER_SCALING_HQ) ||
+        params.input_surface_flag || params.output_surface_flag || params.pipeline_flags ||
+        changes_color(params) ||
         !full_region(params.surface_region, source->layout) ||
         !full_region(params.output_region, picture->destination->layout))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -442,6 +475,7 @@ VAStatus create_image(VADriverContextP ctx, VAImageFormat *format, int width, in
         image->buffer = std::make_shared<Buffer>();
         image->buffer->bytes.resize(image->layout.data_size);
         image->buffer->element_size = image->layout.data_size;
+        image->buffer->type = VAImageBufferType;
         image->layout.buf = state.buffers.insert(image->buffer);
         try {
             image->layout.image_id = state.images.insert(image);
@@ -587,6 +621,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         table.vaDestroyContext = destroy_context;
         table.vaCreateBuffer = create_buffer;
         table.vaBufferSetNumElements = unsupported;
+        table.vaBufferInfo = buffer_info;
         table.vaMapBuffer = map_buffer;
         table.vaUnmapBuffer = unmap_buffer;
         table.vaDestroyBuffer = destroy_buffer;
@@ -596,6 +631,8 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         table.vaSyncSurface = sync_surface;
         table.vaSyncSurface2 = sync_surface2;
         table.vaQuerySurfaceStatus = surface_status;
+        table.vaQuerySurfaceError = unsupported;
+        table.vaPutSurface = unsupported;
         table.vaQueryImageFormats = image_formats;
         table.vaCreateImage = create_image;
         table.vaDeriveImage = unsupported;

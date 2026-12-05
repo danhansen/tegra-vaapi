@@ -32,6 +32,7 @@ struct Buffer {
     std::weak_ptr<Picture> owner;
     unsigned maps = 0;
     unsigned element_size = 0;
+    VABufferType type = VABufferTypeMax;
 };
 
 struct Image {
