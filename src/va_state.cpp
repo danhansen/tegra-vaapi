@@ -7,10 +7,10 @@
 namespace tegra::va {
 
 namespace {
-bool detect_h264(const std::shared_ptr<DrmDevice> &device)
+bool engine_available(const std::shared_ptr<DrmDevice> &device, unsigned engine)
 {
     try {
-        Channel channel(device->ioctl(), 0xf0);
+        Channel channel(device->ioctl(), engine);
         return channel.version() == 0x19 &&
                (channel.capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT);
     } catch (const std::system_error &) {
@@ -20,7 +20,8 @@ bool detect_h264(const std::shared_ptr<DrmDevice> &device)
 }
 
 Display::Display(int fd) : device(std::make_shared<DrmDevice>(fd)),
-                          h264_available(detect_h264(device)), vic_(device),
+                          h264_available(engine_available(device, 0xf0)),
+                          encode_available(engine_available(device, 0x21)), vic_(device),
                           worker_(&Display::process, this) {}
 
 Display::~Display()
@@ -43,8 +44,8 @@ std::shared_ptr<GemBuffer> Display::linear_for_readback(const Surface &surface)
     if (surface.backing)
         return surface.backing;
     auto linear = allocate(surface.layout);
-    if (surface.decoded)
-        vic_.detile_420(surface.decoded->pixels, surface.decoded->layout, linear, surface.layout,
+    if (surface.tiled)
+        vic_.detile_420(surface.tiled->pixels, surface.tiled->layout, linear, surface.layout,
                        VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
     return linear;
 }
@@ -70,13 +71,43 @@ VAStatus Display::queue(Job job)
         queued.destination->scheduled_owner.reset();
     }
     ++queued.destination->pending;
+    if (queued.encode) {
+        auto &coded = *queued.encode->coded;
+        coded.segment = {};
+        coded.queued = true;
+    }
     ready_.notify_all();
     return VA_STATUS_SUCCESS;
 }
 
 VAStatus Display::enqueue(Picture &picture)
 {
-    return queue({picture.source, picture.destination, std::nullopt, picture.source_region});
+    return queue({picture.source, picture.destination, std::nullopt, picture.source_region, std::nullopt});
+}
+
+VAStatus Display::enqueue_encode(Picture &picture)
+{
+    const auto &input = *picture.h264_encode;
+    const auto &seq = input.sequence ? input.sequence : picture.encode_sequence;
+    if (!seq || !input.picture)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const auto coded = buffers.lookup(input.picture->coded_buf);
+    if (!coded || coded->type != VAEncCodedBufferType ||
+        coded->owner.lock().get() != &picture)
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    if (coded->queued || coded->maps)
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    auto reconstructed = surfaces.lookup(input.picture->CurrPic.picture_id);
+    if (!reconstructed || reconstructed == picture.destination ||
+        reconstructed->layout.width != picture.destination->layout.width ||
+        reconstructed->layout.height != picture.destination->layout.height)
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+
+    const auto result = queue({picture.destination, std::move(reconstructed), std::nullopt,
+                               std::nullopt, Encode{picture.encode, coded, input.finish(*seq)}});
+    if (result == VA_STATUS_SUCCESS)
+        picture.encode_sequence = seq;
+    return result;
 }
 
 VAStatus Display::retain_h264_references(Picture &picture)
@@ -104,7 +135,7 @@ VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
             return VA_STATUS_ERROR_INVALID_SURFACE;
     Decode decode_job{picture.decode, std::move(data), std::move(picture.retained)};
     decode_job.data.picture.id = ++next_picture_id_;
-    return queue({nullptr, picture.destination, std::move(decode_job), std::nullopt});
+    return queue({nullptr, picture.destination, std::move(decode_job), std::nullopt, std::nullopt});
 }
 
 NvdecH264Result Display::decode(const Decode &job)
@@ -113,9 +144,9 @@ NvdecH264Result Display::decode(const Decode &job)
     for (std::size_t i = 0; i < job.refs.size(); ++i) {
         const auto &ref = job.refs[i];
         const auto &data = job.data.references[i];
-        if (!ref.surface->decoded || ref.surface->resident != ref.identity)
+        if (!ref.surface->tiled || ref.surface->resident != ref.identity)
             throw std::invalid_argument("VA H.264 reference backing has not decoded");
-        picture.refs.push_back({ref.identity, ref.surface->decoded->pixels,
+        picture.refs.push_back({ref.identity, ref.surface->tiled->pixels,
                                 static_cast<std::uint16_t>(data.frame_idx),
                                 data.TopFieldOrderCnt, data.BottomFieldOrderCnt,
                                 (data.flags & VA_PICTURE_H264_LONG_TERM_REFERENCE) != 0});
@@ -141,21 +172,40 @@ NvdecH264Result Display::decode(const Decode &job)
     }
 }
 
+namespace {
+template<class Predicate>
+bool wait_until(std::condition_variable &ready, std::unique_lock<std::mutex> &lock,
+                std::uint64_t timeout_ns, Predicate finished)
+{
+    if (timeout_ns == VA_TIMEOUT_INFINITE) {
+        ready.wait(lock, finished);
+        return true;
+    }
+    constexpr auto chunk = std::chrono::hours(24);
+    constexpr auto chunk_ns = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(chunk).count());
+    while (timeout_ns > chunk_ns) {
+        if (ready.wait_for(lock, chunk, finished))
+            return true;
+        timeout_ns -= chunk_ns;
+    }
+    return ready.wait_for(lock, std::chrono::nanoseconds(timeout_ns), finished);
+}
+}
+
+VAStatus Display::wait_coded(Buffer &buffer, std::unique_lock<std::mutex> &lock,
+                             std::uint64_t timeout_ns)
+{
+    if (!wait_until(ready_, lock, timeout_ns, [&] { return !buffer.queued; }))
+        return VA_STATUS_ERROR_TIMEDOUT;
+    return buffer.coded_result;
+}
+
 VAStatus Display::wait(Surface &surface, std::unique_lock<std::mutex> &lock,
                        std::uint64_t timeout_ns)
 {
-    const auto finished = [&] { return surface.pending == 0 && !surface.cpu_busy; };
-    if (timeout_ns == VA_TIMEOUT_INFINITE)
-        ready_.wait(lock, finished);
-    else {
-        constexpr auto chunk = std::chrono::hours(24);
-        constexpr auto chunk_ns = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(chunk).count());
-        while (timeout_ns > chunk_ns && !ready_.wait_for(lock, chunk, finished))
-            timeout_ns -= chunk_ns;
-        if (!finished() && !ready_.wait_for(lock, std::chrono::nanoseconds(timeout_ns), finished))
-            return VA_STATUS_ERROR_TIMEDOUT;
-    }
+    if (!wait_until(ready_, lock, timeout_ns, [&] { return surface.pending == 0 && !surface.cpu_busy; }))
+        return VA_STATUS_ERROR_TIMEDOUT;
     if (surface.failure == VA_STATUS_SUCCESS && surface.poisoned())
         return VA_STATUS_ERROR_OPERATION_FAILED;
     return surface.failure;
@@ -186,22 +236,34 @@ void Display::process()
                 if (ref.surface->failure != VA_STATUS_SUCCESS)
                     result = ref.surface->failure;
         lock.unlock();
-        std::optional<NvdecH264Result> decoded;
+        std::optional<TiledSurface> tiled;
+        std::vector<std::byte> packet;
         std::shared_ptr<GemBuffer> output;
         if (result == VA_STATUS_SUCCESS) {
-            const auto failed = job.decode ? VA_STATUS_ERROR_DECODING_ERROR
-                                           : VA_STATUS_ERROR_OPERATION_FAILED;
+            const auto failed = job.decode ? VA_STATUS_ERROR_DECODING_ERROR :
+                job.encode ? VA_STATUS_ERROR_ENCODING_ERROR : VA_STATUS_ERROR_OPERATION_FAILED;
             try {
                 if (job.decode) {
-                    decoded = decode(*job.decode);
+                    auto decoded = decode(*job.decode);
+                    tiled = TiledSurface{std::move(decoded.pixels), decoded.layout};
+                } else if (job.encode) {
+                    auto &encoded = *job.encode;
+                    auto &encoder = encoded.session->encoder;
+                    if (!encoder)
+                        encoder = std::make_unique<NvencH264>(device);
+                    const auto layout = NvencH264::input_layout();
+                    auto pixels = std::make_shared<GemBuffer>(device, layout.uv_offset + layout.chroma_size());
+                    packet = encoder->encode_idr(vic_, linear_for_readback(*job.source), job.source->layout,
+                                                 encoded.parameters, pixels);
+                    tiled = TiledSurface{std::move(pixels), layout};
                 } else {
                     output = job.destination->backing;
                     if (!output || output->poisoned())
                         output = allocate(job.destination->layout);
-                    if (job.source->decoded) {
+                    if (job.source->tiled) {
                         const auto region = job.source_region.value_or(
                             VicRect{0, 0, job.source->layout.width - 1, job.source->layout.height - 1});
-                        vic_.detile_420(job.source->decoded->pixels, job.source->decoded->layout,
+                        vic_.detile_420(job.source->tiled->pixels, job.source->tiled->layout,
                                        output, job.destination->layout, region);
                     } else {
                         vic_.blit_nv12(job.source->backing, job.source->layout,
@@ -219,7 +281,7 @@ void Display::process()
         }
         lock.lock();
         if (result == VA_STATUS_SUCCESS) {
-            job.destination->decoded = std::move(decoded);
+            job.destination->tiled = std::move(tiled);
             job.destination->backing = std::move(output);
             job.destination->resident = job.decode ? job.decode->data.picture.id : 0;
             job.destination->failure = VA_STATUS_SUCCESS;
@@ -231,6 +293,22 @@ void Display::process()
                     if (ref.surface->poisoned())
                         ref.surface->failure = result;
             job.destination->failure = result;
+        }
+        if (job.encode) {
+            auto &coded = *job.encode->coded;
+            if (result == VA_STATUS_SUCCESS) {
+                if (packet.size() <= coded.bytes.size()) {
+                    std::copy(packet.begin(), packet.end(), coded.bytes.data());
+                    coded.segment.size = packet.size();
+                    coded.segment.buf = coded.bytes.data();
+                    coded.segment.status = job.encode->parameters.qp;
+                } else {
+                    coded.segment.status = VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW;
+                    result = VA_STATUS_ERROR_NOT_ENOUGH_BUFFER;
+                }
+            }
+            coded.coded_result = result;
+            coded.queued = false;
         }
         if (job.source)
             --job.source->pending;

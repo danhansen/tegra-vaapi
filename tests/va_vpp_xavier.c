@@ -54,9 +54,12 @@ int main(int argc, char **argv)
     CHECK(profiles[0] == VAProfileNone && profiles[1] == VAProfileH264ConstrainedBaseline &&
           profiles[2] == VAProfileH264Main && profiles[3] == VAProfileH264High);
     for (int index = 1; index < 4; ++index) {
-        VAEntrypoint entrypoint[1];
+        VAEntrypoint entrypoint[2];
+        CHECK(vaMaxNumEntrypoints(va) <= 2);
         VA(vaQueryConfigEntrypoints(va, profiles[index], entrypoint, &count));
-        CHECK(count == 1 && entrypoint[0] == VAEntrypointVLD);
+        CHECK((count == 1 || (count == 2 && index == 2)) && entrypoint[0] == VAEntrypointVLD);
+        if (count == 2)
+            CHECK(entrypoint[1] == VAEntrypointEncSlice);
     }
 
     VAConfigID config;

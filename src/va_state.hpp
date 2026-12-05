@@ -2,6 +2,7 @@
 
 #include "objects.hpp"
 #include "va_h264.hpp"
+#include "va_h264_encode.hpp"
 
 #include <va/va_backend.h>
 
@@ -14,10 +15,15 @@ namespace tegra::va {
 
 struct DecodeSession;
 
+struct TiledSurface {
+    std::shared_ptr<GemBuffer> pixels;
+    BlockLinear420 layout;
+};
+
 struct Surface {
     Nv12Layout layout;
     std::shared_ptr<GemBuffer> backing;
-    std::optional<NvdecH264Result> decoded;
+    std::optional<TiledSurface> tiled;
     H264Slots::PictureId scheduled = 0, resident = 0;
     std::weak_ptr<DecodeSession> scheduled_owner;
     std::uint64_t write_epoch = 0;
@@ -27,7 +33,7 @@ struct Surface {
 
     bool poisoned() const
     {
-        return (backing && backing->poisoned()) || (decoded && decoded->pixels->poisoned());
+        return (backing && backing->poisoned()) || (tiled && tiled->pixels->poisoned());
     }
 };
 
@@ -45,6 +51,10 @@ struct DecodeSession {
     bool failed = false;
 };
 
+struct EncodeSession {
+    std::unique_ptr<NvencH264> encoder; // Display worker only.
+};
+
 struct DecodeReference {
     std::shared_ptr<Surface> surface;
     H264Slots::PictureId identity;
@@ -59,6 +69,9 @@ struct Picture {
     VASurfaceID destination_id = VA_INVALID_SURFACE;
     std::shared_ptr<DecodeSession> decode;
     std::optional<H264Input> h264;
+    std::shared_ptr<EncodeSession> encode;
+    std::optional<H264EncodeInput> h264_encode;
+    std::optional<VAEncSequenceParameterBufferH264> encode_sequence;
     std::vector<DecodeReference> retained;
 
     void reset()
@@ -69,6 +82,7 @@ struct Picture {
         source.reset();
         source_region.reset();
         h264.reset();
+        h264_encode.reset();
         retained.clear();
     }
 };
@@ -80,6 +94,9 @@ struct Buffer {
     bool copying = false;
     unsigned element_size = 0;
     VABufferType type = VABufferTypeMax;
+    bool queued = false;
+    VAStatus coded_result = VA_STATUS_ERROR_INVALID_BUFFER;
+    VACodedBufferSegment segment{};
 };
 
 struct Image {
@@ -103,11 +120,14 @@ public:
 
     std::shared_ptr<DrmDevice> device;
     const bool h264_available;
+    const bool encode_available;
     // These two fields are protected by the libva callback admission lock.
     unsigned calls = 0;
     bool closing = false;
 
     VAStatus enqueue(Picture &picture);
+    VAStatus enqueue_encode(Picture &picture);
+    VAStatus wait_coded(Buffer &buffer, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
     VAStatus retain_h264_references(Picture &picture);
     VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
     std::shared_ptr<GemBuffer> linear_for_readback(const Surface &surface);
@@ -121,11 +141,17 @@ private:
         H264DecodeData data;
         std::vector<DecodeReference> refs;
     };
+    struct Encode {
+        std::shared_ptr<EncodeSession> session;
+        std::shared_ptr<Buffer> coded;
+        NvencIdrParameters parameters;
+    };
     struct Job {
         std::shared_ptr<Surface> source;
         std::shared_ptr<Surface> destination;
         std::optional<Decode> decode;
         std::optional<VicRect> source_region;
+        std::optional<Encode> encode;
     };
     VAStatus queue(Job job);
     void process();
