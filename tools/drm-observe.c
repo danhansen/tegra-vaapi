@@ -6,11 +6,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <linux/dma-buf.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
@@ -22,11 +24,15 @@ static pthread_once_t initialize_once = PTHREAD_ONCE_INIT;
 static atomic_ulong sequence;
 static int (*real_ioctl)(int, unsigned long, ...);
 static FILE *log_file;
+static int buffer_capture;
+
+static int forward(int fd, unsigned long request, uintptr_t arg);
 
 static void initialize(void)
 {
     real_ioctl = dlsym(RTLD_NEXT, "ioctl");
     const char *path = getenv("TEGRA_DRM_TRACE");
+    buffer_capture = getenv("TEGRA_DRM_BUFFERS") != NULL;
     if (!path)
         return;
 
@@ -85,8 +91,133 @@ static int read_argument(unsigned long number, int fd, const char *operation,
     return 1;
 }
 
+// Optional diagnostic for a dedicated synthetic workload. The ordinary
+// observer records the original scheduling without an extra wait.
+struct channel_record {
+    int used, fd;
+    uint32_t context, engine_class;
+};
+
+struct mapping_record {
+    int used, fd;
+    uint32_t context, mapping, handle;
+};
+
+static struct channel_record channels[64];
+static struct mapping_record mappings[512];
+
+struct status_target {
+    int fd;
+    uint64_t offset;
+};
+
+static void forget_channel(int fd, uint32_t context)
+{
+    for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i)
+        if (channels[i].used && channels[i].fd == fd && channels[i].context == context)
+            channels[i].used = 0;
+    for (size_t i = 0; i < sizeof(mappings) / sizeof(mappings[0]); ++i)
+        if (mappings[i].used && mappings[i].fd == fd && mappings[i].context == context)
+            mappings[i].used = 0;
+}
+
+static int mapped_fd(int fd, uint32_t context, uint32_t mapping)
+{
+    for (size_t i = 0; i < sizeof(mappings) / sizeof(mappings[0]); ++i) {
+        if (!mappings[i].used || mappings[i].fd != fd ||
+            mappings[i].context != context || mappings[i].mapping != mapping)
+            continue;
+        struct drm_prime_handle export = {
+            .handle = mappings[i].handle,
+            .flags = DRM_CLOEXEC,
+            .fd = -1,
+        };
+        if (forward(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, (uintptr_t)&export) == 0)
+            return export.fd;
+        break;
+    }
+    return -1;
+}
+
+static void record_payload(unsigned long id, int drm_fd, const char *label, int dma_fd,
+                           uint64_t offset, size_t length)
+{
+    unsigned char bytes[2960];
+    struct stat info;
+    const long page = sysconf(_SC_PAGESIZE);
+    int ok = 0;
+
+    if (dma_fd >= 0 && page > 0 && length <= sizeof(bytes) &&
+        fstat(dma_fd, &info) == 0 && info.st_size > 0 &&
+        offset <= (uint64_t)info.st_size && length <= (uint64_t)info.st_size - offset) {
+        const size_t delta = offset % (uint64_t)page;
+        const size_t map_length = delta + length;
+        void *view = mmap(NULL, map_length, PROT_READ, MAP_SHARED, dma_fd, (off_t)(offset - delta));
+        if (view != MAP_FAILED) {
+            struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+            if (forward(dma_fd, DMA_BUF_IOCTL_SYNC, (uintptr_t)&sync) == 0) {
+                ok = snapshot((uintptr_t)view + delta, bytes, length);
+                sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+                if (forward(dma_fd, DMA_BUF_IOCTL_SYNC, (uintptr_t)&sync) < 0)
+                    ok = 0;
+            }
+            munmap(view, map_length);
+        }
+    }
+    prefix(id, drm_fd, label);
+    fprintf(log_file, " offset=%" PRIu64 " size=%zu", offset, length);
+    if (ok)
+        for (size_t i = 0; i < length; ++i)
+            fprintf(log_file, " %02x", (unsigned)bytes[i]);
+    else
+        fputs(" unavailable", log_file);
+    fputc('\n', log_file);
+}
+
+static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t method,
+                           const struct drm_tegra_submit_buf *reloc,
+                           struct status_target *status)
+{
+    uint32_t engine = 0;
+    for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i)
+        if (channels[i].used && channels[i].fd == fd && channels[i].context == context)
+            engine = channels[i].engine_class;
+
+    size_t config_size = 0;
+    switch (engine) {
+    case 0x21:
+    case 0x22:
+        if (method == 0x710)
+            config_size = 1024;
+        if (method == 0x718 && status->fd < 0) {
+            status->fd = mapped_fd(fd, context, reloc->mapping);
+            status->offset = reloc->reloc.target_offset;
+        }
+        break;
+    case 0xf0:
+    case 0xf5:
+        if (method == 0x404)
+            config_size = 1024;
+        if (method == 0x424 && status->fd < 0) {
+            status->fd = mapped_fd(fd, context, reloc->mapping);
+            status->offset = reloc->reloc.target_offset;
+        }
+        break;
+    case 0x5d:
+        if (method == 0x708)
+            config_size = 2960;
+        break;
+    }
+    if (config_size) {
+        const int dma = mapped_fd(fd, context, reloc->mapping);
+        record_payload(id, fd, "config.before", dma, reloc->reloc.target_offset, config_size);
+        if (dma >= 0)
+            close(dma);
+    }
+}
+
 static void record_submit(unsigned long number, int fd,
-                          const struct drm_tegra_channel_submit *job)
+                          const struct drm_tegra_channel_submit *job, struct status_target *status)
 {
     prefix(number, fd, "submit.begin");
     fprintf(log_file,
@@ -96,7 +227,8 @@ static void record_submit(unsigned long number, int fd,
 
     const uint32_t count = job->gather_data_words;
     uint32_t *words = count && count <= 16384 ? malloc(count * sizeof(*words)) : NULL;
-    if (words && snapshot(job->gather_data_ptr, words, count * sizeof(*words))) {
+    const int have_words = words && snapshot(job->gather_data_ptr, words, count * sizeof(*words));
+    if (have_words) {
         prefix(number, fd, "gather");
         for (uint32_t index = 0; index < count; ++index)
             fprintf(log_file, " %08" PRIx32, words[index]);
@@ -105,8 +237,6 @@ static void record_submit(unsigned long number, int fd,
         prefix(number, fd, "gather.unreadable");
         fputc('\n', log_file);
     }
-    free(words);
-
     if (job->bufs_ptr && job->num_bufs <= 1024) {
         for (uint32_t index = 0; index < job->num_bufs; ++index) {
             struct drm_tegra_submit_buf buf;
@@ -121,8 +251,14 @@ static void record_submit(unsigned long number, int fd,
                     buf.mapping, buf.flags,
                     (unsigned long long)buf.reloc.target_offset,
                     buf.reloc.gather_offset_words, buf.reloc.shift);
+            const uint32_t word = buf.reloc.gather_offset_words;
+            if (buffer_capture && have_words && word >= 2 && word < count &&
+                words[word - 2] == 0x10100002)
+                select_payload(number, fd, job->context, words[word - 1] * 4, &buf, status);
         }
     }
+
+    free(words);
 
     if (job->cmds_ptr && job->num_cmds <= 1024) {
         for (uint32_t index = 0; index < job->num_cmds; ++index) {
@@ -150,6 +286,14 @@ static void record_result(unsigned long number, int fd, unsigned long request,
         case DRM_IOCTL_TEGRA_CHANNEL_OPEN: {
             struct drm_tegra_channel_open op;
             memcpy(&op, arg, sizeof(op));
+            if (buffer_capture) {
+                forget_channel(fd, op.context);
+                for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i)
+                    if (!channels[i].used) {
+                        channels[i] = (struct channel_record){1, fd, op.context, op.host1x_class};
+                        break;
+                    }
+            }
             fprintf(log_file, " class=%#x ctx=%u version=%#x", op.host1x_class,
                     op.context, op.version);
             break;
@@ -163,12 +307,19 @@ static void record_result(unsigned long number, int fd, unsigned long request,
         case DRM_IOCTL_TEGRA_CHANNEL_CLOSE: {
             struct drm_tegra_channel_close op;
             memcpy(&op, arg, sizeof(op));
+            if (buffer_capture)
+                forget_channel(fd, op.context);
             fprintf(log_file, " ctx=%u", op.context);
             break;
         }
         case DRM_IOCTL_TEGRA_CHANNEL_UNMAP: {
             struct drm_tegra_channel_unmap op;
             memcpy(&op, arg, sizeof(op));
+            if (buffer_capture)
+                for (size_t i = 0; i < sizeof(mappings) / sizeof(mappings[0]); ++i)
+                    if (mappings[i].used && mappings[i].fd == fd &&
+                        mappings[i].context == op.context && mappings[i].mapping == op.mapping)
+                        mappings[i].used = 0;
             fprintf(log_file, " ctx=%u mapping=%u", op.context, op.mapping);
             break;
         }
@@ -182,6 +333,12 @@ static void record_result(unsigned long number, int fd, unsigned long request,
         case DRM_IOCTL_TEGRA_CHANNEL_MAP: {
             struct drm_tegra_channel_map op;
             memcpy(&op, arg, sizeof(op));
+            if (buffer_capture)
+                for (size_t i = 0; i < sizeof(mappings) / sizeof(mappings[0]); ++i)
+                    if (!mappings[i].used) {
+                        mappings[i] = (struct mapping_record){1, fd, op.context, op.mapping, op.handle};
+                        break;
+                    }
             fprintf(log_file, " ctx=%u handle=%u mapping=%u flags=%#x", op.context,
                     op.handle, op.mapping, op.flags);
             break;
@@ -252,6 +409,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     int trace = arg && log_file && observes(request, fd);
     int submit = request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT ||
                  request == OBSERVED_EXTENDED_SUBMIT;
+    struct status_target status = {.fd = -1};
     unsigned long number = 0;
     if (trace) {
         number = atomic_fetch_add(&sequence, 1) + 1;
@@ -259,7 +417,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         union ioctl_snapshot input;
         if (read_argument(number, fd, "ioctl.input", arg, _IOC_SIZE(request), &input)
             && submit)
-            record_submit(number, fd, &input.job);
+            record_submit(number, fd, &input.job, &status);
         fflush(log_file);
         funlockfile(log_file);
     }
@@ -267,6 +425,19 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     errno = incoming_errno;
     int result = forward(fd, request, arg);
     int result_errno = errno;
+    int waited = 0;
+    if (submit && status.fd >= 0 && result == 0) {
+        struct drm_tegra_channel_submit completed;
+        struct timespec now;
+        if (snapshot(arg, &completed, sizeof(completed)) && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+            struct drm_tegra_syncpoint_wait wait = {
+                .id = completed.syncpt.id,
+                .threshold = completed.syncpt.value,
+                .timeout_ns = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec + 2000000000LL,
+            };
+            waited = forward(fd, DRM_IOCTL_TEGRA_SYNCPOINT_WAIT, (uintptr_t)&wait) == 0;
+        }
+    }
     if (trace) {
         union ioctl_snapshot output;
         flockfile(log_file);
@@ -276,6 +447,10 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
             prefix(number, fd, "ioctl.end");
             fprintf(log_file, " request=%#lx rc=%d errno=%d unreadable\n",
                     request, result, result < 0 ? result_errno : 0);
+        }
+        if (status.fd >= 0) {
+            record_payload(number, fd, "status.after", waited ? status.fd : -1, status.offset, 64);
+            close(status.fd);
         }
         fflush(log_file);
         funlockfile(log_file);
