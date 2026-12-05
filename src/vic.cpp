@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <optional>
 #include <stdexcept>
 #include <system_error>
 
@@ -155,7 +156,8 @@ Vic42::Vic42(std::shared_ptr<const DrmDevice> device)
       config_map_(engine_, config_, DRM_TEGRA_CHANNEL_MAP_READ),
       filter_map_(engine_, filters_, DRM_TEGRA_CHANNEL_MAP_READ)
 {
-    std::fill_n(filters_->data(), filters_->size(), std::byte{0});
+    auto map = filters_->map_cpu();
+    std::fill_n(map.data(), filters_->size(), std::byte{0});
     if (syncpoint_.id() >= increment_on_engine_done)
         throw std::invalid_argument("syncpoint ID does not fit the VIC4.2 completion opcode");
 }
@@ -187,12 +189,20 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     if (pending_destination_)
         throw std::logic_error("VIC session has an unresolved job");
 
+    auto destination_use = destination.buffer->access_.reserve();
+    std::optional<BackingAccess::Reservation> source_use;
+    if (source.luma)
+        source_use.emplace(source.buffer->access_.reserve());
+
     auto target = std::make_unique<ChannelMapping>(engine_, destination.buffer,
                                                     DRM_TEGRA_CHANNEL_MAP_WRITE);
     std::unique_ptr<ChannelMapping> input;
     if (source.luma)
         input = std::make_unique<ChannelMapping>(engine_, source.buffer, DRM_TEGRA_CHANNEL_MAP_READ);
-    std::copy(config.begin(), config.end(), config_->data());
+    {
+        auto map = config_->map_cpu();
+        std::copy(config.begin(), config.end(), map.data());
+    }
     Gather gather(40);
     write_method(gather, application_id, 1);
     write_method(gather, control, (vic42_config_size / 16) << 16);
@@ -226,10 +236,20 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
 
     pending_destination_ = std::move(target);
     pending_source_ = std::move(input);
-    if (engine_->device().ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
-        throw std::system_error(errno, std::generic_category(), "submit VIC fill");
-    if (!syncpoint_.wait(submit.syncpt.value, std::chrono::seconds(2)))
-        throw std::runtime_error("VIC fill completion timed out");
+    try {
+        if (engine_->device().ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
+            throw std::system_error(errno, std::generic_category(), "submit VIC operation");
+        if (!syncpoint_.wait(submit.syncpt.value, std::chrono::seconds(2)))
+            throw std::runtime_error("VIC completion timed out");
+    } catch (...) {
+        // A failed or timed-out submit can already be in the channel. The
+        // job keeps the objects pinned in the kernel. Block CPU or engine
+        // reuse of either backing even if this session is destroyed.
+        destination_use.poison();
+        if (source_use)
+            source_use->poison();
+        throw;
+    }
     pending_source_.reset();
     pending_destination_.reset();
 }

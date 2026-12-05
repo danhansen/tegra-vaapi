@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backing.hpp"
 #include "drm.hpp"
 
 #include <cstddef>
@@ -22,23 +23,40 @@ private:
     Ioctl ioctl_;
 };
 
-class GemBuffer {
+class GemBuffer : public std::enable_shared_from_this<GemBuffer> {
 public:
     GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size);
     ~GemBuffer();
     GemBuffer(const GemBuffer &) = delete;
     GemBuffer &operator=(const GemBuffer &) = delete;
 
-    std::byte *data() { return static_cast<std::byte *>(mapping_); }
-    const std::byte *data() const { return static_cast<const std::byte *>(mapping_); }
+    class CpuMap {
+    public:
+        CpuMap(CpuMap &&) noexcept = default;
+        CpuMap &operator=(CpuMap &&) = delete;
+
+        std::byte *data() const { return static_cast<std::byte *>(buffer_->mapping_); }
+
+    private:
+        friend class GemBuffer;
+        explicit CpuMap(std::shared_ptr<GemBuffer> buffer)
+            : buffer_(std::move(buffer)), reservation_(buffer_->access_.reserve()) {}
+
+        std::shared_ptr<GemBuffer> buffer_;
+        BackingAccess::Reservation reservation_;
+    };
+
+    CpuMap map_cpu() { return CpuMap(shared_from_this()); }
     std::size_t size() const { return size_; }
 
 private:
     friend class ChannelMapping;
+    friend class Vic42;
     std::shared_ptr<const DrmDevice> device_;
     std::size_t size_;
     std::uint32_t handle_ = 0;
     void *mapping_ = nullptr;
+    BackingAccess access_;
 };
 
 class EngineChannel {
