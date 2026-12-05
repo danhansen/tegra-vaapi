@@ -88,8 +88,7 @@ void decode_sequence(tegra::NvdecHevc &decoder, const tegra::HevcSequence &seque
         retained = std::move(next_refs);
         std::cout << "picture=" << picture.id << " poc=" << picture.poc
                   << " skip_bits=" << slice.skip_bits << " intra=" << decoded.intra_blocks
-                  << " inter=" << decoded.inter_blocks << '
-';
+                  << " inter=" << decoded.inter_blocks << '\n';
     }
     if (displayed.empty() || *displayed.rbegin() + 1 != static_cast<int>(displayed.size()))
         throw std::runtime_error("HEVC fixture does not contain contiguous display POCs");
@@ -112,8 +111,7 @@ int main(int argc, char **argv)
             return 2;
     }
     if (argc < 4 || (repeat && sequence)) {
-        std::cerr << "usage: " << argv[0] << " RENDER_NODE INPUT.annexb OUTPUT [--main10] [--repeat|--sequence]
-";
+        std::cerr << "usage: " << argv[0] << " RENDER_NODE INPUT.annexb OUTPUT [--main10] [--repeat|--sequence]\n";
         return 2;
     }
     try {
@@ -144,15 +142,13 @@ int main(int argc, char **argv)
                 throw std::runtime_error("HEVC workspace reuse overwrote a retained picture");
             write_picture(vic, decoded, image, output, 0);
             std::cout << "HEVC " << parameters.depth << "-bit IDR verified "
-                      << decoded.intra_blocks << " intra blocks
-";
+                      << decoded.intra_blocks << " intra blocks\n";
         }
         output.close();
         if (!output)
             throw std::runtime_error("could not close NVDEC output");
     } catch (const std::exception &error) {
-        std::cerr << error.what() << '
-';
+        std::cerr << error.what() << '\n';
         return 1;
     }
 }
