@@ -29,6 +29,7 @@ static int bitstream_capture;
 static int motion_capture;
 static int enc_setup_capture;
 static int hevc_capture;
+static int vp9_capture;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
 
@@ -41,6 +42,7 @@ static void initialize(void)
     motion_capture = getenv("TEGRA_DRM_H264_MOTION") != NULL;
     enc_setup_capture = getenv("TEGRA_DRM_NVENC_SETUP") != NULL;
     hevc_capture = getenv("TEGRA_DRM_HEVC_SETUP") != NULL;
+    vp9_capture = getenv("TEGRA_DRM_VP9_SETUP") != NULL;
     if (!path)
         return;
 
@@ -124,6 +126,9 @@ struct status_target {
     int motion_fd;
     uint32_t motion_mapping, motion_word;
     uint64_t motion_offset;
+    int counts_fd;
+    uint32_t counts_mapping, counts_word;
+    uint64_t counts_offset;
 };
 
 static struct status_target *active_status[64];
@@ -258,6 +263,30 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
         if (method == 0x404) {
             config_size = 1024;
             full_setup = hevc_capture && codec == 7;
+            if (vp9_capture && codec == 9)
+                config_size = 256;
+        }
+        if (vp9_capture && codec == 9) {
+            const uint64_t offset = reloc->reloc.target_offset;
+            if (method == 0x5c4 && status->counts_fd < 0) {
+                status->counts_fd = mapped_fd(fd, context, reloc->mapping);
+                status->counts_offset = offset;
+                status->counts_mapping = reloc->mapping;
+                status->counts_word = reloc->reloc.gather_offset_words;
+            } else if (method == 0x408 || method == 0x5c0 || method == 0x5d0) {
+                const int dma = mapped_fd(fd, context, reloc->mapping);
+                size_t length = method == 0x408 ? 65536 : method == 0x5c0 ? 3744 : 1792;
+                struct stat info;
+                if (dma >= 0 && fstat(dma, &info) == 0 && info.st_size > 0 &&
+                    offset < (uint64_t)info.st_size && (uint64_t)info.st_size - offset < length)
+                    length = (size_t)((uint64_t)info.st_size - offset);
+                const char *label = method == 0x408 ? "stream.before" :
+                    method == 0x5c0 ? "probabilities.before" : "tiles.before";
+                record_payload(id, fd, label, dma, offset, length, method, reloc->mapping,
+                               reloc->reloc.gather_offset_words);
+                if (dma >= 0)
+                    close(dma);
+            }
         }
         // Diagnostic for the second picture of the pinned 1280x720 fixture.
         // Its colocated slot is one and the slot span is 235520 bytes.
@@ -531,7 +560,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     int trace = arg && log_file && observes(request, fd);
     int submit = request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT ||
                  request == OBSERVED_EXTENDED_SUBMIT;
-    struct status_target status = {.fd = -1, .writer_slot = -1, .motion_fd = -1};
+    struct status_target status = {.fd = -1, .writer_slot = -1, .motion_fd = -1, .counts_fd = -1};
     unsigned long number = 0;
     if (trace) {
         number = atomic_fetch_add(&sequence, 1) + 1;
@@ -608,6 +637,11 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
                                0x414, status.motion_mapping, status.motion_word);
             }
             close(status.motion_fd);
+        }
+        if (status.counts_fd >= 0) {
+            record_payload(number, fd, "counts.after", waited && !status.ambiguous ? status.counts_fd : -1,
+                           status.counts_offset, 13264, 0x5c4, status.counts_mapping, status.counts_word);
+            close(status.counts_fd);
         }
         fflush(log_file);
         funlockfile(log_file);

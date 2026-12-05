@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRM_OBSERVER IMAGE FFMPEG NVMPI_LIB_DIR FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+observer=$(realpath -- "$1")
+image=$2
+ffmpeg=$(realpath -- "$3")
+lib=$(realpath -- "$4")
+fixtures=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+{
+    uname -r
+    podman image inspect "$image" --format '{{.Id}}'
+    sha256sum "$observer" "$ffmpeg" "$lib/"libnvmpi.so.1 "$fixtures/vp9-8.mkv" "$fixtures/vp9-10.mkv"
+} > "$out/manifest.txt"
+run=(podman run --rm --network none --cap-drop ALL --group-add keep-groups
+    --security-opt label=disable --security-opt no-new-privileges
+    --device /dev/dri/renderD128 --device /dev/host1x-fence --device /dev/nvmap --device /dev/nvsciipc
+    --device /dev/nvgpu/igpu0/ctrl --device /dev/nvgpu/igpu0/power --device /dev/null:/dev/v4l2-nvdec
+    -v "$out:/out" -v "$observer:/observer.so:ro" -v "$ffmpeg:/ffmpeg:ro" -v "$lib:/patched:ro"
+    -v "$fixtures/vp9-8.mkv:/vp9-8.mkv:ro" -v "$fixtures/vp9-10.mkv:/vp9-10.mkv:ro"
+    -e LD_LIBRARY_PATH=/patched:/opt/jetson/lib --entrypoint /usr/bin/timeout "$image" -k 2 25)
+result=0
+for depth in 8 10; do
+    output_format=()
+    format=nv12
+    if [[ $depth == 10 ]]; then
+        format=p010le
+        output_format=(-output_format p010le)
+    fi
+    name="vp9-$depth"
+    "${run[@]}" /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_BUFFERS=1 TEGRA_DRM_VP9_SETUP=1 \
+        TEGRA_DRM_TRACE="/out/$name.drm.log" /ffmpeg -nostdin -hide_banner -v verbose -xerror \
+        -c:v vp9_nvmpi "${output_format[@]}" -i "/$name.mkv" -an -frames:v 12 \
+        -c:v rawvideo -threads 1 -pix_fmt "$format" -f rawvideo "/out/$name.hardware" > "$out/$name.hardware.log" 2>&1
+    "${run[@]}" /ffmpeg -nostdin -hide_banner -v verbose -xerror -c:v vp9 -i "/$name.mkv" \
+        -an -frames:v 12 -c:v rawvideo -threads 1 -pix_fmt "$format" -f rawvideo "/out/$name.software" \
+        > "$out/$name.software.log" 2>&1
+    grep -q "pixfmt:$format" "$out/$name.hardware.log"
+    dec0=$("$tools/count-engine-submits" 0xf0 "$out/$name.drm.log")
+    dec1=$("$tools/count-engine-submits" 0xf5 "$out/$name.drm.log")
+    test "$((dec0 + dec1))" -ge 12
+    if cmp -s "$out/$name.hardware" "$out/$name.software"; then
+        printf 'VP9 %s-bit vendor output matches native software at %s\n' "$depth" "$format"
+    else
+        printf 'VP9 %s-bit outputs differ at %s\n' "$depth" "$format" >&2
+        result=1
+    fi
+    sha256sum "$out/$name.hardware" "$out/$name.software" "$out/$name.drm.log" >> "$out/manifest.txt"
+done
+exit "$result"
