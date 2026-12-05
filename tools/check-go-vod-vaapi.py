@@ -3,6 +3,7 @@
 
 import argparse
 import http.server
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -90,21 +91,27 @@ def read_progressive(response, begun, output):
     data = bytearray()
     boxes = []
     offset = 0
-    while chunk := response.read1(65536):
-        data.extend(chunk)
-        while len(data) - offset >= 8:
-            size, kind = struct.unpack_from(">I4s", data, offset)
-            if size == 1:
-                if len(data) - offset < 16:
+    try:
+        while chunk := response.read1(65536):
+            data.extend(chunk)
+            while len(data) - offset >= 8:
+                size, kind = struct.unpack_from(">I4s", data, offset)
+                if size == 1:
+                    if len(data) - offset < 16:
+                        break
+                    size = struct.unpack_from(">Q", data, offset + 8)[0]
+                if size < 8:
+                    raise RuntimeError("progressive stream has an invalid MP4 box size")
+                if size > len(data) - offset:
                     break
-                size = struct.unpack_from(">Q", data, offset + 8)[0]
-            if size < 8:
-                raise RuntimeError("progressive stream has an invalid MP4 box size")
-            if size > len(data) - offset:
-                break
-            boxes.append({"kind": kind.decode("ascii"), "offset": offset, "bytes": size,
-                          "seconds": time.monotonic() - begun})
-            offset += size
+                boxes.append({"kind": kind.decode("ascii"), "offset": offset, "bytes": size,
+                              "seconds": time.monotonic() - begun})
+                offset += size
+    except IncompleteRead as error:
+        data.extend(error.partial)
+        (output / "progressive.partial.mp4").write_bytes(data)
+        (output / "progressive-boxes.json").write_text(json.dumps({"boxes": boxes, "truncated": True}, indent=2))
+        raise RuntimeError(f"progressive HTTP body truncated after {len(data)} bytes") from error
     ended = time.monotonic() - begun
     (output / "progressive-boxes.json").write_text(json.dumps({"boxes": boxes, "eof_seconds": ended}, indent=2))
     if offset != len(data):
