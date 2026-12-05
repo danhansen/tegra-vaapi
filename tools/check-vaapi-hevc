@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 5 ]]; then
-    printf 'usage: %s DRIVER_DIR NATIVE_VA_HEVC_FFMPEG DRM_OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 5 && $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_VA_HEVC_FFMPEG DRM_OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR [SIZE]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -11,6 +11,13 @@ fixtures=$(realpath -- "$4")
 out=$(realpath -m -- "$5")
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+size=${6:-1280x720}
+if [[ ! $size =~ ^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$ ]]; then
+    printf 'invalid visible HEVC fixture size: %s\n' "$size" >&2
+    exit 2
+fi
+width=${size%x*}
+height=${size#*x}
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
 unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
@@ -24,6 +31,7 @@ unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HE
 for item in 'main 8 nv12' 'main10 10 p010le'; do
     read -r profile depth format <<< "$item"
     input="$fixtures/hevc-420-$depth.mkv"
+    if [[ $# == 6 ]]; then input="$fixtures/$size-$depth.mkv"; fi
     run="$out/$profile"
     sha256sum "$input" >> "$out/manifest.txt"
     timeout --kill-after=2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
@@ -39,10 +47,10 @@ for item in 'main 8 nv12' 'main10 10 p010le'; do
 
     "$ffmpeg" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$input" \
         -an -frames:v 12 -pix_fmt "$format" -f rawvideo "$run.software"
-    bytes=$((1280 * 720 * 3 / 2 * 12))
+    bytes=$((width * height * 3 / 2 * 12))
     if [[ "$depth" == 10 ]]; then bytes=$((bytes * 2)); fi
     test "$(wc -c < "$run.hardware")" -eq "$bytes"
     cmp "$run.hardware" "$run.software"
     sha256sum "$run.hardware" "$run.software" "$run.drm.log" >> "$out/manifest.txt"
-    printf '%s: 12 VA-decoded pictures match native software at %s\n' "$profile" "$format"
+    printf '%s %s: 12 VA-decoded pictures match native software at %s\n' "$size" "$profile" "$format"
 done
