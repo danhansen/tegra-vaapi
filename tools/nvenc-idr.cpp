@@ -65,7 +65,7 @@ void make_setup(Buffer &config, unsigned history, unsigned packet)
         set_le(data, surface + 28, 2); // Xavier GOB layout from the reference trace.
     }
     // Main, 4:2:0, POC type 0, 8-bit POC and progressive pictures.
-    set_le(data, 0x64, 77 | (1U << 16) | (4U << 24) | (1U << 28));
+    set_le(data, 0x64, 77 | (1U << 16) | (4U << 20) | (4U << 24) | (1U << 28));
     set_le(data, 0x68, (1U << 8) | (3U << 9)); // CABAC, four default L0 entries.
     set_le(data, 0x6c, 1U << 6); // Deblocking control is present.
     set_le(data, 0x70, (qp << 8) | (qp << 16) | (qp << 24));
