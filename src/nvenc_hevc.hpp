@@ -49,7 +49,7 @@ public:
     ~NvencHevc();
 
     static bool valid_extent(unsigned width, unsigned height);
-    static bool valid_level(unsigned level);
+    static bool valid_level(unsigned level, unsigned width, unsigned height, unsigned frame_rate = 0);
     Nv12Layout source_layout() const;
     NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);
     NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp);

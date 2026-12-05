@@ -221,7 +221,8 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     const auto &source = *picture.destination;
     auto reconstructed = surfaces.lookup(input.picture->decoded_curr_pic.picture_id);
     auto &session = *picture.encode;
-    const auto parameters = input.finish(*sequence, source.format, source.layout.width, source.layout.height);
+    const auto parameters = input.finish(*sequence, source.format, source.layout.width,
+                                         source.layout.height, picture.encode_frame_rate.value_or(0));
     const auto align32 = [](unsigned extent) { return (extent + 31) & ~31U; };
     if (!reconstructed || reconstructed == picture.destination || reconstructed->format != source.format ||
         reconstructed->layout.width < source.layout.width || reconstructed->layout.height < source.layout.height ||
@@ -242,6 +243,8 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
                                Encode{picture.encode, coded, parameters, reference}});
     if (result == VA_STATUS_SUCCESS) {
         picture.hevc_encode_sequence = sequence;
+        if (input.frame_rate)
+            picture.encode_frame_rate = input.frame_rate;
         session.scheduled_reference = reconstructed;
         session.reference_epoch = reconstructed->write_epoch;
         session.frame_num = parameters.poc;

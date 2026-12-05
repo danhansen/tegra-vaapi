@@ -316,10 +316,29 @@ bool NvencHevc::valid_extent(unsigned width, unsigned height)
     return width >= 320 && width <= 1920 && height >= 240 && height <= 1080 && (width | height) % 2 == 0;
 }
 
-bool NvencHevc::valid_level(unsigned level)
+bool NvencHevc::valid_level(unsigned level, unsigned width, unsigned height, unsigned frame_rate)
 {
-    constexpr std::array levels{30U, 60U, 63U, 90U, 93U, 120U, 123U, 150U, 153U};
-    return std::find(levels.begin(), levels.end(), level) != levels.end();
+    // HEVC Annex A dimensions and luma rate. The Main and Main10 DPB
+    // limit is at least six pictures at these bounds; the SPS signals five.
+    struct Limit { unsigned level, picture, rate; };
+    constexpr Limit limits[] = {
+        {30, 36864, 552960}, {60, 122880, 3686400}, {63, 245760, 7372800},
+        {90, 552960, 16588800}, {93, 983040, 33177600},
+        {120, 2228224, 66846720}, {123, 2228224, 133693440},
+        {150, 8912896, 267386880}, {153, 8912896, 534773760},
+    };
+    const auto match = std::find_if(std::begin(limits), std::end(limits),
+                                    [&](const Limit &limit) { return limit.level == level; });
+    if (match == std::end(limits) || !valid_extent(width, height))
+        return false;
+    const auto w = align(width, 32);
+    const auto h = align(height, 32);
+    const auto area = std::uint64_t(w) * h;
+    const auto rate_num = frame_rate & 0xffff;
+    const auto rate_den = std::max(1U, frame_rate >> 16);
+    return area <= match->picture && std::uint64_t(w) * w <= 8ULL * match->picture &&
+           std::uint64_t(h) * h <= 8ULL * match->picture &&
+           (!frame_rate || (rate_num && area * rate_num <= std::uint64_t(match->rate) * rate_den));
 }
 
 NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, Pixel420 format,
@@ -331,7 +350,7 @@ NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, un
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
         sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVENC channel does not match the qualified Xavier ABI");
-    if (!valid_level(level))
+    if (!valid_level(level, width, height))
         throw std::invalid_argument("unsupported HEVC Main tier level");
     work_ = std::make_unique<Workspace>(device_, channel_, make_layout(width, height, format));
 }

@@ -39,12 +39,12 @@ VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::ve
         if (misc != VAEncMiscParameterTypeFrameRate)
             return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
         VAEncMiscParameterFrameRate rate{};
-        if (frame_rate_seen || bytes.size() != sizeof(VAEncMiscParameterBuffer) + sizeof(rate))
+        if (frame_rate || bytes.size() != sizeof(VAEncMiscParameterBuffer) + sizeof(rate))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         std::memcpy(&rate, bytes.data() + sizeof(VAEncMiscParameterBuffer), sizeof(rate));
         if (!(rate.framerate & 0xffff) || rate.framerate_flags.value)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
-        frame_rate_seen = true;
+        frame_rate = rate.framerate;
         return VA_STATUS_SUCCESS;
     }
     default: return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
@@ -52,7 +52,7 @@ VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::ve
 }
 
 HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferHEVC &seq,
-                                           Pixel420 format, unsigned width, unsigned height) const
+                                           Pixel420 format, unsigned width, unsigned height, unsigned previous_rate) const
 {
     if (!picture || !slice)
         throw std::invalid_argument("incomplete HEVC encode picture");
@@ -65,7 +65,8 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     const int qp = static_cast<int>(p.pic_init_qp) + s.slice_qp_delta;
     const auto blocks = [](unsigned size) { return (size + 31) / 32; };
     if (!NvencHevc::valid_extent(width, height) || seq.general_profile_idc != (depth ? 2U : 1U) ||
-        !NvencHevc::valid_level(seq.general_level_idc) || seq.general_tier_flag ||
+        !NvencHevc::valid_level(seq.general_level_idc, width, height, frame_rate.value_or(previous_rate)) ||
+        seq.general_tier_flag || seq.vui_parameters_present_flag ||
         blocks(seq.pic_width_in_luma_samples) != blocks(width) ||
         blocks(seq.pic_height_in_luma_samples) != blocks(height) ||
         fields.chroma_format_idc != 1 || fields.separate_colour_plane_flag ||

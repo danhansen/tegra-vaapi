@@ -15,11 +15,11 @@ struct HevcEncodeInput {
     std::optional<VAEncSequenceParameterBufferHEVC> sequence;
     std::optional<VAEncPictureParameterBufferHEVC> picture;
     std::optional<VAEncSliceParameterBufferHEVC> slice;
-    bool frame_rate_seen = false;
+    std::optional<std::uint32_t> frame_rate;
 
     VAStatus append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes);
     HevcEncodeParameters finish(const VAEncSequenceParameterBufferHEVC &seq, Pixel420 format,
-                                unsigned width, unsigned height) const;
+                                unsigned width, unsigned height, unsigned previous_rate) const;
 };
 
 }  // namespace tegra::va
