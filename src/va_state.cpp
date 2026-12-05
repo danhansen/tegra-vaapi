@@ -279,7 +279,7 @@ void Display::process()
                     if (!encoder || encoded.session->needs_idr)
                         encoder = std::make_unique<NvencH264>(device);
                     const auto layout = NvencH264::input_layout();
-                    auto pixels = std::make_shared<GemBuffer>(device, layout.uv_offset + layout.chroma_size());
+                    auto pixels = std::make_shared<GemBuffer>(device, NvencH264::reconstruction_size(layout));
                     auto linear = linear_for_readback(*job.source);
                     auto output = encoded.reference
                         ? encoder->encode_p(vic_, linear, job.source->layout, encoded.parameters, pixels)

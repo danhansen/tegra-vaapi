@@ -24,10 +24,15 @@ struct NvencH264Result {
 
 class NvencH264 {
 public:
-    explicit NvencH264(std::shared_ptr<const DrmDevice> device);
+    explicit NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width = 320,
+                       unsigned height = 240);
     ~NvencH264();
 
-    static BlockLinear420 input_layout();
+    static constexpr unsigned min_width = 320, max_width = 1920;
+    static constexpr unsigned min_height = 240, max_height = 1080;
+    static bool valid_extent(unsigned width, unsigned height);
+    static BlockLinear420 input_layout(unsigned width = 320, unsigned height = 240);
+    static std::size_t reconstruction_size(const BlockLinear420 &layout);
     NvencH264Result encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                       Nv12Layout source_layout,
                                       const NvencIdrParameters &parameters = {},
@@ -45,6 +50,7 @@ private:
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint sync_;
+    const BlockLinear420 layout_;
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<ChannelMapping> pending_input_, pending_reconstruction_, pending_reference_;
     std::mutex mutex_;

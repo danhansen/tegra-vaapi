@@ -12,10 +12,31 @@
 namespace tegra {
 namespace {
 
-constexpr unsigned width = 320;
-constexpr unsigned height = 240;
-constexpr unsigned packet_capacity = width * height * 3;
-constexpr unsigned macroblocks = (width / 16) * (height / 16);
+constexpr unsigned page = 4096;
+constexpr unsigned plane_alignment = 128 * 1024;
+
+unsigned align(unsigned value, unsigned alignment)
+{
+    return (value + alignment - 1) & ~(alignment - 1);
+}
+
+unsigned plane_bytes(unsigned pitch, unsigned rows)
+{
+    return align(pitch * align(rows, 64), plane_alignment);
+}
+
+unsigned width_mb(const BlockLinear420 &layout) { return align(layout.width, 16) / 16; }
+unsigned height_mb(const BlockLinear420 &layout) { return align(layout.height, 16) / 16; }
+
+struct Sizes {
+    explicit Sizes(const BlockLinear420 &layout)
+        : macroblocks(width_mb(layout) * height_mb(layout)), packet_capacity(768 * macroblocks),
+          history(384 * width_mb(layout)),
+          colocated(align(64 * width_mb(layout) * align(height_mb(layout), 2), page)),
+          me(align(4 * align(width_mb(layout), 16) * align(height_mb(layout), 2), page)) {}
+
+    unsigned macroblocks, packet_capacity, history, colocated, me;
+};
 constexpr auto read = DRM_TEGRA_CHANNEL_MAP_READ;
 constexpr auto write = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 constexpr auto sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
@@ -105,7 +126,7 @@ void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant
     set_u16(data, quant + 82, 0x156);
 }
 
-void make_setup(Buffer &config, unsigned history, unsigned packet,
+void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes,
                 const NvencIdrParameters &parameters, unsigned idr_pic_id, unsigned frame)
 {
     const auto &headers = parameters.headers;
@@ -115,8 +136,8 @@ void make_setup(Buffer &config, unsigned history, unsigned packet,
     std::fill_n(data, config.backing->size(), std::byte{0});
     set_le(data, 0, 0xc5b70006); // NVENC 7.0 picture ABI.
     for (const unsigned surface : {0x04, 0x24, 0x44}) {
-        set_le(data, surface, (width - 1) | ((height - 1) << 16));
-        set_le(data, surface + 4, width | (width << 16));
+        set_le(data, surface, (16 * width_mb(layout) - 1) | ((16 * height_mb(layout) - 1) << 16));
+        set_le(data, surface + 4, layout.stride | (layout.stride << 16));
         set_le(data, surface + 28, 2); // Xavier GOB layout from the reference trace.
     }
     // This firmware writes slice data. Level signalling lives in the SPS.
@@ -151,7 +172,7 @@ void make_setup(Buffer &config, unsigned history, unsigned packet,
     constexpr unsigned quant_table = 0x1400;
     std::fill_n(data + 0xc8, 16, std::byte{0xfe});  // Empty reference lists.
     std::fill_n(data + 0xd8, 144, std::byte{0xff}); // Unused temporal distances and scales.
-    set_le(data, 0x170, macroblocks);
+    set_le(data, 0x170, sizes.macroblocks);
     if (frame) {
         data[0xc8] = std::byte{0}; // The previous reconstruction occupies L0 slot zero.
         data[0xd8] = std::byte{1}; // Temporal distance in frames.
@@ -168,13 +189,13 @@ void make_setup(Buffer &config, unsigned history, unsigned packet,
     set_le(data, 0x190, me_table);
     set_le(data, 0x194, md_table);
     set_le(data, 0x198, quant_table);
-    set_le(data, 0x19c, history);
-    set_le(data, 0x1a0, packet);
+    set_le(data, 0x19c, sizes.history);
+    set_le(data, 0x1a0, sizes.packet_capacity);
     set_le(data, 0x1a8, (frame ? 0U : 3U << 2) | (1U << 4) | (1U << 7));
     set_le(data, 0x1b4, 128); // Slice status follows the picture status.
 
     make_intra_tables(data, me_table, md_table, quant_table);
-    set_le(data, slice_table, macroblocks | (qp << 19));
+    set_le(data, slice_table, sizes.macroblocks | (qp << 19));
     set_le(data, slice_table + 8, (1U << 8) | (51U << 16));
     if (frame)
         set_le(data, slice_table + 12, 1); // Override the active L0 count to one.
@@ -199,8 +220,6 @@ void address(Gather &gather, unsigned reg, const Buffer &buffer, unsigned flags 
     address(gather, reg, buffer.mapping.range(0, buffer.backing->size()), flags);
 }
 
-constexpr unsigned plane_allocation = 131072;
-
 std::shared_ptr<EngineChannel> open_encoder(const std::shared_ptr<const DrmDevice> &device)
 {
     auto channel = std::make_shared<EngineChannel>(device, 0x21);
@@ -213,24 +232,33 @@ std::shared_ptr<EngineChannel> open_encoder(const std::shared_ptr<const DrmDevic
 }  // namespace
 
 struct NvencH264::Workspace {
-    Buffer config, status, packet, history, rate_control, colocated, rec_y, rec_uv;
-    std::shared_ptr<GemBuffer> tiled;
+    Sizes sizes;
+    Buffer config, status, packet, history, rate_control, colocated;
+    std::shared_ptr<GemBuffer> tiled, private_reconstruction;
     std::unique_ptr<Buffer> second_colocated;
     std::array<std::unique_ptr<Buffer>, 2> me;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device,
-              const std::shared_ptr<const EngineChannel> &channel)
-        : config(device, channel, 8192, read), status(device, channel, 4096, write),
-          packet(device, channel, 233472, write), history(device, channel, 8192, write),
-          rate_control(device, channel, 4096, write), colocated(device, channel, 20480, write),
-          rec_y(device, channel, plane_allocation, write),
-          rec_uv(device, channel, plane_allocation, write),
-          tiled(std::make_shared<GemBuffer>(device, 2 * plane_allocation)) {}
+              const std::shared_ptr<const EngineChannel> &channel, const BlockLinear420 &layout)
+        : sizes(layout), config(device, channel, 2 * page, read), status(device, channel, page, write),
+          packet(device, channel, align(sizes.packet_capacity, page), write),
+          history(device, channel, align(sizes.history, page), write),
+          rate_control(device, channel, page, write),
+          colocated(device, channel, sizes.colocated, write),
+          tiled(std::make_shared<GemBuffer>(device, NvencH264::reconstruction_size(layout)))
+    {
+        // VIC writes the visible rectangle. Initialize coded padding once
+        // so the encoder can also read the last partial macroblocks.
+        const auto cpu = tiled->map_cpu();
+        std::fill_n(cpu.data(), layout.uv_offset, std::byte{16});
+        std::fill_n(cpu.data() + layout.uv_offset, tiled->size() - layout.uv_offset, std::byte{128});
+    }
 };
 
-NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device)
+NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height)
     : device_(std::move(device)), channel_(open_encoder(device_)), sync_(device_->ioctl()),
-      workspace_(std::make_unique<Workspace>(device_, channel_))
+      layout_(input_layout(width, height)),
+      workspace_(std::make_unique<Workspace>(device_, channel_, layout_))
 {
     if (sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVENC syncpoint is outside the supported gather range");
@@ -238,9 +266,23 @@ NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device)
 
 NvencH264::~NvencH264() = default;
 
-BlockLinear420 NvencH264::input_layout()
+bool NvencH264::valid_extent(unsigned width, unsigned height)
 {
-    return {width, height, width, 1, plane_allocation, false};
+    return width >= min_width && width <= max_width && height >= min_height && height <= max_height &&
+           (width | height) % 2 == 0;
+}
+
+BlockLinear420 NvencH264::input_layout(unsigned width, unsigned height)
+{
+    if (!valid_extent(width, height))
+        throw std::invalid_argument("unsupported Xavier NVENC dimensions");
+    const auto pitch = align(width, 64);
+    return {width, height, pitch, 1, plane_bytes(pitch, height), false};
+}
+
+std::size_t NvencH264::reconstruction_size(const BlockLinear420 &layout)
+{
+    return layout.uv_offset + plane_bytes(layout.stride, align(layout.height, 16) / 2);
 }
 
 NvencH264Result NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
@@ -264,11 +306,12 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                         const NvencIdrParameters &parameters,
                                         std::shared_ptr<GemBuffer> reconstruction, bool predicted)
 {
-    const auto layout = input_layout();
+    const auto &layout = layout_;
+    const auto &sizes = workspace_->sizes;
     const auto &headers = parameters.headers;
     if (!source || source_layout.width != layout.width || source_layout.height != layout.height ||
         headers.width != layout.width || headers.height != layout.height ||
-        headers.level != 21 || parameters.qp < 1 || parameters.qp > 51 ||
+        parameters.qp < 1 || parameters.qp > 51 ||
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
         throw std::invalid_argument("picture is outside the qualified Main IDR configuration");
     auto header_bytes = h264_main_headers(headers);
@@ -276,7 +319,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (!predicted)
         output = header_bytes;
     // Packet storage must exist before hardware can advance the reference chain.
-    output.reserve(output.size() + packet_capacity);
+    output.reserve(output.size() + sizes.packet_capacity);
     const bool ip_compatible = (headers.poc_type == 2 || headers.poc_bits == 8) &&
         headers.frame_number_bits == 8 && headers.max_references == 1 &&
         headers.default_l0_references == 1;
@@ -300,26 +343,26 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         idr = next_idr;
     }
 
-    std::optional<BackingAccess::Reservation> reconstruction_use;
-    std::unique_ptr<ChannelMapping> reconstructed;
-    if (reconstruction) {
-        if (reconstruction == source ||
-            reconstruction->size() < layout.uv_offset + layout.chroma_size())
-            throw std::invalid_argument("invalid H.264 reconstructed surface");
-        reconstruction_use.emplace(reconstruction->access_.reserve());
-        reconstructed = std::make_unique<ChannelMapping>(channel_, reconstruction, write);
-    }
     auto &memory = *workspace_;
+    if (!reconstruction) {
+        if (!memory.private_reconstruction)
+            memory.private_reconstruction = std::make_shared<GemBuffer>(device_, reconstruction_size(layout));
+        reconstruction = memory.private_reconstruction;
+    }
+    if (reconstruction == source || reconstruction->size() < reconstruction_size(layout))
+        throw std::invalid_argument("invalid H.264 reconstructed surface");
+    auto reconstruction_use = reconstruction->access_.reserve();
+    auto reconstructed = std::make_unique<ChannelMapping>(channel_, reconstruction, write);
     std::optional<BackingAccess::Reservation> reference_use;
     std::unique_ptr<ChannelMapping> reference;
     if (predicted) {
         reference_use.emplace(last_reconstruction_->access_.reserve());
         reference = std::make_unique<ChannelMapping>(channel_, last_reconstruction_, read);
         if (!memory.second_colocated)
-            memory.second_colocated = std::make_unique<Buffer>(device_, channel_, 20480, write);
+            memory.second_colocated = std::make_unique<Buffer>(device_, channel_, sizes.colocated, write);
         for (auto &buffer : memory.me)
             if (!buffer)
-                buffer = std::make_unique<Buffer>(device_, channel_, 4096, write);
+                buffer = std::make_unique<Buffer>(device_, channel_, sizes.me, write);
         if (frame == 1)
             memory.me[0]->fill(std::byte{0});
     }
@@ -329,7 +372,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     auto input_use = memory.tiled->access_.reserve();
     auto input = std::make_unique<ChannelMapping>(channel_, memory.tiled, read);
     memory.status.fill(std::byte{0});
-    make_setup(memory.config, 7680, packet_capacity, parameters, idr, frame);
+    make_setup(memory.config, layout, sizes, parameters, idr, frame);
 
     tegra::Gather gather(64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
@@ -353,13 +396,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         address(gather, 0x728, frame & 1 ? memory.colocated : *memory.second_colocated);
     }
     address(gather, 0x72c, frame & 1 ? *memory.second_colocated : memory.colocated);
-    if (reconstructed) {
-        address(gather, 0x730, reconstructed->range(0, layout.luma_size()), sector);
-        address(gather, 0x74c, reconstructed->range(layout.uv_offset, layout.chroma_size()), sector);
-    } else {
-        address(gather, 0x730, memory.rec_y, sector);
-        address(gather, 0x74c, memory.rec_uv, sector);
-    }
+    address(gather, 0x730, reconstructed->range(0, layout.luma_size()), sector);
+    address(gather, 0x74c, reconstructed->range(layout.uv_offset, layout.chroma_size()), sector);
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync_.id());
@@ -387,8 +425,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
             throw std::runtime_error("H.264 NVENC picture timed out");
     } catch (...) {
         input_use.poison();
-        if (reconstruction_use)
-            reconstruction_use->poison();
+        reconstruction_use.poison();
         if (reference_use)
             reference_use->poison();
         throw;
@@ -409,8 +446,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto average_qp = get_le(report.data(), 20) >> 16;
     // The qualified Xavier path reports low status word 2 for valid output.
     if (index != index_ || (code != 0 && code != 2) || type_and_slices != (predicted ? 0x10000U : 0x10003U) ||
-        bits % 8 || bits / 8 < 5 || start || end != bits / 8 || end > packet_capacity ||
-        intra + inter != macroblocks || (!predicted && inter) || average_qp > 51)
+        bits % 8 || bits / 8 < 5 || start || end != bits / 8 || end > sizes.packet_capacity ||
+        intra + inter != sizes.macroblocks || (!predicted && inter) || average_qp > 51)
         throw std::runtime_error("invalid NVENC packet status (index " + std::to_string(index) +
                                  ", status " + std::to_string(code) + ", bits " + std::to_string(bits) + ")");
 
