@@ -88,6 +88,11 @@ int main(int argc, char **argv)
     VASurfaceStatus status;
     CHECK(vaQuerySurfaceStatus(va, surfaces[0], &status) == VA_STATUS_ERROR_INVALID_SURFACE);
     VA(vaSyncSurface(va, surfaces[2]));
+    VA(vaDestroyImage(va, image.image_id));
+    VA(vaCreateImage(va, &format, 64, 32, &image));
+    VA(vaMapBuffer(va, image.buf, &pixels));
+    memset(pixels, 0xff, image.data_size);
+    VA(vaUnmapBuffer(va, image.buf));
     VA(vaGetImage(va, surfaces[2], 0, 0, 64, 32, image.image_id));
     VA(vaMapBuffer(va, image.buf, &pixels));
     CHECK(memcmp(pixels, expected, sizeof(expected)) == 0);

@@ -23,6 +23,11 @@ int main()
         picture.finish();
         std::abort();
     } catch (const std::invalid_argument &) {}
+    try {
+        picture.append(static_cast<SlicePiece>(4), packet.data(), packet.size(), 2, 1);
+        std::abort();
+    } catch (const std::invalid_argument &) {}
+    picture.append(SlicePiece::continuation, packet.data(), packet.size(), 2, 1);
     picture.append(SlicePiece::end, packet.data(), packet.size(), 2, 1);
     picture.append(SlicePiece::complete, packet.data(), packet.size(), 4, 2);
     try {
@@ -30,11 +35,11 @@ int main()
         std::abort();
     } catch (const std::length_error &) {}
     const auto stream = picture.finish();
-    CHECK(stream.offsets == (std::vector<std::uint32_t>{0, 5, 10}));
-    CHECK(stream.bytes.size() == 26);
+    CHECK(stream.offsets == (std::vector<std::uint32_t>{0, 6, 11}));
+    CHECK(stream.bytes.size() == 27);
     CHECK(stream.bytes.at(2) == std::byte{1} && stream.bytes.at(3) == std::byte{0x65});
-    CHECK(stream.bytes.at(4) == std::byte{0x1a} && stream.bytes.at(8) == std::byte{0x41});
-    CHECK(stream.bytes.at(13) == std::byte{11});
+    CHECK(stream.bytes.at(4) == std::byte{0x1a} && stream.bytes.at(9) == std::byte{0x41});
+    CHECK(stream.bytes.at(14) == std::byte{11});
 
     tegra::H264Slices bounded(20, 1);
     try {

@@ -27,7 +27,18 @@ void H264Slices::append(SlicePiece piece, const std::byte *buffer, std::size_t b
 {
     if (!buffer || !count || offset > buffer_size || count > buffer_size - offset)
         throw std::invalid_argument("H.264 slice data range is outside its buffer");
-    const bool starts = piece == SlicePiece::complete || piece == SlicePiece::begin;
+    bool starts = false;
+    switch (piece) {
+    case SlicePiece::complete:
+    case SlicePiece::begin:
+        starts = true;
+        break;
+    case SlicePiece::continuation:
+    case SlicePiece::end:
+        break;
+    default:
+        throw std::invalid_argument("unknown H.264 slice piece");
+    }
     if (starts == partial_)
         throw std::invalid_argument("H.264 slice pieces are out of order");
     if (starts && offsets_.size() == max_slices_)
@@ -37,8 +48,11 @@ void H264Slices::append(SlicePiece piece, const std::byte *buffer, std::size_t b
     if (prefix > remaining || count > remaining - prefix)
         throw std::length_error("H.264 slice stream limit");
 
-    if (starts)
-        offsets_.reserve(offsets_.size() + 1);
+    if (starts && offsets_.size() == offsets_.capacity()) {
+        const auto capacity = offsets_.capacity();
+        const auto next = capacity <= max_slices_ / 2 ? capacity * 2 : max_slices_;
+        offsets_.reserve(next ? next : 1);
+    }
     // Allocate before mutating either vector so a failed append is retryable.
     const auto required = bytes_.size() + prefix + count;
     if (required > bytes_.capacity()) {
