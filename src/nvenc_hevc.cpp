@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -364,6 +365,8 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (failed_ || std::any_of(work.recon.begin(), work.recon.end(),
                                [](const auto &recon) { return recon && recon->poisoned(); }))
         throw std::logic_error("HEVC encoder requires a new session after a failed submission");
+    if (index_ == std::numeric_limits<unsigned>::max())
+        throw std::overflow_error("HEVC encoder picture index exhausted");
     if (predicted && (!index_ || work.frame == 255))
         throw std::invalid_argument("HEVC P picture needs a current IDR prediction chain");
     const unsigned frame = predicted ? work.frame + 1 : 0;
@@ -461,10 +464,11 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         bytes <= prefix + 2 || data[prefix] != ((predicted ? 1U : 19U) << 1) || data[prefix + 1] != 1)
         throw std::runtime_error("HEVC NVENC output is missing the requested picture NAL unit");
 
+    // Commit prediction state only after the caller's access unit is ready.
+    result.insert(result.end(), payload.data(), payload.data() + bytes);
     ++index_;
     work.frame = frame;
     failed_ = false;
-    result.insert(result.end(), payload.data(), payload.data() + bytes);
     return {std::move(result), coded_cells, inter_cells};
 }
 }  // namespace tegra
