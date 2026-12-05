@@ -126,9 +126,6 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
     tegra::Vic42 vic(device);
     std::map<int, std::shared_ptr<tegra::GemBuffer>> surfaces;
     std::map<int, std::vector<unsigned char>> presentation;
-    const bool delayed_display = std::getenv("TEGRA_H264_PREVIOUS_DISPLAY") != nullptr;
-    tegra::NvdecH264Result previous{};
-    int previous_order = 0;
     for (unsigned index = 0; index < streams.size(); ++index) {
         tegra::H264Picture picture;
         picture.controls = controls;
@@ -154,27 +151,14 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
                     throw std::runtime_error("could not save the direct firmware setup");
             };
         }
-        if (delayed_display)
-            picture.previous_display = previous.pixels;
         const auto decoded = decoder.decode(streams[index], picture, observer);
         std::printf("NVDEC picture %u POC %d completed %u macroblocks with no reported errors\n",
                     index, picture.top_order, decoded.macroblocks);
         if (picture.reference && !surfaces.emplace(picture.top_order, decoded.pixels).second)
             throw std::runtime_error("duplicate fixture reference picture order");
-        if (!delayed_display) {
-            if (!presentation.emplace(picture.top_order, detile(device, vic, decoded)).second)
-                throw std::runtime_error("duplicate fixture output picture order");
-        } else {
-            if (previous.pixels &&
-                !presentation.emplace(previous_order, detile(device, vic, previous)).second)
-                throw std::runtime_error("duplicate fixture output picture order");
-            previous = decoded;
-            previous_order = picture.top_order;
-        }
+        if (!presentation.emplace(picture.top_order, detile(device, vic, decoded)).second)
+            throw std::runtime_error("duplicate fixture output picture order");
     }
-    if (previous.pixels &&
-        !presentation.emplace(previous_order, detile(device, vic, previous)).second)
-        throw std::runtime_error("duplicate last fixture picture order");
     std::vector<unsigned char> frames;
     frames.reserve(streams.size() * fixture_layout.size());
     for (const auto &output : presentation)
