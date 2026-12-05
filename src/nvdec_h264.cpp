@@ -181,7 +181,8 @@ constexpr auto scratch = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 }  // namespace
 
 struct NvdecH264::Workspace {
-    JobBuffer colocated, history, mbhist, histogram;
+    JobBuffer colocated, history, mbhist, histogram, config, slices, status;
+    std::unique_ptr<JobBuffer> bitstream;
 
     Workspace(const std::shared_ptr<const EngineChannel> &channel,
               const std::shared_ptr<const DrmDevice> &device, const BlockLinear420 &layout,
@@ -189,21 +190,19 @@ struct NvdecH264::Workspace {
         : colocated(channel, device, colocated_slot_bytes(layout) * reference_slots, scratch),
           history(channel, device, history_bytes(layout), scratch),
           mbhist(channel, device, mbhist_bytes(layout), scratch),
-          histogram(channel, device, scratch_alignment, scratch) {}
+          histogram(channel, device, scratch_alignment, scratch),
+          config(channel, device, scratch_alignment, input),
+          slices(channel, device, scratch_alignment, input),
+          status(channel, device, scratch_alignment, scratch) {}
 };
 
 struct NvdecH264::Job {
-    JobBuffer config, bitstream, slices, status, pixels;
+    JobBuffer pixels;
     std::array<std::unique_ptr<ChannelMapping>, H264Slots::slot_count> refs;
 
     Job(const std::shared_ptr<const EngineChannel> &channel,
-        const std::shared_ptr<const DrmDevice> &device, const H264SliceStream &stream,
-        const BlockLinear420 &layout)
-        : config(channel, device, scratch_alignment, input),
-          bitstream(channel, device, stream.bytes.size() + scratch_alignment, input),
-          slices(channel, device, scratch_alignment, input),
-          status(channel, device, scratch_alignment, scratch),
-          pixels(channel, device, layout.uv_offset + layout.chroma_size(), scratch) {}
+        const std::shared_ptr<const DrmDevice> &device, const BlockLinear420 &layout)
+        : pixels(channel, device, layout.uv_offset + layout.chroma_size(), scratch) {}
 };
 
 NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
@@ -237,7 +236,16 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         reference_ids.push_back(ref.id);
     const auto plan = slots_.plan(picture.id, reference_ids, picture.idr, picture.reference);
 
-    auto job = std::make_unique<Job>(channel_, device_, stream, layout_);
+    // The previous OP_DONE was verified before pending_ was cleared. Reuse
+    // these mappings only while this session has no unresolved submission.
+    auto &workspace = *workspace_;
+    const auto required = stream.bytes.size() + scratch_alignment;
+    if (!workspace.bitstream || workspace.bitstream->buffer->size() < required) {
+        const auto capacity = align(required, scratch_alignment);
+        workspace.bitstream = std::make_unique<JobBuffer>(channel_, device_, capacity, input);
+    }
+
+    auto job = std::make_unique<Job>(channel_, device_, layout_);
     std::vector<BackingAccess::Reservation> reference_uses;
     reference_uses.reserve(picture.refs.size());
     for (std::size_t index = 0; index < picture.refs.size(); ++index) {
@@ -253,20 +261,26 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         pack(setup.data(), stream, picture, plan, layout_);
         if (observer)
             observer(setup);
-        auto map = job->config.buffer->map_cpu();
+        auto map = workspace.config.buffer->map_cpu();
         std::copy(setup.begin(), setup.end(), map.data());
     }
     {
-        auto map = job->bitstream.buffer->map_cpu();
+        auto map = workspace.bitstream->buffer->map_cpu();
         std::copy(stream.bytes.begin(), stream.bytes.end(), map.data());
+        std::fill_n(map.data() + stream.bytes.size(), scratch_alignment, std::byte{0});
     }
     {
-        auto map = job->slices.buffer->map_cpu();
+        auto map = workspace.slices.buffer->map_cpu();
         // Firmware consumes slice_count offsets. Keep the validation-only
         // end marker out of the table, as in the observed Tegra194 submission.
-        std::fill_n(map.data(), job->slices.buffer->size(), std::byte{0});
+        std::fill_n(map.data(), workspace.slices.buffer->size(), std::byte{0});
         for (unsigned index = 0; index + 1 < stream.offsets.size(); ++index)
             store(map.data(), index * 4, stream.offsets[index]);
+    }
+
+    {
+        auto status = workspace.status.buffer->map_cpu();
+        std::fill_n(status.data(), workspace.status.buffer->size(), std::byte{0});
     }
 
     Gather gather(160);
@@ -277,11 +291,11 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     // which can repeat for a B-picture and its successor.
     method(gather, 0x40c, picture_index_);
     method(gather, 0x200, 3);
-    address(gather, 0x404, job->config.whole());
+    address(gather, 0x404, workspace.config.whole());
     address(gather, 0x500, workspace_->mbhist.whole());
-    address(gather, 0x408, job->bitstream.whole());
-    address(gather, 0x410, job->slices.whole());
-    address(gather, 0x424, job->status.whole());
+    address(gather, 0x408, workspace.bitstream->whole());
+    address(gather, 0x410, workspace.slices.whole());
+    address(gather, 0x424, workspace.status.whole());
     address(gather, 0x414, workspace_->colocated.whole());
     address(gather, 0x418, workspace_->history.whole());
     address(gather, 0x420, workspace_->histogram.whole());
@@ -328,7 +342,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     // Do not clear pending until status is accepted. A failed picture may
     // have changed the destination COLOC slot, so this session cannot
     // continue with the previous reference state.
-    const auto status = pending_->status.buffer->map_cpu();
+    const auto status = workspace.status.buffer->map_cpu();
     const auto macroblocks = load(status.data(), 0);
     const auto mb_errors = load(status.data(), 4);
     const auto firmware_error = load(status.data(), 12);

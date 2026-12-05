@@ -23,6 +23,8 @@ VAStatus protect(F &&run) noexcept
     } catch (const std::invalid_argument &) {
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     } catch (const std::system_error &error) {
+        if (error.code() == std::errc::not_enough_memory)
+            return VA_STATUS_ERROR_ALLOCATION_FAILED;
         if (error.code() == std::errc::device_or_resource_busy)
             return VA_STATUS_ERROR_HW_BUSY;
         return VA_STATUS_ERROR_OPERATION_FAILED;

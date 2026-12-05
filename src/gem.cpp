@@ -72,8 +72,11 @@ GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size)
     const auto &ioctl = device_->ioctl();
     drm_tegra_gem_create create{};
     create.size = size_;
-    if (ioctl(DRM_IOCTL_TEGRA_GEM_CREATE, &create) < 0)
-        fail("create Tegra GEM buffer");
+    if (ioctl(DRM_IOCTL_TEGRA_GEM_CREATE, &create) < 0) {
+        const int error = errno;
+        throw std::system_error(error, std::generic_category(),
+                                "create Tegra GEM buffer (" + std::to_string(size_) + " bytes)");
+    }
     handle_ = create.handle;
     try {
         drm_tegra_gem_mmap map{};

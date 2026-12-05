@@ -187,6 +187,8 @@ void Display::process()
         std::optional<NvdecH264Result> decoded;
         std::shared_ptr<GemBuffer> output;
         if (result == VA_STATUS_SUCCESS) {
+            const auto failed = job.decode ? VA_STATUS_ERROR_DECODING_ERROR
+                                           : VA_STATUS_ERROR_OPERATION_FAILED;
             try {
                 if (job.decode) {
                     decoded = decode(*job.decode);
@@ -204,8 +206,13 @@ void Display::process()
                                        output, job.destination->layout, job.source_region);
                     }
                 }
+            } catch (const std::bad_alloc &) {
+                result = VA_STATUS_ERROR_ALLOCATION_FAILED;
+            } catch (const std::system_error &error) {
+                result = error.code() == std::errc::not_enough_memory
+                    ? VA_STATUS_ERROR_ALLOCATION_FAILED : failed;
             } catch (...) {
-                result = job.decode ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_ERROR_OPERATION_FAILED;
+                result = failed;
             }
         }
         lock.lock();
