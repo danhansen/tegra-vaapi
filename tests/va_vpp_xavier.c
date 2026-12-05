@@ -35,6 +35,45 @@ static void queue(VADisplay va, VAContextID ctx, VASurfaceID input, VASurfaceID 
     VA(vaEndPicture(va, ctx));
 }
 
+static void check_p010(VADisplay va)
+{
+    enum { w = 64, h = 32, samples = w * h * 3 / 2 };
+    VAImageFormat f8 = {.fourcc = VA_FOURCC_NV12};
+    VAImageFormat f10 = {.fourcc = VA_FOURCC_P010};
+    VAImage image8, image10;
+    VASurfaceID surface;
+    VA(vaCreateImage(va, &f8, w, h, &image8));
+    VA(vaCreateImage(va, &f10, w, h, &image10));
+    VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420_10, w, h, &surface, 1, NULL, 0));
+    CHECK(vaPutImage(va, surface, image8.image_id, 0, 0, w, h, 0, 0, w, h) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
+    CHECK(vaGetImage(va, surface, 0, 0, w, h, image8.image_id) == VA_STATUS_ERROR_INVALID_PARAMETER);
+
+    unsigned char expected[samples * 2];
+    for (unsigned i = 0; i < samples; ++i) {
+        const unsigned value = (64 + i * 7 % 876) << 6;
+        expected[2 * i] = value;
+        expected[2 * i + 1] = value >> 8;
+    }
+    void *mapped;
+    CHECK(image10.pitches[0] == w * 2 && image10.pitches[1] == w * 2 &&
+          image10.offsets[1] == w * h * 2 && image10.data_size == sizeof(expected));
+    VA(vaMapBuffer(va, image10.buf, &mapped));
+    memcpy(mapped, expected, sizeof(expected));
+    VA(vaUnmapBuffer(va, image10.buf));
+    VA(vaPutImage(va, surface, image10.image_id, 0, 0, w, h, 0, 0, w, h));
+    VA(vaMapBuffer(va, image10.buf, &mapped));
+    memset(mapped, 0xff, image10.data_size);
+    VA(vaUnmapBuffer(va, image10.buf));
+    VA(vaGetImage(va, surface, 0, 0, w, h, image10.image_id));
+    VA(vaMapBuffer(va, image10.buf, &mapped));
+    CHECK(memcmp(mapped, expected, sizeof(expected)) == 0);
+    VA(vaUnmapBuffer(va, image10.buf));
+    VA(vaDestroySurfaces(va, &surface, 1));
+    VA(vaDestroyImage(va, image8.image_id));
+    VA(vaDestroyImage(va, image10.image_id));
+}
+
 int main(int argc, char **argv)
 {
     const char *node = argc > 1 ? argv[1] : "/dev/dri/renderD128";
@@ -130,8 +169,9 @@ int main(int argc, char **argv)
     VA(vaUnmapBuffer(va, image.buf));
     VA(vaDestroyImage(va, image.image_id));
     VA(vaDestroySurfaces(va, &cropped, 1));
+    check_p010(va);
     VA(vaTerminate(va));
     close(fd);
-    puts("Verified queued NV12 dependency, early ID retirement, capability bounds and exact NV12 crop");
+    puts("Verified queued NV12 dependency, early ID retirement, capability bounds, exact NV12 crop and exact P010 transfer");
     return 0;
 }
