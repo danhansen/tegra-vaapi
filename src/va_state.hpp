@@ -24,6 +24,7 @@ struct TiledSurface {
 
 struct Surface {
     Nv12Layout layout;
+    Pixel420 format = Pixel420::nv12;
     std::shared_ptr<GemBuffer> backing;
     std::optional<TiledSurface> tiled;
     H264Slots::PictureId scheduled = 0, resident = 0;

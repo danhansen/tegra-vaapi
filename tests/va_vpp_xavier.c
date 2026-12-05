@@ -50,11 +50,11 @@ int main(int argc, char **argv)
     VAProfile profiles[16];
     int count = 0;
     VA(vaQueryConfigProfiles(va, profiles, &count));
-    CHECK(count == 5 && count <= profile_capacity);
+    CHECK(count == 6 && count <= profile_capacity);
     CHECK(profiles[0] == VAProfileNone && profiles[1] == VAProfileH264ConstrainedBaseline &&
           profiles[2] == VAProfileH264Main && profiles[3] == VAProfileH264High &&
-          profiles[4] == VAProfileHEVCMain);
-    for (int index = 1; index < 5; ++index) {
+          profiles[4] == VAProfileHEVCMain && profiles[5] == VAProfileHEVCMain10);
+    for (int index = 1; index < 6; ++index) {
         VAEntrypoint entrypoint[2];
         CHECK(vaMaxNumEntrypoints(va) <= 2);
         VA(vaQueryConfigEntrypoints(va, profiles[index], entrypoint, &count));

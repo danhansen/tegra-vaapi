@@ -44,9 +44,14 @@ std::shared_ptr<GemBuffer> Display::linear_for_readback(const Surface &surface)
     if (surface.backing)
         return surface.backing;
     auto linear = allocate(surface.layout);
-    if (surface.tiled)
-        vic_.detile_420(surface.tiled->pixels, surface.tiled->layout, linear, surface.layout,
-                       VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
+    if (surface.tiled) {
+        if (surface.format == Pixel420::p010)
+            vic_.detile_p010(surface.tiled->pixels, surface.tiled->layout, linear,
+                             {surface.layout.width, surface.layout.height, surface.layout.stride});
+        else
+            vic_.detile_420(surface.tiled->pixels, surface.tiled->layout, linear, surface.layout,
+                          VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
+    }
     return linear;
 }
 
@@ -174,6 +179,9 @@ VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
 
 VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
 {
+    const bool high_depth = picture.profile == VAProfileHEVCMain10;
+    if (data.sequence.depth != (high_depth ? 10U : 8U))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
         return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
     std::vector<DecodeReference> refs;

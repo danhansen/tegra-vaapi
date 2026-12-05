@@ -55,7 +55,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
                                                VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE;
     if (p.CurrPic.picture_id != destination || p.CurrPic.flags & unsupported_reference ||
         p.pic_width_in_luma_samples != 1280 || p.pic_height_in_luma_samples != 720 ||
-        p.bit_depth_luma_minus8 || p.bit_depth_chroma_minus8 ||
+        (p.bit_depth_luma_minus8 != 0 && p.bit_depth_luma_minus8 != 2) ||
+        p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
         f.chroma_format_idc != 1 || f.separate_colour_plane_flag || f.pcm_enabled_flag ||
         f.scaling_list_enabled_flag || f.amp_enabled_flag || f.transform_skip_enabled_flag ||
         f.constrained_intra_pred_flag || f.weighted_bipred_flag || f.transquant_bypass_enabled_flag ||
@@ -75,6 +76,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
 
     HevcDecodeData result;
     auto &seq = result.sequence;
+    seq.depth = 8 + p.bit_depth_luma_minus8;
     seq.min_cb = 3 + p.log2_min_luma_coding_block_size_minus3;
     seq.max_cb = seq.min_cb + p.log2_diff_max_min_luma_coding_block_size;
     seq.min_tb = 2 + p.log2_min_transform_block_size_minus2;
