@@ -166,3 +166,25 @@ Revision `6b8ec29` passed the stock Fedora FFmpeg 9.0.2 `h264_vaapi` encode test
 The SDK test in the same directory queued three jobs from a shared input, retired the context before waiting, checked an undersized coded buffer failed sync and map without returning a partial packet, and remapped successful packets to verify stable bytes. It also verified the input and reconstructed surfaces with sentinel-filled NV12 images. The VPP test and all 36 frames of the three-profile decode regression passed. Forced waiter/reuse contention and patterned reconstruction equivalence remain separate hardening cases.
 
 `tools/check-vaapi-transcode` qualified the single-process FFmpeg path at `va-transcode-20261205T203031Z/`. A synthetic 640×480 H.264 input decoded through NVDEC, scaled to 320×240 through VIC, then passed through VIC upload and NVENC. The DRM trace contains three NVDEC, six VIC, and three NVENC submissions. Native software decoded all three outputs with exact luma, peak chroma errors of four U and five V levels, and plane mean errors below 0.7. The test binary is FFmpeg 9.0.2 configured with the native H.264 decoder and encoder-side VA API enabled. The input fixture was generated from the three-frame NV12 sequence using nearest-neighbor upscaling, libopenh264 at 5 Mbps, GOP 1, and 24 fps. The manifest records the binary, module, fixture and output hashes. This qualifies the connected Main constant-QP all-IDR path. Inter prediction, other encode modes and codecs, and Go-VOD HLS acceptance remain open.
+
+## H.264 one-reference IP encoding
+
+The vendor first P-picture uses the IDR's reconstructed luma and UV as reference slot zero, the prior COLOC allocation, and ping-pong ME predictor buffers. The first reference-list byte represents twice the programmed hardware slot. It does not represent the H.264 frame number. The direct implementation binds the previous reconstruction to slot zero and keeps its pixels and motion state separate from the next output. Progressive reference metadata and surface write epochs are validated at VA queue admission. A failed encode invalidates the prediction chain until a fresh IDR. Coded overflow leaves a verified reconstruction intact.
+
+Revision `6e3b134` passed the direct IP gate in `nvenc-ip-final-20261205T204025Z/`. The fixture has 12 pictures and an IDR at pictures 0 and 8. Each P-picture reported between 165 and 174 inter macroblocks out of 300. Every hardware reconstructed NV12 byte matched native software decode. Decoding the second GOP independently produced the same last four pictures. Stock FFmpeg's one-reference VA encoding matched the same fixture pixel results, with peak errors of four Y, seven U, and six V levels. Its evidence is in `va-nvenc-ip-final-20261205T204025Z/`. The same module passed the all-IDR, SDK coded-buffer, VPP and three-profile decode regressions.
+
+The connected IP transcode in `va-transcode-ip-20261205T204241Z/` recorded 12 NVDEC, 24 VIC and 12 NVENC jobs. The resulting 320×240 two-GOP H.264 stream decoded independently. Luma and chroma mean errors were below one level on each plane. This is the single-reference Main constant-QP path. B pictures, multiple references, rate control, other encoding codecs, and Go-VOD delivery remain separate acceptance work.
+
+## Vendor NVENC geometry evidence
+
+`nvenc-geometry-reference-20261205T204136Z/` contains the setup tables, mappings, and eight independently decoded vendor frames each at 320×240, 640×480, 854×480, 1280×720 and 1920×1080. The encoder rounds coded extent to whole macroblocks. The 854×480 and 1920×1080 examples program 864×480 and 1920×1088. All five use the same VIC GOB exponent 1, the NVENC block value 2, and a pitch rounded to 64 bytes.
+
+| Visible extent | Y mapping bytes | UV mapping bytes | Declared output bytes | Declared history bytes | COLOC backing bytes | Each ME backing bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 320×240 | 131072 | 131072 | 230400 | 7680 | 20480 | 4096 |
+| 640×480 | 393216 | 262144 | 921600 | 15360 | 77824 | 8192 |
+| 854×480 | 524288 | 262144 | 1244160 | 20736 | 106496 | 8192 |
+| 1280×720 | 1048576 | 524288 | 2764800 | 30720 | 237568 | 16384 |
+| 1920×1080 | 2097152 | 1179648 | 6266880 | 46080 | 524288 | 36864 |
+
+These records agree with plane allocations rounded to 128 KiB after rounding each plane's row count to 64, output capacity equal to three bytes per coded pixel, history equal to 384 bytes per macroblock column, and COLOC equal to 64 bytes per macroblock with an even number of rows and page rounding. The observed ME sizes conservatively fit a page-rounded allocation of four bytes per macroblock with width aligned to 16 macroblocks and even rows. The trace does not establish a minimum ME allocation. These are reference measurements. VA encode remains qualified at 320×240 until larger direct encodes pass geometry and coded-padding tests.
