@@ -125,7 +125,7 @@ def check_media(ffmpeg, ffprobe, path, height, expected_frames):
             or audio["codec_name"] != "aac" or audio["channels"] != 2):
         raise RuntimeError(f"{path}: unexpected stream properties {streams}")
     subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1",
-                    "-i", path, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"],
+                    "-i", path, "-map", "0:v:0", "-map", "0:a:0", "-c:a", "aac", "-f", "null", "-"],
                    check=True)
 
 
@@ -133,7 +133,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("daemon", "ffmpeg", "ffprobe", "driver", "observer", "clip", "output"):
         parser.add_argument(name, type=lambda x: Path(x).resolve())
-    parser.add_argument("--software", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--software", action="store_true")
+    mode.add_argument("--qualified-main", action="store_true",
+                      help="explicitly select the qualified Main CQP encoder configuration")
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
     args = parser.parse_args()
     out = args.output
@@ -146,10 +149,17 @@ import pathlib
 import sys
 folder = pathlib.Path({str(out)!r})
 base = folder / ("ffmpeg-" + str(os.getpid()))
-base.with_suffix(".args.json").write_text(json.dumps(sys.argv[1:]))
+argv = sys.argv[1:]
+base.with_suffix(".args.json").write_text(json.dumps(argv))
+if {args.qualified_main!r} and "h264_vaapi" in argv:
+    pos = argv.index("h264_vaapi") + 1
+    argv[pos:pos] = ["-profile:v", "main", "-coder", "cabac", "-rc_mode", "CQP", "-refs", "1"]
+    if "-g" not in argv:
+        argv[pos:pos] = ["-g", "48", "-bf", "0"]
+    base.with_suffix(".effective.json").write_text(json.dumps(argv))
 os.environ.update(LD_PRELOAD={str(args.observer)!r}, TEGRA_DRM_TRACE=str(base.with_suffix(".drm.log")),
                   LIBVA_TRACE=str(base) + ".va")
-os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *sys.argv[1:]])
+os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
 """)
     (out / "ffmpeg.observe").chmod(0o700)
     origin = origin_for(args.clip)

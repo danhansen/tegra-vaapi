@@ -84,7 +84,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     const auto layout = NvencH264::input_layout(width, height);
     const bool ip = seq.intra_period > 1;
     if (seq.seq_parameter_set_id || !seq.intra_period ||
-        seq.intra_period > 16 || seq.intra_idr_period != seq.intra_period ||
+        seq.intra_period > NvencH264::max_ip_frames || seq.intra_idr_period != seq.intra_period ||
         seq.ip_period > 1 || (ip && (seq.ip_period != 1 || seq.max_num_ref_frames != 1 ||
                                     seq.seq_fields.bits.log2_max_frame_num_minus4 != 4 ||
                                     (seq.seq_fields.bits.pic_order_cnt_type == 0 &&

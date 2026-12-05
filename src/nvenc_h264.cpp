@@ -333,7 +333,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (predicted && (!ip_compatible || !ip_sequence_ || active_headers_ != header_bytes ||
                       !last_reconstruction_ ||
                       !reconstruction || last_reconstruction_ == reconstruction ||
-                      last_reconstruction_ == source || gop_frame_ >= 16))
+                      last_reconstruction_ == source || gop_frame_ >= max_ip_frames - 1))
         throw std::invalid_argument("P picture requires a distinct previous reconstruction in a qualified IP sequence");
     const unsigned frame = predicted ? gop_frame_ + 1 : 0;
     const unsigned next_idr = last_idr_ == 0 ? 1 : 0;

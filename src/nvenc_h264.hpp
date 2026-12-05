@@ -31,6 +31,7 @@ public:
     static constexpr unsigned min_width = 320, max_width = 1920;
     static constexpr unsigned min_height = 240, max_height = 1080;
     static constexpr unsigned max_coded_height = (max_height + 15U) & ~15U;
+    static constexpr unsigned max_ip_frames = 64;
     static bool valid_extent(unsigned width, unsigned height);
     static BlockLinear420 input_layout(unsigned width = 320, unsigned height = 240);
     static std::size_t reconstruction_size(const BlockLinear420 &layout);
