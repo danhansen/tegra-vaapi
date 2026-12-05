@@ -217,13 +217,13 @@ TiledSurface Display::decode(const Decode &job)
     H264Picture picture = data.picture;
     for (std::size_t i = 0; i < job.refs.size(); ++i) {
         const auto &ref = job.refs[i];
-        const auto &data = data.references[i];
+        const auto &record = data.references[i];
         if (!ref.surface->tiled || ref.surface->resident != ref.identity)
             throw std::invalid_argument("VA H.264 reference backing has not decoded");
         picture.refs.push_back({ref.identity, ref.surface->tiled->pixels,
-                                static_cast<std::uint16_t>(data.frame_idx),
-                                data.TopFieldOrderCnt, data.BottomFieldOrderCnt,
-                                (data.flags & VA_PICTURE_H264_LONG_TERM_REFERENCE) != 0});
+                                static_cast<std::uint16_t>(record.frame_idx),
+                                record.TopFieldOrderCnt, record.BottomFieldOrderCnt,
+                                (record.flags & VA_PICTURE_H264_LONG_TERM_REFERENCE) != 0});
     }
     auto &session = *job.session;
     try {
