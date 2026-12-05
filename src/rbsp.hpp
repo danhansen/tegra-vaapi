@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 
 namespace tegra {
@@ -18,15 +20,19 @@ public:
         used_ = (used_ + 1) % 8;
     }
 
-    void bits(unsigned value, unsigned count)
+    void bits(std::uint64_t value, unsigned count)
     {
+        if (count > 64)
+            throw std::invalid_argument("RBSP bit field exceeds 64 bits");
         while (count)
             bit((value >> --count) & 1);
     }
 
-    void ue(unsigned value)
+    void ue(std::uint64_t value)
     {
-        const unsigned code = value + 1;
+        if (value == std::numeric_limits<std::uint64_t>::max())
+            throw std::invalid_argument("RBSP Exp-Golomb value cannot be represented");
+        const auto code = value + 1;
         unsigned length = 0;
         for (auto remaining = code; remaining; remaining >>= 1)
             ++length;
@@ -36,8 +42,8 @@ public:
 
     void se(int value)
     {
-        ue(value <= 0 ? static_cast<unsigned>(-2 * value)
-                      : static_cast<unsigned>(2 * value - 1));
+        const auto wide = static_cast<std::int64_t>(value);
+        ue(wide <= 0 ? -2 * wide : 2 * wide - 1);
     }
 
     void finish(std::vector<std::byte> &annex_b, std::initializer_list<unsigned> header)
