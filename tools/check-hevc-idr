@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DIRECT_HEVC_PROBE NATIVE_HEVC_FFMPEG DRM_OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$ffmpeg" -version
+    rg 'MemAvailable|CmaFree' /proc/meminfo
+    sha256sum "$probe" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+for spec in 'main 8 nv12 f38a6e79b4500c9912c9d3e00b4c18a33b925a90b615113ddfd751bf72d78fcc' \
+            'main10 10 p010le a69cd3aa2c75a0238ae7339880e9fc1527400c974863ae602fe0377ff8ad52e2'; do
+    read -r profile depth format hash <<< "$spec"
+    input="$fixtures/hevc-420-$depth.mkv"
+    run="$out/$profile"
+    printf '%s  %s\n' "$hash" "$input" | sha256sum --check
+    "$ffmpeg" -nostdin -hide_banner -v error -i "$input" -map 0:v:0 -an -c:v copy \
+        -bsf:v hevc_mp4toannexb -f hevc "$run.annexb.hevc"
+    "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \
+        -c:v hevc -i "$input" -an -frames:v 1 -pix_fmt "$format" -f rawvideo "$run.software" \
+        > "$run.software.log" 2>&1
+    grep -q 'hevc (native)' "$run.software.log"
+    python3 - "$run.annexb.hevc" "$run.idr.annexb" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+source, target = map(Path, sys.argv[1:])
+data = source.read_bytes()
+markers = list(re.finditer(b"\x00\x00(?:\x00)?\x01", data))
+for i, marker in enumerate(markers):
+    if (data[marker.end()] >> 1) & 63 in (19, 20):
+        end = markers[i + 1].start() if i + 1 < len(markers) else len(data)
+        target.write_bytes(b"\x00\x00\x00\x01" + data[marker.end():end])
+        break
+else:
+    raise SystemExit("no HEVC IDR in the pinned fixture")
+PY
+    args=()
+    if [[ "$depth" == 10 ]]; then args=(--main10); fi
+    timeout --kill-after=2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
+        "$probe" "$node" "$run.idr.annexb" "$run.direct" "${args[@]}" | tee "$run.decode.log"
+    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 1
+    test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 1
+    cmp "$run.software" "$run.direct"
+    if [[ "$depth" == 10 ]]; then
+        python3 - "$run.direct" <<'PY'
+from pathlib import Path
+import sys
+
+data = Path(sys.argv[1]).read_bytes()
+low_bytes = data[::2]
+if len(data) != 1280 * 720 * 3 or any(value & 0x3f for value in low_bytes):
+    raise SystemExit("invalid P010 sample packing")
+if not any(value & 0xc0 for value in low_bytes):
+    raise SystemExit("the decoded picture lost the two Main10 precision bits")
+PY
+    fi
+    sha256sum "$input" "$run.idr.annexb" "$run.software" "$run.direct" "$run.drm.log" >> "$out/manifest.txt"
+done
+printf 'HEVC Main and native Main10 IDRs matched software through independent NVDEC and VIC\n'
