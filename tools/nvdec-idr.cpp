@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -18,16 +19,23 @@ std::vector<unsigned char> read_file(const char *path)
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
-tegra::H264SliceStream idr_slices(const std::vector<unsigned char> &annex_b)
+std::vector<tegra::H264SliceStream> fixture_pictures(const std::vector<unsigned char> &annex_b)
 {
-    tegra::H264Slices picture(4 * 1024 * 1024, 255);
+    std::vector<tegra::H264SliceStream> pictures;
     std::size_t nal = 0;
     bool have_nal = false;
     const auto append = [&](std::size_t end) {
-        if (have_nal && nal < end && (annex_b[nal] & 31) == 5)
-            picture.append(tegra::SlicePiece::complete,
-                           reinterpret_cast<const std::byte *>(annex_b.data()),
-                           annex_b.size(), nal, end - nal);
+        if (!have_nal || nal >= end)
+            return;
+        const unsigned type = annex_b[nal] & 31;
+        if (type != 1 && type != 5)
+            return;
+        // The qualified reference fixtures have exactly one slice per picture.
+        tegra::H264Slices picture(4 * 1024 * 1024, 255);
+        picture.append(tegra::SlicePiece::complete,
+                       reinterpret_cast<const std::byte *>(annex_b.data()),
+                       annex_b.size(), nal, end - nal);
+        pictures.push_back(picture.finish());
     };
     std::size_t zero_run = 0;
     for (std::size_t index = 0; index < annex_b.size(); ++index) {
@@ -40,7 +48,7 @@ tegra::H264SliceStream idr_slices(const std::vector<unsigned char> &annex_b)
         zero_run = byte == 0 ? zero_run + 1 : 0;
     }
     append(annex_b.size() - zero_run);
-    return picture.finish();
+    return pictures;
 }
 
 tegra::H264Controls fixture_parameters(std::string_view profile, const tegra::H264SliceStream &stream)
@@ -66,12 +74,82 @@ tegra::H264Controls fixture_parameters(std::string_view profile, const tegra::H2
     return parameters;
 }
 
+constexpr tegra::Nv12Layout fixture_layout{1280, 720, 1280};
+
+std::vector<unsigned char> detile(const std::shared_ptr<tegra::DrmDevice> &device,
+                                  tegra::Vic42 &vic, const tegra::NvdecH264Result &decoded)
+{
+    auto linear = std::make_shared<tegra::GemBuffer>(device, fixture_layout.size());
+    vic.detile_420(decoded.pixels, decoded.layout, linear, fixture_layout);
+    const auto map = linear->map_cpu();
+    const auto *begin = reinterpret_cast<const unsigned char *>(map.data());
+    return {begin, begin + fixture_layout.size()};
+}
+
+tegra::H264Picture next_picture(std::istream &metadata, tegra::H264Controls parameters,
+                                 const std::map<int, std::shared_ptr<tegra::GemBuffer>> &surfaces,
+                                 unsigned index)
+{
+    tegra::H264Picture picture;
+    picture.controls = parameters;
+    unsigned reference = 0, count = 0;
+    if (!(metadata >> picture.frame_number >> picture.top_order >> picture.bottom_order
+                   >> reference >> count) || reference > 1 || count > 16 || picture.top_order < 0)
+        throw std::runtime_error("invalid picture metadata");
+    picture.reference = reference != 0;
+    picture.idr = index == 0;
+    picture.id = 1U + static_cast<unsigned>(picture.top_order);
+    for (unsigned ref_index = 0; ref_index < count; ++ref_index) {
+        tegra::H264Reference ref{};
+        unsigned long_term = 0;
+        if (!(metadata >> ref.frame_index >> ref.top_order >> ref.bottom_order >> long_term) ||
+            long_term > 1 || ref.top_order < 0)
+            throw std::runtime_error("invalid reference metadata");
+        ref.id = 1U + static_cast<unsigned>(ref.top_order);
+        ref.long_term = long_term != 0;
+        const auto backing = surfaces.find(ref.top_order);
+        if (backing == surfaces.end())
+            throw std::runtime_error("fixture references a picture that has not decoded");
+        ref.pixels = backing->second;
+        picture.refs.push_back(std::move(ref));
+    }
+    return picture;
+}
+
+std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice> &device,
+                                         const std::vector<tegra::H264SliceStream> &streams,
+                                         tegra::H264Controls controls, std::istream *metadata)
+{
+    tegra::NvdecH264 decoder(device);
+    tegra::Vic42 vic(device);
+    std::map<int, std::shared_ptr<tegra::GemBuffer>> surfaces;
+    std::map<int, std::vector<unsigned char>> presentation;
+    for (unsigned index = 0; index < streams.size(); ++index) {
+        tegra::H264Picture picture;
+        picture.controls = controls;
+        if (metadata)
+            picture = next_picture(*metadata, controls, surfaces, index);
+        const auto decoded = decoder.decode(streams[index], picture);
+        std::printf("NVDEC picture %u POC %d completed %u macroblocks with no reported errors\n",
+                    index, picture.top_order, decoded.macroblocks);
+        if (picture.reference && !surfaces.emplace(picture.top_order, decoded.pixels).second)
+            throw std::runtime_error("duplicate fixture reference picture order");
+        if (!presentation.emplace(picture.top_order, detile(device, vic, decoded)).second)
+            throw std::runtime_error("duplicate fixture output picture order");
+    }
+    std::vector<unsigned char> frames;
+    frames.reserve(streams.size() * fixture_layout.size());
+    for (const auto &output : presentation)
+        frames.insert(frames.end(), output.second.begin(), output.second.end());
+    return frames;
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
-    if (argc != 5 && argc != 6) {
-        std::fprintf(stderr, "usage: %s PROFILE IDR_ANNEX_B SOFTWARE_NV12 DIRECT_NV12 [DRM_NODE]\n", argv[0]);
+    if (argc < 5 || argc > 7) {
+        std::fprintf(stderr, "usage: %s PROFILE IDR_ANNEX_B SOFTWARE_NV12 DIRECT_NV12 [PICTURE_PLAN [DRM_NODE]]\n", argv[0]);
         return 2;
     }
     try {
@@ -80,34 +158,32 @@ int main(int argc, char **argv)
         if (!(soc_id >> soc) || soc != 25)
             throw std::runtime_error("this probe requires Tegra194");
 
-        const auto stream = idr_slices(read_file(argv[2]));
+        const auto streams = fixture_pictures(read_file(argv[2]));
         const auto expected = read_file(argv[3]);
-        constexpr tegra::Nv12Layout layout{1280, 720, 1280};
-        if (expected.size() != layout.size())
-            throw std::runtime_error("software NV12 oracle has an unexpected size");
-        const auto parameters = fixture_parameters(argv[1], stream);
-
-        auto device = std::make_shared<tegra::DrmDevice>(argc == 6 ? argv[5] : "/dev/dri/renderD128");
-        tegra::NvdecH264 decoder(device);
-        tegra::H264Picture picture;
-        picture.controls = parameters;
-        const auto decoded = decoder.decode(stream, picture);
-        std::printf("NVDEC completed %u macroblocks with no reported errors\n", decoded.macroblocks);
-        tegra::Vic42 vic(device);
-        auto linear = std::make_shared<tegra::GemBuffer>(device, layout.size());
-        vic.detile_420(decoded.pixels, decoded.layout, linear, layout);
-        const auto map = linear->map_cpu();
+        if (streams.empty() || expected.size() != fixture_layout.size() * streams.size() ||
+            (argc == 5 && streams.size() != 1) || streams.size() > 12)
+            throw std::runtime_error("unexpected fixture frame count or NV12 reference size");
+        const auto parameters = fixture_parameters(argv[1], streams.front());
+        std::ifstream metadata;
+        if (argc >= 6) {
+            metadata.open(argv[5]);
+            if (!metadata)
+                throw std::runtime_error("could not open the fixture picture plan");
+        }
+        auto device = std::make_shared<tegra::DrmDevice>(argc == 7 ? argv[6] : "/dev/dri/renderD128");
+        const auto actual = decode_fixture(device, streams, parameters, metadata.is_open() ? &metadata : nullptr);
         std::ofstream output(argv[4], std::ios::binary);
-        output.write(reinterpret_cast<const char *>(map.data()), expected.size());
+        output.write(reinterpret_cast<const char *>(actual.data()), expected.size());
         output.close();
         if (!output)
             throw std::runtime_error("could not save the direct NV12 picture");
 
-        const auto *actual = reinterpret_cast<const unsigned char *>(map.data());
         unsigned differences[3]{};
         for (std::size_t index = 0; index < expected.size(); ++index) {
             if (actual[index] != expected[index]) {
-                const unsigned plane = index < layout.stride * layout.height ? 0 : 1 + (index & 1);
+                const auto frame_offset = index % fixture_layout.size();
+                const unsigned plane = frame_offset < fixture_layout.stride * fixture_layout.height
+                    ? 0 : 1 + (frame_offset & 1);
                 ++differences[plane];
             }
         }
