@@ -161,7 +161,7 @@ def fetch(base, leaf, client, quality, vaapi, out):
     raise RuntimeError(f"{leaf}: timed out waiting for {quality} rendition")
 
 
-def check_media(ffmpeg, ffprobe, path, height, expected_frames):
+def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None):
     args = [ffprobe, "-v", "error", "-count_frames", "-show_entries",
             "stream=codec_name,codec_type,profile,height,pix_fmt,channels,nb_read_frames", "-of", "json", path]
     meta = subprocess.run(args, check=True, capture_output=True).stdout
@@ -172,7 +172,8 @@ def check_media(ffmpeg, ffprobe, path, height, expected_frames):
     if len(videos) != 1 or len(audios) != 1:
         raise RuntimeError(f"{path}: expected one video and one audio stream")
     video, audio = videos[0], audios[0]
-    if (video["codec_name"] != "h264" or video["height"] != height or video["pix_fmt"] != "yuv420p"
+    if (video["codec_name"] != "h264" or (profile and video.get("profile") != profile) or
+            video["height"] != height or video["pix_fmt"] != "yuv420p"
             or int(video.get("nb_read_frames", 0)) != expected_frames
             or audio["codec_name"] != "aac" or audio["channels"] != 2):
         raise RuntimeError(f"{path}: unexpected stream properties {streams}")
@@ -276,6 +277,7 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
                     raise RuntimeError("go-vod did not become ready")
                 quality = "480p"
                 vaapi = not args.software
+                profile = None if args.software else "Main" if args.qualified_main else "High"
                 if args.kind != "mp4":
                     try:
                         request = lambda leaf: fetch(base, leaf, "0123456789abcdef", quality, vaapi, out)
@@ -294,7 +296,7 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
                             (out / leaf).write_bytes(media)
                             segment = out / f"{quality}-{index:06d}.mp4"
                             segment.write_bytes(init + media)
-                            check_media(args.ffmpeg, args.ffprobe, segment, 480, 48)
+                            check_media(args.ffmpeg, args.ffprobe, segment, 480, 48, profile)
                         completed.append("hls")
                         print("HLS late, backward, forward and EOF requests decoded 48 frames each with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
@@ -304,7 +306,7 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
                         data = fetch(base, f"{quality}.mp4", "1123456789abcdef", quality, vaapi, out)
                         mp4 = out / "progressive.mp4"
                         mp4.write_bytes(data)
-                        check_media(args.ffmpeg, args.ffprobe, mp4, 480, 336)
+                        check_media(args.ffmpeg, args.ffprobe, mp4, 480, 336, profile)
                         completed.append("mp4")
                         print("Progressive MP4 decoded all 336 frames with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
