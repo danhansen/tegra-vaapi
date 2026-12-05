@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
+#include <string>
 
 namespace {
 
@@ -49,6 +50,35 @@ void check_nv12(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &v
                      [](std::byte value) { return value == sentinel; }))
         throw std::runtime_error("VIC NV12 copy wrote outside the image extent");
     std::puts("VIC4.2 verified exact NV12 luma and UV copy with different pitches");
+}
+
+void check_tiled_nv12(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)
+{
+    constexpr tegra::Nv12Layout linear{320, 240, 512};
+    constexpr tegra::BlockLinear420 layout{320, 240, 320, 1, 131072, false};
+    auto source = std::make_shared<tegra::GemBuffer>(device, linear.size());
+    auto tiled = std::make_shared<tegra::GemBuffer>(device, 2 * layout.uv_offset);
+    auto target = std::make_shared<tegra::GemBuffer>(device, linear.size());
+    {
+        auto map = source->map_cpu();
+        for (unsigned y = 0; y < linear.height * 3 / 2; ++y)
+            for (unsigned x = 0; x < linear.width; ++x) {
+                const auto sample = y < linear.height ? 16 + (y * (x + 13) + x * 7) % 220
+                    : (x % 2 ? 160 : 48) + (y * (x / 2 + 3) + x / 2) % 47;
+                map.data()[y * linear.stride + x] = static_cast<std::byte>(sample);
+            }
+    }
+    vic.tile_420(source, linear, tiled, layout);
+    vic.detile_420(tiled, layout, target, linear);
+    const auto input = source->map_cpu();
+    const auto output = target->map_cpu();
+    for (unsigned y = 0; y < linear.height * 3 / 2; ++y) {
+        const auto *first = input.data() + y * linear.stride;
+        const auto *actual = output.data() + y * linear.stride;
+        if (!std::equal(first, first + linear.width, actual))
+            throw std::runtime_error("VIC tiled NV12 round trip differs at row " + std::to_string(y));
+    }
+    std::puts("VIC4.2 verified exact patterned 320x240 tiled NV12 round trip");
 }
 
 void check_scale(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)
@@ -155,6 +185,7 @@ int main(int argc, char **argv)
         std::printf("VIC4.2 verified 2048 ARGB pixels and 4096 unused guard bytes\n");
         check_nv12(device, vic);
         check_scale(device, vic);
+        check_tiled_nv12(device, vic);
         return 0;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
