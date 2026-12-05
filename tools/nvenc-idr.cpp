@@ -77,7 +77,6 @@ void make_setup(Buffer &config, unsigned history, unsigned packet)
     constexpr unsigned md_table = 0x300;
     constexpr unsigned slice_table = 0x400;
     constexpr unsigned quant_table = 0x1400;
-    constexpr unsigned weights_table = 0x1e00;
     std::fill_n(data + 0xc8, 32, std::byte{0xfe});   // Empty reference lists.
     std::fill_n(data + 0xe8, 128, std::byte{0xff});  // Unused temporal scale entries.
     set_le(data, 0x170, macroblocks);
@@ -89,7 +88,6 @@ void make_setup(Buffer &config, unsigned history, unsigned packet)
     set_le(data, 0x1a0, packet);
     set_le(data, 0x1a8, (3U << 2) | (1U << 4) | (1U << 7)); // IDR, reference, CABAC zero word.
     set_le(data, 0x1b4, 128); // Slice status follows the picture status.
-    set_le(data, 0x1bc, weights_table);
 
     // Enable the supported I-only intra predictions and keep the unused ME
     // and weighted-prediction tables zero for the first reference picture.
@@ -135,9 +133,15 @@ void encode(const char *node, const char *output)
     Buffer rec_y(device, channel, 131072, write);
     Buffer rec_uv(device, channel, 131072, write);
     in_y.fill(std::byte{96});
-    in_uv.fill(std::byte{128});
+    {
+        const auto uv = in_uv.backing->map_cpu();
+        for (std::size_t i = 0; i < in_uv.backing->size(); i += 2) {
+            uv.data()[i] = std::byte{88};
+            uv.data()[i + 1] = std::byte{160};
+        }
+    }
     status.fill(std::byte{0});
-    make_setup(config, history.backing->size(), packet_capacity);
+    make_setup(config, 7680, packet_capacity);
 
     tegra::Gather gather(64);
     method(gather, 0x700, 3 | (1U << 8) | (1U << 11) | (1U << 12)); // H.264 constant-QP.
@@ -196,7 +200,7 @@ void encode(const char *node, const char *output)
     const auto *data = reinterpret_cast<const unsigned char *>(payload.data());
     const unsigned prefix = data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1 ? 4 : 3;
     if ((prefix == 3 && (data[0] != 0 || data[1] != 0 || data[2] != 1)) ||
-        (data[prefix] & 0x9f) != 5)
+        end <= prefix + 1 || (data[prefix] & 0x9f) != 5 || !(data[prefix] & 0x60))
         throw std::runtime_error("NVENC packet is missing an Annex B IDR slice");
     std::ofstream stream(output, std::ios::binary);
     stream.write(reinterpret_cast<const char *>(data), end);
