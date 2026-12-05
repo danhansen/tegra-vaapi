@@ -40,7 +40,7 @@ VAStatus Display::enqueue(Picture &picture)
 VAStatus Display::wait(Surface &surface, std::unique_lock<std::mutex> &lock,
                        std::uint64_t timeout_ns)
 {
-    const auto finished = [&] { return surface.pending == 0; };
+    const auto finished = [&] { return surface.pending == 0 && !surface.cpu_busy; };
     if (timeout_ns == VA_TIMEOUT_INFINITE)
         ready_.wait(lock, finished);
     else {
@@ -59,7 +59,12 @@ void Display::process()
 {
     std::unique_lock lock(mutex);
     for (;;) {
-        ready_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
+        ready_.wait(lock, [&] {
+            if (jobs_.empty())
+                return stopping_;
+            const auto &job = jobs_.front();
+            return !job.source->cpu_busy && !job.destination->cpu_busy;
+        });
         if (jobs_.empty())
             return;
         auto job = std::move(jobs_.front());

@@ -16,6 +16,7 @@ struct Surface {
     Nv12Layout layout;
     std::shared_ptr<GemBuffer> backing;
     unsigned pending = 0;
+    bool cpu_busy = false;
     VAStatus failure = VA_STATUS_SUCCESS;
 };
 
@@ -31,6 +32,7 @@ struct Buffer {
     std::vector<std::byte> bytes;
     std::weak_ptr<Picture> owner;
     unsigned maps = 0;
+    bool copying = false;
     unsigned element_size = 0;
     VABufferType type = VABufferTypeMax;
 };
@@ -55,7 +57,12 @@ public:
     ObjectRegistry<Image, ObjectKind::image> images;
 
     std::shared_ptr<DrmDevice> device;
+    // These two fields are protected by the libva callback admission lock.
+    unsigned calls = 0;
+    bool closing = false;
+
     VAStatus enqueue(Picture &picture);
+    void completed_cpu_access() { ready_.notify_all(); }
     VAStatus wait(Surface &surface, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
 
 private:

@@ -31,14 +31,52 @@ VAStatus protect(F &&run) noexcept
     }
 }
 
+std::mutex admission;
+std::condition_variable calls_drained;
+
+// libva owns the VADisplay itself. The caller must stop starting VA calls
+// before destroying that handle. Retain our Display through callbacks that
+// reached the driver before termination began.
+class Call {
+public:
+    explicit Call(VADriverContextP ctx)
+    {
+        std::lock_guard lock(admission);
+        auto *state = static_cast<Display *>(ctx->pDriverData);
+        if (state && !state->closing) {
+            display_ = state;
+            ++display_->calls;
+        }
+    }
+
+    ~Call()
+    {
+        if (display_) {
+            std::lock_guard lock(admission);
+            if (--display_->calls == 0 && display_->closing)
+                calls_drained.notify_all();
+        }
+    }
+
+    explicit operator bool() const { return display_ != nullptr; }
+
+private:
+    Display *display_ = nullptr;
+};
+
 template<auto Function>
 struct Guard;
 
-template<class... Args, VAStatus (*Function)(Args...)>
+template<class... Args, VAStatus (*Function)(VADriverContextP, Args...)>
 struct Guard<Function> {
-    static VAStatus call(Args... args) noexcept
+    static VAStatus call(VADriverContextP ctx, Args... args) noexcept
     {
-        return protect([&] { return Function(args...); });
+        return protect([&] {
+            const Call active(ctx);
+            if (!active)
+                return VA_STATUS_ERROR_INVALID_DISPLAY;
+            return Function(ctx, args...);
+        });
     }
 };
 
@@ -80,10 +118,18 @@ VASurfaceAttrib attribute(VASurfaceAttribType type, unsigned flags, int value)
 
 VAStatus terminate(VADriverContextP ctx)
 {
-    auto *state = static_cast<Display *>(ctx->pDriverData);
-    ctx->pDriverData = nullptr;
-    delete state;
-    return VA_STATUS_SUCCESS;
+    return protect([&] {
+        std::unique_lock lock(admission);
+        auto *state = static_cast<Display *>(ctx->pDriverData);
+        if (!state || state->closing)
+            return VA_STATUS_ERROR_INVALID_DISPLAY;
+        state->closing = true;
+        calls_drained.wait(lock, [&] { return state->calls == 0; });
+        ctx->pDriverData = nullptr;
+        lock.unlock();
+        delete state;
+        return VA_STATUS_SUCCESS;
+    });
 }
 
 VAStatus profiles(VADriverContextP, VAProfile *out, int *count)
@@ -325,7 +371,7 @@ VAStatus map_buffer(VADriverContextP ctx, VABufferID id, void **out)
     const auto buffer = state.buffers.lookup(id);
     if (!buffer)
         return VA_STATUS_ERROR_INVALID_BUFFER;
-    if (buffer->maps)
+    if (buffer->maps || buffer->copying)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     if (!out)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -352,7 +398,7 @@ VAStatus destroy_buffer(VADriverContextP ctx, VABufferID id)
     const auto buffer = state.buffers.lookup(id);
     if (!buffer)
         return VA_STATUS_ERROR_INVALID_BUFFER;
-    if (buffer->maps)
+    if (buffer->maps || buffer->copying)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     state.buffers.remove(id);
     return VA_STATUS_SUCCESS;
@@ -474,7 +520,7 @@ VAStatus surface_status(VADriverContextP ctx, VASurfaceID id, VASurfaceStatus *o
         return VA_STATUS_ERROR_INVALID_SURFACE;
     if (!out)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    *out = surface->pending ? VASurfaceRendering : VASurfaceReady;
+    *out = (surface->pending || surface->cpu_busy) ? VASurfaceRendering : VASurfaceReady;
     return surface->failure;
 }
 
@@ -528,7 +574,7 @@ VAStatus destroy_image(VADriverContextP ctx, VAImageID id)
     const auto image = state.images.lookup(id);
     if (!image)
         return VA_STATUS_ERROR_INVALID_IMAGE;
-    if (image->buffer->maps)
+    if (image->buffer->maps || image->buffer->copying)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     state.images.remove(id);
     state.buffers.remove(image->layout.buf);
@@ -553,17 +599,26 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
         const auto result = state.wait(*surface, lock, VA_TIMEOUT_INFINITE);
         if (result != VA_STATUS_SUCCESS)
             return result;
-        if (image->buffer->maps)
+        if (image->buffer->maps || image->buffer->copying)
             return VA_STATUS_ERROR_SURFACE_BUSY;
-        auto map = surface->backing->map_cpu();
-        for (unsigned row = 0; row < height * 3 / 2; ++row) {
-            auto *device = map.data() + row * surface->layout.stride;
-            auto *host = image->buffer->bytes.data() + row * width;
-            if (upload)
-                std::memcpy(device, host, width);
-            else
-                std::memcpy(host, device, width);
+        {
+            const auto map = surface->backing->map_cpu();
+            surface->cpu_busy = true;
+            image->buffer->copying = true;
+            lock.unlock();
+            for (unsigned row = 0; row < height * 3 / 2; ++row) {
+                auto *device = map.data() + row * surface->layout.stride;
+                auto *host = image->buffer->bytes.data() + row * width;
+                if (upload)
+                    std::memcpy(device, host, width);
+                else
+                    std::memcpy(host, device, width);
+            }
         }
+        lock.lock();
+        surface->cpu_busy = false;
+        image->buffer->copying = false;
+        state.completed_cpu_access();
         return VA_STATUS_SUCCESS;
     });
 }
@@ -635,7 +690,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         ctx->max_display_attributes = 1;
         ctx->str_vendor = "Tegra194 Direct VIC";
         auto &table = *ctx->vtable;
-        table.vaTerminate = Guard<terminate>::call;
+        table.vaTerminate = terminate;
         table.vaQueryConfigProfiles = Guard<profiles>::call;
         table.vaQueryConfigEntrypoints = Guard<entrypoints>::call;
         table.vaGetConfigAttributes = Guard<config_attributes>::call;
@@ -686,7 +741,10 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         ctx->vtable_vpp->vaQueryVideoProcFilters = Guard<filters>::call;
         ctx->vtable_vpp->vaQueryVideoProcFilterCaps = unsupported;
         ctx->vtable_vpp->vaQueryVideoProcPipelineCaps = Guard<pipeline_caps>::call;
-        ctx->pDriverData = state.release();
+        {
+            std::lock_guard lock(admission);
+            ctx->pDriverData = state.release();
+        }
         return VA_STATUS_SUCCESS;
     });
 }
