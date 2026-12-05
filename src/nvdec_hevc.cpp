@@ -102,7 +102,8 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
                    (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
     put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(p.entropy_sync) << 5) |
                    (unsigned(p.loop_filter_across_slices) << 17) | (p.parallel_merge_log2 << 22));
-    put(out, 0x70, picture.references.size());
+    put(out, 0x70, std::count_if(slice.short_term.begin(), slice.short_term.end(),
+                               [](const HevcShortRef &ref) { return ref.used; }));
     put(out, 0xb4, (picture.idr ? 0x101U : 0) | (plan.destination() << 16) | (2U << 24));
     put(out, 0xb8, slice.skip_bits);
     // Xavier reference setup uses these extra above-region offsets even

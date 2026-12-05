@@ -64,7 +64,7 @@ VAStatus Display::queue(Job job)
     if (queued.decode) {
         for (auto &ref : queued.decode->refs)
             ++ref.surface->pending;
-        queued.destination->scheduled = queued.decode->data.picture.id;
+        queued.destination->scheduled = queued.decode->id();
         queued.destination->scheduled_owner = queued.decode->session;
     } else {
         queued.destination->scheduled = 0;
@@ -137,14 +137,23 @@ VAStatus Display::enqueue_encode(Picture &picture)
 
 VAStatus Display::retain_h264_references(Picture &picture)
 {
-    for (const auto &ref : picture.h264->references()) {
-        auto surface = surfaces.lookup(ref.picture_id);
+    std::vector<VASurfaceID> ids;
+    if (picture.h264) {
+        for (const auto &ref : picture.h264->references())
+            ids.push_back(ref.picture_id);
+    } else {
+        for (const auto &ref : picture.hevc->parameters->ReferenceFrames)
+            if (ref.picture_id != VA_INVALID_SURFACE && !(ref.flags & VA_PICTURE_HEVC_INVALID))
+                ids.push_back(ref.picture_id);
+    }
+    for (const auto id : ids) {
+        auto surface = surfaces.lookup(id);
         if (!surface || surface == picture.destination || !surface->scheduled ||
             surface->scheduled_owner.lock() != picture.decode ||
             (!surface->pending && surface->failure != VA_STATUS_SUCCESS))
             return VA_STATUS_ERROR_INVALID_SURFACE;
         const auto identity = surface->scheduled;
-        picture.retained.push_back({std::move(surface), identity});
+        picture.retained.push_back({std::move(surface), identity, id});
     }
     return VA_STATUS_SUCCESS;
 }
@@ -158,17 +167,57 @@ VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
     for (const auto &ref : picture.retained)
         if (ref.surface->scheduled != ref.identity)
             return VA_STATUS_ERROR_INVALID_SURFACE;
+    data.picture.id = ++next_picture_id_;
     Decode decode_job{picture.decode, std::move(data), std::move(picture.retained)};
-    decode_job.data.picture.id = ++next_picture_id_;
     return queue({nullptr, picture.destination, std::move(decode_job), std::nullopt, std::nullopt});
 }
 
-NvdecH264Result Display::decode(const Decode &job)
+VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
 {
-    H264Picture picture = job.data.picture;
+    if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
+        return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+    std::vector<DecodeReference> refs;
+    refs.reserve(data.references.size());
+    for (const auto id : data.references) {
+        const auto ref = std::find_if(picture.retained.begin(), picture.retained.end(),
+                                      [id](const auto &r) { return r.surface_id == id; });
+        if (ref == picture.retained.end() || ref->surface->scheduled != ref->identity)
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        refs.push_back(*ref);
+        data.picture.references.push_back(ref->identity);
+    }
+    data.picture.id = ++next_picture_id_;
+    Decode job{picture.decode, std::move(data), std::move(refs)};
+    return queue({nullptr, picture.destination, std::move(job), std::nullopt, std::nullopt});
+}
+
+TiledSurface Display::decode(const Decode &job)
+{
+    if (const auto *hevc = std::get_if<HevcDecodeData>(&job.data)) {
+        for (const auto &ref : job.refs)
+            if (ref.surface->resident != ref.identity || !ref.surface->tiled)
+                throw std::invalid_argument("HEVC reference backing has not decoded");
+        auto &session = *job.session;
+        if (hevc->picture.idr && (!session.hevc || session.failed)) {
+            session.hevc.reset();
+            session.hevc = std::make_unique<NvdecHevc>(device, hevc->sequence.depth);
+            session.failed = false;
+        }
+        if (!session.hevc || session.failed)
+            throw std::invalid_argument("VA HEVC session requires an IDR");
+        try {
+            auto output = session.hevc->decode(hevc->sequence, hevc->picture, hevc->stream);
+            return {std::move(output.pixels), output.layout};
+        } catch (...) {
+            session.failed = true;
+            throw;
+        }
+    }
+    const auto &data = std::get<H264DecodeData>(job.data);
+    H264Picture picture = data.picture;
     for (std::size_t i = 0; i < job.refs.size(); ++i) {
         const auto &ref = job.refs[i];
-        const auto &data = job.data.references[i];
+        const auto &data = data.references[i];
         if (!ref.surface->tiled || ref.surface->resident != ref.identity)
             throw std::invalid_argument("VA H.264 reference backing has not decoded");
         picture.refs.push_back({ref.identity, ref.surface->tiled->pixels,
@@ -179,16 +228,17 @@ NvdecH264Result Display::decode(const Decode &job)
     auto &session = *job.session;
     try {
         if (picture.idr && (session.failed || !session.decoder ||
-                            session.max_references != job.data.max_references)) {
+                            session.max_references != data.max_references)) {
             session.decoder.reset();
-            session.decoder = std::make_unique<NvdecH264>(device, job.data.max_references,
+            session.decoder = std::make_unique<NvdecH264>(device, data.max_references,
                                                          session.width, session.height);
-            session.max_references = job.data.max_references;
+            session.max_references = data.max_references;
             session.failed = false;
         }
         if (session.failed || !session.decoder)
             throw std::invalid_argument("VA H.264 session requires an IDR");
-        return session.decoder->decode(job.data.stream, picture);
+        auto output = session.decoder->decode(data.stream, picture);
+        return {std::move(output.pixels), output.layout};
     } catch (...) {
         // Pre-submit failures leave the decoder's committed references intact.
         // An unresolved submission may have written its destination scratch slot.
@@ -275,8 +325,7 @@ void Display::process()
                 job.encode ? VA_STATUS_ERROR_ENCODING_ERROR : VA_STATUS_ERROR_OPERATION_FAILED;
             try {
                 if (job.decode) {
-                    auto decoded = decode(*job.decode);
-                    tiled = TiledSurface{std::move(decoded.pixels), decoded.layout};
+                    tiled = decode(*job.decode);
                 } else if (job.encode) {
                     auto &encoded = *job.encode;
                     auto &encoder = encoded.session->encoder;
@@ -336,7 +385,7 @@ void Display::process()
         if (result == VA_STATUS_SUCCESS) {
             job.destination->tiled = std::move(tiled);
             job.destination->backing = std::move(output);
-            job.destination->resident = job.decode ? job.decode->data.picture.id : 0;
+            job.destination->resident = job.decode ? job.decode->id() : 0;
             job.destination->failure = VA_STATUS_SUCCESS;
         } else {
             if (job.source && job.source->poisoned())

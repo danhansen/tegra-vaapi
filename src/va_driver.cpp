@@ -142,15 +142,20 @@ bool h264_profile(VAProfile profile)
     return std::find(h264_profiles.begin(), h264_profiles.end(), profile) != h264_profiles.end();
 }
 
+bool decode_profile(VAProfile profile)
+{
+    return h264_profile(profile) || profile == VAProfileHEVCMain;
+}
+
 VAStatus supported_config(Display &state, VAProfile profile, VAEntrypoint entrypoint)
 {
-    if (profile != VAProfileNone && !h264_profile(profile))
+    if (profile != VAProfileNone && !decode_profile(profile))
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     if (profile == VAProfileH264Main && entrypoint == VAEntrypointEncSlice && state.encode_available)
         return VA_STATUS_SUCCESS;
-    if (h264_profile(profile) && !state.h264_available)
+    if (decode_profile(profile) && !state.h264_available)
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
-    if (entrypoint != (h264_profile(profile) ? VAEntrypointVLD : VAEntrypointVideoProc))
+    if (entrypoint != (decode_profile(profile) ? VAEntrypointVLD : VAEntrypointVideoProc))
         return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
     return VA_STATUS_SUCCESS;
 }
@@ -187,13 +192,15 @@ VAStatus profiles(VADriverContextP ctx, VAProfile *out, int *count)
     for (const auto profile : h264_profiles)
         if (state.h264_available || (profile == VAProfileH264Main && state.encode_available))
             out[(*count)++] = profile;
+    if (state.h264_available)
+        out[(*count)++] = VAProfileHEVCMain;
     return VA_STATUS_SUCCESS;
 }
 
 VAStatus entrypoints(VADriverContextP ctx, VAProfile profile, VAEntrypoint *out, int *count)
 {
     auto &state = display(ctx);
-    if (profile != VAProfileNone && (!h264_profile(profile) ||
+    if (profile != VAProfileNone && (!decode_profile(profile) ||
         (!state.h264_available && !(profile == VAProfileH264Main && state.encode_available))))
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     if (!out || !count)
@@ -274,13 +281,14 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     constexpr unsigned set = get | VA_SURFACE_ATTRIB_SETTABLE;
     const bool decode = config->entrypoint == VAEntrypointVLD;
     const bool encode = config->entrypoint == VAEntrypointEncSlice;
+    const bool hevc = config->profile == VAProfileHEVCMain;
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribPixelFormat, set, VA_FOURCC_NV12),
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
-        attribute(VASurfaceAttribMinWidth, get, encode ? NvencH264::min_width : decode ? h264_min_width : 16),
-        attribute(VASurfaceAttribMinHeight, get, encode ? NvencH264::min_height : decode ? h264_min_height : 16),
-        attribute(VASurfaceAttribMaxWidth, get, encode ? NvencH264::max_width : decode ? h264_max_width : max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_coded_height : decode ? h264_max_height : max_extent),
+        attribute(VASurfaceAttribMinWidth, get, encode ? NvencH264::min_width : hevc ? 1280 : decode ? h264_min_width : 16),
+        attribute(VASurfaceAttribMinHeight, get, encode ? NvencH264::min_height : hevc ? 720 : decode ? h264_min_height : 16),
+        attribute(VASurfaceAttribMaxWidth, get, encode ? NvencH264::max_width : hevc ? 1280 : decode ? h264_max_width : max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_coded_height : hevc ? 720 : decode ? h264_max_height : max_extent),
     };
     const VAStatus result = attrs && *count < std::size(available)
         ? VA_STATUS_ERROR_MAX_NUM_EXCEEDED : VA_STATUS_SUCCESS;
@@ -371,6 +379,8 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
                        width > static_cast<int>(NvencH264::max_width) ||
                        height > static_cast<int>(NvencH264::max_coded_height) ||
                        width % 16 || height % 16))
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        if (selected->profile == VAProfileHEVCMain && (width != 1280 || height != 720))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if (decode && !h264_extent(width, height))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -552,8 +562,12 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
     picture->active = true;
     picture->destination = destination;
     picture->destination_id = target;
-    if (picture->decode)
-        picture->h264.emplace(picture->profile);
+    if (picture->decode) {
+        if (picture->profile == VAProfileHEVCMain)
+            picture->hevc.emplace();
+        else
+            picture->h264.emplace(picture->profile);
+    }
     return VA_STATUS_SUCCESS;
 }
 
@@ -598,7 +612,7 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     if (!picture->active || count <= 0 || !ids)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    if (picture->h264 || picture->h264_encode) {
+    if (picture->h264 || picture->hevc || picture->h264_encode) {
         try {
             for (int index = 0; index < count; ++index) {
                 const auto buffer = state.buffers.lookup(ids[index]);
@@ -608,8 +622,10 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
                 }
                 auto result = picture->h264
                     ? picture->h264->append(buffer->type, buffer->element_size, buffer->bytes)
-                    : picture->h264_encode->append(buffer->type, buffer->element_size, buffer->bytes);
-                if (result == VA_STATUS_SUCCESS && picture->h264 &&
+                    : picture->hevc
+                        ? picture->hevc->append(buffer->type, buffer->element_size, buffer->bytes)
+                        : picture->h264_encode->append(buffer->type, buffer->element_size, buffer->bytes);
+                if (result == VA_STATUS_SUCCESS && (picture->h264 || picture->hevc) &&
                     buffer->type == VAPictureParameterBufferType)
                     result = state.retain_h264_references(*picture);
                 if (result != VA_STATUS_SUCCESS) {
@@ -669,6 +685,8 @@ VAStatus end_picture(VADriverContextP ctx, VAContextID id)
             if (picture->h264)
                 result = state.enqueue_h264(*picture, picture->h264->finish(picture->destination_id,
                                           picture->destination->layout));
+            else if (picture->hevc)
+                result = state.enqueue_hevc(*picture, picture->hevc->finish(picture->destination_id));
             else if (picture->h264_encode)
                 result = state.enqueue_encode(*picture);
             else if (picture->active && picture->source)
@@ -898,7 +916,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         auto state = std::make_unique<Display>(drm->fd);
         ctx->version_major = VA_MAJOR_VERSION;
         ctx->version_minor = VA_MINOR_VERSION;
-        ctx->max_profiles = 1 + h264_profiles.size();
+        ctx->max_profiles = 2 + h264_profiles.size();
         ctx->max_entrypoints = 2;
         ctx->max_attributes = config_types.size();
         ctx->max_image_formats = 1;

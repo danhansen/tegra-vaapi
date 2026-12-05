@@ -3,12 +3,14 @@
 #include "objects.hpp"
 #include "va_h264.hpp"
 #include "va_h264_encode.hpp"
+#include "va_hevc.hpp"
 
 #include <va/va_backend.h>
 
 #include <condition_variable>
 #include <deque>
 #include <thread>
+#include <variant>
 #include <vector>
 
 namespace tegra::va {
@@ -47,6 +49,7 @@ struct DecodeSession {
     const unsigned width, height;
     // Access restricted to the display worker.
     std::unique_ptr<NvdecH264> decoder;
+    std::unique_ptr<NvdecHevc> hevc;
     unsigned max_references = 0;
     bool failed = false;
 };
@@ -67,6 +70,7 @@ struct EncodeSession {
 struct DecodeReference {
     std::shared_ptr<Surface> surface;
     H264Slots::PictureId identity;
+    VASurfaceID surface_id = VA_INVALID_SURFACE;
 };
 
 struct Picture {
@@ -78,6 +82,7 @@ struct Picture {
     VASurfaceID destination_id = VA_INVALID_SURFACE;
     std::shared_ptr<DecodeSession> decode;
     std::optional<H264Input> h264;
+    std::optional<HevcInput> hevc;
     std::shared_ptr<EncodeSession> encode;
     std::optional<H264EncodeInput> h264_encode;
     std::optional<VAEncSequenceParameterBufferH264> encode_sequence;
@@ -92,6 +97,7 @@ struct Picture {
         source.reset();
         source_region.reset();
         h264.reset();
+        hevc.reset();
         h264_encode.reset();
         retained.clear();
     }
@@ -141,6 +147,7 @@ public:
     VAStatus wait_coded(Buffer &buffer, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
     VAStatus retain_h264_references(Picture &picture);
     VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
+    VAStatus enqueue_hevc(Picture &picture, HevcDecodeData data);
     std::shared_ptr<GemBuffer> linear_for_readback(const Surface &surface);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
     void completed_cpu_access() { ready_.notify_all(); }
@@ -149,8 +156,12 @@ public:
 private:
     struct Decode {
         std::shared_ptr<DecodeSession> session;
-        H264DecodeData data;
+        std::variant<H264DecodeData, HevcDecodeData> data;
         std::vector<DecodeReference> refs;
+        H264Slots::PictureId id() const
+        {
+            return std::visit([](const auto &input) { return input.picture.id; }, data);
+        }
     };
     struct Encode {
         std::shared_ptr<EncodeSession> session;
@@ -167,7 +178,7 @@ private:
     };
     VAStatus queue(Job job);
     void process();
-    NvdecH264Result decode(const Decode &job);
+    TiledSurface decode(const Decode &job);
     H264Slots::PictureId next_picture_id_ = 0;
 
     Vic42 vic_;
