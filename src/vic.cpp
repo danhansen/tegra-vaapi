@@ -1,0 +1,153 @@
+#include "vic.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <stdexcept>
+#include <system_error>
+
+namespace tegra {
+namespace {
+
+// Firmware layout and commands from the public libdrm VIC4.2 descriptions.
+// Store fields explicitly as little endian bytes, independent of host ABI.
+constexpr unsigned vic_class = 0x5d;
+constexpr unsigned vic42_version = 0x19;
+constexpr unsigned argb8888 = 32;
+constexpr unsigned application_id = 0x200;
+constexpr unsigned execute = 0x300;
+constexpr unsigned control = 0x704;
+constexpr unsigned config_offset = 0x708;
+constexpr unsigned filter_offset = 0x70c;
+constexpr unsigned output_luma = 0x720;
+constexpr unsigned method_write = 0x10100002;
+constexpr unsigned syncpoint_write = 0x20000001;
+constexpr unsigned increment_on_engine_done = 1U << 10;
+constexpr unsigned unused_chroma_dimension = 0x3fff;
+constexpr unsigned extent_limit = 16384;
+
+void write_le(Vic42Config &config, unsigned offset, std::uint64_t value)
+{
+    for (unsigned byte = 0; byte < sizeof(value); ++byte)
+        config[offset + byte] = static_cast<std::byte>(value >> (8 * byte));
+}
+
+unsigned to_ten_bits(unsigned component)
+{
+    return (component * 1023 + 127) / 255;
+}
+
+void write_method(Gather &gather, unsigned method, unsigned value)
+{
+    gather.append(method_write);
+    gather.append(method / 4);
+    gather.append(value);
+}
+
+void write_address(Gather &gather, unsigned method, BufferRange range)
+{
+    gather.append(method_write);
+    gather.append(method / 4);
+    gather.address(0, range, 8);
+}
+
+std::shared_ptr<EngineChannel> open_vic42(std::shared_ptr<const DrmDevice> device)
+{
+    auto engine = std::make_shared<EngineChannel>(std::move(device), vic_class);
+    if (engine->channel().version() != vic42_version)
+        throw std::invalid_argument("Tegra channel does not use the VIC4.2 ABI");
+    if (!(engine->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT))
+        throw std::invalid_argument("VIC requires coherent GEM storage");
+    return engine;
+}
+
+}  // namespace
+
+std::size_t ArgbLayout::size() const
+{
+    if (!width || !height || width > stride || height > extent_limit ||
+        stride > extent_limit || stride % 256 != 0)
+        throw std::invalid_argument("invalid pitch-linear VIC ARGB layout");
+    return std::size_t(stride) * height * 4;
+}
+
+Vic42Config vic42_fill_config(ArgbLayout layout, VicRect rect, std::uint32_t argb)
+{
+    layout.size();
+    if (rect.left > rect.right || rect.top > rect.bottom ||
+        rect.right >= layout.width || rect.bottom >= layout.height)
+        throw std::invalid_argument("invalid VIC fill rectangle");
+    Vic42Config config{};
+    const std::uint64_t alpha = argb >> 24;
+    const std::uint64_t red = to_ten_bits((argb >> 16) & 0xff);
+    const std::uint64_t green = to_ten_bits((argb >> 8) & 0xff);
+    const std::uint64_t blue = to_ten_bits(argb & 0xff);
+    write_le(config, 0x10, (alpha << 8) | (red << 16) | (green << 26) | (blue << 36));
+    write_le(config, 0x18, std::uint64_t(rect.left) | (std::uint64_t(rect.right) << 16) |
+             (std::uint64_t(rect.top) << 32) | (std::uint64_t(rect.bottom) << 48));
+    write_le(config, 0x20, argb8888 | (std::uint64_t(layout.width - 1) << 32) |
+             (std::uint64_t(layout.height - 1) << 46));
+    write_le(config, 0x28, std::uint64_t(layout.stride - 1) |
+             (std::uint64_t(layout.height - 1) << 14) |
+             (std::uint64_t(unused_chroma_dimension) << 32) |
+             (std::uint64_t(unused_chroma_dimension) << 46));
+    return config;
+}
+
+Vic42::Vic42(std::shared_ptr<const DrmDevice> device)
+    : engine_(open_vic42(device)), syncpoint_(device->ioctl()),
+      config_(std::make_shared<GemBuffer>(device, 16384)),
+      filters_(std::make_shared<GemBuffer>(device, 16384)),
+      config_map_(engine_, config_, DRM_TEGRA_CHANNEL_MAP_READ),
+      filter_map_(engine_, filters_, DRM_TEGRA_CHANNEL_MAP_READ)
+{
+    std::fill_n(filters_->data(), filters_->size(), std::byte{0});
+    if (syncpoint_.id() >= increment_on_engine_done)
+        throw std::invalid_argument("syncpoint ID does not fit the VIC4.2 completion opcode");
+}
+
+void Vic42::fill(std::shared_ptr<GemBuffer> destination, ArgbLayout layout, VicRect rect,
+                 std::uint32_t argb)
+{
+    const auto config = vic42_fill_config(layout, rect, argb);
+    if (!destination || destination->size() < layout.size())
+        throw std::invalid_argument("VIC output buffer is smaller than its layout");
+    std::lock_guard lock(mutex_);
+    if (pending_destination_)
+        throw std::logic_error("VIC session has an unresolved job");
+
+    auto target = std::make_unique<ChannelMapping>(engine_, destination,
+                                                    DRM_TEGRA_CHANNEL_MAP_WRITE);
+    std::copy(config.begin(), config.end(), config_->data());
+    Gather gather(32);
+    write_method(gather, application_id, 1);
+    write_method(gather, control, (vic42_config_size / 16) << 16);
+    write_address(gather, config_offset, config_map_.range(0, config.size()));
+    write_address(gather, filter_offset, filter_map_.range(0, filters_->size()));
+    write_address(gather, output_luma, target->range(0, layout.size()));
+    write_method(gather, execute, 1U << 8);
+    gather.append(syncpoint_write);
+    gather.append(increment_on_engine_done | syncpoint_.id());
+
+    drm_tegra_submit_cmd command{};
+    command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;
+    command.gather_uptr.words = gather.words().size();
+    drm_tegra_channel_submit submit{};
+    submit.context = engine_->channel().id();
+    submit.num_bufs = gather.relocations().size();
+    submit.num_cmds = 1;
+    submit.gather_data_words = command.gather_uptr.words;
+    submit.bufs_ptr = reinterpret_cast<std::uintptr_t>(gather.relocations().data());
+    submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(&command);
+    submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
+    submit.syncpt.id = syncpoint_.id();
+    submit.syncpt.increments = 1;
+
+    pending_destination_ = std::move(target);
+    if (engine_->device().ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
+        throw std::system_error(errno, std::generic_category(), "submit VIC fill");
+    if (!syncpoint_.wait(submit.syncpt.value, std::chrono::seconds(2)))
+        throw std::runtime_error("VIC fill completion timed out");
+    pending_destination_.reset();
+}
+
+}  // namespace tegra

@@ -4,7 +4,7 @@ project(tegra_vaapi LANGUAGES C CXX)
 include(CTest)
 find_package(Threads REQUIRED)
 
-add_library(tegra_transport STATIC src/drm.cpp src/gem.cpp)
+add_library(tegra_transport STATIC src/drm.cpp src/gem.cpp src/vic.cpp)
 target_include_directories(tegra_transport PUBLIC src)
 target_compile_features(tegra_transport PUBLIC cxx_std_17)
 target_compile_options(tegra_transport PRIVATE -Wall -Wextra -Wpedantic)
@@ -12,6 +12,8 @@ set_target_properties(tegra_transport PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_executable(tegra-probe tools/probe.cpp)
 target_link_libraries(tegra-probe PRIVATE tegra_transport)
+add_executable(tegra-vic-probe tools/vic-probe.cpp)
+target_link_libraries(tegra-vic-probe PRIVATE tegra_transport)
 
 if(BUILD_TESTING)
   add_executable(tegra-transport-test tests/drm.cpp)

@@ -1,0 +1,56 @@
+#include "vic.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdio>
+#include <fstream>
+#include <stdexcept>
+
+int main(int argc, char **argv)
+{
+    if (argc > 2) {
+        std::fprintf(stderr, "usage: %s [DRM_NODE]\n", argv[0]);
+        return 2;
+    }
+    std::ifstream soc_id("/sys/devices/soc0/soc_id");
+    unsigned id = 0;
+    if (!(soc_id >> id) || id != 25) {
+        std::fprintf(stderr, "This probe requires Tegra194\n");
+        return 1;
+    }
+    try {
+        auto device = std::make_shared<tegra::DrmDevice>(argc > 1 ? argv[1] : "/dev/dri/renderD128");
+        tegra::Vic42 vic(device);
+        constexpr tegra::ArgbLayout layout{64, 32, 256};
+        const auto extent = layout.size();
+        auto output = std::make_shared<tegra::GemBuffer>(device, extent + 4096);
+        constexpr auto sentinel = std::byte{0x67};
+        std::fill_n(output->data(), output->size(), sentinel);
+        constexpr std::array red{std::byte{0}, std::byte{0}, std::byte{0xff}, std::byte{0xff}};
+        constexpr std::array green{std::byte{0}, std::byte{0xff}, std::byte{0}, std::byte{0xff}};
+        vic.fill(output, layout, {0, 0, 63, 31}, 0xffff0000);
+        vic.fill(output, layout, {16, 8, 47, 23}, 0xff00ff00);
+        for (unsigned y = 0; y < layout.height; ++y)
+            for (unsigned x = 0; x < layout.width; ++x) {
+                const auto &pixel = x >= 16 && x <= 47 && y >= 8 && y <= 23 ? green : red;
+                const auto actual = output->data() + (y * layout.stride + x) * 4;
+                if (!std::equal(pixel.begin(), pixel.end(), actual)) {
+                    std::fprintf(stderr, "VIC readback mismatch at (%u,%u) %02x%02x%02x%02x\n",
+                                 x, y, std::to_integer<unsigned>(actual[3]),
+                                 std::to_integer<unsigned>(actual[2]),
+                                 std::to_integer<unsigned>(actual[1]),
+                                 std::to_integer<unsigned>(actual[0]));
+                    return 1;
+                }
+            }
+        if (!std::all_of(output->data() + extent, output->data() + output->size(),
+                         [=](std::byte value) { return value == sentinel; }))
+            throw std::runtime_error("VIC wrote outside the image extent");
+        std::printf("VIC4.2 verified 2048 ARGB pixels and 4096 unused guard bytes\n");
+        return 0;
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}
