@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+native=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$native" -version
+    ffmpeg -version
+    sha256sum "$probe" "$observer" "$native" "$(command -v ffmpeg)"
+} > "$out/manifest.txt"
+
+for size in 320x240 854x480 1920x1080; do
+    width=${size%x*}
+    height=${size#*x}
+    for depth in 8 10; do
+        name="$out/$size-$depth"
+        format=nv12
+        frame_bytes=$((width * height * 3 / 2))
+        if [[ $depth == 10 ]]; then
+            format=p010le
+            frame_bytes=$((frame_bytes * 2))
+        fi
+        rg 'MemAvailable|CmaFree' /proc/meminfo > "$name.meminfo"
+        timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
+            "$probe" "$node" "$name.hevc" "$width" "$height" "$depth" 17 "$name" 12 6 \
+            > "$name.probe.log" 2>&1 || { cat "$name.probe.log" >&2; exit 1; }
+        "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
+            -pix_fmt "$format" -f rawvideo "$name.software"
+        ffmpeg -nostdin -hide_banner -v info -xerror -i "$name.hevc" -c copy -bsf:v trace_headers \
+            -f null - > "$name.headers.log" 2>&1
+        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 12
+        test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 24
+        test "$(grep -Ec 'HEVC P .* inter_cells=[1-9][0-9]*$' "$name.probe.log")" -eq 10
+        test "$(wc -c < "$name.linear")" -eq "$((frame_bytes * 12))"
+        cmp "$name.linear" "$name.software"
+
+        python3 - "$name" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+base = Path(sys.argv[1])
+data = base.with_suffix(".hevc").read_bytes()
+prefixes = list(re.finditer(rb"\x00\x00\x00?\x01", data))
+nal_types = [(data[p.end()] >> 1) & 63 for p in prefixes]
+gop = [32, 33, 34, 19, 1, 1, 1, 1, 1]
+if nal_types != gop * 2:
+    raise SystemExit(f"{base}: unexpected HEVC NAL order {nal_types}")
+Path(f"{base}.second.hevc").write_bytes(data[prefixes[len(gop)].start():])
+headers = base.with_suffix(".headers.log").read_text()
+fields = {
+    "slice_type": [2, 1, 1, 1, 1, 1] * 2,
+    "slice_pic_order_cnt_lsb": [1, 2, 3, 4, 5] * 2,
+    "num_ref_idx_l0_active_minus1": [0] * 10,
+    "slice_qp_delta": [-9] * 12,
+}
+for field, expected in fields.items():
+    pattern = rf" {field} +[01]+ = (-?\d+)"
+    got = [int(value) for value in re.findall(pattern, headers)]
+    if got != expected:
+        raise SystemExit(f"{base}: {field} was {got}, expected {expected}")
+PY
+        "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$name.second.hevc" \
+            -pix_fmt "$format" -f rawvideo "$name.second.software"
+        tail -c "$((frame_bytes * 6))" "$name.software" | cmp - "$name.second.software"
+        sha256sum "$name.hevc" "$name.linear" "$name.software" "$name.drm.log" \
+            "$name.headers.log" "$name.second.hevc" >> "$out/manifest.txt"
+        printf '%s %s-bit two GOPs match native software, including standalone second GOP\n' "$size" "$depth"
+    done
+done
