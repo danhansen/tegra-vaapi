@@ -11,6 +11,7 @@ namespace tegra {
 class BackingAccess {
     struct State {
         std::mutex mutex;
+        bool reserved = false;
         bool poisoned = false;
     };
 
@@ -20,22 +21,34 @@ public:
         Reservation(Reservation &&) noexcept = default;
         Reservation &operator=(Reservation &&) = delete;
 
-        void poison() { state_->poisoned = true; }
+        ~Reservation()
+        {
+            if (!state_)
+                return;
+            std::lock_guard lock(state_->mutex);
+            state_->reserved = false;
+        }
+
+        void poison()
+        {
+            std::lock_guard lock(state_->mutex);
+            state_->poisoned = true;
+        }
 
     private:
         friend class BackingAccess;
 
-        explicit Reservation(std::shared_ptr<State> state)
-            : state_(std::move(state)), lock_(state_->mutex, std::try_to_lock)
+        explicit Reservation(std::shared_ptr<State> state) : state_(std::move(state))
         {
-            if (!lock_.owns_lock())
-                throw std::system_error(std::make_error_code(std::errc::device_or_resource_busy));
+            std::lock_guard lock(state_->mutex);
             if (state_->poisoned)
                 throw std::system_error(std::make_error_code(std::errc::state_not_recoverable));
+            if (state_->reserved)
+                throw std::system_error(std::make_error_code(std::errc::device_or_resource_busy));
+            state_->reserved = true;
         }
 
         std::shared_ptr<State> state_;
-        std::unique_lock<std::mutex> lock_;
     };
 
     Reservation reserve() const { return Reservation(state_); }
