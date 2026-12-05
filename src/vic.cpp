@@ -49,11 +49,11 @@ void write_method(Gather &gather, unsigned method, unsigned value)
     gather.append(value);
 }
 
-void write_address(Gather &gather, unsigned method, BufferRange range)
+void write_address(Gather &gather, unsigned method, BufferRange range, unsigned flags = 0)
 {
     gather.append(method_write);
     gather.append(method / 4);
-    gather.address(0, range, 8);
+    gather.address(0, range, 8, flags);
 }
 
 std::uint64_t surface_geometry(unsigned format, unsigned width, unsigned height)
@@ -149,6 +149,23 @@ Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination)
     return config;
 }
 
+std::size_t BlockLinear420::luma_size() const
+{
+    if (!width || !height || width > stride || height > extent_limit || stride > extent_limit ||
+        width % 2 || height % 2 || stride % 256 || block_height > 5)
+        throw std::invalid_argument("invalid block-linear VIC source");
+    const unsigned rows = 8U << block_height;
+    return std::size_t(stride) * ((height + rows - 1) & ~(rows - 1));
+}
+
+std::size_t BlockLinear420::chroma_size() const
+{
+    if (uv_offset < luma_size() || uv_offset % 256 || uv_offset > (1ULL << 32))
+        throw std::invalid_argument("invalid block-linear VIC chroma offset");
+    const unsigned rows = 8U << block_height;
+    return std::size_t(stride) * ((height / 2 + rows - 1) & ~(rows - 1));
+}
+
 Vic42::Vic42(std::shared_ptr<const DrmDevice> device)
     : engine_(open_vic42(device)), syncpoint_(device->ioctl()),
       config_(std::make_shared<GemBuffer>(device, 16384)),
@@ -178,12 +195,33 @@ void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layou
            {std::move(source), source_luma, source_luma / 2});
 }
 
+void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
+                        std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout)
+{
+    const auto luma = source_layout.luma_size();
+    const auto chroma = source_layout.chroma_size();
+    auto config = vic42_nv12_config(
+        {source_layout.width, source_layout.height, source_layout.stride}, destination_layout);
+    constexpr unsigned block_linear = 1U << 11;
+    constexpr unsigned cache_32x8 = 1U << 19;
+    const unsigned format = source_layout.vu_order ? 68 : nv12;
+    write_le(config, 0x20, surface_geometry(nv12, destination_layout.width, destination_layout.height));
+    write_le(config, 0xd0, surface_geometry(format | block_linear |
+             (source_layout.block_height << 15) | cache_32x8,
+             source_layout.width, source_layout.height));
+
+    const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
+    submit(config, {std::move(destination), destination_luma, destination_luma / 2},
+           {std::move(source), luma, chroma, source_layout.uv_offset,
+            DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT});
+}
+
 void Vic42::submit(const Vic42Config &config, const Planes &destination, const Planes &source)
 {
-    if (!destination.buffer || destination.buffer->size() < destination.luma + destination.chroma)
+    if (!destination.buffer || destination.buffer->size() < destination.extent())
         throw std::invalid_argument("VIC output buffer is smaller than its layout");
     if (source.luma && (!source.buffer || source.buffer == destination.buffer ||
-        source.buffer->size() < source.luma + source.chroma))
+        source.buffer->size() < source.extent()))
         throw std::invalid_argument("invalid VIC input buffer");
     std::lock_guard lock(mutex_);
     if (pending_destination_)
@@ -210,11 +248,12 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     write_address(gather, filter_offset, filter_map_.range(0, filters_->size()));
     write_address(gather, output_luma, target->range(0, destination.luma));
     if (destination.chroma)
-        write_address(gather, output_chroma, target->range(destination.luma, destination.chroma));
+        write_address(gather, output_chroma, target->range(destination.uv(), destination.chroma));
     if (input) {
-        write_address(gather, input_luma, input->range(0, source.luma));
+        write_address(gather, input_luma, input->range(0, source.luma), source.relocation_flags);
         if (source.chroma)
-            write_address(gather, input_chroma, input->range(source.luma, source.chroma));
+            write_address(gather, input_chroma, input->range(source.uv(), source.chroma),
+                          source.relocation_flags);
     }
     write_method(gather, execute, 1U << 8);
     gather.append(syncpoint_write);

@@ -17,6 +17,15 @@ struct Nv12Layout {
     std::size_t size() const;
 };
 
+// Tegra194 decoder output in pitch-aligned, sector-swizzled GOB storage.
+struct BlockLinear420 {
+    std::uint32_t width, height, stride, block_height;
+    std::size_t uv_offset;
+    bool vu_order;
+    std::size_t luma_size() const;
+    std::size_t chroma_size() const;
+};
+
 struct VicRect {
     std::uint32_t left, top, right, bottom;
 };
@@ -38,10 +47,18 @@ public:
     void blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                    std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout);
 
+    void detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
+                    std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout);
+
 private:
     struct Planes {
         std::shared_ptr<GemBuffer> buffer;
         std::size_t luma = 0, chroma = 0;
+        std::size_t chroma_offset = 0;
+        std::uint32_t relocation_flags = 0;
+
+        std::size_t uv() const { return chroma_offset ? chroma_offset : luma; }
+        std::size_t extent() const { return chroma ? uv() + chroma : luma; }
     };
     void submit(const Vic42Config &config, const Planes &destination, const Planes &source);
 
