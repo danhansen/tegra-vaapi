@@ -17,23 +17,28 @@ struct NvencIdrParameters {
     bool repair_repeated_idr_id = false;
 };
 
+struct NvencH264Result {
+    std::vector<std::byte> packet;
+    unsigned intra_macroblocks, inter_macroblocks, average_qp;
+};
+
 class NvencH264 {
 public:
     explicit NvencH264(std::shared_ptr<const DrmDevice> device);
     ~NvencH264();
 
     static BlockLinear420 input_layout();
-    std::vector<std::byte> encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+    NvencH264Result encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                       Nv12Layout source_layout,
                                       const NvencIdrParameters &parameters = {},
                                       std::shared_ptr<GemBuffer> reconstruction = {});
-    std::vector<std::byte> encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+    NvencH264Result encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                     Nv12Layout source_layout,
                                     const NvencIdrParameters &parameters,
                                     std::shared_ptr<GemBuffer> reconstruction);
 
 private:
-    std::vector<std::byte> encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+    NvencH264Result encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                   Nv12Layout source_layout, const NvencIdrParameters &parameters,
                                   std::shared_ptr<GemBuffer> reconstruction, bool predicted);
     struct Workspace;
@@ -47,6 +52,7 @@ private:
     std::optional<unsigned> last_idr_;
     std::shared_ptr<GemBuffer> last_reconstruction_;
     unsigned gop_frame_ = 0;
+    std::vector<std::byte> active_headers_;
     bool ip_sequence_ = false;
 };
 

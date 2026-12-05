@@ -18,7 +18,8 @@ void upload(std::shared_ptr<tegra::GemBuffer> linear, tegra::Nv12Layout layout,
                     cpu.data() + row * layout.stride);
 }
 
-void encode(const char *node, const char *output, const char *filename, bool ip)
+void encode(const char *node, const char *output, const char *filename, bool ip,
+            const char *reconstruction_path)
 {
     const auto device = std::make_shared<tegra::DrmDevice>(node);
     const auto layout = tegra::NvencH264::input_layout();
@@ -50,6 +51,14 @@ void encode(const char *node, const char *output, const char *filename, bool ip)
         for (auto &surface : reconstruction)
             surface = std::make_shared<tegra::GemBuffer>(device, layout.uv_offset + layout.chroma_size());
     }
+    std::ofstream reconstructed;
+    std::shared_ptr<tegra::GemBuffer> readback;
+    if (reconstruction_path) {
+        reconstructed.open(reconstruction_path, std::ios::binary);
+        if (!reconstructed)
+            throw std::runtime_error("could not open reconstructed output");
+        readback = std::make_shared<tegra::GemBuffer>(device, planar.size());
+    }
     unsigned count = 0;
     do {
         if (filename) {
@@ -61,10 +70,21 @@ void encode(const char *node, const char *output, const char *filename, bool ip)
         }
         upload(linear, planar, frame);
         const auto &target = reconstruction[count & 1];
-        const auto packet = ip && count % 8 != 0
+        const auto result = ip && count % 8 != 0
             ? encoder.encode_p(vic, linear, planar, parameters, target)
             : encoder.encode_idr(vic, linear, planar, parameters, target);
-        stream.write(reinterpret_cast<const char *>(packet.data()), packet.size());
+        stream.write(reinterpret_cast<const char *>(result.packet.data()), result.packet.size());
+        if (readback) {
+            vic.detile_420(target, layout, readback, planar);
+            const auto cpu = readback->map_cpu();
+            for (unsigned row = 0; row < planar.height * 3 / 2; ++row)
+                reconstructed.write(reinterpret_cast<const char *>(cpu.data() + row * planar.stride),
+                                    planar.width);
+            if (!reconstructed)
+                throw std::runtime_error("could not save reconstructed picture");
+        }
+        std::cout << "picture=" << count << " intra=" << result.intra_macroblocks
+                  << " inter=" << result.inter_macroblocks << " avg_qp=" << result.average_qp << '\n';
         if (!stream)
             throw std::runtime_error("could not save NVENC packet");
         ++count;
@@ -79,13 +99,13 @@ void encode(const char *node, const char *output, const char *filename, bool ip)
 
 int main(int argc, char **argv)
 {
-    const bool ip = argc == 5 && std::string_view(argv[4]) == "--ip";
+    const bool ip = (argc == 5 || argc == 6) && std::string_view(argv[4]) == "--ip";
     if (argc != 3 && argc != 4 && !ip) {
-        std::cerr << "usage: " << argv[0] << " RENDER_NODE OUTPUT.264 [INPUT_320x240.nv12 [--ip]]\n";
+        std::cerr << "usage: " << argv[0] << " RENDER_NODE OUTPUT.264 [INPUT_320x240.nv12 [--ip [RECONSTRUCTION.nv12]]]\n";
         return 2;
     }
     try {
-        encode(argv[1], argv[2], argc >= 4 ? argv[3] : nullptr, ip);
+        encode(argv[1], argv[2], argc >= 4 ? argv[3] : nullptr, ip, argc == 6 ? argv[5] : nullptr);
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;

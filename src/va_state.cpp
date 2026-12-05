@@ -254,8 +254,10 @@ void Display::process()
                         encoder = std::make_unique<NvencH264>(device);
                     const auto layout = NvencH264::input_layout();
                     auto pixels = std::make_shared<GemBuffer>(device, layout.uv_offset + layout.chroma_size());
-                    packet = encoder->encode_idr(vic_, linear_for_readback(*job.source), job.source->layout,
-                                                 encoded.parameters, pixels);
+                    auto output = encoder->encode_idr(vic_, linear_for_readback(*job.source),
+                                                      job.source->layout, encoded.parameters, pixels);
+                    packet = std::move(output.packet);
+                    average_qp = output.average_qp;
                     tiled = TiledSurface{std::move(pixels), layout};
                 } else {
                     output = job.destination->backing;
@@ -302,7 +304,7 @@ void Display::process()
                     std::copy(packet.begin(), packet.end(), coded.bytes.data());
                     coded.segment.size = packet.size();
                     coded.segment.buf = coded.bytes.data();
-                    coded.segment.status = job.encode->parameters.qp;
+                    coded.segment.status = average_qp;
                 } else {
                     coded.segment.status = VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW;
                     result = VA_STATUS_ERROR_NOT_ENOUGH_BUFFER;

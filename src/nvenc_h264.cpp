@@ -243,7 +243,7 @@ BlockLinear420 NvencH264::input_layout()
     return {width, height, width, 1, plane_allocation, false};
 }
 
-std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+NvencH264Result NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                              Nv12Layout source_layout,
                                              const NvencIdrParameters &parameters,
                                              std::shared_ptr<GemBuffer> reconstruction)
@@ -251,7 +251,7 @@ std::vector<std::byte> NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuff
     return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), false);
 }
 
-std::vector<std::byte> NvencH264::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+NvencH264Result NvencH264::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                           Nv12Layout source_layout,
                                           const NvencIdrParameters &parameters,
                                           std::shared_ptr<GemBuffer> reconstruction)
@@ -259,7 +259,7 @@ std::vector<std::byte> NvencH264::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer
     return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), true);
 }
 
-std::vector<std::byte> NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                         Nv12Layout source_layout,
                                         const NvencIdrParameters &parameters,
                                         std::shared_ptr<GemBuffer> reconstruction, bool predicted)
@@ -274,7 +274,7 @@ std::vector<std::byte> NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> 
     auto header_bytes = h264_main_headers(headers);
     std::vector<std::byte> output;
     if (!predicted)
-        output = std::move(header_bytes);
+        output = header_bytes;
     const bool ip_compatible = headers.poc_type == 0 && headers.poc_bits == 8 &&
         headers.frame_number_bits == 8 && headers.max_references == 1 &&
         headers.default_l0_references == 1;
@@ -284,14 +284,15 @@ std::vector<std::byte> NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> 
         throw std::logic_error("NVENC session has an unresolved submission");
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("NVENC picture index exhausted");
-    if (predicted && (!ip_compatible || !ip_sequence_ || !last_reconstruction_ ||
+    if (predicted && (!ip_compatible || !ip_sequence_ || active_headers_ != header_bytes ||
+                      !last_reconstruction_ ||
                       !reconstruction || last_reconstruction_ == reconstruction ||
                       last_reconstruction_ == source || gop_frame_ >= 16))
         throw std::invalid_argument("P picture requires a distinct previous reconstruction in a qualified IP sequence");
     const unsigned frame = predicted ? gop_frame_ + 1 : 0;
     const unsigned next_idr = last_idr_ == 0 ? 1 : 0;
     unsigned idr = parameters.idr_pic_id.value_or(next_idr);
-    if (!predicted && last_idr_ == idr) {
+    if (!predicted && gop_frame_ == 0 && last_idr_ == idr) {
         if (!parameters.repair_repeated_idr_id)
             throw std::invalid_argument("consecutive H.264 IDRs must have distinct picture IDs");
         idr = next_idr;
@@ -400,9 +401,14 @@ std::vector<std::byte> NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> 
     const auto type_and_slices = get_le(report.data(), 16);
     const auto start = get_le(report.data(), 32);
     const auto end = get_le(report.data(), 36);
+    const auto counts = get_le(report.data(), 40);
+    const auto intra = counts & 0xffff;
+    const auto inter = counts >> 16;
+    const auto average_qp = get_le(report.data(), 20) >> 16;
     // The qualified Xavier path reports low status word 2 for valid output.
     if (index != index_ || (code != 0 && code != 2) || type_and_slices != (predicted ? 0x10000U : 0x10003U) ||
-        bits % 8 || bits / 8 < 5 || start || end != bits / 8 || end > packet_capacity)
+        bits % 8 || bits / 8 < 5 || start || end != bits / 8 || end > packet_capacity ||
+        intra + inter != macroblocks || (!predicted && inter) || average_qp > 51)
         throw std::runtime_error("invalid NVENC packet status (index " + std::to_string(index) +
                                  ", status " + std::to_string(code) + ", bits " + std::to_string(bits) + ")");
 
@@ -417,11 +423,12 @@ std::vector<std::byte> NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> 
     if (!predicted) {
         last_idr_ = idr;
         ip_sequence_ = ip_compatible;
+        active_headers_ = ip_sequence_ ? std::move(header_bytes) : std::vector<std::byte>{};
     }
     gop_frame_ = frame;
-    last_reconstruction_ = std::move(reconstruction);
+    last_reconstruction_ = ip_sequence_ ? std::move(reconstruction) : nullptr;
     output.insert(output.end(), payload.data(), payload.data() + end);
-    return output;
+    return {std::move(output), intra, inter, average_qp};
 }
 
 }  // namespace tegra
