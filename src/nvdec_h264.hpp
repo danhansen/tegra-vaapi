@@ -1,13 +1,13 @@
 #pragma once
 
+#include "h264_slots.hpp"
 #include "h264_stream.hpp"
 #include "vic.hpp"
 
 namespace tegra {
 
-// Progressive, 8-bit, 4:2:0 IDR parameters from parsed SPS/PPS. Reference
-// pictures and custom scaling matrices are outside this bring-up path.
-struct H264Idr {
+// Progressive, 8-bit, 4:2:0 picture controls from parsed SPS/PPS.
+struct H264Controls {
     unsigned log2_frame_number_minus4 = 0;
     unsigned poc_type = 2;
     unsigned log2_poc_minus4 = 0;
@@ -27,7 +27,30 @@ struct H264Idr {
     bool direct8x8 = true;
 };
 
-struct NvdecIdrResult {
+struct H264Reference {
+    H264Slots::PictureId id;
+    std::shared_ptr<GemBuffer> pixels;
+    std::uint16_t frame_index;
+    std::int32_t top_order, bottom_order;
+    bool long_term;
+};
+
+struct H264Picture {
+    H264Controls controls;
+    H264Slots::PictureId id = 1;
+    std::uint16_t frame_number = 0;
+    std::int32_t top_order = 0, bottom_order = 0;
+    bool idr = true, reference = true;
+    std::vector<H264Reference> refs;
+    // From the codec's scaling lists, in the firmware's raster order.
+    std::array<std::uint8_t, 224> scaling = [] {
+        std::array<std::uint8_t, 224> flat{};
+        flat.fill(16);
+        return flat;
+    }();
+};
+
+struct NvdecH264Result {
     std::shared_ptr<GemBuffer> pixels;
     BlockLinear420 layout;
     unsigned macroblocks;
@@ -40,13 +63,17 @@ public:
     NvdecH264(const NvdecH264 &) = delete;
     NvdecH264 &operator=(const NvdecH264 &) = delete;
 
-    NvdecIdrResult decode_idr(const H264SliceStream &stream, const H264Idr &parameters);
+    NvdecH264Result decode(const H264SliceStream &stream, const H264Picture &picture);
 
 private:
     struct Job;
+    struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint syncpoint_;
+    H264Slots slots_;
+    std::array<std::weak_ptr<GemBuffer>, H264Slots::slot_count> slot_pixels_;
+    std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<Job> pending_;
     std::mutex mutex_;
 };

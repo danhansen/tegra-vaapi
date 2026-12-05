@@ -15,6 +15,9 @@ constexpr unsigned width_mb = output_layout.width / 16;
 constexpr unsigned height_mb = output_layout.height / 16;
 constexpr unsigned mbhist_bytes = 8448;
 constexpr unsigned history_bytes = 178 * 256;
+// The firmware indexes persistent colocated motion data by picture slot.
+// Geometry is still the qualified 80x45 MB case, padded to 46 MB rows.
+constexpr unsigned colocated_bytes = 235520 * H264Slots::slot_count;
 constexpr unsigned config_size = 1024;
 constexpr unsigned status_size = 64;
 constexpr unsigned scratch_alignment = 4096;
@@ -34,8 +37,13 @@ unsigned load(const std::byte *data, unsigned offset)
     return value;
 }
 
-void validate(const H264SliceStream &stream, const H264Idr &p)
+void validate(const H264SliceStream &stream, const H264Picture &picture)
 {
+    const auto &p = picture.controls;
+    if (picture.idr && (!picture.reference || picture.frame_number != 0 || !picture.refs.empty()))
+        throw std::invalid_argument("invalid H.264 IDR picture state");
+    if (std::find(picture.scaling.begin(), picture.scaling.end(), 0) != picture.scaling.end())
+        throw std::invalid_argument("invalid zero H.264 scaling-list coefficient");
     if (stream.bytes.empty() || stream.bytes.size() > max_stream ||
         stream.offsets.size() < 2 || stream.offsets.size() > 256 ||
         stream.offsets.front() != 0 || stream.bytes.size() < h264_stream_end.size() ||
@@ -47,12 +55,14 @@ void validate(const H264SliceStream &stream, const H264Idr &p)
         throw std::invalid_argument("invalid NVDEC H.264 slice stream");
     for (std::size_t index = 0; index + 1 < stream.offsets.size(); ++index) {
         const auto pos = stream.offsets[index];
-        if (stream.offsets[index + 1] - pos < 5 ||
-            stream.bytes[pos] != std::byte{0} || stream.bytes[pos + 1] != std::byte{0} ||
+        if (stream.offsets[index + 1] - pos < 5)
+            throw std::invalid_argument("short H.264 slice");
+        const auto nal = std::to_integer<unsigned>(stream.bytes[pos + 3]);
+        if (stream.bytes[pos] != std::byte{0} || stream.bytes[pos + 1] != std::byte{0} ||
             stream.bytes[pos + 2] != std::byte{1} ||
-            (std::to_integer<unsigned>(stream.bytes[pos + 3]) & 0x9f) != 5 ||
-            !(std::to_integer<unsigned>(stream.bytes[pos + 3]) & 0x60))
-            throw std::invalid_argument("slice is not a reference H.264 IDR");
+            (nal & 0x9f) != (picture.idr ? 5U : 1U) ||
+            ((nal & 0x60) != 0) != picture.reference)
+            throw std::invalid_argument("H.264 slice NAL contradicts its picture parameters");
     }
     if (p.log2_frame_number_minus4 > 12 || p.log2_poc_minus4 > 12 || p.poc_type > 2 ||
         p.poc_type == 1 || p.ref_l0_minus1 > 15 || p.ref_l1_minus1 > 15 ||
@@ -63,8 +73,10 @@ void validate(const H264SliceStream &stream, const H264Idr &p)
         throw std::invalid_argument("unsupported NVDEC H.264 IDR parameters");
 }
 
-void pack(std::byte *config, const H264SliceStream &stream, const H264Idr &p)
+void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &picture,
+          const H264Slots::Plan &plan)
 {
+    const auto &p = picture.controls;
     std::fill_n(config, config_size, std::byte{0});
     store(config, 72, stream.bytes.size());
     store(config, 76, stream.offsets.size() - 1);
@@ -86,13 +98,29 @@ void pack(std::byte *config, const H264SliceStream &stream, const H264Idr &p)
     store(config, 172, history_bytes / 256);
     store(config, 176,
           (std::uint32_t(p.direct8x8) << 1) | (std::uint32_t(p.weighted_pred) << 2) |
-          (std::uint32_t(p.constrained_intra) << 3) | (1U << 4) |
+          (std::uint32_t(p.constrained_intra) << 3) | (std::uint32_t(picture.reference) << 4) |
           (p.log2_frame_number_minus4 << 8) | (1U << 12) | (p.poc_type << 14) |
           ((std::uint32_t(p.initial_qp_minus26) & 63) << 16) |
           ((std::uint32_t(p.chroma_qp_offset) & 31) << 22) |
           ((std::uint32_t(p.second_chroma_qp_offset) & 31) << 27));
-    store(config, 180, p.weighted_bipred); // current and colocated picture slots are zero
-    std::fill_n(config + 448, 224, std::byte{16});
+    const unsigned current = plan.destination();
+    store(config, 180, p.weighted_bipred | (current << 2) | (current << 9) |
+                       (std::uint32_t(picture.frame_number) << 14));
+    store(config, 184, static_cast<std::uint32_t>(picture.top_order));
+    store(config, 188, static_cast<std::uint32_t>(picture.bottom_order));
+    for (unsigned index = 0; index < picture.refs.size(); ++index) {
+        const auto &ref = picture.refs[index];
+        const auto slot = plan.reference_slots().at(index);
+        const unsigned dpb = 192 + 16 * index;
+        const unsigned marking = ref.long_term ? 2 : 1;
+        store(config, dpb, slot | (slot << 7) | (3U << 12) |
+              (static_cast<unsigned>(ref.long_term) << 14) | (marking << 17) | (marking << 21));
+        store(config, dpb + 4, static_cast<std::uint32_t>(ref.top_order));
+        store(config, dpb + 8, static_cast<std::uint32_t>(ref.bottom_order));
+        store(config, dpb + 12, ref.frame_index);
+    }
+    std::transform(picture.scaling.begin(), picture.scaling.end(), config + 448,
+                   [](std::uint8_t element) { return static_cast<std::byte>(element); });
     store(config, 720, 1); // lossless_ipred8x8_filter_enable
 }
 
@@ -127,8 +155,20 @@ constexpr auto scratch = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 
 }  // namespace
 
+struct NvdecH264::Workspace {
+    JobBuffer colocated, history, mbhist, histogram;
+
+    Workspace(const std::shared_ptr<const EngineChannel> &channel,
+              const std::shared_ptr<const DrmDevice> &device)
+        : colocated(channel, device, colocated_bytes, scratch),
+          history(channel, device, history_bytes, scratch),
+          mbhist(channel, device, mbhist_bytes, scratch),
+          histogram(channel, device, scratch_alignment, scratch) {}
+};
+
 struct NvdecH264::Job {
-    JobBuffer config, bitstream, slices, status, pixels, colocated, history, mbhist, histogram;
+    JobBuffer config, bitstream, slices, status, pixels;
+    std::array<std::unique_ptr<ChannelMapping>, H264Slots::slot_count> refs;
 
     Job(const std::shared_ptr<const EngineChannel> &channel,
         const std::shared_ptr<const DrmDevice> &device, const H264SliceStream &stream)
@@ -136,11 +176,7 @@ struct NvdecH264::Job {
           bitstream(channel, device, stream.bytes.size() + scratch_alignment, input),
           slices(channel, device, scratch_alignment, input),
           status(channel, device, scratch_alignment, scratch),
-          pixels(channel, device, output_layout.uv_offset + output_layout.chroma_size(), scratch),
-          colocated(channel, device, 1024 * 1024, scratch),
-          history(channel, device, history_bytes, scratch),
-          mbhist(channel, device, mbhist_bytes, scratch),
-          histogram(channel, device, scratch_alignment, scratch) {}
+          pixels(channel, device, output_layout.uv_offset + output_layout.chroma_size(), scratch) {}
 };
 
 NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device)
@@ -151,20 +187,37 @@ NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device)
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
         syncpoint_.id() >= (1U << 10))
         throw std::invalid_argument("NVDEC is not the qualified Tegra194 channel");
+    workspace_ = std::make_unique<Workspace>(channel_, device_);
 }
 
 NvdecH264::~NvdecH264() = default;
 
-NvdecIdrResult NvdecH264::decode_idr(const H264SliceStream &stream, const H264Idr &parameters)
+NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Picture &picture)
 {
-    validate(stream, parameters);
+    validate(stream, picture);
     std::lock_guard lock(mutex_);
     if (pending_)
         throw std::logic_error("NVDEC session has an unresolved job");
+    std::vector<H264Slots::PictureId> reference_ids;
+    reference_ids.reserve(picture.refs.size());
+    for (const auto &ref : picture.refs)
+        reference_ids.push_back(ref.id);
+    const auto plan = slots_.plan(picture.id, reference_ids, picture.idr);
+
     auto job = std::make_unique<Job>(channel_, device_, stream);
+    std::vector<BackingAccess::Reservation> reference_uses;
+    reference_uses.reserve(picture.refs.size());
+    for (std::size_t index = 0; index < picture.refs.size(); ++index) {
+        const auto slot = plan.reference_slots().at(index);
+        const auto &pixels = picture.refs[index].pixels;
+        if (!pixels || slot_pixels_[slot].lock() != pixels)
+            throw std::invalid_argument("H.264 reference backing does not match the decoded slot");
+        reference_uses.push_back(pixels->access_.reserve());
+        job->refs[slot] = std::make_unique<ChannelMapping>(channel_, pixels, input);
+    }
     {
         auto map = job->config.buffer->map_cpu();
-        pack(map.data(), stream, parameters);
+        pack(map.data(), stream, picture, plan);
     }
     {
         auto map = job->bitstream.buffer->map_cpu();
@@ -180,19 +233,20 @@ NvdecIdrResult NvdecH264::decode_idr(const H264SliceStream &stream, const H264Id
     // The order and method numbers agree with the qualified Baseline IDR
     // gather. The only reference slot used by an IDR is its destination.
     method(gather, 0x400, 0x2053);
-    method(gather, 0x40c, 0);
+    method(gather, 0x40c, picture.frame_number);
     method(gather, 0x200, 3);
     address(gather, 0x404, job->config.whole());
-    address(gather, 0x500, job->mbhist.whole());
+    address(gather, 0x500, workspace_->mbhist.whole());
     address(gather, 0x408, job->bitstream.whole());
     address(gather, 0x410, job->slices.whole());
     address(gather, 0x424, job->status.whole());
-    address(gather, 0x414, job->colocated.whole());
-    address(gather, 0x418, job->history.whole());
-    address(gather, 0x420, job->histogram.whole());
-    const auto y = job->pixels.mapping.range(0, output_layout.luma_size());
-    const auto uv = job->pixels.mapping.range(output_layout.uv_offset, output_layout.chroma_size());
-    for (unsigned slot = 0; slot < 17; ++slot) {
+    address(gather, 0x414, workspace_->colocated.whole());
+    address(gather, 0x418, workspace_->history.whole());
+    address(gather, 0x420, workspace_->histogram.whole());
+    for (unsigned slot = 0; slot < H264Slots::slot_count; ++slot) {
+        const auto &mapping = job->refs[slot] ? *job->refs[slot] : job->pixels.mapping;
+        const auto y = mapping.range(0, output_layout.luma_size());
+        const auto uv = mapping.range(output_layout.uv_offset, output_layout.chroma_size());
         address(gather, 0x430 + 4 * slot, y, DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
         address(gather, 0x474 + 4 * slot, uv, DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
     }
@@ -217,10 +271,16 @@ NvdecIdrResult NvdecH264::decode_idr(const H264SliceStream &stream, const H264Id
     // All storage is private and retained on ambiguity. Publish only the
     // completed, verified output backing after the OP_DONE increment.
     pending_ = std::move(job);
-    if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
-        throw std::system_error(errno, std::generic_category(), "submit NVDEC H.264 IDR");
-    if (!syncpoint_.wait(submit.syncpt.value, std::chrono::seconds(2)))
-        throw std::runtime_error("NVDEC H.264 IDR completion timed out");
+    try {
+        if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
+            throw std::system_error(errno, std::generic_category(), "submit NVDEC H.264 picture");
+        if (!syncpoint_.wait(submit.syncpt.value, std::chrono::seconds(2)))
+            throw std::runtime_error("NVDEC H.264 completion timed out");
+    } catch (...) {
+        for (auto &reservation : reference_uses)
+            reservation.poison();
+        throw;
+    }
 
     auto done = std::move(pending_);
     const auto status = done->status.buffer->map_cpu();
@@ -229,10 +289,12 @@ NvdecIdrResult NvdecH264::decode_idr(const H264SliceStream &stream, const H264Id
     const auto firmware_error = load(status.data(), 12);
     const auto slice_error = load(status.data(), 52);
     if (macroblocks != width_mb * height_mb || mb_errors || firmware_error || slice_error)
-        throw std::runtime_error("NVDEC H.264 IDR status: macroblocks=" + std::to_string(macroblocks) +
+        throw std::runtime_error("NVDEC H.264 status: macroblocks=" + std::to_string(macroblocks) +
                                  " mb_errors=" + std::to_string(mb_errors) +
                                  " firmware_error=" + std::to_string(firmware_error) +
                                  " slice_error=" + std::to_string(slice_error));
+    slots_.commit(plan);
+    slot_pixels_[plan.destination()] = done->pixels.buffer;
     return {done->pixels.buffer, output_layout, macroblocks};
 }
 

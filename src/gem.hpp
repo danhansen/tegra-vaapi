@@ -55,6 +55,7 @@ public:
 private:
     friend class ChannelMapping;
     friend class Vic42;
+    friend class NvdecH264;
     std::shared_ptr<const DrmDevice> device_;
     std::size_t size_;
     std::uint32_t handle_ = 0;

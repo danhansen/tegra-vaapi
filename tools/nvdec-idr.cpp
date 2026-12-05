@@ -43,9 +43,9 @@ tegra::H264SliceStream idr_slices(const std::vector<unsigned char> &annex_b)
     return picture.finish();
 }
 
-tegra::H264Idr fixture_parameters(std::string_view profile, const tegra::H264SliceStream &stream)
+tegra::H264Controls fixture_parameters(std::string_view profile, const tegra::H264SliceStream &stream)
 {
-    tegra::H264Idr parameters;
+    tegra::H264Controls parameters;
     parameters.ref_l0_minus1 = 2;
     parameters.initial_qp_minus26 = -8;
     parameters.chroma_qp_offset = parameters.second_chroma_qp_offset = -2;
@@ -89,7 +89,9 @@ int main(int argc, char **argv)
 
         auto device = std::make_shared<tegra::DrmDevice>(argc == 6 ? argv[5] : "/dev/dri/renderD128");
         tegra::NvdecH264 decoder(device);
-        const auto decoded = decoder.decode_idr(stream, parameters);
+        tegra::H264Picture picture;
+        picture.controls = parameters;
+        const auto decoded = decoder.decode(stream, picture);
         std::printf("NVDEC completed %u macroblocks with no reported errors\n", decoded.macroblocks);
         tegra::Vic42 vic(device);
         auto linear = std::make_shared<tegra::GemBuffer>(device, layout.size());
