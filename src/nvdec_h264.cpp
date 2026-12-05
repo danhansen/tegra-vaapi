@@ -218,7 +218,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         if (!pixels || slot_pixels_[slot].lock() != pixels)
             throw std::invalid_argument("H.264 reference backing does not match the decoded slot");
         reference_uses.push_back(pixels->access_.reserve());
-        job->refs[slot] = std::make_unique<ChannelMapping>(channel_, pixels, input);
+        job->refs[slot] = std::make_unique<ChannelMapping>(channel_, pixels, scratch);
     }
     {
         H264Setup setup;
