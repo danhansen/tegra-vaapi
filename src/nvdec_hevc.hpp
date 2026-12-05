@@ -1,5 +1,6 @@
 #pragma once
 
+#include "h264_slots.hpp"
 #include "vic.hpp"
 
 #include <mutex>
@@ -7,7 +8,7 @@
 
 namespace tegra {
 
-struct HevcIdr {
+struct HevcSequence {
     unsigned width = 1280, height = 720, depth = 8;
     unsigned min_cb = 3, max_cb = 6, min_tb = 2, max_tb = 5;
     unsigned transform_depth_inter = 0, transform_depth_intra = 0;
@@ -19,10 +20,18 @@ struct HevcIdr {
     bool entropy_sync = true, loop_filter_across_slices = true;
 };
 
-struct HevcDecodedIdr {
+struct HevcPicture {
+    H264Slots::PictureId id = 1;
+    int poc = 0;
+    bool idr = true, reference = true;
+    unsigned header_skip_bits = 0;
+    std::vector<H264Slots::PictureId> references, list0, list1;
+};
+
+struct HevcDecoded {
     std::shared_ptr<GemBuffer> pixels;
     BlockLinear420 layout;
-    unsigned intra_blocks;
+    unsigned intra_blocks, inter_blocks;
 };
 
 class NvdecHevc {
@@ -30,11 +39,19 @@ public:
     NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth);
     ~NvdecHevc();
 
-    HevcDecodedIdr decode_idr(const HevcIdr &picture, const std::vector<std::byte> &annex_b);
+    HevcDecoded decode(const HevcSequence &sequence, const HevcPicture &picture,
+                       const std::vector<std::byte> &annex_b);
+    HevcDecoded decode_idr(const HevcSequence &sequence, const std::vector<std::byte> &annex_b);
 
 private:
     struct Workspace;
     struct Output;
+    struct Reference {
+        std::shared_ptr<GemBuffer> pixels;
+        int poc = 0;
+    };
+    H264Slots slots_;
+    std::array<Reference, H264Slots::slot_count> references_{};
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint sync_;

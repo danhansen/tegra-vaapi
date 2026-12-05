@@ -33,7 +33,7 @@ int main(int argc, char **argv)
             throw std::runtime_error("could not read Main HEVC IDR input");
 
         auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
-        tegra::HevcIdr parameters;
+        tegra::HevcSequence parameters;
         parameters.depth = main10 ? 10 : 8;
         tegra::NvdecHevc decoder(device, parameters.depth);
         const auto first = decoder.decode_idr(parameters, stream);
