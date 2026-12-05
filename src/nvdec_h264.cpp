@@ -169,6 +169,7 @@ struct NvdecH264::Workspace {
 struct NvdecH264::Job {
     JobBuffer config, bitstream, slices, status, pixels;
     std::array<std::unique_ptr<ChannelMapping>, H264Slots::slot_count> refs;
+    std::unique_ptr<ChannelMapping> display;
 
     Job(const std::shared_ptr<const EngineChannel> &channel,
         const std::shared_ptr<const DrmDevice> &device, const H264SliceStream &stream)
@@ -211,7 +212,8 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
 
     auto job = std::make_unique<Job>(channel_, device_, stream);
     std::vector<BackingAccess::Reservation> reference_uses;
-    reference_uses.reserve(picture.refs.size());
+    reference_uses.reserve(picture.refs.size() + 1);
+    const ChannelMapping *previous_display = nullptr;
     for (std::size_t index = 0; index < picture.refs.size(); ++index) {
         const auto slot = plan.reference_slots().at(index);
         const auto &pixels = picture.refs[index].pixels;
@@ -219,6 +221,13 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
             throw std::invalid_argument("H.264 reference backing does not match the decoded slot");
         reference_uses.push_back(pixels->access_.reserve());
         job->refs[slot] = std::make_unique<ChannelMapping>(channel_, pixels, scratch);
+        if (picture.previous_display == pixels)
+            previous_display = job->refs[slot].get();
+    }
+    if (picture.previous_display && !previous_display) {
+        reference_uses.push_back(picture.previous_display->access_.reserve());
+        job->display = std::make_unique<ChannelMapping>(channel_, picture.previous_display, scratch);
+        previous_display = job->display.get();
     }
     {
         H264Setup setup;
@@ -257,6 +266,12 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     address(gather, 0x414, workspace_->colocated.whole());
     address(gather, 0x418, workspace_->history.whole());
     address(gather, 0x420, workspace_->histogram.whole());
+    if (previous_display) {
+        address(gather, 0x428, previous_display->range(0, output_layout.luma_size()),
+                DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
+        address(gather, 0x42c, previous_display->range(output_layout.uv_offset, output_layout.chroma_size()),
+                DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
+    }
     for (unsigned slot = 0; slot < H264Slots::slot_count; ++slot) {
         const auto &mapping = job->refs[slot] ? *job->refs[slot] : job->pixels.mapping;
         const auto y = mapping.range(0, output_layout.luma_size());

@@ -42,6 +42,7 @@ struct H264Picture {
     std::int32_t top_order = 0, bottom_order = 0;
     bool idr = true, reference = true;
     std::vector<H264Reference> refs;
+    std::shared_ptr<GemBuffer> previous_display;
     // From the codec's scaling lists, in the firmware's raster order.
     std::array<std::uint8_t, 224> scaling = [] {
         std::array<std::uint8_t, 224> flat{};
