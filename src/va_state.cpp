@@ -75,6 +75,8 @@ VAStatus Display::queue(Job job)
         auto &coded = *queued.encode->coded;
         coded.segment = {};
         coded.queued = true;
+        if (queued.encode->reference)
+            ++queued.encode->reference->pending;
     }
     ready_.notify_all();
     return VA_STATUS_SUCCESS;
@@ -103,10 +105,26 @@ VAStatus Display::enqueue_encode(Picture &picture)
         reconstructed->layout.height != picture.destination->layout.height)
         return VA_STATUS_ERROR_INVALID_SURFACE;
 
-    const auto result = queue({picture.destination, std::move(reconstructed), std::nullopt,
-                               std::nullopt, Encode{picture.encode, coded, input.finish(*seq)}});
-    if (result == VA_STATUS_SUCCESS)
+    auto parameters = input.finish(*seq);
+    auto &session = *picture.encode;
+    std::shared_ptr<Surface> reference;
+    if (!input.picture->pic_fields.bits.idr_pic_flag) {
+        reference = surfaces.lookup(input.picture->ReferenceFrames[0].picture_id);
+        if (!reference || reference == reconstructed || reference == picture.destination ||
+            reference != session.scheduled_reference.lock() ||
+            reference->write_epoch != session.reference_epoch)
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        if (input.picture->frame_num != session.frame_num + 1)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    const auto result = queue({picture.destination, reconstructed, std::nullopt, std::nullopt,
+                               Encode{picture.encode, coded, std::move(parameters), reference}});
+    if (result == VA_STATUS_SUCCESS) {
         picture.encode_sequence = seq;
+        session.scheduled_reference = reconstructed;
+        session.reference_epoch = reconstructed->write_epoch;
+        session.frame_num = input.picture->frame_num;
+    }
     return result;
 }
 
@@ -222,6 +240,8 @@ void Display::process()
             const auto &job = jobs_.front();
             if (job.destination->cpu_busy || (job.source && job.source->cpu_busy))
                 return false;
+            if (job.encode && job.encode->reference && job.encode->reference->cpu_busy)
+                return false;
             return !job.decode || std::none_of(job.decode->refs.begin(), job.decode->refs.end(),
                 [](const DecodeReference &ref) { return ref.surface->cpu_busy; });
         });
@@ -236,6 +256,8 @@ void Display::process()
             for (const auto &ref : job.decode->refs)
                 if (ref.surface->failure != VA_STATUS_SUCCESS)
                     result = ref.surface->failure;
+        if (job.encode && job.encode->reference && job.encode->reference->failure != VA_STATUS_SUCCESS)
+            result = job.encode->reference->failure;
         lock.unlock();
         std::optional<TiledSurface> tiled;
         std::vector<std::byte> packet;
@@ -254,8 +276,10 @@ void Display::process()
                         encoder = std::make_unique<NvencH264>(device);
                     const auto layout = NvencH264::input_layout();
                     auto pixels = std::make_shared<GemBuffer>(device, layout.uv_offset + layout.chroma_size());
-                    auto output = encoder->encode_idr(vic_, linear_for_readback(*job.source),
-                                                      job.source->layout, encoded.parameters, pixels);
+                    auto linear = linear_for_readback(*job.source);
+                    auto output = encoded.reference
+                        ? encoder->encode_p(vic_, linear, job.source->layout, encoded.parameters, pixels)
+                        : encoder->encode_idr(vic_, linear, job.source->layout, encoded.parameters, pixels);
                     packet = std::move(output.packet);
                     average_qp = output.average_qp;
                     tiled = TiledSurface{std::move(pixels), layout};
@@ -312,6 +336,8 @@ void Display::process()
             }
             coded.coded_result = result;
             coded.queued = false;
+            if (job.encode->reference)
+                --job.encode->reference->pending;
         }
         if (job.source)
             --job.source->pending;

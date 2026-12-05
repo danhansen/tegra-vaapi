@@ -168,7 +168,7 @@ unsigned config_value(VAEntrypoint entrypoint, VAConfigAttribType type)
     if (entrypoint == VAEntrypointEncSlice) {
         switch (type) {
         case VAConfigAttribRateControl: return VA_RC_CQP;
-        case VAConfigAttribEncMaxRefFrames:
+        case VAConfigAttribEncMaxRefFrames: return 1;
         case VAConfigAttribEncPackedHeaders: return 0;
         case VAConfigAttribEncMaxSlices: return 1;
         default: break;

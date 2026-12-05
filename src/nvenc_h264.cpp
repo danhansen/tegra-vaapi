@@ -160,7 +160,7 @@ void make_setup(Buffer &config, unsigned history, unsigned packet,
         set_le(data, 0x168, 0xfefefefe);
         set_le(data, 0x16c, 0xfefefefe);
         set_u16(data, 0x17c, frame);
-        set_u16(data, 0x17e, frame * 2);
+        set_u16(data, 0x17e, headers.poc_type == 0 ? frame * 2 : 0);
     } else {
         set_u16(data, 0x180, idr_pic_id);
     }
@@ -275,7 +275,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     std::vector<std::byte> output;
     if (!predicted)
         output = header_bytes;
-    const bool ip_compatible = headers.poc_type == 0 && headers.poc_bits == 8 &&
+    const bool ip_compatible = (headers.poc_type == 2 || headers.poc_bits == 8) &&
         headers.frame_number_bits == 8 && headers.max_references == 1 &&
         headers.default_l0_references == 1;
 

@@ -53,6 +53,9 @@ struct DecodeSession {
 
 struct EncodeSession {
     std::unique_ptr<NvencH264> encoder; // Display worker only.
+    std::weak_ptr<Surface> scheduled_reference;
+    std::uint64_t reference_epoch = 0;
+    unsigned frame_num = 0;
 };
 
 struct DecodeReference {
@@ -146,6 +149,7 @@ private:
         std::shared_ptr<EncodeSession> session;
         std::shared_ptr<Buffer> coded;
         NvencIdrParameters parameters;
+        std::shared_ptr<Surface> reference;
     };
     struct Job {
         std::shared_ptr<Surface> source;
