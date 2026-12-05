@@ -280,7 +280,7 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
         attribute(VASurfaceAttribMinWidth, get, encode ? NvencH264::min_width : decode ? h264_min_width : 16),
         attribute(VASurfaceAttribMinHeight, get, encode ? NvencH264::min_height : decode ? h264_min_height : 16),
         attribute(VASurfaceAttribMaxWidth, get, encode ? NvencH264::max_width : decode ? h264_max_width : max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_height : decode ? h264_max_height : max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_coded_height : decode ? h264_max_height : max_extent),
     };
     const VAStatus result = attrs && *count < std::size(available)
         ? VA_STATUS_ERROR_MAX_NUM_EXCEEDED : VA_STATUS_SUCCESS;
@@ -369,7 +369,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         if (encode && (width < static_cast<int>(NvencH264::min_width) ||
                        height < static_cast<int>(NvencH264::min_height) ||
                        width > static_cast<int>(NvencH264::max_width) ||
-                       height > static_cast<int>((NvencH264::max_height + 15U) & ~15U) ||
+                       height > static_cast<int>(NvencH264::max_coded_height) ||
                        width % 16 || height % 16))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if (decode && !h264_extent(width, height))
