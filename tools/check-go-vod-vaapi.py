@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Exercise a pinned Go-VOD daemon against a synthetic loopback origin."""
+
+import argparse
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+def local_port():
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        return server.getsockname()[1]
+
+
+def origin_for(clip):
+    size = clip.stat().st_size
+
+    class Origin(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.serve(False)
+
+        def do_GET(self):
+            self.serve(True)
+
+        def serve(self, body):
+            if self.path == "/index.php/apps/memories/api/describe":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                if body:
+                    self.wfile.write(b"{}")
+                return
+            if self.path != "/index.php/apps/memories/api/stream/1":
+                self.send_error(404)
+                return
+            if self.headers.get("X-Memories-Service-Token") != "fixture":
+                self.send_error(403)
+                return
+            start, end = 0, size - 1
+            requested = self.headers.get("Range")
+            if requested:
+                match = re.fullmatch(r"bytes=(\d+)-(\d*)", requested)
+                if not match:
+                    self.send_error(416)
+                    return
+                start = int(match[1])
+                if match[2]:
+                    end = min(end, int(match[2]))
+                if start > end:
+                    self.send_error(416)
+                    return
+            self.send_response(206 if requested else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            if requested:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            if body:
+                try:
+                    with clip.open("rb") as file:
+                        file.seek(start)
+                        remaining = end - start + 1
+                        while remaining:
+                            chunk = file.read(min(remaining, 65536))
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        def log_message(self, *args):
+            pass
+
+    return http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
+
+
+def fetch(base, leaf, client, quality, vaapi, out):
+    spec = {"client": client, "fileid": 1, "etag": "fixture1", "serviceToken": "fixture",
+            "profile": leaf, "config": {"chunkSize": 2, "qf": 22, "vaapi": vaapi,
+                                         "useGopSize": True}}
+    request = Request(f"{base}/vod", data=json.dumps(spec).encode(),
+                      headers={"Content-Type": "application/json"})
+    for attempt in range(1, 4):
+        started = time.monotonic()
+        try:
+            with urlopen(request, timeout=30) as response:
+                data = response.read()
+                status = response.status
+        except HTTPError as error:
+            data, status = error.read(), error.code
+        with (out / "requests.log").open("a") as log:
+            print(f"{leaf} attempt={attempt} status={status} bytes={len(data)} "
+                  f"seconds={time.monotonic() - started:.3f}", file=log)
+        if status == 200 and data:
+            return data
+        if status != 408 or not leaf.endswith(".m4s"):
+            raise RuntimeError(f"{leaf}: HTTP {status}, {data[:300]!r}")
+    raise RuntimeError(f"{leaf}: timed out waiting for {quality} rendition")
+
+
+def check_media(ffmpeg, ffprobe, path, height, expected_frames):
+    args = [ffprobe, "-v", "error", "-count_frames", "-show_entries",
+            "stream=codec_name,codec_type,height,pix_fmt,channels,nb_read_frames", "-of", "json", path]
+    meta = subprocess.run(args, check=True, capture_output=True).stdout
+    path.with_suffix(".json").write_bytes(meta)
+    streams = json.loads(meta)["streams"]
+    videos = [stream for stream in streams if stream["codec_type"] == "video"]
+    audios = [stream for stream in streams if stream["codec_type"] == "audio"]
+    if len(videos) != 1 or len(audios) != 1:
+        raise RuntimeError(f"{path}: expected one video and one audio stream")
+    video, audio = videos[0], audios[0]
+    if (video["codec_name"] != "h264" or video["height"] != height or video["pix_fmt"] != "yuv420p"
+            or int(video.get("nb_read_frames", 0)) != expected_frames
+            or audio["codec_name"] != "aac" or audio["channels"] != 2):
+        raise RuntimeError(f"{path}: unexpected stream properties {streams}")
+    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1",
+                    "-i", path, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"],
+                   check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("daemon", "ffmpeg", "ffprobe", "driver", "observer", "clip", "output"):
+        parser.add_argument(name, type=lambda x: Path(x).resolve())
+    parser.add_argument("--software", action="store_true")
+    parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
+    args = parser.parse_args()
+    out = args.output
+    out.mkdir(mode=0o700)
+    (out / "tmp").mkdir(mode=0o700)
+    (out / "ffmpeg.observe").write_text(f"""#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import sys
+folder = pathlib.Path({str(out)!r})
+base = folder / ("ffmpeg-" + str(os.getpid()))
+base.with_suffix(".args.json").write_text(json.dumps(sys.argv[1:]))
+os.environ.update(LD_PRELOAD={str(args.observer)!r}, TEGRA_DRM_TRACE=str(base.with_suffix(".drm.log")),
+                  LIBVA_TRACE=str(base) + ".va")
+os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *sys.argv[1:]])
+""")
+    (out / "ffmpeg.observe").chmod(0o700)
+    origin = origin_for(args.clip)
+    thread = threading.Thread(target=origin.serve_forever, daemon=True)
+    thread.start()
+    port = local_port()
+    config = out / "govod.json"
+    config.write_text(json.dumps({"bind": f"127.0.0.1:{port}", "tempdir": str(out / "segments"),
+                                  "cacheDir": str(out / "cache")}))
+    env = dict(os.environ, NEXTCLOUD_HOST=f"http://127.0.0.1:{origin.server_port}",
+               GO_VOD_BRIDGE_ENABLED="false", GO_VOD_JETSON_MMAPI="false", CACHE_DIR=str(out / "cache"),
+               GO_VOD_FFMPEG_PATH=str(out / "ffmpeg.observe"), GO_VOD_FFPROBE_PATH=str(args.ffprobe),
+               LIBVA_DRIVER_NAME="tegra_direct", LIBVA_DRIVERS_PATH=str(args.driver), TMPDIR=str(out / "tmp"))
+    base = f"http://127.0.0.1:{port}"
+    errors = []
+    try:
+        with (out / "govod.log").open("wb") as log:
+            child = subprocess.Popen([args.daemon, config], env=env, stdout=log, stderr=log,
+                                     start_new_session=True)
+            try:
+                for _ in range(50):
+                    if child.poll() is not None:
+                        raise RuntimeError(f"go-vod exited with status {child.returncode}")
+                    try:
+                        with urlopen(f"{base}/ping", timeout=1) as ping:
+                            if ping.status == 200:
+                                break
+                    except URLError:
+                        time.sleep(0.1)
+                else:
+                    raise RuntimeError("go-vod did not become ready")
+                quality = "480p"
+                vaapi = not args.software
+                if args.kind != "mp4":
+                    try:
+                        request = lambda leaf: fetch(base, leaf, "0123456789abcdef", quality, vaapi, out)
+                        master = request("index.m3u8")
+                        (out / "index.m3u8").write_bytes(master)
+                        playlist = request(f"{quality}.m3u8")
+                        (out / f"{quality}.m3u8").write_bytes(playlist)
+                        if f"{quality}.m3u8".encode() not in master:
+                            raise RuntimeError("missing requested rendition")
+                        for index in (3, 0, 5, 1, 6):
+                            leaf = f"{quality}-{index:06d}.m4s"
+                            if leaf.encode() not in playlist:
+                                raise RuntimeError(f"playlist does not include {leaf}")
+                            media = request(leaf)
+                            init = request(f"{quality}-init.m4s")
+                            (out / leaf).write_bytes(media)
+                            segment = out / f"{quality}-{index:06d}.mp4"
+                            segment.write_bytes(init + media)
+                            check_media(args.ffmpeg, args.ffprobe, segment, 480, 48)
+                        print("HLS late, backward, forward and EOF requests decoded 48 frames each with stereo AAC")
+                    except (RuntimeError, subprocess.CalledProcessError) as error:
+                        errors.append(f"HLS: {error}")
+                if args.kind != "hls":
+                    try:
+                        data = fetch(base, f"{quality}.mp4", "1123456789abcdef", quality, vaapi, out)
+                        mp4 = out / "progressive.mp4"
+                        mp4.write_bytes(data)
+                        check_media(args.ffmpeg, args.ffprobe, mp4, 480, 336)
+                        print("Progressive MP4 decoded all 336 frames with stereo AAC")
+                    except (RuntimeError, subprocess.CalledProcessError) as error:
+                        errors.append(f"MP4: {error}")
+            finally:
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+    finally:
+        origin.shutdown()
+        origin.server_close()
+        thread.join()
+    if errors:
+        raise SystemExit("\n".join(errors))
+
+
+if __name__ == "__main__":
+    main()
