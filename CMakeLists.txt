@@ -34,6 +34,7 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_library(tegra-drm-observe MODULE tools/drm-observe.c)
+  target_include_directories(tegra-drm-observe PRIVATE src)
   target_compile_features(tegra-drm-observe PRIVATE c_std_17)
   target_link_libraries(tegra-drm-observe PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 endif()

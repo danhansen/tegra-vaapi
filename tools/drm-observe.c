@@ -2,7 +2,7 @@
 #define _GNU_SOURCE
 
 #include <dlfcn.h>
-#include <drm/tegra_drm.h>
+#include "tegra_uapi.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -66,18 +66,23 @@ static int snapshot(uintptr_t address, void *out, size_t size)
            (ssize_t)size;
 }
 
-static void raw_argument(unsigned long number, int fd, const char *operation,
-                         const void *arg, size_t size)
+union ioctl_snapshot {
+    struct drm_tegra_channel_submit job;
+    unsigned char bytes[72];
+};
+
+static int read_argument(unsigned long number, int fd, const char *operation,
+                         uintptr_t arg, size_t size, union ioctl_snapshot *payload)
 {
-    unsigned char payload[72];
     prefix(number, fd, operation);
-    if (size > sizeof(payload) || !snapshot((uintptr_t)arg, payload, size)) {
+    if (size > sizeof(payload->bytes) || !snapshot(arg, payload->bytes, size)) {
         fputs(" unreadable\n", log_file);
-        return;
+        return 0;
     }
     for (size_t index = 0; index < size; ++index)
-        fprintf(log_file, " %02x", (unsigned int)payload[index]);
+        fprintf(log_file, " %02x", (unsigned int)payload->bytes[index]);
     fputc('\n', log_file);
+    return 1;
 }
 
 static void record_submit(unsigned long number, int fd,
@@ -143,28 +148,57 @@ static void record_result(unsigned long number, int fd, unsigned long request,
     if (result == 0) {
         switch (request) {
         case DRM_IOCTL_TEGRA_CHANNEL_OPEN: {
-            const struct drm_tegra_channel_open *op = arg;
-            fprintf(log_file, " class=%#x ctx=%u version=%#x", op->host1x_class,
-                    op->context, op->version);
+            struct drm_tegra_channel_open op;
+            memcpy(&op, arg, sizeof(op));
+            fprintf(log_file, " class=%#x ctx=%u version=%#x", op.host1x_class,
+                    op.context, op.version);
+            break;
+        }
+        case DRM_IOCTL_PRIME_FD_TO_HANDLE: {
+            struct drm_prime_handle op;
+            memcpy(&op, arg, sizeof(op));
+            fprintf(log_file, " dmafd=%d handle=%u", op.fd, op.handle);
+            break;
+        }
+        case DRM_IOCTL_TEGRA_CHANNEL_CLOSE: {
+            struct drm_tegra_channel_close op;
+            memcpy(&op, arg, sizeof(op));
+            fprintf(log_file, " ctx=%u", op.context);
+            break;
+        }
+        case DRM_IOCTL_TEGRA_CHANNEL_UNMAP: {
+            struct drm_tegra_channel_unmap op;
+            memcpy(&op, arg, sizeof(op));
+            fprintf(log_file, " ctx=%u mapping=%u", op.context, op.mapping);
+            break;
+        }
+        case DRM_IOCTL_TEGRA_SYNCPOINT_ALLOCATE:
+        case DRM_IOCTL_TEGRA_SYNCPOINT_FREE: {
+            struct drm_tegra_syncpoint_allocate op;
+            memcpy(&op, arg, sizeof(op));
+            fprintf(log_file, " sync=%u", op.id);
             break;
         }
         case DRM_IOCTL_TEGRA_CHANNEL_MAP: {
-            const struct drm_tegra_channel_map *op = arg;
-            fprintf(log_file, " ctx=%u handle=%u mapping=%u flags=%#x", op->context,
-                    op->handle, op->mapping, op->flags);
+            struct drm_tegra_channel_map op;
+            memcpy(&op, arg, sizeof(op));
+            fprintf(log_file, " ctx=%u handle=%u mapping=%u flags=%#x", op.context,
+                    op.handle, op.mapping, op.flags);
             break;
         }
         case DRM_IOCTL_TEGRA_CHANNEL_SUBMIT:
         case OBSERVED_EXTENDED_SUBMIT: {
-            const struct drm_tegra_channel_submit *op = arg;
-            fprintf(log_file, " ctx=%u sync=%u value=%u", op->context,
-                    op->syncpt.id, op->syncpt.value);
+            struct drm_tegra_channel_submit op;
+            memcpy(&op, arg, sizeof(op));
+            fprintf(log_file, " ctx=%u sync=%u value=%u", op.context,
+                    op.syncpt.id, op.syncpt.value);
             break;
         }
         case DRM_IOCTL_TEGRA_SYNCPOINT_WAIT: {
-            const struct drm_tegra_syncpoint_wait *op = arg;
-            fprintf(log_file, " sync=%u threshold=%u value=%u", op->id, op->threshold,
-                    op->value);
+            struct drm_tegra_syncpoint_wait op;
+            memcpy(&op, arg, sizeof(op));
+            fprintf(log_file, " sync=%u threshold=%u value=%u", op.id, op.threshold,
+                    op.value);
             break;
         }
         }
@@ -180,6 +214,7 @@ static int forward(int fd, unsigned long request, uintptr_t arg)
 static int observes(unsigned long request, int fd)
 {
     switch (request) {
+    case DRM_IOCTL_PRIME_FD_TO_HANDLE:
     case DRM_IOCTL_TEGRA_CHANNEL_OPEN:
     case DRM_IOCTL_TEGRA_CHANNEL_CLOSE:
     case DRM_IOCTL_TEGRA_CHANNEL_MAP:
@@ -221,10 +256,10 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     if (trace) {
         number = atomic_fetch_add(&sequence, 1) + 1;
         flockfile(log_file);
-        raw_argument(number, fd, "ioctl.input", (const void *)arg, _IOC_SIZE(request));
-        struct drm_tegra_channel_submit job;
-        if (submit && snapshot(arg, &job, sizeof(job)))
-            record_submit(number, fd, &job);
+        union ioctl_snapshot input;
+        if (read_argument(number, fd, "ioctl.input", arg, _IOC_SIZE(request), &input)
+            && submit)
+            record_submit(number, fd, &input.job);
         fflush(log_file);
         funlockfile(log_file);
     }
@@ -233,14 +268,9 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     int result = forward(fd, request, arg);
     int result_errno = errno;
     if (trace) {
-        union {
-            struct drm_tegra_channel_submit aligned;
-            unsigned char bytes[72];
-        } output;
+        union ioctl_snapshot output;
         flockfile(log_file);
-        raw_argument(number, fd, "ioctl.output", (const void *)arg, _IOC_SIZE(request));
-        if (_IOC_SIZE(request) <= sizeof(output.bytes) &&
-            snapshot(arg, output.bytes, _IOC_SIZE(request)))
+        if (read_argument(number, fd, "ioctl.output", arg, _IOC_SIZE(request), &output))
             record_result(number, fd, request, &output, result, result < 0 ? result_errno : 0);
         else {
             prefix(number, fd, "ioctl.end");
