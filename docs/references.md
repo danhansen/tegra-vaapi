@@ -62,3 +62,21 @@ The local Fedora package is `linux-firmware-20261019-1.fc45.noarch`. These are h
 In these vendor encoder jobs, gather methods 0x0710, 0x0718 and 0x071c match the published picture setup, status and coded output methods. The relocation records identify the buffers and offsets. The next capture needs a bounded read of the setup range before submitting and of the status range after observing the actual completion. Track the file, channel, GEM and DMA-BUF lifetimes through reuse. Prefer capturing existing host mappings for synthetic tests and record any missing range explicitly. [Published NVENC methods](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/clc5b7.h)
 
 The updated active probe verifies Tegra194 SoC ID 25 and channel version 0x19 and stops after an uncertain submit or failed wait. It passed all five classes again. The output is saved as `direct-submit-reviewed.log` in the gather capture directory.
+
+## Direct VIC and attributed firmware payloads
+
+NVIDIA's libdrm example explicitly selects VIC 4.2 when the kernel reports channel version `0x19`. Use the VIC 4.2 alpha field and slot layouts. The older Tegra VA example's VIC 4.1 label is unsuitable as an ABI discriminator. [libdrm version dispatch](https://raw.githubusercontent.com/NetBSD/xsrc/trunk/external/mit/libdrm/dist/tests/tegra/vic.c) · [VIC 4.2 fields and methods](https://raw.githubusercontent.com/NetBSD/xsrc/trunk/external/mit/libdrm/dist/tests/tegra/vic42.h)
+
+The first direct real-buffer jobs passed on the Xavier render node with `tegra-vic-probe`:
+
+| Operation | Verified result |
+| --- | --- |
+| ARGB fill and rectangular overlay | All 2,048 visible pixels matched exact colors, and all 4,096 bytes beyond the image extent retained their sentinel |
+| Pitch-linear NV12 copy | All visible luma and UV bytes matched the source with 256-byte input pitch and 512-byte output pitch |
+| NV12 2× downscale | All 24 luma and 8 Cb/Cr interior markers matched at the expected output positions. The trailing guard stayed unchanged. |
+
+The reviewed result is recorded in `drm-20261205T172616Z/direct-vic42-reviewed.log` under the disk-backed trace directory. CPU and engine access reserve native GEM backing without holding a thread-owned mutex for the duration of the operation. A submission or completion error poisons both participating backings, including after the session is destroyed. PRIME import aliases and concurrent access through a VA frontend remain separate acceptance rows.
+
+The firmware snapshot run `payloads-20261205T174848Z` contains 92 setup snapshots and 52 status snapshots, with no unreadable payload. Attribution was subsequently strengthened by retaining each mapping's DMA-BUF export, checking outstanding overlapping statuses, and logging the raw submit return before the diagnostic completion wait. Both H.264 workloads and the HEVC Main10 workload passed the stricter per-job checks in `payloads-20261205T175205Z` and `payloads-20261205T175247Z`. Each encoder run returned exactly eight pictures, split across the two encoder classes with the low status word matching the picture index. Each setup begins with `0xc5b70006`, which the NVIDIA headers identify as the NVENC 7.0 structure family. [NVIDIA NVENC ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
+
+The stricter whole-workload check is still open. Each HEVC decode run produced 12 frame hashes identical to software, but each trace had one NVDEC1 gather whose prefix did not contain all expected named methods. The first run lacked an attributable setup snapshot for that job. The second lacked an attributable status snapshot. Preserve both traces and keep the completeness gate failing for this case. Investigate the missing methods at the ioctl boundary before treating all decoder payloads as accounted for. The serialized status capture deliberately changes scheduling and is unsuitable for measuring vendor submission latency. Use the original observer pass for timing.
