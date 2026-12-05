@@ -66,6 +66,14 @@ Represent coded output as a stable segment descriptor and separately owned immut
 
 Validate profile-level limits, frame cadence, format, packed-header negotiation, slice controls, and reference semantics at the VA boundary. Keep SPS and PPS fields consistent with the firmware picture setup. The single-slice Main IDR path currently lacks inter-frame support. Advertise encode entrypoints only after an actual client passes coded-buffer lifetime, upload, reconstruction and software decode checks. Extend the backend and acceptance rows to cover the remaining rate control, picture types, profiles and codecs.
 
+### HEVC reconstruction ownership
+
+The encoder owns physical mapping slots and returns an immutable reconstruction facade for each completed picture. The facade retains both GEMs and the native per-plane geometry. It offers synchronous VIC detiling without releasing either backing to its caller. A physical slot is reusable only after its weak reference to the published facade expires. If a client still retains the facade, allocate a new candidate pair and leave the previous pair untouched.
+
+Allocate and map a replacement before changing the committed slot. Keep it alive through submission, and reserve the tiled input, both output planes, and both reference planes until completion. After an ambiguous submit or wait, poison the participating data backings and retire the workspace. Publish a candidate only after checking completion and constructing the access unit and its reconstruction facade. Failed preparation leaves the previous reference and ME parity in place.
+
+A VA reconstruction surface will retain the facade for its own picture generation. A queued reader must also retain that facade until its VIC job finishes. Use the coded extent for full reconstruction readback and the explicit visible rectangle when cropping. Main10 uses independent luma and chroma pitches in its native backing. A linear target still has standard P010 packing.
+
 ## HEVC state required for inter pictures
 
 The first HEVC transport uses one dedicated decode context and retains a common filter object and 17 colocated-motion slots. The filter offsets refer to one address space and must be checked with their complete spans. Publish output only after the HEVC-specific counters and firmware status pass. A failed or ambiguous submission prevents this session from reusing scratch. The validated P010 NVDEC and VIC bindings distinguish the firmware stride in samples from the byte extent of the GEM planes.

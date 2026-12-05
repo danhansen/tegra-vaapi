@@ -298,3 +298,9 @@ The reviewed `5d786d9` module and the final gate results are archived in `hevc-i
 An earlier 1080p Main10 run failed a per-frame 6,220,800-byte VIC readback allocation after several good frames. A persistent readback allocation removed churn, but two runs still failed to allocate the 4,194,304-byte second reconstruction luma. The current path shares the encoder's private idle input GEM for readback and has no separate staging allocation. It passed the isolated 1080p Main10 retry after one earlier allocation failure. Repeat and concurrent memory-pressure acceptance remain open.
 
 This qualifies direct fixed-QP I/P with one reference. The VA front end still needs picture-owned reconstruction storage and HEVC encode parameter translation. The current VA HEVC decoder also rejects streams with the encoder's declared SPS short-term RPS and several encoder tool flags. Native FFmpeg was the independent software decoder for the encode tests.
+
+## HEVC reconstruction lifetime
+
+`tools/check-nvenc-hevc-lifetime` verified that four independently retained pictures survive slot replacement, a new IDR and destruction of the encoder. The Main and Main10 test streams each contain six pictures. Each late VIC readback matches its original picture in the native software decode, and the aggregate trace confirms six NVENC and 16 VIC jobs per test.
+
+Before the fourth picture the test attempts an IDR with an undersized input. VIC rejects it before submitting a job. The preceding reconstruction is still available to the next P-picture. The test's encoded stream and immediate reconstructions match an uninterrupted control byte for byte. Both checks are in `hevc-lifetime-control-f7609e4-20261205T222521Z/`, using the `ddefe58` binary. The ordinary Main and Main10 I/P gates at 854×480 passed in `hevc-lifetime-ddefe58-20261205T222447Z/`. VA-API configuration and picture parameter translation still need to connect to this ownership API.
