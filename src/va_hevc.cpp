@@ -70,7 +70,11 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         p.num_extra_slice_header_bits || p.log2_max_pic_order_cnt_lsb_minus4 != 4 ||
         p.pps_cb_qp_offset || p.pps_cr_qp_offset || p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
         !s.LongSliceFlags.fields.LastSliceOfPic || s.LongSliceFlags.fields.dependent_slice_segment_flag ||
-        s.slice_segment_address || s.LongSliceFlags.fields.slice_type != static_cast<unsigned>(nal.type) ||
+        s.slice_segment_address || s.slice_data_byte_offset < 2 ||
+        s.slice_data_byte_offset >= s.slice_data_size ||
+        s.slice_data_num_emu_prevn_bytes >= s.slice_data_size - s.slice_data_byte_offset ||
+        p.st_rps_bits != (nal.idr ? 0 : nal.skip_bits - 9) ||
+        s.LongSliceFlags.fields.slice_type != static_cast<unsigned>(nal.type) ||
         (h.IdrPicFlag != 0) != nal.idr || (h.RapPicFlag != 0) != nal.idr)
         throw std::invalid_argument("VA picture is outside the qualified HEVC path");
 
@@ -99,16 +103,45 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     result.picture.idr = nal.idr;
     result.picture.reference = nal.reference;
     result.picture.poc = p.CurrPic.pic_order_cnt;
+    std::vector<unsigned> before, after;
     for (const auto &ref : nal.short_term) {
         const auto poc = std::int64_t(result.picture.poc) + ref.delta_poc;
-        const auto existing = std::find_if(std::begin(p.ReferenceFrames), std::end(p.ReferenceFrames),
-            [&](const VAPictureHEVC &r) {
-                return r.picture_id != VA_INVALID_SURFACE && !(r.flags & unsupported_reference) &&
-                       r.pic_order_cnt == poc;
-            });
-        if (existing == std::end(p.ReferenceFrames))
-            throw std::invalid_argument("HEVC RPS reference has no VA surface");
+        const auto matches = [&](const VAPictureHEVC &r) {
+            return r.picture_id != VA_INVALID_SURFACE && !(r.flags & VA_PICTURE_HEVC_INVALID) &&
+                   r.pic_order_cnt == poc;
+        };
+        const auto begin = std::begin(p.ReferenceFrames);
+        const auto end = std::end(p.ReferenceFrames);
+        const auto existing = std::find_if(begin, end, matches);
+        if (existing == end || existing->flags & unsupported_reference ||
+            std::find_if(existing + 1, end, matches) != end)
+            throw std::invalid_argument("HEVC RPS reference has no unique progressive VA surface");
+
+        constexpr auto rps_flags = VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE |
+                                   VA_PICTURE_HEVC_RPS_ST_CURR_AFTER | VA_PICTURE_HEVC_RPS_LT_CURR;
+        const unsigned expected = !ref.used ? 0 : ref.delta_poc < 0
+            ? VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE : VA_PICTURE_HEVC_RPS_ST_CURR_AFTER;
+        if ((existing->flags & rps_flags) != expected)
+            throw std::invalid_argument("HEVC VA reference category differs from the bitstream RPS");
+        if (ref.used)
+            (ref.delta_poc < 0 ? before : after).push_back(existing - begin);
         result.references.push_back(existing->picture_id);
+    }
+    if (!nal.idr) {
+        auto l0 = before;
+        auto l1 = after;
+        l0.insert(l0.end(), after.begin(), after.end());
+        l1.insert(l1.end(), before.begin(), before.end());
+        const auto check_list = [&](unsigned list, unsigned active, const std::vector<unsigned> &expected) {
+            if (active > 15 || expected.empty())
+                throw std::invalid_argument("invalid HEVC active reference list extent");
+            for (unsigned n = 0; n < active; ++n)
+                if (s.RefPicList[list][n] != expected[n % expected.size()])
+                    throw std::invalid_argument("HEVC VA reference ordering differs from the bitstream RPS");
+        };
+        check_list(0, 1U + s.num_ref_idx_l0_active_minus1, l0);
+        if (nal.type == HevcSliceType::b)
+            check_list(1, 1U + s.num_ref_idx_l1_active_minus1, l1);
     }
     result.stream = stream;
     return result;
