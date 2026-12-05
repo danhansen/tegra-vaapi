@@ -1,0 +1,31 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace tegra {
+
+enum class SlicePiece { complete, begin, continuation, end };
+
+struct H264SliceStream {
+    std::vector<std::byte> bytes;
+    // The last entry is the byte offset of the end-of-stream NAL.
+    std::vector<std::uint32_t> offsets;
+};
+
+class H264Slices {
+public:
+    H264Slices(std::size_t max_bytes, std::size_t max_slices);
+    void append(SlicePiece piece, const std::byte *buffer, std::size_t buffer_size,
+                std::size_t offset, std::size_t count);
+    H264SliceStream finish() const;
+
+private:
+    std::size_t max_bytes_, max_slices_;
+    std::vector<std::byte> bytes_;
+    std::vector<std::uint32_t> offsets_;
+    bool partial_ = false;
+};
+
+}  // namespace tegra
