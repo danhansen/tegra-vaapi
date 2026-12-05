@@ -1,7 +1,7 @@
 #pragma once
 
 #include "objects.hpp"
-#include "vic.hpp"
+#include "va_h264.hpp"
 
 #include <va/va_backend.h>
 
@@ -15,17 +15,41 @@ namespace tegra::va {
 struct Surface {
     Nv12Layout layout;
     std::shared_ptr<GemBuffer> backing;
+    std::optional<NvdecH264Result> decoded;
+    H264Slots::PictureId scheduled = 0, resident = 0;
     unsigned pending = 0;
     bool cpu_busy = false;
     VAStatus failure = VA_STATUS_SUCCESS;
 };
 
-struct Config {};
+struct Config {
+    VAProfile profile;
+    VAEntrypoint entrypoint;
+};
+
+struct DecodeSession {
+    // Access restricted to the display worker.
+    std::unique_ptr<NvdecH264> decoder;
+    unsigned max_references = 0;
+    bool failed = false;
+};
 
 struct Picture {
     bool active = false;
     std::shared_ptr<Surface> destination;
     std::shared_ptr<Surface> source;
+    VASurfaceID destination_id = VA_INVALID_SURFACE;
+    std::shared_ptr<DecodeSession> decode;
+    std::optional<H264Input> h264;
+
+    void reset()
+    {
+        active = false;
+        destination.reset();
+        destination_id = VA_INVALID_SURFACE;
+        source.reset();
+        h264.reset();
+    }
 };
 
 struct Buffer {
@@ -62,15 +86,31 @@ public:
     bool closing = false;
 
     VAStatus enqueue(Picture &picture);
+    VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
+    std::shared_ptr<GemBuffer> linear_for_readback(const Surface &surface);
+    std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
     void completed_cpu_access() { ready_.notify_all(); }
     VAStatus wait(Surface &surface, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
 
 private:
+    struct Reference {
+        std::shared_ptr<Surface> surface;
+        H264Slots::PictureId identity;
+    };
+    struct Decode {
+        std::shared_ptr<DecodeSession> session;
+        H264DecodeData data;
+        std::vector<Reference> refs;
+    };
     struct Job {
         std::shared_ptr<Surface> source;
         std::shared_ptr<Surface> destination;
+        std::optional<Decode> decode;
     };
+    VAStatus queue(Job job);
     void process();
+    NvdecH264Result decode(const Decode &job);
+    H264Slots::PictureId next_picture_id_ = 0;
 
     Vic42 vic_;
     std::condition_variable ready_;

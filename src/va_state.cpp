@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 
 namespace tegra::va {
 
@@ -18,23 +19,95 @@ Display::~Display()
     worker_.join();
 }
 
-VAStatus Display::enqueue(Picture &picture)
+std::shared_ptr<GemBuffer> Display::allocate(Nv12Layout layout)
+{
+    return std::make_shared<GemBuffer>(device, layout.size());
+}
+
+std::shared_ptr<GemBuffer> Display::linear_for_readback(const Surface &surface)
+{
+    if (surface.backing)
+        return surface.backing;
+    auto linear = allocate(surface.layout);
+    if (surface.decoded)
+        vic_.detile_420(surface.decoded->pixels, surface.decoded->layout, linear, surface.layout);
+    return linear;
+}
+
+VAStatus Display::queue(Job job)
 {
     if (stopping_ || jobs_.size() >= 64)
         return VA_STATUS_ERROR_HW_BUSY;
-    if (picture.source->failure != VA_STATUS_SUCCESS ||
-        picture.destination->failure != VA_STATUS_SUCCESS)
+    if (job.destination->failure != VA_STATUS_SUCCESS ||
+        (job.source && job.source->failure != VA_STATUS_SUCCESS))
         return VA_STATUS_ERROR_OPERATION_FAILED;
-    try {
-        jobs_.push_back({picture.source, picture.destination});
-    } catch (const std::bad_alloc &) {
-        return VA_STATUS_ERROR_ALLOCATION_FAILED;
+    jobs_.push_back(std::move(job));
+    auto &queued = jobs_.back();
+    if (queued.source)
+        ++queued.source->pending;
+    if (queued.decode) {
+        for (auto &ref : queued.decode->refs)
+            ++ref.surface->pending;
+        queued.destination->scheduled = queued.decode->data.picture.id;
+    } else {
+        queued.destination->scheduled = 0;
     }
-    ++picture.source->pending;
-    ++picture.destination->pending;
-    picture = {};
+    ++queued.destination->pending;
     ready_.notify_all();
     return VA_STATUS_SUCCESS;
+}
+
+VAStatus Display::enqueue(Picture &picture)
+{
+    return queue({picture.source, picture.destination, std::nullopt});
+}
+
+VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
+{
+    if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
+        return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+    Decode decode_job{picture.decode, std::move(data), {}};
+    for (const auto &ref : decode_job.data.references) {
+        auto surface = surfaces.lookup(ref.picture_id);
+        if (!surface || surface == picture.destination || !surface->scheduled ||
+            surface->failure != VA_STATUS_SUCCESS)
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        const auto identity = surface->scheduled;
+        decode_job.refs.push_back({std::move(surface), identity});
+    }
+    decode_job.data.picture.id = ++next_picture_id_;
+    return queue({nullptr, picture.destination, std::move(decode_job)});
+}
+
+NvdecH264Result Display::decode(const Decode &job)
+{
+    H264Picture picture = job.data.picture;
+    for (std::size_t i = 0; i < job.refs.size(); ++i) {
+        const auto &ref = job.refs[i];
+        const auto &data = job.data.references[i];
+        if (!ref.surface->decoded || ref.surface->resident != ref.identity)
+            throw std::invalid_argument("VA H.264 reference backing has not decoded");
+        picture.refs.push_back({ref.identity, ref.surface->decoded->pixels,
+                                static_cast<std::uint16_t>(data.frame_idx),
+                                data.TopFieldOrderCnt, data.BottomFieldOrderCnt,
+                                (data.flags & VA_PICTURE_H264_LONG_TERM_REFERENCE) != 0});
+    }
+    auto &session = *job.session;
+    try {
+        if (picture.idr && (session.failed || !session.decoder ||
+                            session.max_references != job.data.max_references)) {
+            session.decoder.reset();
+            session.decoder = std::make_unique<NvdecH264>(device, job.data.max_references);
+            session.max_references = job.data.max_references;
+            session.failed = false;
+        }
+        if (session.failed || !session.decoder)
+            throw std::invalid_argument("VA H.264 session requires an IDR");
+        return session.decoder->decode(job.data.stream, picture);
+    } catch (...) {
+        session.failed = true;
+        throw;
+    }
 }
 
 VAStatus Display::wait(Surface &surface, std::unique_lock<std::mutex> &lock,
@@ -63,30 +136,59 @@ void Display::process()
             if (jobs_.empty())
                 return stopping_;
             const auto &job = jobs_.front();
-            return !job.source->cpu_busy && !job.destination->cpu_busy;
+            if (job.destination->cpu_busy || (job.source && job.source->cpu_busy))
+                return false;
+            return !job.decode || std::none_of(job.decode->refs.begin(), job.decode->refs.end(),
+                [](const Reference &ref) { return ref.surface->cpu_busy; });
         });
         if (jobs_.empty())
             return;
         auto job = std::move(jobs_.front());
         jobs_.pop_front();
-        auto result = job.source->failure != VA_STATUS_SUCCESS
-            ? job.source->failure : job.destination->failure;
+        auto result = job.destination->failure;
+        if (job.source && job.source->failure != VA_STATUS_SUCCESS)
+            result = job.source->failure;
+        if (job.decode)
+            for (const auto &ref : job.decode->refs)
+                if (ref.surface->failure != VA_STATUS_SUCCESS)
+                    result = ref.surface->failure;
         lock.unlock();
+        std::optional<NvdecH264Result> decoded;
+        std::shared_ptr<GemBuffer> output;
         if (result == VA_STATUS_SUCCESS) {
             try {
-                vic_.blit_nv12(job.source->backing, job.source->layout,
-                               job.destination->backing, job.destination->layout);
+                if (job.decode) {
+                    decoded = decode(*job.decode);
+                } else {
+                    output = job.destination->backing;
+                    if (!output)
+                        output = allocate(job.destination->layout);
+                    if (job.source->decoded)
+                        vic_.detile_420(job.source->decoded->pixels, job.source->decoded->layout,
+                                       output, job.destination->layout);
+                    else
+                        vic_.blit_nv12(job.source->backing, job.source->layout,
+                                       output, job.destination->layout);
+                }
             } catch (...) {
                 result = VA_STATUS_ERROR_OPERATION_FAILED;
             }
         }
         lock.lock();
-        if (result != VA_STATUS_SUCCESS) {
-            if (job.source->backing->poisoned())
+        if (result == VA_STATUS_SUCCESS) {
+            job.destination->decoded = std::move(decoded);
+            job.destination->backing = std::move(output);
+            job.destination->resident = job.decode ? job.decode->data.picture.id : 0;
+        } else {
+            if (job.source && job.source->backing && job.source->backing->poisoned())
                 job.source->failure = result;
             job.destination->failure = result;
         }
-        --job.source->pending;
+        if (job.source)
+            --job.source->pending;
+        if (job.decode)
+            for (auto &ref : job.decode->refs)
+                --ref.surface->pending;
         --job.destination->pending;
         ready_.notify_all();
         lock.unlock();
