@@ -132,22 +132,43 @@ VAStatus terminate(VADriverContextP ctx)
     });
 }
 
+bool h264_profile(VAProfile profile) { return profile == VAProfileH264ConstrainedBaseline; }
+
+VAStatus supported_config(VAProfile profile, VAEntrypoint entrypoint)
+{
+    if (profile != VAProfileNone && !h264_profile(profile))
+        return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
+    if (entrypoint != (h264_profile(profile) ? VAEntrypointVLD : VAEntrypointVideoProc))
+        return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+    return VA_STATUS_SUCCESS;
+}
+
+unsigned config_value(VAProfile profile, VAConfigAttribType type)
+{
+    if (type == VAConfigAttribRTFormat)
+        return VA_RT_FORMAT_YUV420;
+    if (type == VAConfigAttribDecSliceMode && h264_profile(profile))
+        return VA_DEC_SLICE_MODE_NORMAL;
+    return VA_ATTRIB_NOT_SUPPORTED;
+}
+
 VAStatus profiles(VADriverContextP, VAProfile *out, int *count)
 {
     if (!out || !count)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     out[0] = VAProfileNone;
-    *count = 1;
+    out[1] = VAProfileH264ConstrainedBaseline;
+    *count = 2;
     return VA_STATUS_SUCCESS;
 }
 
 VAStatus entrypoints(VADriverContextP, VAProfile profile, VAEntrypoint *out, int *count)
 {
-    if (profile != VAProfileNone)
+    if (profile != VAProfileNone && !h264_profile(profile))
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     if (!out || !count)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    out[0] = VAEntrypointVideoProc;
+    out[0] = h264_profile(profile) ? VAEntrypointVLD : VAEntrypointVideoProc;
     *count = 1;
     return VA_STATUS_SUCCESS;
 }
@@ -155,34 +176,29 @@ VAStatus entrypoints(VADriverContextP, VAProfile profile, VAEntrypoint *out, int
 VAStatus config_attributes(VADriverContextP, VAProfile profile, VAEntrypoint entrypoint,
                            VAConfigAttrib *attrs, int count)
 {
-    if (profile != VAProfileNone)
-        return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
-    if (entrypoint != VAEntrypointVideoProc)
-        return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+    const auto result = supported_config(profile, entrypoint);
+    if (result != VA_STATUS_SUCCESS)
+        return result;
     if (count < 0 || (count && !attrs))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     for (int index = 0; index < count; ++index)
-        attrs[index].value = attrs[index].type == VAConfigAttribRTFormat
-            ? VA_RT_FORMAT_YUV420 : VA_ATTRIB_NOT_SUPPORTED;
+        attrs[index].value = config_value(profile, attrs[index].type);
     return VA_STATUS_SUCCESS;
 }
 
 VAStatus create_config(VADriverContextP ctx, VAProfile profile, VAEntrypoint entrypoint,
                        VAConfigAttrib *attrs, int count, VAConfigID *id)
 {
-    if (profile != VAProfileNone)
-        return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
-    if (entrypoint != VAEntrypointVideoProc)
-        return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
+    const auto result = supported_config(profile, entrypoint);
+    if (result != VA_STATUS_SUCCESS)
+        return result;
     if (!id || count < 0 || (count && !attrs))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     for (int index = 0; index < count; ++index)
-        if (attrs[index].type != VAConfigAttribRTFormat || attrs[index].value != VA_RT_FORMAT_YUV420)
+        if (config_value(profile, attrs[index].type) != attrs[index].value)
             return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
-    return protect([&] {
-        *id = display(ctx).configs.insert(std::make_shared<Config>());
-        return VA_STATUS_SUCCESS;
-    });
+    *id = display(ctx).configs.insert(std::make_shared<Config>(Config{profile, entrypoint}));
+    return VA_STATUS_SUCCESS;
 }
 
 VAStatus destroy_config(VADriverContextP ctx, VAConfigID id)
@@ -193,33 +209,38 @@ VAStatus destroy_config(VADriverContextP ctx, VAConfigID id)
 VAStatus query_config(VADriverContextP ctx, VAConfigID id, VAProfile *profile,
                       VAEntrypoint *entrypoint, VAConfigAttrib *attrs, int *count)
 {
-    if (!display(ctx).configs.lookup(id))
+    const auto config = display(ctx).configs.lookup(id);
+    if (!config)
         return VA_STATUS_ERROR_INVALID_CONFIG;
     if (!profile || !entrypoint || !attrs || !count)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    *profile = VAProfileNone;
-    *entrypoint = VAEntrypointVideoProc;
+    *profile = config->profile;
+    *entrypoint = config->entrypoint;
     attrs[0] = {VAConfigAttribRTFormat, VA_RT_FORMAT_YUV420};
     *count = 1;
+    if (h264_profile(*profile))
+        attrs[(*count)++] = {VAConfigAttribDecSliceMode, VA_DEC_SLICE_MODE_NORMAL};
     return VA_STATUS_SUCCESS;
 }
 
-VAStatus query_surfaces(VADriverContextP ctx, VAConfigID config, VASurfaceAttrib *attrs,
+VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *attrs,
                         unsigned *count)
 {
-    if (!display(ctx).configs.lookup(config))
+    const auto config = display(ctx).configs.lookup(id);
+    if (!config)
         return VA_STATUS_ERROR_INVALID_CONFIG;
     if (!count)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     constexpr unsigned get = VA_SURFACE_ATTRIB_GETTABLE;
     constexpr unsigned set = get | VA_SURFACE_ATTRIB_SETTABLE;
+    const bool decode = h264_profile(config->profile);
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribPixelFormat, set, VA_FOURCC_NV12),
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
-        attribute(VASurfaceAttribMinWidth, get, 16),
-        attribute(VASurfaceAttribMinHeight, get, 16),
-        attribute(VASurfaceAttribMaxWidth, get, max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, max_extent),
+        attribute(VASurfaceAttribMinWidth, get, decode ? 1280 : 16),
+        attribute(VASurfaceAttribMinHeight, get, decode ? 720 : 16),
+        attribute(VASurfaceAttribMaxWidth, get, decode ? 1280 : max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, decode ? 720 : max_extent),
     };
     const VAStatus result = attrs && *count < std::size(available)
         ? VA_STATUS_ERROR_MAX_NUM_EXCEEDED : VA_STATUS_SUCCESS;
@@ -259,7 +280,6 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
             for (; created < count; ++created) {
                 auto surface = std::make_shared<Surface>();
                 surface->layout = layout;
-                surface->backing = std::make_shared<GemBuffer>(state.device, layout.size());
                 ids[created] = state.surfaces.insert(std::move(surface));
             }
         } catch (...) {
@@ -301,8 +321,12 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
 {
     return protect([&] {
         auto &state = display(ctx);
-        if (!state.configs.lookup(config))
+        const auto selected = state.configs.lookup(config);
+        if (!selected)
             return VA_STATUS_ERROR_INVALID_CONFIG;
+        const bool decode = h264_profile(selected->profile);
+        if (decode && (width != 1280 || height != 720))
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
         // VideoProc can declare no fixed dimensions or render targets.
         if ((width || height) && !valid_size(width, height))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -311,7 +335,10 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         for (int index = 0; index < count; ++index)
             if (!state.surfaces.lookup(targets[index]))
                 return VA_STATUS_ERROR_INVALID_SURFACE;
-        *id = state.contexts.insert(std::make_shared<Picture>());
+        auto context = std::make_shared<Picture>();
+        if (decode)
+            context->decode = std::make_shared<DecodeSession>();
+        *id = state.contexts.insert(std::move(context));
         return VA_STATUS_SUCCESS;
     });
 }
@@ -332,17 +359,23 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
         auto picture = state.contexts.lookup(id);
         if (!picture)
             return VA_STATUS_ERROR_INVALID_CONTEXT;
-        if (type != VAProcPipelineParameterBufferType)
-            return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
-        if (!out || size != sizeof(VAProcPipelineParameterBuffer) || elements != 1)
+        if (!out || !size || !elements || std::uint64_t(size) * elements > 4 * 1024 * 1024)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
+        if (picture->decode) {
+            if (type != VAPictureParameterBufferType && type != VAIQMatrixBufferType &&
+                type != VASliceParameterBufferType && type != VASliceDataBufferType)
+                return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+        } else if (type != VAProcPipelineParameterBufferType ||
+                   size != sizeof(VAProcPipelineParameterBuffer) || elements != 1) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
         auto buffer = std::make_shared<Buffer>();
         buffer->owner = picture;
         buffer->element_size = size;
         buffer->type = type;
-        buffer->bytes.resize(size);
+        buffer->bytes.resize(std::size_t(size) * elements);
         if (data)
-            std::memcpy(buffer->bytes.data(), data, size);
+            std::memcpy(buffer->bytes.data(), data, buffer->bytes.size());
         *out = state.buffers.insert(std::move(buffer));
         return VA_STATUS_SUCCESS;
     });
@@ -360,7 +393,7 @@ VAStatus buffer_info(VADriverContextP ctx, VABufferID id, VABufferType *type,
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     *type = buffer->type;
     *size = buffer->element_size;
-    *count = 1;
+    *count = buffer->bytes.size() / buffer->element_size;
     return VA_STATUS_SUCCESS;
 }
 
@@ -418,6 +451,9 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     picture->active = true;
     picture->destination = destination;
+    picture->destination_id = target;
+    if (picture->decode)
+        picture->h264.emplace();
     return VA_STATUS_SUCCESS;
 }
 
@@ -450,6 +486,20 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     const auto picture = state.contexts.lookup(id);
     if (!picture)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
+    if (!picture->active || count <= 0 || !ids)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    if (picture->h264) {
+        for (int index = 0; index < count; ++index) {
+            const auto buffer = state.buffers.lookup(ids[index]);
+            if (!buffer || buffer->owner.lock() != picture || buffer->maps)
+                return VA_STATUS_ERROR_INVALID_BUFFER;
+            const auto result = picture->h264->append(buffer->type, buffer->element_size,
+                                                       buffer->bytes);
+            if (result != VA_STATUS_SUCCESS)
+                return result;
+        }
+        return VA_STATUS_SUCCESS;
+    }
     if (!picture->active || picture->source || count != 1 || !ids)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     const auto buffer = state.buffers.lookup(ids[0]);
@@ -485,13 +535,17 @@ VAStatus end_picture(VADriverContextP ctx, VAContextID id)
         const auto picture = state.contexts.lookup(id);
         if (!picture)
             return VA_STATUS_ERROR_INVALID_CONTEXT;
-        if (!picture->active || !picture->source) {
-            *picture = {};
-            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        VAStatus result = VA_STATUS_ERROR_INVALID_PARAMETER;
+        try {
+            if (picture->h264)
+                result = state.enqueue_h264(*picture, picture->h264->finish(picture->destination_id));
+            else if (picture->active && picture->source)
+                result = state.enqueue(*picture);
+        } catch (...) {
+            picture->reset();
+            throw;
         }
-        const auto result = state.enqueue(*picture);
-        if (result != VA_STATUS_SUCCESS)
-            *picture = {};
+        picture->reset();
         return result;
     });
 }
@@ -601,11 +655,18 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
             return result;
         if (image->buffer->maps || image->buffer->copying)
             return VA_STATUS_ERROR_SURFACE_BUSY;
-        {
-            const auto map = surface->backing->map_cpu();
-            surface->cpu_busy = true;
-            image->buffer->copying = true;
-            lock.unlock();
+        surface->cpu_busy = true;
+        image->buffer->copying = true;
+        if (upload)
+            surface->scheduled = 0;
+        lock.unlock();
+
+        std::shared_ptr<GemBuffer> linear;
+        try {
+            linear = upload ? surface->backing : state.linear_for_readback(*surface);
+            if (!linear)
+                linear = state.allocate(surface->layout);
+            const auto map = linear->map_cpu();
             for (unsigned row = 0; row < height * 3 / 2; ++row) {
                 auto *device = map.data() + row * surface->layout.stride;
                 auto *host = image->buffer->bytes.data() + row * width;
@@ -614,8 +675,19 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
                 else
                     std::memcpy(host, device, width);
             }
+        } catch (...) {
+            lock.lock();
+            surface->cpu_busy = false;
+            image->buffer->copying = false;
+            state.completed_cpu_access();
+            throw;
         }
         lock.lock();
+        if (upload) {
+            surface->backing = std::move(linear);
+            surface->decoded.reset();
+            surface->resident = 0;
+        }
         surface->cpu_busy = false;
         image->buffer->copying = false;
         state.completed_cpu_access();
@@ -682,13 +754,13 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         auto state = std::make_unique<Display>(drm->fd);
         ctx->version_major = VA_MAJOR_VERSION;
         ctx->version_minor = VA_MINOR_VERSION;
-        ctx->max_profiles = 1;
+        ctx->max_profiles = 2;
         ctx->max_entrypoints = 1;
-        ctx->max_attributes = 1;
+        ctx->max_attributes = 2;
         ctx->max_image_formats = 1;
         ctx->max_subpic_formats = 1;
         ctx->max_display_attributes = 1;
-        ctx->str_vendor = "Tegra194 Direct VIC";
+        ctx->str_vendor = "Tegra194 Direct VIC/NVDEC";
         auto &table = *ctx->vtable;
         table.vaTerminate = terminate;
         table.vaQueryConfigProfiles = Guard<profiles>::call;

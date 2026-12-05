@@ -56,7 +56,7 @@ endif()
 
 find_path(LIBVA_INCLUDE_DIR va/va_backend.h)
 if(LIBVA_INCLUDE_DIR)
-  add_library(tegra_direct_drv_video MODULE src/va_driver.cpp src/va_state.cpp)
+  add_library(tegra_direct_drv_video MODULE src/va_driver.cpp src/va_state.cpp src/va_h264.cpp)
   target_include_directories(tegra_direct_drv_video SYSTEM PRIVATE "${LIBVA_INCLUDE_DIR}")
   target_link_libraries(tegra_direct_drv_video PRIVATE tegra_transport Threads::Threads)
   target_compile_options(tegra_direct_drv_video PRIVATE -Wall -Wextra -Wpedantic)
