@@ -99,8 +99,8 @@ struct channel_record {
 };
 
 struct mapping_record {
-    int used, fd;
-    uint32_t context, mapping, handle;
+    int used, fd, dma_fd;
+    uint32_t context, mapping;
 };
 
 static struct channel_record channels[64];
@@ -109,7 +109,49 @@ static struct mapping_record mappings[512];
 struct status_target {
     int fd;
     uint64_t offset;
+    uint32_t mapping, word, method;
+    dev_t device;
+    ino_t inode;
+    int writer_slot, ambiguous;
 };
+
+static struct status_target *active_status[64];
+
+static void track_status(struct status_target *status)
+{
+    struct stat info;
+    if (status->fd < 0 || fstat(status->fd, &info) < 0) {
+        status->ambiguous = 1;
+        return;
+    }
+    status->device = info.st_dev;
+    status->inode = info.st_ino;
+    int free_slot = -1;
+    for (size_t i = 0; i < sizeof(active_status) / sizeof(active_status[0]); ++i) {
+        struct status_target *other = active_status[i];
+        if (!other && free_slot < 0)
+            free_slot = (int)i;
+        if (!other || other->device != status->device || other->inode != status->inode)
+            continue;
+        const uint64_t distance = status->offset > other->offset
+            ? status->offset - other->offset : other->offset - status->offset;
+        if (distance < 64)
+            other->ambiguous = status->ambiguous = 1;
+    }
+    if (free_slot < 0)
+        status->ambiguous = 1;
+    else {
+        status->writer_slot = free_slot;
+        active_status[free_slot] = status;
+    }
+}
+
+static void forget_mapping(struct mapping_record *mapping)
+{
+    if (mapping->dma_fd >= 0)
+        close(mapping->dma_fd);
+    mapping->used = 0;
+}
 
 static void forget_channel(int fd, uint32_t context)
 {
@@ -118,7 +160,7 @@ static void forget_channel(int fd, uint32_t context)
             channels[i].used = 0;
     for (size_t i = 0; i < sizeof(mappings) / sizeof(mappings[0]); ++i)
         if (mappings[i].used && mappings[i].fd == fd && mappings[i].context == context)
-            mappings[i].used = 0;
+            forget_mapping(&mappings[i]);
 }
 
 static int mapped_fd(int fd, uint32_t context, uint32_t mapping)
@@ -127,23 +169,18 @@ static int mapped_fd(int fd, uint32_t context, uint32_t mapping)
         if (!mappings[i].used || mappings[i].fd != fd ||
             mappings[i].context != context || mappings[i].mapping != mapping)
             continue;
-        struct drm_prime_handle export = {
-            .handle = mappings[i].handle,
-            .flags = DRM_CLOEXEC,
-            .fd = -1,
-        };
-        if (forward(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, (uintptr_t)&export) == 0)
-            return export.fd;
-        break;
+        return mappings[i].dma_fd >= 0
+            ? fcntl(mappings[i].dma_fd, F_DUPFD_CLOEXEC, 0) : -1;
     }
     return -1;
 }
 
 static void record_payload(unsigned long id, int drm_fd, const char *label, int dma_fd,
-                           uint64_t offset, size_t length)
+                           uint64_t offset, size_t length, uint32_t method,
+                           uint32_t mapping, uint32_t word)
 {
     unsigned char bytes[2960];
-    struct stat info;
+    struct stat info = {0};
     const long page = sysconf(_SC_PAGESIZE);
     int ok = 0;
 
@@ -165,7 +202,9 @@ static void record_payload(unsigned long id, int drm_fd, const char *label, int 
         }
     }
     prefix(id, drm_fd, label);
-    fprintf(log_file, " offset=%" PRIu64 " size=%zu", offset, length);
+    fprintf(log_file, " offset=%" PRIu64 " size=%zu method=%#x map=%u word=%u"
+            " dev=%ju inode=%ju data", offset, length, method, mapping, word,
+            (uintmax_t)info.st_dev, (uintmax_t)info.st_ino);
     if (ok)
         for (size_t i = 0; i < length; ++i)
             fprintf(log_file, " %02x", (unsigned)bytes[i]);
@@ -192,6 +231,10 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
         if (method == 0x718 && status->fd < 0) {
             status->fd = mapped_fd(fd, context, reloc->mapping);
             status->offset = reloc->reloc.target_offset;
+            status->method = method;
+            status->mapping = reloc->mapping;
+            status->word = reloc->reloc.gather_offset_words;
+            track_status(status);
         }
         break;
     case 0xf0:
@@ -201,6 +244,10 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
         if (method == 0x424 && status->fd < 0) {
             status->fd = mapped_fd(fd, context, reloc->mapping);
             status->offset = reloc->reloc.target_offset;
+            status->method = method;
+            status->mapping = reloc->mapping;
+            status->word = reloc->reloc.gather_offset_words;
+            track_status(status);
         }
         break;
     case 0x5d:
@@ -210,7 +257,8 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
     }
     if (config_size) {
         const int dma = mapped_fd(fd, context, reloc->mapping);
-        record_payload(id, fd, "config.before", dma, reloc->reloc.target_offset, config_size);
+        record_payload(id, fd, "config.before", dma, reloc->reloc.target_offset, config_size,
+                       method, reloc->mapping, reloc->reloc.gather_offset_words);
         if (dma >= 0)
             close(dma);
     }
@@ -319,7 +367,7 @@ static void record_result(unsigned long number, int fd, unsigned long request,
                 for (size_t i = 0; i < sizeof(mappings) / sizeof(mappings[0]); ++i)
                     if (mappings[i].used && mappings[i].fd == fd &&
                         mappings[i].context == op.context && mappings[i].mapping == op.mapping)
-                        mappings[i].used = 0;
+                        forget_mapping(&mappings[i]);
             fprintf(log_file, " ctx=%u mapping=%u", op.context, op.mapping);
             break;
         }
@@ -336,7 +384,13 @@ static void record_result(unsigned long number, int fd, unsigned long request,
             if (buffer_capture)
                 for (size_t i = 0; i < sizeof(mappings) / sizeof(mappings[0]); ++i)
                     if (!mappings[i].used) {
-                        mappings[i] = (struct mapping_record){1, fd, op.context, op.mapping, op.handle};
+                        struct drm_prime_handle export = {
+                            .handle = op.handle, .flags = DRM_CLOEXEC, .fd = -1,
+                        };
+                        const int rc = forward(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, (uintptr_t)&export);
+                        mappings[i] = (struct mapping_record){
+                            1, fd, rc == 0 ? export.fd : -1, op.context, op.mapping,
+                        };
                         break;
                     }
             fprintf(log_file, " ctx=%u handle=%u mapping=%u flags=%#x", op.context,
@@ -409,7 +463,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     int trace = arg && log_file && observes(request, fd);
     int submit = request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT ||
                  request == OBSERVED_EXTENDED_SUBMIT;
-    struct status_target status = {.fd = -1};
+    struct status_target status = {.fd = -1, .writer_slot = -1};
     unsigned long number = 0;
     if (trace) {
         number = atomic_fetch_add(&sequence, 1) + 1;
@@ -426,6 +480,13 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     int result = forward(fd, request, arg);
     int result_errno = errno;
     int waited = 0;
+    uint32_t waited_syncpoint = 0, waited_threshold = 0;
+    if (trace && submit) {
+        flockfile(log_file);
+        prefix(number, fd, "submit.return");
+        fprintf(log_file, " rc=%d errno=%d\n", result, result < 0 ? result_errno : 0);
+        funlockfile(log_file);
+    }
     if (submit && status.fd >= 0 && result == 0) {
         struct drm_tegra_channel_submit completed;
         struct timespec now;
@@ -435,7 +496,18 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
                 .threshold = completed.syncpt.value,
                 .timeout_ns = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec + 2000000000LL,
             };
+            waited_syncpoint = wait.id;
+            waited_threshold = wait.threshold;
+            flockfile(log_file);
+            prefix(number, fd, "diagnostic_wait.begin");
+            fprintf(log_file, " sync=%u threshold=%u\n", waited_syncpoint, waited_threshold);
+            funlockfile(log_file);
             waited = forward(fd, DRM_IOCTL_TEGRA_SYNCPOINT_WAIT, (uintptr_t)&wait) == 0;
+            flockfile(log_file);
+            prefix(number, fd, "diagnostic_wait.end");
+            fprintf(log_file, " sync=%u threshold=%u completed=%d\n",
+                    waited_syncpoint, waited_threshold, waited);
+            funlockfile(log_file);
         }
     }
     if (trace) {
@@ -449,7 +521,14 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
                     request, result, result < 0 ? result_errno : 0);
         }
         if (status.fd >= 0) {
-            record_payload(number, fd, "status.after", waited ? status.fd : -1, status.offset, 64);
+            if (status.ambiguous) {
+                prefix(number, fd, "status.overlap");
+                fprintf(log_file, " map=%u offset=%" PRIu64 "\n", status.mapping, status.offset);
+            }
+            record_payload(number, fd, "status.after", waited && !status.ambiguous ? status.fd : -1,
+                           status.offset, 64, status.method, status.mapping, status.word);
+            if (status.writer_slot >= 0)
+                active_status[status.writer_slot] = NULL;
             close(status.fd);
         }
         fflush(log_file);

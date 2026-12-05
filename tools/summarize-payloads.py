@@ -26,6 +26,7 @@ def summarize(path):
     totals = Counter()
     setup_magic = defaultdict(Counter)
     frame_indices = defaultdict(list)
+    completed_waits = set()
 
     for line in path.read_text().splitlines():
         _, _, job, fd, event, *tokens = line.split()
@@ -40,10 +41,14 @@ def summarize(path):
             engine = channels.get((fd, values["ctx"]), "unknown")
             jobs[job] = engine
             totals[(engine, "jobs")] += 1
+        elif event == "diagnostic_wait.end" and values.get("completed") == "1":
+            completed_waits.add(job)
         elif event in {"config.before", "status.after"}:
             engine = jobs[job]
-            raw = tokens[2:]
+            raw = tokens[tokens.index("data") + 1:] if "data" in tokens else tokens[2:]
             totals[(engine, event)] += 1
+            if event == "status.after" and "data" in tokens and job not in completed_waits:
+                totals[(engine, "status.after.no_completion")] += 1
             if raw == ["unavailable"]:
                 totals[(engine, f"{event}.unavailable")] += 1
                 continue
