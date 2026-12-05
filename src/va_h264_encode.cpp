@@ -212,8 +212,6 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     parameters.packed.pps = packed.pps.empty() ? previous_headers.pps : packed.pps;
     if ((packed_modes & VA_ENC_PACKED_HEADER_PICTURE) && parameters.packed.pps.empty())
         throw std::invalid_argument("missing packed H.264 picture data");
-    if (!parameters.packed.sps.empty() || !parameters.packed.pps.empty())
-        static_cast<void>(h264_headers(parameters.headers, parameters.packed));
     return parameters;
 }
 

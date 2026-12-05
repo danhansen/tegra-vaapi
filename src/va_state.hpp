@@ -105,6 +105,7 @@ struct Picture {
     std::optional<VAEncSequenceParameterBufferHEVC> hevc_encode_sequence;
     std::optional<VAEncSequenceParameterBufferH264> encode_sequence;
     H264PackedHeaders encode_headers;
+    std::vector<std::byte> encode_header_bytes;
     std::optional<std::uint32_t> encode_frame_rate;
     std::vector<DecodeReference> retained;
 

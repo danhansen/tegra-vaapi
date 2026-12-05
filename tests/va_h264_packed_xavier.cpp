@@ -92,7 +92,11 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
     require_status(vaCreateBuffer(va, context, VAEncPictureParameterBufferType, sizeof(picture), 1, &picture, buffers + 1));
     require_status(vaCreateBuffer(va, context, VAEncSliceParameterBufferType, sizeof(slice), 1, &slice, buffers + 2));
 
-    auto nal = mode == VA_ENC_PACKED_HEADER_SEQUENCE ? sets.sps : sets.pps;
+    auto expected = sets;
+    auto &nal = mode == VA_ENC_PACKED_HEADER_SEQUENCE ? expected.sps : expected.pps;
+    // Use a legal, distinct nal_ref_idc so silently generating the supplied
+    // parameter set would fail the comparison below.
+    nal[4] = (nal[4] & std::byte{0x1f}) | std::byte{0x40};
     VAEncPackedHeaderParameterBuffer header{};
     header.type = mode == VA_ENC_PACKED_HEADER_SEQUENCE ? VAEncPackedHeaderSequence : VAEncPackedHeaderPicture;
     header.bit_length = nal.size() * 8;
@@ -111,8 +115,8 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
     const auto *bytes = static_cast<const std::byte *>(segment->buf);
     check(segment->size > sets.sps.size() + sets.pps.size() && !segment->next,
           "missing coded picture or complementary parameter set");
-    check(std::equal(sets.sps.begin(), sets.sps.end(), bytes) &&
-          std::equal(sets.pps.begin(), sets.pps.end(), bytes + sets.sps.size()), "unexpected emitted SPS/PPS");
+    check(std::equal(expected.sps.begin(), expected.sps.end(), bytes) &&
+          std::equal(expected.pps.begin(), expected.pps.end(), bytes + expected.sps.size()), "unexpected emitted SPS/PPS");
     require_status(vaUnmapBuffer(va, coded));
     require_status(vaDestroyBuffer(va, coded));
     require_status(vaDestroySurfaces(va, surfaces, 2));

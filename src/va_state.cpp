@@ -195,12 +195,16 @@ VAStatus Display::enqueue_encode(Picture &picture)
         if (input.picture->frame_num != session.frame_num + 1)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
+    auto effective = h264_headers(parameters.headers, parameters.packed);
+    if (reference && effective != picture.encode_header_bytes)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     auto headers = parameters.packed;
     const auto result = queue({picture.destination, reconstructed, std::nullopt, std::nullopt,
                                Encode{picture.encode, coded, std::move(parameters), reference}});
     if (result == VA_STATUS_SUCCESS) {
         picture.encode_sequence = seq;
         picture.encode_headers = std::move(headers);
+        picture.encode_header_bytes = std::move(effective);
         if (input.frame_rate)
             picture.encode_frame_rate = input.frame_rate;
         session.scheduled_reference = reconstructed;
