@@ -1,10 +1,17 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
 namespace tegra {
+
+inline constexpr std::array<std::byte, 16> h264_stream_end{
+    std::byte{0}, std::byte{0}, std::byte{1}, std::byte{11},
+    std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+    std::byte{0}, std::byte{0}, std::byte{1}, std::byte{11},
+};
 
 enum class SlicePiece { complete, begin, continuation, end };
 

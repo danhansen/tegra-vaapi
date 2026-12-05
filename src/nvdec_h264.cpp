@@ -38,13 +38,16 @@ void validate(const H264SliceStream &stream, const H264Idr &p)
 {
     if (stream.bytes.empty() || stream.bytes.size() > max_stream ||
         stream.offsets.size() < 2 || stream.offsets.size() > 256 ||
-        stream.offsets.front() != 0 || stream.offsets.back() >= stream.bytes.size() ||
+        stream.offsets.front() != 0 || stream.bytes.size() < h264_stream_end.size() ||
+        stream.offsets.back() != stream.bytes.size() - h264_stream_end.size() ||
+        !std::equal(h264_stream_end.begin(), h264_stream_end.end(),
+                    stream.bytes.end() - h264_stream_end.size()) ||
         !std::is_sorted(stream.offsets.begin(), stream.offsets.end()) ||
         std::adjacent_find(stream.offsets.begin(), stream.offsets.end()) != stream.offsets.end())
         throw std::invalid_argument("invalid NVDEC H.264 slice stream");
     for (std::size_t index = 0; index + 1 < stream.offsets.size(); ++index) {
         const auto pos = stream.offsets[index];
-        if (stream.offsets[index + 1] - pos < 4 ||
+        if (stream.offsets[index + 1] - pos < 5 ||
             stream.bytes[pos] != std::byte{0} || stream.bytes[pos + 1] != std::byte{0} ||
             stream.bytes[pos + 2] != std::byte{1} ||
             (std::to_integer<unsigned>(stream.bytes[pos + 3]) & 0x9f) != 5 ||
@@ -120,7 +123,6 @@ struct JobBuffer {
 };
 
 constexpr auto input = DRM_TEGRA_CHANNEL_MAP_READ;
-constexpr auto output = DRM_TEGRA_CHANNEL_MAP_WRITE;
 constexpr auto scratch = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 
 }  // namespace
@@ -133,7 +135,7 @@ struct NvdecH264::Job {
         : config(channel, device, scratch_alignment, input),
           bitstream(channel, device, stream.bytes.size() + scratch_alignment, input),
           slices(channel, device, scratch_alignment, input),
-          status(channel, device, scratch_alignment, output),
+          status(channel, device, scratch_alignment, scratch),
           pixels(channel, device, output_layout.uv_offset + output_layout.chroma_size(), scratch),
           colocated(channel, device, 1024 * 1024, scratch),
           history(channel, device, history_bytes, scratch),
@@ -223,10 +225,14 @@ NvdecIdrResult NvdecH264::decode_idr(const H264SliceStream &stream, const H264Id
     auto done = std::move(pending_);
     const auto status = done->status.buffer->map_cpu();
     const auto macroblocks = load(status.data(), 0);
-    if (macroblocks != width_mb * height_mb || load(status.data(), 4) ||
-        load(status.data(), 12) || load(status.data(), 52))
-        throw std::runtime_error("NVDEC rejected H.264 IDR or decoded incomplete macroblocks: " +
-                                 std::to_string(macroblocks));
+    const auto mb_errors = load(status.data(), 4);
+    const auto firmware_error = load(status.data(), 12);
+    const auto slice_error = load(status.data(), 52);
+    if (macroblocks != width_mb * height_mb || mb_errors || firmware_error || slice_error)
+        throw std::runtime_error("NVDEC H.264 IDR status: macroblocks=" + std::to_string(macroblocks) +
+                                 " mb_errors=" + std::to_string(mb_errors) +
+                                 " firmware_error=" + std::to_string(firmware_error) +
+                                 " slice_error=" + std::to_string(slice_error));
     return {done->pixels.buffer, output_layout, macroblocks};
 }
 
