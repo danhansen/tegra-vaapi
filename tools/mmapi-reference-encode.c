@@ -18,7 +18,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: %s {h264|hevc10} INPUT OUTPUT {baseline|force}\n", argv[0]);
         return 2;
     }
-    void *library = dlopen("libnvmpi.so", RTLD_NOW | RTLD_LOCAL);
+    void *library = dlopen("libnvmpi.so.1", RTLD_NOW | RTLD_LOCAL);
     if (!library) { fprintf(stderr, "%s\n", dlerror()); return 1; }
     API(nvmpi_create_encoder);
     API(nvmpi_encoder_put_frame);
