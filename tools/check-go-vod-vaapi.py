@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -85,6 +86,50 @@ def origin_for(clip):
     return http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
 
 
+def read_progressive(response, begun, output):
+    data = bytearray()
+    boxes = []
+    offset = 0
+    while chunk := response.read1(65536):
+        data.extend(chunk)
+        while len(data) - offset >= 8:
+            size, kind = struct.unpack_from(">I4s", data, offset)
+            if size == 1:
+                if len(data) - offset < 16:
+                    break
+                size = struct.unpack_from(">Q", data, offset + 8)[0]
+            if size < 8:
+                raise RuntimeError("progressive stream has an invalid MP4 box size")
+            if size > len(data) - offset:
+                break
+            boxes.append({"kind": kind.decode("ascii"), "offset": offset, "bytes": size,
+                          "seconds": time.monotonic() - begun})
+            offset += size
+    ended = time.monotonic() - begun
+    (output / "progressive-boxes.json").write_text(json.dumps({"boxes": boxes, "eof_seconds": ended}, indent=2))
+    if offset != len(data):
+        raise RuntimeError("progressive stream ends inside an MP4 box")
+    try:
+        first_moov = next(box for box in boxes if box["kind"] == "moov")
+        first_moof = next(box for box in boxes if box["kind"] == "moof")
+        first_mdat = next(box for box in boxes if box["kind"] == "mdat")
+    except StopIteration as error:
+        raise RuntimeError("progressive response has no complete initialization and media fragment") from error
+    if not first_moov["offset"] < first_moof["offset"] < first_mdat["offset"]:
+        raise RuntimeError("progressive files must initialize before shipping media")
+    moov = data[first_moov["offset"]:first_moov["offset"] + first_moov["bytes"]]
+    avcc = moov.find(b"avcC")
+    if avcc < 4:
+        raise RuntimeError("progressive MP4 has no AVC configuration record")
+    size = struct.unpack_from(">I", moov, avcc - 4)[0]
+    config = moov[avcc + 4:avcc - 4 + size]
+    if len(config) < 7 or config[0] != 1 or config[4] & 3 != 3 or not config[5] & 31:
+        raise RuntimeError("progressive MP4 has missing or invalid AVC configuration")
+    print(f"Progressive moov at {first_moov['seconds']:.3f}s, first media at {first_mdat['seconds']:.3f}s, "
+          f"EOF at {ended:.3f}s")
+    return bytes(data)
+
+
 def fetch(base, leaf, client, quality, vaapi, out):
     spec = {"client": client, "fileid": 1, "etag": "fixture1", "serviceToken": "fixture",
             "profile": leaf, "config": {"chunkSize": 2, "qf": 22, "vaapi": vaapi,
@@ -95,8 +140,8 @@ def fetch(base, leaf, client, quality, vaapi, out):
         started = time.monotonic()
         try:
             with urlopen(request, timeout=30) as response:
-                data = response.read()
                 status = response.status
+                data = read_progressive(response, started, out) if leaf.endswith(".mp4") else response.read()
         except HTTPError as error:
             data, status = error.read(), error.code
         with (out / "requests.log").open("a") as log:
