@@ -75,7 +75,7 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     const auto bottom = (mb_height * 16 - height) / 2;
     std::vector<std::byte> output;
     Rbsp sps;
-    sps.bits(77, 8); // Main profile.
+    sps.bits(H264MainHeaders::profile_idc, 8);
     sps.bits(0, 8); // Constraint flags and reserved bits.
     sps.bits(headers.level, 8);
     sps.ue(0); // SPS ID.
@@ -101,7 +101,7 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     Rbsp pps;
     pps.ue(0); // PPS and SPS IDs.
     pps.ue(0);
-    pps.bit(true); // CABAC.
+    pps.bit(H264MainHeaders::cabac);
     pps.bit(false); // Bottom-field picture order in frame slices.
     pps.ue(0); // One slice group.
     pps.ue(headers.default_l0_references - 1);

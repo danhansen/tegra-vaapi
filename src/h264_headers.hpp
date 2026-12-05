@@ -8,6 +8,8 @@ namespace tegra {
 // Progressive Main-profile Annex B SPS and PPS for native NVENC slices.
 // The caller uses the same values when programming the firmware.
 struct H264MainHeaders {
+    static constexpr unsigned profile_idc = 77;
+    static constexpr bool cabac = true;
     unsigned width, height;
     unsigned level;
     unsigned frame_number_bits;

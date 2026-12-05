@@ -11,13 +11,13 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <system_error>
 
 namespace {
 
 constexpr unsigned width = 320;
 constexpr unsigned height = 240;
+constexpr tegra::H264MainHeaders headers{width, height, 21, 8, 8, 4, 4};
 constexpr unsigned qp = 25;
 constexpr unsigned packet_capacity = width * height * 3;
 constexpr unsigned macroblocks = (width / 16) * (height / 16);
@@ -121,9 +121,12 @@ void make_setup(Buffer &config, unsigned history, unsigned packet)
         set_le(data, surface + 4, width | (width << 16));
         set_le(data, surface + 28, 2); // Xavier GOB layout from the reference trace.
     }
-    // Main, 4:2:0, POC type 0, 8-bit POC and progressive pictures.
-    set_le(data, 0x64, 77 | (1U << 16) | (4U << 20) | (4U << 24) | (1U << 28));
-    set_le(data, 0x68, (1U << 8) | (3U << 9)); // CABAC, four default L0 entries.
+    // This firmware writes slice data. Level signalling lives in the SPS.
+    set_le(data, 0x64, headers.profile_idc | (1U << 16) |
+                       ((headers.frame_number_bits - 4) << 20) |
+                       ((headers.poc_bits - 4) << 24) | (1U << 28));
+    set_le(data, 0x68, (unsigned(headers.cabac) << 8) |
+                       ((headers.default_l0_references - 1) << 9));
     set_le(data, 0x6c, 1U << 6); // Deblocking control is present.
     // Constant QP uses the I entry of the public PPS/RC controls.
     set_le(data, 0x70, 2 | (28U << 8) | (30U << 16) | (qp << 24));
@@ -178,25 +181,7 @@ void address(tegra::Gather &gather, unsigned reg, const Buffer &buffer, unsigned
     gather.address(0, buffer.mapping.range(0, buffer.backing->size()), 8, flags);
 }
 
-void read_reference_setup(Buffer &config, const char *filename)
-{
-    std::ifstream input(filename, std::ios::binary);
-    auto cpu = config.backing->map_cpu();
-    const auto size = config.backing->size();
-    input.read(reinterpret_cast<char *>(cpu.data()), size);
-    if (!input || input.peek() != std::char_traits<char>::eof())
-        throw std::invalid_argument("reference must contain exactly one Xavier IDR setup");
-    const auto *data = cpu.data();
-    if (get_le(data, 0) != 0xc5b70006 ||
-        get_le(data, 4) != ((width - 1) | ((height - 1) << 16)) ||
-        get_le(data, 0x19c) != 7680 || get_le(data, 0x1a0) != packet_capacity ||
-        get_le(data, 0x18c) != 0x400 || get_le(data, 0x190) != 0x200 ||
-        get_le(data, 0x194) != 0x300 || get_le(data, 0x198) != 0x1400 ||
-        get_le(data, 0x1a8) != 0x9c)
-        throw std::invalid_argument("reference setup does not match the synthetic IDR capture");
-}
-
-void encode(const char *node, const char *output, const char *reference, bool reference_cqp)
+void encode(const char *node, const char *output)
 {
     const auto device = std::make_shared<tegra::DrmDevice>(node);
     const auto channel = std::make_shared<tegra::EngineChannel>(device, 0x21);
@@ -207,14 +192,14 @@ void encode(const char *node, const char *output, const char *reference, bool re
     if (sync.id() >= (1U << 10))
         throw std::runtime_error("NVENC syncpoint ID is out of range");
 
-    Buffer config(device, channel, 8192, reference ? write : read);
+    Buffer config(device, channel, 8192, read);
     Buffer status(device, channel, 4096, write);
     Buffer packet(device, channel, 233472, write);
     Buffer history(device, channel, 8192, write);
     Buffer rate_control(device, channel, 4096, write);
     Buffer colocated(device, channel, 20480, write);
-    Buffer in_y(device, channel, 131072, reference ? write : read);
-    Buffer in_uv(device, channel, 131072, reference ? write : read);
+    Buffer in_y(device, channel, 131072, read);
+    Buffer in_uv(device, channel, 131072, read);
     Buffer rec_y(device, channel, 131072, write);
     Buffer rec_uv(device, channel, 131072, write);
     in_y.fill(std::byte{96});
@@ -226,14 +211,11 @@ void encode(const char *node, const char *output, const char *reference, bool re
         }
     }
     status.fill(std::byte{0});
-    if (reference)
-        read_reference_setup(config, reference);
-    else
-        make_setup(config, 7680, packet_capacity);
+    make_setup(config, 7680, packet_capacity);
 
     tegra::Gather gather(64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
-    method(gather, 0x700, reference && !reference_cqp ? 0x12001903 : const_qp_control);
+    method(gather, 0x700, const_qp_control);
     method(gather, 0x704, 0);
     method(gather, 0x200, 1);
     address(gather, 0x710, config);
@@ -291,9 +273,9 @@ void encode(const char *node, const char *output, const char *reference, bool re
     if ((prefix == 3 && (data[0] != 0 || data[1] != 0 || data[2] != 1)) ||
         end <= prefix + 1 || (data[prefix] & 0x9f) != 5 || !(data[prefix] & 0x60))
         throw std::runtime_error("NVENC packet is missing an Annex B IDR slice");
-    const auto headers = tegra::h264_main_headers({width, height, 21, 8, 8, 4, 4});
+    const auto prefix_bytes = tegra::h264_main_headers(headers);
     std::ofstream stream(output, std::ios::binary);
-    stream.write(reinterpret_cast<const char *>(headers.data()), headers.size());
+    stream.write(reinterpret_cast<const char *>(prefix_bytes.data()), prefix_bytes.size());
     stream.write(reinterpret_cast<const char *>(data), end);
     stream.close();
     if (!stream)
@@ -304,14 +286,12 @@ void encode(const char *node, const char *output, const char *reference, bool re
 
 int main(int argc, char **argv)
 {
-    const bool reference_cqp = argc == 5 && std::string_view(argv[4]) == "--constant-qp";
-    if (argc != 3 && argc != 4 && !reference_cqp) {
-        std::cerr << "usage: " << argv[0]
-                  << " RENDER_NODE OUTPUT.264 [PINNED_REFERENCE_SETUP [--constant-qp]]\n";
+    if (argc != 3) {
+        std::cerr << "usage: " << argv[0] << " RENDER_NODE OUTPUT.264\n";
         return 2;
     }
     try {
-        encode(argv[1], argv[2], argc >= 4 ? argv[3] : nullptr, reference_cqp);
+        encode(argv[1], argv[2]);
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;
