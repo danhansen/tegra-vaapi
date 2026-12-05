@@ -1,0 +1,49 @@
+#include "h264_slots.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace tegra {
+
+H264Slots::Plan H264Slots::plan(PictureId destination, const std::vector<PictureId> &refs,
+                                 bool idr) const
+{
+    if (!destination || refs.size() >= slot_count || (idr && !refs.empty()))
+        throw std::invalid_argument("invalid H.264 reference picture set");
+    Plan next;
+    next.owner_ = this;
+    next.generation_ = generation_;
+    next.refs_.reserve(refs.size());
+
+    // Retain previous hardware slot numbers for references the client still
+    // needs. A surface absent from the last committed set cannot return.
+    for (const auto id : refs) {
+        if (!id || id == destination)
+            throw std::invalid_argument("invalid H.264 reference picture ID");
+        const auto old = std::find(pictures_.begin(), pictures_.end(), id);
+        if (old == pictures_.end())
+            throw std::invalid_argument("H.264 reference picture is no longer available");
+        const auto slot = static_cast<unsigned>(old - pictures_.begin());
+        if (next.pictures_[slot])
+            throw std::invalid_argument("duplicate progressive H.264 reference picture");
+        next.pictures_[slot] = id;
+        next.refs_.push_back(slot);
+    }
+
+    const auto slot = std::find(next.pictures_.begin(), next.pictures_.end(), 0);
+    if (slot == next.pictures_.end())
+        throw std::logic_error("no unused H.264 reconstruction slot");
+    *slot = destination;
+    next.destination_ = static_cast<unsigned>(slot - next.pictures_.begin());
+    return next;
+}
+
+void H264Slots::commit(const Plan &plan)
+{
+    if (plan.owner_ != this || plan.generation_ != generation_)
+        throw std::invalid_argument("H.264 slot plan is stale or belongs to another session");
+    pictures_ = plan.pictures_;
+    ++generation_;
+}
+
+}  // namespace tegra
