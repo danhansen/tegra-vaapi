@@ -78,7 +78,7 @@ void set_u16(std::byte *bytes, unsigned offset, unsigned value)
     bytes[offset + 1] = static_cast<std::byte>(value >> 8);
 }
 
-void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant)
+void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant, bool high)
 {
     // Documented C5B7 ME controls with the measured Xavier one-picture policy.
     // These enable the default refinement and integer search hints.
@@ -96,7 +96,8 @@ void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant
     set_le(data, me + 148, 0x06005694);
     set_le(data, me + 152, 0x46880000);
 
-    set_le(data, md + 4, 0x1ff | (0xfU << 18) | (0xfU << 22));
+    const unsigned intra8x8_modes = high ? 0x1ffU << 9 : 0;
+    set_le(data, md + 4, 0x1ff | intra8x8_modes | (0xfU << 18) | (0xfU << 22));
     set_le(data, md + 8, 0x7f | (0xfU << 8) | (0xfU << 16) | (0xeU << 24));
     set_le(data, md + 36, 0x00040018);
     set_le(data, md + 48, 0xffff0000);
@@ -147,7 +148,7 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     set_le(data, 0x68, (unsigned(headers.cabac) << 8) |
                        ((headers.default_l0_references - 1) << 9) |
                        ((static_cast<unsigned>(static_cast<int>(headers.initial_qp) - 26) & 63) << 21));
-    set_le(data, 0x6c, unsigned(headers.deblocking) << 6);
+    set_le(data, 0x6c, (unsigned(headers.deblocking) << 6) | (unsigned(headers.high()) << 7));
     // Constant QP uses the I entry of the public PPS/RC controls.
     set_le(data, 0x70, 2 | ((frame ? qp : 28U) << 8) | (30U << 16) | (qp << 24));
     set_le(data, 0x74, 51U << 24);
@@ -194,7 +195,7 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     set_le(data, 0x1a8, (frame ? 0U : 3U << 2) | (1U << 4) | (1U << 7));
     set_le(data, 0x1b4, 128); // Slice status follows the picture status.
 
-    make_intra_tables(data, me_table, md_table, quant_table);
+    make_intra_tables(data, me_table, md_table, quant_table, headers.high());
     set_le(data, slice_table, sizes.macroblocks | (qp << 19));
     set_le(data, slice_table + 8, (1U << 8) | (51U << 16));
     if (frame)
@@ -314,8 +315,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         headers.width != layout.width || headers.height != layout.height ||
         parameters.qp < 1 || parameters.qp > 51 ||
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
-        throw std::invalid_argument("picture is outside the qualified Main IDR configuration");
-    auto header_bytes = h264_main_headers(headers);
+        throw std::invalid_argument("picture is outside the qualified H.264 encode configuration");
+    auto header_bytes = h264_headers(headers);
     std::vector<std::byte> output;
     if (!predicted)
         output = header_bytes;

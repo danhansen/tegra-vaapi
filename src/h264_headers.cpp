@@ -9,7 +9,7 @@
 namespace tegra {
 namespace {
 
-void validate_level(const H264MainHeaders &headers, unsigned width_mb, unsigned height_mb)
+void validate_level(const H264Headers &headers, unsigned width_mb, unsigned height_mb)
 {
     // H.264 Annex A maximum picture size, macroblocks/s, and DPB capacity.
     // Level 1b needs separate constraint-set signalling.
@@ -81,26 +81,26 @@ void write_vui(Rbsp &sps, const H264Vui &vui, unsigned references)
 
 }  // namespace
 
-void validate_h264_main_headers(const H264MainHeaders &headers)
+void validate_h264_headers(const H264Headers &headers)
 {
     const auto width = headers.width;
     const auto height = headers.height;
     if (!width || !height || width > 4096 || height > 4096 || (width | height) % 2 ||
-        !headers.level || headers.level > 62 || (headers.poc_type != 0 && headers.poc_type != 2) ||
+        (headers.profile_idc != 77 && !headers.high()) || !headers.level || headers.level > 62 || (headers.poc_type != 0 && headers.poc_type != 2) ||
         headers.frame_number_bits < 4 ||
         headers.frame_number_bits > 16 || headers.poc_bits < 4 || headers.poc_bits > 16 ||
         headers.max_references > 16 || !headers.default_l0_references ||
         headers.default_l0_references > 16 || headers.initial_qp > 51)
-        throw std::invalid_argument("invalid H.264 Main-profile parameters");
+        throw std::invalid_argument("invalid H.264 encode parameters");
 
     const auto mb_width = (width + 15) / 16;
     const auto mb_height = (height + 15) / 16;
     validate_level(headers, mb_width, mb_height);
 }
 
-std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
+std::vector<std::byte> h264_headers(const H264Headers &headers)
 {
-    validate_h264_main_headers(headers);
+    validate_h264_headers(headers);
     const auto width = headers.width;
     const auto height = headers.height;
     const auto mb_width = (width + 15) / 16;
@@ -109,10 +109,17 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     const auto bottom = (mb_height * 16 - height) / 2;
     std::vector<std::byte> output;
     Rbsp sps;
-    sps.bits(H264MainHeaders::profile_idc, 8);
+    sps.bits(headers.profile_idc, 8);
     sps.bits(0, 8); // Constraint flags and reserved bits.
     sps.bits(headers.level, 8);
     sps.ue(0); // SPS ID.
+    if (headers.high()) {
+        sps.ue(1);     // Chroma format 4:2:0.
+        sps.ue(0);     // 8-bit luma.
+        sps.ue(0);     // 8-bit chroma.
+        sps.bit(false); // No transform bypass.
+        sps.bit(false); // Default scaling lists.
+    }
     sps.ue(headers.frame_number_bits - 4);
     sps.ue(headers.poc_type);
     if (headers.poc_type == 0)
@@ -138,7 +145,7 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     Rbsp pps;
     pps.ue(0); // PPS and SPS IDs.
     pps.ue(0);
-    pps.bit(H264MainHeaders::cabac);
+    pps.bit(H264Headers::cabac);
     pps.bit(false); // Bottom-field picture order in frame slices.
     pps.ue(0); // One slice group.
     pps.ue(headers.default_l0_references - 1);
@@ -151,6 +158,11 @@ std::vector<std::byte> h264_main_headers(const H264MainHeaders &headers)
     pps.bit(headers.deblocking);
     pps.bit(false); // Constrained intra prediction.
     pps.bit(false); // Redundant pictures.
+    if (headers.high()) {
+        pps.bit(true);  // Enable 8x8 transform.
+        pps.bit(false); // Default scaling lists.
+        pps.se(0);      // Second chroma QP offset.
+    }
     pps.finish(output, {0x68});
     return output;
 }

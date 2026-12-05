@@ -68,7 +68,7 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
     }
 }
 
-NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH264 &seq,
+NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH264 &seq, VAProfile profile,
                                             unsigned coded_width, unsigned coded_height,
                                             std::optional<std::uint32_t> previous_rate) const
 {
@@ -83,6 +83,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     }
     const auto layout = NvencH264::input_layout(width, height);
     const bool ip = seq.intra_period > 1;
+    const bool high = profile == VAProfileH264High;
     if (seq.seq_parameter_set_id || !seq.intra_period ||
         seq.intra_period > NvencH264::max_ip_frames || seq.intra_idr_period != seq.intra_period ||
         seq.ip_period > 1 || (ip && (seq.ip_period != 1 || seq.max_num_ref_frames != 1 ||
@@ -95,7 +96,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
         seq.seq_fields.bits.chroma_format_idc != 1 || !seq.seq_fields.bits.frame_mbs_only_flag ||
         seq.seq_fields.bits.mb_adaptive_frame_field_flag || seq.seq_fields.bits.seq_scaling_matrix_present_flag ||
         (seq.seq_fields.bits.pic_order_cnt_type != 0 && seq.seq_fields.bits.pic_order_cnt_type != 2))
-        throw std::invalid_argument("unsupported H.264 Main sequence");
+        throw std::invalid_argument("unsupported H.264 encode sequence");
     if (!picture || !slice)
         throw std::invalid_argument("incomplete H.264 encode picture");
     const auto &p = *picture;
@@ -105,7 +106,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
         (idr ? p.frame_num != 0 : !ip || !p.frame_num || p.frame_num >= seq.intra_period) ||
         !progressive_picture(p.CurrPic, p.frame_num) ||
         !p.pic_fields.bits.entropy_coding_mode_flag ||
-        p.pic_fields.bits.transform_8x8_mode_flag || p.pic_fields.bits.pic_order_present_flag ||
+        bool(p.pic_fields.bits.transform_8x8_mode_flag) != high || p.pic_fields.bits.pic_order_present_flag ||
         p.pic_fields.bits.weighted_pred_flag || p.pic_fields.bits.weighted_bipred_idc ||
         p.pic_fields.bits.constrained_intra_pred_flag || p.pic_fields.bits.redundant_pic_cnt_present_flag ||
         p.pic_fields.bits.pic_scaling_matrix_present_flag ||
@@ -169,7 +170,8 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
             vui.scale = 2 * numerator;
         }
     }
-    validate_h264_main_headers(parameters.headers);
+    parameters.headers.profile_idc = high ? 100 : 77;
+    validate_h264_headers(parameters.headers);
     return parameters;
 }
 

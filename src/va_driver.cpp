@@ -164,7 +164,7 @@ bool decode_profile(VAProfile profile)
 
 bool encode_profile(VAProfile profile)
 {
-    return profile == VAProfileH264Main || hevc_profile(profile);
+    return profile == VAProfileH264Main || profile == VAProfileH264High || hevc_profile(profile);
 }
 
 unsigned rt_format(Pixel420 format)
@@ -239,7 +239,7 @@ VAStatus profiles(VADriverContextP ctx, VAProfile *out, int *count)
     *count = 1;
     auto &state = display(ctx);
     for (const auto profile : h264_profiles)
-        if (state.h264_available || (profile == VAProfileH264Main && state.encode_available))
+        if (state.h264_available || (encode_profile(profile) && state.encode_available))
             out[(*count)++] = profile;
     if (state.h264_available || state.encode_available) {
         out[(*count)++] = VAProfileHEVCMain;

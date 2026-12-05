@@ -173,7 +173,7 @@ VAStatus Display::enqueue_encode(Picture &picture)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     auto reconstructed = surfaces.lookup(input.picture->CurrPic.picture_id);
     auto &session = *picture.encode;
-    auto parameters = input.finish(*seq, session.coded_width, session.coded_height,
+    auto parameters = input.finish(*seq, picture.profile, session.coded_width, session.coded_height,
                                    picture.encode_frame_rate);
     const auto &source_layout = picture.destination->layout;
     if (!reconstructed || reconstructed == picture.destination ||

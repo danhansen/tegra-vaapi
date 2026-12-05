@@ -14,7 +14,7 @@ struct H264EncodeInput {
     std::optional<std::uint32_t> frame_rate;
 
     VAStatus append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes);
-    NvencIdrParameters finish(const VAEncSequenceParameterBufferH264 &seq,
+    NvencIdrParameters finish(const VAEncSequenceParameterBufferH264 &seq, VAProfile profile,
                               unsigned coded_width, unsigned coded_height,
                               std::optional<std::uint32_t> previous_rate) const;
 };
