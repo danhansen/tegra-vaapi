@@ -10,7 +10,7 @@ namespace {
 
 // Geometry and firmware scratch sizes verified against the 1280x720 Xavier
 // IDR captures. General picture layouts require separate qualification.
-constexpr BlockLinear420 output_layout{1280, 720, 1280, 4, 0x100000, true};
+constexpr BlockLinear420 output_layout{1280, 720, 1280, 4, 0x100000, false};
 constexpr unsigned width_mb = output_layout.width / 16;
 constexpr unsigned height_mb = output_layout.height / 16;
 constexpr unsigned mbhist_bytes = 8448;
