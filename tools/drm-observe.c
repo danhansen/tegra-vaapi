@@ -27,6 +27,7 @@ static FILE *log_file;
 static int buffer_capture;
 static int bitstream_capture;
 static int motion_capture;
+static int enc_setup_capture;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
 
@@ -37,6 +38,7 @@ static void initialize(void)
     buffer_capture = getenv("TEGRA_DRM_BUFFERS") != NULL;
     bitstream_capture = getenv("TEGRA_DRM_H264_STREAM") != NULL;
     motion_capture = getenv("TEGRA_DRM_H264_MOTION") != NULL;
+    enc_setup_capture = getenv("TEGRA_DRM_NVENC_SETUP") != NULL;
     if (!path)
         return;
 
@@ -232,11 +234,14 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
             engine = channels[i].engine_class;
 
     size_t config_size = 0;
+    int full_encoder_setup = 0;
     switch (engine) {
     case 0x21:
     case 0x22:
-        if (method == 0x710)
+        if (method == 0x710) {
             config_size = 1024;
+            full_encoder_setup = enc_setup_capture;
+        }
         if (method == 0x718 && status->fd < 0) {
             status->fd = mapped_fd(fd, context, reloc->mapping);
             status->offset = reloc->reloc.target_offset;
@@ -289,6 +294,14 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
     }
     if (config_size) {
         const int dma = mapped_fd(fd, context, reloc->mapping);
+        const uint64_t offset = reloc->reloc.target_offset;
+        struct stat backing;
+        if (full_encoder_setup && dma >= 0 && fstat(dma, &backing) == 0 &&
+            backing.st_size > 0 && offset < (uint64_t)backing.st_size) {
+            const uint64_t available = (uint64_t)backing.st_size - offset;
+            // Includes the out-of-line slice, motion and quantization tables.
+            config_size = available < 65536 ? (size_t)available : 65536;
+        }
         record_payload(id, fd, "config.before", dma, reloc->reloc.target_offset, config_size,
                        method, reloc->mapping, reloc->reloc.gather_offset_words);
         if (dma >= 0)

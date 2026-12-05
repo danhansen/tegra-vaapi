@@ -42,7 +42,7 @@ PY
 } > "$out/manifest.txt"
 
 run=(podman run --rm --network none --cap-drop ALL --group-add keep-groups
-    -e TEGRA_DRM_BUFFERS
+    -e TEGRA_DRM_BUFFERS -e TEGRA_DRM_NVENC_SETUP
     --security-opt label=disable --security-opt no-new-privileges
     --device /dev/dri/renderD128 --device /dev/host1x-fence --device /dev/nvmap --device /dev/nvsciipc
     --device /dev/nvgpu/igpu0/ctrl --device /dev/nvgpu/igpu0/power
