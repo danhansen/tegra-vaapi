@@ -309,7 +309,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto &layout = layout_;
     const auto &sizes = workspace_->sizes;
     const auto &headers = parameters.headers;
-    if (!source || source_layout.width != layout.width || source_layout.height != layout.height ||
+    if (!source || source_layout.width < layout.width || source_layout.height < layout.height ||
+        source_layout.width > 16 * width_mb(layout) || source_layout.height > 16 * height_mb(layout) ||
         headers.width != layout.width || headers.height != layout.height ||
         parameters.qp < 1 || parameters.qp > 51 ||
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
@@ -368,7 +369,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     }
     if (memory.tiled->poisoned())
         throw std::logic_error("NVENC upload backing has an unresolved operation");
-    vic.tile_420(std::move(source), source_layout, memory.tiled, layout);
+    vic.tile_420(std::move(source), source_layout, memory.tiled, layout,
+                 VicRect{0, 0, layout.width - 1, layout.height - 1});
     auto input_use = memory.tiled->access_.reserve();
     auto input = std::make_unique<ChannelMapping>(channel_, memory.tiled, read);
     memory.status.fill(std::byte{0});

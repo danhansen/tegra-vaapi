@@ -211,13 +211,14 @@ void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layou
 }
 
 void Vic42::tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
-                    std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout)
+                    std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
+                    std::optional<VicRect> source_region)
 {
     source_layout.size();
     const auto luma = destination_layout.luma_size();
     const auto chroma = destination_layout.chroma_size();
     const Nv12Layout tiled{destination_layout.width, destination_layout.height, destination_layout.stride};
-    auto config = nv12_config(source_layout, tiled);
+    auto config = nv12_config(source_layout, tiled, source_region);
     const unsigned format = destination_layout.vu_order ? 68 : nv12;
     write_le(config, 0x20, surface_geometry(format | centered_chroma | block_linear |
              (destination_layout.block_height << 15), tiled.width, tiled.height));

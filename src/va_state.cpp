@@ -100,13 +100,16 @@ VAStatus Display::enqueue_encode(Picture &picture)
     if (coded->queued || coded->maps || coded->coded_waiters)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     auto reconstructed = surfaces.lookup(input.picture->CurrPic.picture_id);
+    auto &session = *picture.encode;
+    auto parameters = input.finish(*seq, session.coded_width, session.coded_height);
+    const auto &source_layout = picture.destination->layout;
     if (!reconstructed || reconstructed == picture.destination ||
-        reconstructed->layout.width != picture.destination->layout.width ||
-        reconstructed->layout.height != picture.destination->layout.height)
+        reconstructed->layout.width != session.coded_width ||
+        reconstructed->layout.height != session.coded_height ||
+        source_layout.width < parameters.headers.width || source_layout.height < parameters.headers.height ||
+        source_layout.width > session.coded_width || source_layout.height > session.coded_height)
         return VA_STATUS_ERROR_INVALID_SURFACE;
 
-    auto parameters = input.finish(*seq);
-    auto &session = *picture.encode;
     std::shared_ptr<Surface> reference;
     if (!input.picture->pic_fields.bits.idr_pic_flag) {
         reference = surfaces.lookup(input.picture->ReferenceFrames[0].picture_id);
@@ -276,9 +279,22 @@ void Display::process()
                     auto &encoder = encoded.session->encoder;
                     if (encoded.session->needs_idr && encoded.reference)
                         throw std::runtime_error("H.264 encoder requires a new IDR after a failed picture");
-                    if (!encoder || encoded.session->needs_idr)
-                        encoder = std::make_unique<NvencH264>(device);
-                    const auto layout = NvencH264::input_layout();
+                    const auto &headers = encoded.parameters.headers;
+                    const bool new_size = headers.width != encoded.session->encoder_width ||
+                                          headers.height != encoded.session->encoder_height;
+                    if (new_size && encoded.reference)
+                        throw std::invalid_argument("the H.264 visible dimensions changed within a GOP");
+                    if (!encoder || encoded.session->needs_idr || new_size) {
+                        encoder = std::make_unique<NvencH264>(device, headers.width, headers.height);
+                        encoded.session->encoder_width = headers.width;
+                        encoded.session->encoder_height = headers.height;
+                    }
+                    // Clients receive the complete coded reconstruction. The
+                    // crop is signalled in the encoded SPS.
+                    const auto layout = NvencH264::input_layout(headers.width, headers.height);
+                    auto reconstructed_layout = layout;
+                    reconstructed_layout.width = encoded.session->coded_width;
+                    reconstructed_layout.height = encoded.session->coded_height;
                     auto pixels = std::make_shared<GemBuffer>(device, NvencH264::reconstruction_size(layout));
                     auto linear = linear_for_readback(*job.source);
                     auto output = encoded.reference
@@ -286,7 +302,7 @@ void Display::process()
                         : encoder->encode_idr(vic_, linear, job.source->layout, encoded.parameters, pixels);
                     packet = std::move(output.packet);
                     average_qp = output.average_qp;
-                    tiled = TiledSurface{std::move(pixels), layout};
+                    tiled = TiledSurface{std::move(pixels), reconstructed_layout};
                 } else {
                     output = job.destination->backing;
                     if (!output || output->poisoned())

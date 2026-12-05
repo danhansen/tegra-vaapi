@@ -52,9 +52,13 @@ struct DecodeSession {
 };
 
 struct EncodeSession {
-    // These two fields are used only by the display worker.
+    EncodeSession(unsigned width, unsigned height) : coded_width(width), coded_height(height) {}
+    const unsigned coded_width, coded_height;
+
+    // These fields are used only by the display worker.
     std::unique_ptr<NvencH264> encoder;
     bool needs_idr = false;
+    unsigned encoder_width = 0, encoder_height = 0;
     std::weak_ptr<Surface> scheduled_reference;
     std::uint64_t reference_epoch = 0;
     unsigned frame_num = 0;

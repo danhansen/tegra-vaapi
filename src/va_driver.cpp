@@ -274,14 +274,13 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     constexpr unsigned set = get | VA_SURFACE_ATTRIB_SETTABLE;
     const bool decode = config->entrypoint == VAEntrypointVLD;
     const bool encode = config->entrypoint == VAEntrypointEncSlice;
-    const auto layout = NvencH264::input_layout();
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribPixelFormat, set, VA_FOURCC_NV12),
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
-        attribute(VASurfaceAttribMinWidth, get, encode ? layout.width : decode ? h264_min_width : 16),
-        attribute(VASurfaceAttribMinHeight, get, encode ? layout.height : decode ? h264_min_height : 16),
-        attribute(VASurfaceAttribMaxWidth, get, encode ? layout.width : decode ? h264_max_width : max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, encode ? layout.height : decode ? h264_max_height : max_extent),
+        attribute(VASurfaceAttribMinWidth, get, encode ? NvencH264::min_width : decode ? h264_min_width : 16),
+        attribute(VASurfaceAttribMinHeight, get, encode ? NvencH264::min_height : decode ? h264_min_height : 16),
+        attribute(VASurfaceAttribMaxWidth, get, encode ? NvencH264::max_width : decode ? h264_max_width : max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_height : decode ? h264_max_height : max_extent),
     };
     const VAStatus result = attrs && *count < std::size(available)
         ? VA_STATUS_ERROR_MAX_NUM_EXCEEDED : VA_STATUS_SUCCESS;
@@ -367,8 +366,11 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
             return VA_STATUS_ERROR_INVALID_CONFIG;
         const bool decode = selected->entrypoint == VAEntrypointVLD;
         const bool encode = selected->entrypoint == VAEntrypointEncSlice;
-        const auto layout = NvencH264::input_layout();
-        if (encode && (width != static_cast<int>(layout.width) || height != static_cast<int>(layout.height)))
+        if (encode && (width < static_cast<int>(NvencH264::min_width) ||
+                       height < static_cast<int>(NvencH264::min_height) ||
+                       width > static_cast<int>(NvencH264::max_width) ||
+                       height > static_cast<int>((NvencH264::max_height + 15U) & ~15U) ||
+                       width % 16 || height % 16))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if (decode && !h264_extent(width, height))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -390,7 +392,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         if (decode)
             context->decode = std::make_shared<DecodeSession>(width, height);
         if (encode)
-            context->encode = std::make_shared<EncodeSession>();
+            context->encode = std::make_shared<EncodeSession>(width, height);
         *id = state.contexts.insert(std::move(context));
         return VA_STATUS_SUCCESS;
     });
@@ -412,7 +414,10 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
         auto picture = state.contexts.lookup(id);
         if (!picture)
             return VA_STATUS_ERROR_INVALID_CONTEXT;
-        if (!out || !size || !elements || std::uint64_t(size) * elements > 4 * 1024 * 1024)
+        const auto max_bytes = picture->encode && type == VAEncCodedBufferType
+            ? 3ULL * picture->encode->coded_width * picture->encode->coded_height + 65536
+            : 4ULL * 1024 * 1024;
+        if (!out || !size || !elements || std::uint64_t(size) * elements > max_bytes)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if (picture->decode) {
             if (type != VAPictureParameterBufferType && type != VAIQMatrixBufferType &&
@@ -538,8 +543,9 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
          destination->layout.height != picture->decode->height)))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (picture->encode) {
-        const auto layout = NvencH264::input_layout();
-        if (destination->layout.width != layout.width || destination->layout.height != layout.height)
+        const auto &encoding = *picture->encode;
+        if (destination->layout.width > encoding.coded_width ||
+            destination->layout.height > encoding.coded_height)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         picture->h264_encode.emplace();
     }

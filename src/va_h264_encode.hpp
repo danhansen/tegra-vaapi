@@ -13,7 +13,8 @@ struct H264EncodeInput {
     std::optional<VAEncSliceParameterBufferH264> slice;
 
     VAStatus append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes);
-    NvencIdrParameters finish(const VAEncSequenceParameterBufferH264 &seq) const;
+    NvencIdrParameters finish(const VAEncSequenceParameterBufferH264 &seq,
+                              unsigned coded_width, unsigned coded_height) const;
 };
 
 }  // namespace tegra::va

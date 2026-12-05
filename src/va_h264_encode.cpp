@@ -63,19 +63,28 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
     }
 }
 
-NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH264 &seq) const
+NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH264 &seq,
+                                            unsigned coded_width, unsigned coded_height) const
 {
-    const auto layout = NvencH264::input_layout();
+    unsigned width = coded_width;
+    unsigned height = coded_height;
+    if (seq.frame_cropping_flag) {
+        if (seq.frame_crop_left_offset || seq.frame_crop_top_offset ||
+            seq.frame_crop_right_offset > 7 || seq.frame_crop_bottom_offset > 7)
+            throw std::invalid_argument("unsupported H.264 encode crop");
+        width -= 2 * seq.frame_crop_right_offset;
+        height -= 2 * seq.frame_crop_bottom_offset;
+    }
+    const auto layout = NvencH264::input_layout(width, height);
     const bool ip = seq.intra_period > 1;
-    if (seq.seq_parameter_set_id || seq.level_idc != 21 || !seq.intra_period ||
+    if (seq.seq_parameter_set_id || !seq.intra_period ||
         seq.intra_period > 16 || seq.intra_idr_period != seq.intra_period ||
         seq.ip_period > 1 || (ip && (seq.ip_period != 1 || seq.max_num_ref_frames != 1 ||
                                     seq.seq_fields.bits.log2_max_frame_num_minus4 != 4 ||
                                     (seq.seq_fields.bits.pic_order_cnt_type == 0 &&
                                      seq.seq_fields.bits.log2_max_pic_order_cnt_lsb_minus4 != 4))) ||
-        seq.frame_cropping_flag ||
-        seq.picture_width_in_mbs * 16U != layout.width ||
-        seq.picture_height_in_mbs * 16U != layout.height ||
+        seq.picture_width_in_mbs * 16U != coded_width ||
+        seq.picture_height_in_mbs * 16U != coded_height ||
         seq.bit_depth_luma_minus8 || seq.bit_depth_chroma_minus8 || seq.max_num_ref_frames > 4 ||
         seq.seq_fields.bits.chroma_format_idc != 1 || !seq.seq_fields.bits.frame_mbs_only_flag ||
         seq.seq_fields.bits.mb_adaptive_frame_field_flag || seq.seq_fields.bits.seq_scaling_matrix_present_flag ||
@@ -104,7 +113,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     if ((idr ? sl.slice_type != 2 && sl.slice_type != 7 : sl.slice_type != 0 && sl.slice_type != 5) ||
         sl.macroblock_info != VA_INVALID_ID ||
         sl.pic_parameter_set_id || sl.macroblock_address ||
-        sl.num_macroblocks != (layout.width / 16) * (layout.height / 16) ||
+        sl.num_macroblocks != (coded_width / 16) * (coded_height / 16) ||
         (seq.seq_fields.bits.pic_order_cnt_type == 0 && sl.pic_order_cnt_lsb != 2U * p.frame_num) ||
         (!idr && (sl.RefPicList0[0].picture_id != p.ReferenceFrames[0].picture_id ||
                   !progressive_picture(sl.RefPicList0[0], p.frame_num - 1) ||
