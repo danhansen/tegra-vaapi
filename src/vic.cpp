@@ -259,8 +259,11 @@ static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
     write_le(config, 0xd0, surface_geometry(format(source_format) | (2U << 19), source.width, source.height));
     write_le(config, 0xd8, plane_geometry(source.stride, source.height,
              source.stride / 2, source.height / 2));
-    if (transform.color)
-        write_color_matrix(config, *transform.color);
+    if (transform.color) {
+        const bool high_depth = source_format != Pixel420::nv12;
+        write_color_matrix(config, *transform.color, high_depth ? 1023 : 4 * 255,
+                           /*cb_lane=*/high_depth ? 1 : 2);
+    }
     return config;
 }
 

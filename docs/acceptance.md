@@ -1068,6 +1068,13 @@ For each encode test use a software decoder to confirm independent playback, fra
   between tiled and linear input. Run the libva client with
   the clockwise transform and combined color request to
   verify both operations in one VIC job.
+- Run the same SDR color checker with `--420` for P010 and P012
+  input. Capture the NVIDIA controls with the vendor probe's
+  trailing `420` argument. Include explicitly full-range BT.709
+  Main10 and Main12 HEVC fixtures and compare the tiled and
+  linear paths. Verify the full-range endpoints, agreement
+  within one value of zscale and zero attempted submissions
+  for transfer-function changes or an unknown input range.
 - Use 8-bit and 12-bit VP9 fixtures with stereo AAC for the loopback
   HLS and progressive gates. Require NVDEC, VIC and NVENC through
   the SDR path at both depths. Use `--expect-software-decode` with the

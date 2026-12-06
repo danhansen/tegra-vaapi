@@ -890,7 +890,10 @@ centering observed in the NVIDIA transform trace. An explicit
 SDR request can convert range and BT.601 or BT.709 matrix in the
 same job. The 4:4:4 selectors and NV21 lane arrangement carry Cb
 before Cr in the matrix, and P410 full-range input uses all 1024
-sample levels.
+sample levels. P010 and P012 can also scale and convert SDR
+range and matrix to NV12 in one job. Their selectors use the
+same Cb-first matrix order and feed the VIC's internal 10-bit
+matrix domain.
 For scratch sizing, round each coded dimension up to 64. The
 motion slots and the first three filter regions use the full
 aligned dimensions. When that area exceeds 2,228,224 luma

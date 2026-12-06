@@ -15,7 +15,7 @@ static void check(int ok, const char *step)
     }
 }
 
-static void fill(NvBufSurface *surface, unsigned bytes)
+static void fill(NvBufSurface *surface, unsigned bytes, int subsampled)
 {
     surface->numFilled = 1;
     check(NvBufSurfaceMap(surface, 0, -1, NVBUF_MAP_WRITE) == 0, "map source");
@@ -24,11 +24,13 @@ static void fill(NvBufSurface *surface, unsigned bytes)
         unsigned char *base = image->mappedAddr.addr[plane];
         const unsigned pitch = image->planeParams.pitch[plane];
         const unsigned components = plane + 1;
-        check(base && pitch >= 320 * components * bytes, "source plane geometry");
-        for (unsigned y = 0; y < 240; ++y) {
-            for (unsigned x = 0; x < 320; ++x) {
+        const unsigned width = plane && subsampled ? 160 : 320;
+        const unsigned height = plane && subsampled ? 120 : 240;
+        check(base && pitch >= width * components * bytes, "source plane geometry");
+        for (unsigned y = 0; y < height; ++y) {
+            for (unsigned x = 0; x < width; ++x) {
                 for (unsigned c = 0; c < components; ++c) {
-                    const unsigned value = plane ? (c ? 176 : 48) + (y >= 120 ? 12 : 0)
+                    const unsigned value = plane ? (c ? 176 : 48) + (y >= height / 2 ? 12 : 0)
                                                  : (x >= 160 ? 144 : 96);
                     unsigned char *pixel = base + y * pitch + (x * components + c) * bytes;
                     if (bytes == 1)
@@ -47,8 +49,10 @@ static void fill(NvBufSurface *surface, unsigned bytes)
 
 int main(int argc, char **argv)
 {
-    if ((argc != 3 && argc != 4) || (strcmp(argv[1], "8") && strcmp(argv[1], "10"))) {
-        fprintf(stderr, "usage: %s 8|10 OUTPUT_NV12 [90|180|270|flipx|flipy|transpose|invtranspose|pc-tv|tv-pc|601-709|709-601|pc-709-tv-601|tv-601-pc-709]\n", argv[0]);
+    const int subsampled = argc == 5 && !strcmp(argv[4], "420");
+    if ((argc != 3 && argc != 4 && !subsampled) ||
+        (strcmp(argv[1], "8") && strcmp(argv[1], "10") && (!subsampled || strcmp(argv[1], "12")))) {
+        fprintf(stderr, "usage: %s 8|10|12 OUTPUT_NV12 [90|180|270|flipx|flipy|transpose|invtranspose|pc-tv|tv-pc|601-709|709-601|pc-709-tv-601|tv-601-pc-709 [420]]\n", argv[0]);
         return 2;
     }
     static const struct {
@@ -78,7 +82,7 @@ int main(int argc, char **argv)
     };
     unsigned color = sizeof(colors) / sizeof(colors[0]);
     int transpose = 0;
-    if (argc == 4) {
+    if (argc >= 4) {
         for (unsigned i = 0; i < sizeof(operations) / sizeof(operations[0]); ++i) {
             if (!strcmp(argv[3], operations[i].name)) {
                 operation = operations[i].operation;
@@ -94,6 +98,7 @@ int main(int argc, char **argv)
         }
     }
     const int ten_bit = !strcmp(argv[1], "10");
+    const int twelve_bit = !strcmp(argv[1], "12");
     NvBufSurface *source = NULL, *destination = NULL;
     NvBufSurfaceCreateParams input = {
         .width = 320,
@@ -121,9 +126,28 @@ int main(int argc, char **argv)
         else if (colors[color].output_full)
             output.colorFormat = NVBUF_COLOR_FORMAT_NV12_ER;
     }
+    if (subsampled) {
+        if (twelve_bit)
+            input.colorFormat = NVBUF_COLOR_FORMAT_NV12_12LE;
+        else if (ten_bit)
+            input.colorFormat = NVBUF_COLOR_FORMAT_NV12_10LE;
+        else
+            input.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+        if (color < sizeof(colors) / sizeof(colors[0]) && colors[color].input_709) {
+            if (twelve_bit)
+                input.colorFormat = colors[color].input_full ? NVBUF_COLOR_FORMAT_NV12_12LE_709_ER
+                                                            : NVBUF_COLOR_FORMAT_NV12_12LE_709;
+            else if (ten_bit)
+                input.colorFormat = colors[color].input_full ? NVBUF_COLOR_FORMAT_NV12_10LE_709_ER
+                                                            : NVBUF_COLOR_FORMAT_NV12_10LE_709;
+            else
+                input.colorFormat = colors[color].input_full ? NVBUF_COLOR_FORMAT_NV12_709_ER
+                                                            : NVBUF_COLOR_FORMAT_NV12_709;
+        }
+    }
     check(NvBufSurfaceCreate(&source, 1, &input) == 0, "allocate source");
     check(NvBufSurfaceCreate(&destination, 1, &output) == 0, "allocate destination");
-    fill(source, ten_bit ? 2 : 1);
+    fill(source, ten_bit || twelve_bit ? 2 : 1, subsampled);
 
     NvBufSurfTransformConfigParams session = {.compute_mode = NvBufSurfTransformCompute_VIC};
     check(NvBufSurfTransformSetSessionParams(&session) == NvBufSurfTransformError_Success, "select VIC");
@@ -135,7 +159,7 @@ int main(int argc, char **argv)
     };
     const NvBufSurfTransform_Error status = NvBufSurfTransform(source, destination, &params);
     printf("NvBufSurfTransform returned %d\n", status);
-    check(status == NvBufSurfTransformError_Success, "convert 4:4:4 to NV12");
+    check(status == NvBufSurfTransformError_Success, "convert input to NV12");
 
     destination->numFilled = 1;
     FILE *raw = fopen(argv[2], "wb");

@@ -3765,3 +3765,26 @@ one VIC job at each depth, with interior samples within one
 value of the rotated software reference. All seven NV12 color
 regressions and all 22 host tests pass. The live test windows
 record no new media faults.
+
+
+### VIC SDR color and range conversion from P010 and P012
+
+`vic-high-depth-color-20261206/qualified-final/` exercises six
+range and BT.601/BT.709 matrix combinations at each depth. Each
+NV12 output uses one VIC job, with zscale agreement within one
+code value in the test patches. Both full-range black and white
+endpoints map to limited-range codes 16 and 235. A near-white
+P012 input differs from the zscale quantization by one code
+value.
+
+The full-range BT.709 Main10 and Main12 fixtures produce
+byte-identical VIC output from tiled NVDEC frames and
+software-decoded linear uploads. Both depths reject explicit
+transfer conversion and range conversion with unknown input
+range before submitting to VIC. NVIDIA completes the same 12
+conversions in its transform API. In this pattern it produces
+interior chroma differences of up to 38 code values from the
+driver's zscale-verified output. The NV12 and 4:4:4 SDR color
+regressions and all 22 host tests pass. The live windows show
+no new media faults.
+[NVIDIA high-depth surface formats](https://docs.nvidia.com/jetson/archives/r35.6.0/ApiReference/group__ds__aaa.html)
