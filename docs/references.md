@@ -1266,3 +1266,33 @@ all 20 host tests pass.
 The stock FFmpeg 9.0.2 VA encoder offers the ordinary High profile.
 The checked Constrained High VA path uses packed SPS input from
 the VA client. [FFmpeg H.264 VA encoder profile table](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vaapi_encode_h264.c)
+
+### H.264 High 4:4:4 Predictive decode on Xavier NX
+
+The board evidence is in
+`~/Containers/recognize-backend/state/vaapi-tegra-review/avc444-decode-reference-QC3ES1rE/`.
+It includes bitstream headers, software output, DRM traces, picture plans,
+direct firmware setup, kernel logs and input hashes. The experimental
+direct probe is commit `083477a` on `research/h264-high444-decode`.
+
+| Path | 4:2:0 control | 4:4:4 result |
+|---|---|---|
+| NVIDIA MMAPI through nvmpi | SDK High and independent x264 High produced frames and engine submissions | The SDK lossless clip, direct NVENC lossless clip and independent lossy x264 clip each failed in the parser before any NVDEC submit. |
+| Direct NVDEC application 3 | The independent 320×240 High clip matched all three software planes byte for byte. Firmware completed 300 macroblocks. | The 320×240 lossy clip and the 320×240 and 854×480 lossless clips each returned firmware status 40 with zero completed macroblocks. The firmware marked all 300 or 1,620 macroblocks as erroneous. No kernel media fault was observed. |
+
+The independent control pair used x264 with one IDR, QP 20, a flat
+quantization matrix and CAVLC. The software oracle produced NV12 and
+NV24 respectively. To reproduce the direct comparison, build
+`tegra-nvdec-idr` from the research commit and run it with
+`high-lossy-320x240 yuv420p.h264 yuv420p.yuv control.nv12 idr.plan`
+and `high444-lossy-320x240 yuv444p.h264 yuv444p.yuv test.nv24 idr.plan`
+from the evidence directory. Set `TEGRA_H264_SETUP_DIR` to a separate,
+existing output directory per run to retain the packed firmware request.
+The research probe requests the documented NV24 picture layout, 4:4:4
+chroma and SPS lossless transform bypass when applicable. The public
+structure is evidence for a candidate request layout. The tests have
+yet to establish whether a different Tegra194 firmware revision or
+configuration can decode the profile. The published AGX Xavier matrix
+lists it, while the Xavier NX Linux guide documents NV12 output for
+H.264. Keep 4:4:4 decode outside the verified VA profiles pending a
+successful independent decode. [Public NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h) · [AGX Xavier data sheet](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/3X/8/5/858a655a016a799373995f5ebd7a16754da946e8.pdf#page=17) · [Xavier NX Linux feature guide](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html)
