@@ -21,6 +21,8 @@ struct HevcSequence {
     bool entropy_sync = true, loop_filter_across_slices = true;
     unsigned chroma_format = 1;
     bool amp = false, transform_skip = false, deblocking_control = false;
+    bool cabac_init = false, deblocking_disabled = false, list_modification = false;
+    unsigned sps_rps_count = 0;
     std::vector<HevcShortRef> sps_refs;
 };
 

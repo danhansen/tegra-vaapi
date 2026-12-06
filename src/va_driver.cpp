@@ -241,8 +241,7 @@ constexpr bool p012_exposed = false;
 
 bool hevc_decode_profile(VAProfile profile)
 {
-    return profile == VAProfileHEVCMain || profile == VAProfileHEVCMain10 ||
-           (p012_exposed && profile == VAProfileHEVCMain12);
+    return hevc_profile(profile) || (p012_exposed && profile == VAProfileHEVCMain12);
 }
 
 bool decode_profile(VAProfile profile)
@@ -373,8 +372,9 @@ VAStatus profiles(VADriverContextP ctx, VAProfile *out, int *count)
         out[(*count)++] = VAProfileHEVCMain;
         out[(*count)++] = VAProfileHEVCMain10;
     }
-    if (state.encode_available) {
+    if (state.encode_available)
         out[(*count)++] = h264_high444_profile;
+    if (state.encode_available || state.h264_available) {
         out[(*count)++] = VAProfileHEVCMain444;
         out[(*count)++] = VAProfileHEVCMain444_10;
     }

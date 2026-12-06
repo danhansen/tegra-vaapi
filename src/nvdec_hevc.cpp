@@ -112,11 +112,13 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
     put(out, 0x60, p.transform_depth_inter | (p.transform_depth_intra << 3) |
                    (unsigned(p.amp) << 7) | (unsigned(p.sao) << 8) | (unsigned(p.temporal_mvp) << 27) |
                    (unsigned(p.smooth_intra) << 28));
-    put(out, 0x64, (unsigned(p.sign_data_hiding) << 5) | (p.default_l0 << 7) |
+    put(out, 0x64, (unsigned(p.sign_data_hiding) << 5) | (unsigned(p.cabac_init) << 6) |
+                   (p.default_l0 << 7) |
                    (p.default_l1 << 11) | (static_cast<unsigned>(p.initial_qp + (static_cast<int>(p.depth) - 8) * 6) << 15) |
                    (unsigned(p.transform_skip) << 23) | (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
     put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(p.entropy_sync) << 5) |
                    (unsigned(p.loop_filter_across_slices) << 17) | (unsigned(p.deblocking_control) << 18) |
+                   (unsigned(p.deblocking_disabled) << 20) | (unsigned(p.list_modification) << 21) |
                    (p.parallel_merge_log2 << 22));
     put(out, 0x70, std::count_if(slice.short_term.begin(), slice.short_term.end(),
                                [](const HevcShortRef &ref) { return ref.used; }));
@@ -213,7 +215,7 @@ HevcDecoded NvdecHevc::decode_idr(const HevcSequence &sequence, const std::vecto
 HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &picture,
                              const std::vector<std::byte> &annex_b)
 {
-    const auto slice = parse_hevc_slice(annex_b, sequence.sps_refs);
+    const auto slice = parse_hevc_slice(annex_b, sequence.sps_refs, sequence.sps_rps_count);
     validate(sequence, picture, slice);
     if (sequence.depth != depth_ || sequence.width != layout_.width || sequence.height != layout_.height ||
         sequence.chroma_format != (layout_444_ ? 3U : 1U))

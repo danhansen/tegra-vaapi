@@ -31,7 +31,8 @@ VAStatus HevcInput::append(VABufferType type, unsigned element_size, const std::
         if (parameters || read_record(extension, element_size, bytes) != VA_STATUS_SUCCESS)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         const auto &rext = extension->rext;
-        if (extension->base.bit_depth_luma_minus8 != 4 || rext.range_extension_pic_fields.value ||
+        if ((extension->base.bit_depth_luma_minus8 != 4 && extension->base.pic_fields.bits.chroma_format_idc != 3) ||
+            rext.range_extension_pic_fields.value || rext.log2_max_transform_skip_block_size_minus2 ||
             rext.log2_sao_offset_scale_luma || rext.log2_sao_offset_scale_chroma ||
             extension->scc.screen_content_pic_fields.value || extension->scc.predictor_palette_size)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -42,7 +43,8 @@ VAStatus HevcInput::append(VABufferType type, unsigned element_size, const std::
         if (element_size != sizeof(VASliceParameterBufferHEVCExtension))
             return read_record(slice, element_size, bytes);
         std::optional<VASliceParameterBufferHEVCExtension> extension;
-        if (slice || !parameters || parameters->bit_depth_luma_minus8 != 4 ||
+        if (slice || !parameters ||
+            (parameters->bit_depth_luma_minus8 != 4 && parameters->pic_fields.bits.chroma_format_idc != 3) ||
             read_record(extension, element_size, bytes) != VA_STATUS_SUCCESS ||
             extension->rext.slice_ext_flags.value)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -71,23 +73,41 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     const auto &s = *slice;
     const auto &f = p.pic_fields.bits;
     const auto &h = p.slice_parsing_fields.bits;
-    const auto nal = parse_hevc_slice(stream);
+    const bool full_chroma = f.chroma_format_idc == 3;
+    std::vector<HevcShortRef> sps_refs;
+    if (p.num_short_term_ref_pic_sets == 1 && !h.IdrPicFlag) {
+        // The first supported SPS mode is the single preceding picture.
+        // VA supplies that POC and its active-reference category.
+        constexpr auto active = VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE | VA_PICTURE_HEVC_RPS_ST_CURR_AFTER;
+        const auto begin = std::begin(p.ReferenceFrames), end = std::end(p.ReferenceFrames);
+        const auto count = [&](const auto &ref) {
+            return ref.picture_id != VA_INVALID_SURFACE && !(ref.flags & VA_PICTURE_HEVC_INVALID) &&
+                   (ref.flags & active);
+        };
+        const auto ref = std::find_if(begin, end, count);
+        if (ref != end && std::find_if(ref + 1, end, count) == end &&
+            (ref->flags & active) == VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE &&
+            std::int64_t(ref->pic_order_cnt) + 1 == p.CurrPic.pic_order_cnt)
+            sps_refs.push_back({-1, true});
+    }
+    const auto nal = parse_hevc_slice(stream, sps_refs, p.num_short_term_ref_pic_sets);
     constexpr unsigned unsupported_reference = VA_PICTURE_HEVC_INVALID | VA_PICTURE_HEVC_FIELD_PIC |
                                                VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE;
     if (p.CurrPic.picture_id != destination || p.CurrPic.flags & unsupported_reference ||
         !NvdecHevc::valid_extent(p.pic_width_in_luma_samples, p.pic_height_in_luma_samples) ||
         (p.bit_depth_luma_minus8 != 0 && p.bit_depth_luma_minus8 != 2 && p.bit_depth_luma_minus8 != 4) ||
         p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
-        f.chroma_format_idc != 1 || f.separate_colour_plane_flag || f.pcm_enabled_flag ||
-        f.scaling_list_enabled_flag || f.amp_enabled_flag || f.transform_skip_enabled_flag ||
+        (f.chroma_format_idc != 1 && (!full_chroma || p.bit_depth_luma_minus8 == 4)) ||
+        f.separate_colour_plane_flag || f.pcm_enabled_flag || f.scaling_list_enabled_flag ||
+        (!full_chroma && (f.amp_enabled_flag || f.transform_skip_enabled_flag)) ||
         f.constrained_intra_pred_flag || f.weighted_bipred_flag || f.transquant_bypass_enabled_flag ||
         f.tiles_enabled_flag || f.pcm_loop_filter_disabled_flag ||
         h.long_term_ref_pics_present_flag || h.output_flag_present_flag ||
-        h.cabac_init_present_flag || h.dependent_slice_segments_enabled_flag ||
+        (!full_chroma && h.cabac_init_present_flag) || h.dependent_slice_segments_enabled_flag ||
         h.pps_slice_chroma_qp_offsets_present_flag || h.deblocking_filter_override_enabled_flag ||
-        h.pps_disable_deblocking_filter_flag || h.slice_segment_header_extension_present_flag ||
-        h.lists_modification_present_flag ||
-        p.num_short_term_ref_pic_sets || p.num_long_term_ref_pic_sps ||
+        (!full_chroma && (h.pps_disable_deblocking_filter_flag || h.lists_modification_present_flag)) ||
+        h.slice_segment_header_extension_present_flag ||
+        p.num_short_term_ref_pic_sets > 1 || p.num_long_term_ref_pic_sps ||
         p.num_extra_slice_header_bits || p.log2_max_pic_order_cnt_lsb_minus4 != 4 ||
         p.pps_cb_qp_offset || p.pps_cr_qp_offset || p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
         !s.LongSliceFlags.fields.LastSliceOfPic || s.LongSliceFlags.fields.dependent_slice_segment_flag ||
@@ -123,6 +143,17 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     seq.weighted_pred = f.weighted_pred_flag;
     seq.entropy_sync = f.entropy_coding_sync_enabled_flag;
     seq.loop_filter_across_slices = f.pps_loop_filter_across_slices_enabled_flag;
+    seq.chroma_format = f.chroma_format_idc;
+    seq.amp = f.amp_enabled_flag;
+    seq.transform_skip = f.transform_skip_enabled_flag;
+    // VA omits the PPS control-present bit. With overrides and offsets absent,
+    // enabling the control preserves the baseline filter settings.
+    seq.deblocking_control = full_chroma;
+    seq.cabac_init = h.cabac_init_present_flag;
+    seq.deblocking_disabled = h.pps_disable_deblocking_filter_flag;
+    seq.list_modification = h.lists_modification_present_flag;
+    seq.sps_rps_count = p.num_short_term_ref_pic_sets;
+    seq.sps_refs = std::move(sps_refs);
     result.picture.idr = nal.idr;
     result.picture.reference = nal.reference;
     result.picture.poc = p.CurrPic.pic_order_cnt;

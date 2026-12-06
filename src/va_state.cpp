@@ -100,8 +100,8 @@ void Display::detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuf
     const VicRect region{0, 0, layout.width - 1, layout.height - 1};
     if (tiled.jpeg)
         jpeg_to_semiplanar(*tiled.jpeg, linear, layout.stride, layout.chroma_stride, layout.luma_size());
-    else if (tiled.avc_444)
-        vic_.detile_444(tiled.pixels, {}, *tiled.avc_444, linear, layout, region);
+    else if (tiled.video_444)
+        vic_.detile_444(tiled.pixels, {}, *tiled.video_444, linear, layout, region);
     else
         tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
 }
@@ -582,9 +582,11 @@ VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
 
 VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
 {
-    const auto depth = picture.profile == VAProfileHEVCMain12 ? 12U :
-                       picture.profile == VAProfileHEVCMain10 ? 10U : 8U;
-    if (data.sequence.depth != depth ||
+    const auto profile = picture.profile;
+    const auto depth = profile == VAProfileHEVCMain12 ? 12U :
+                       (profile == VAProfileHEVCMain10 || profile == VAProfileHEVCMain444_10) ? 10U : 8U;
+    const bool full_chroma = profile == VAProfileHEVCMain444 || profile == VAProfileHEVCMain444_10;
+    if (data.sequence.depth != depth || data.sequence.chroma_format != (full_chroma ? 3U : 1U) ||
         data.sequence.width != picture.decode->width || data.sequence.height != picture.decode->height)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
@@ -724,14 +726,17 @@ TiledSurface Display::decode(const Decode &job)
         if (hevc->picture.idr && (!session.hevc || session.failed)) {
             session.hevc.reset();
             session.hevc = std::make_unique<NvdecHevc>(device, hevc->sequence.depth,
-                                                      hevc->sequence.width, hevc->sequence.height);
+                                                      hevc->sequence.width, hevc->sequence.height,
+                                                      hevc->sequence.chroma_format);
             session.failed = false;
         }
         if (!session.hevc || session.failed)
             throw std::invalid_argument("VA HEVC session requires an IDR");
         try {
             auto output = session.hevc->decode(hevc->sequence, hevc->picture, hevc->stream);
-            return {std::move(output.pixels), output.layout};
+            TiledSurface tiled{std::move(output.pixels), output.layout};
+            tiled.video_444 = output.full_chroma;
+            return tiled;
         } catch (...) {
             session.failed = session.hevc->requires_reset();
             throw;
@@ -960,7 +965,7 @@ void Display::process()
                         const auto native = NvencH264::lossless_layout(headers.width, headers.height);
                         const Linear444 coded{native.width, native.height, (native.width + 255U) & ~255U,
                                              (2 * native.width + 255U) & ~255U, native.format};
-                        reconstructed.avc_444 = native;
+                        reconstructed.video_444 = native;
                         reconstructed.pixels = std::make_shared<GemBuffer>(
                             device, NvencH264::reconstruction_size(native));
                         linear = pad_444_source(source, coded, encoded.session->encode_upload);

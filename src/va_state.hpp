@@ -35,7 +35,7 @@ struct TiledSurface {
     std::shared_ptr<const Vp9Decoded> vp9{};
     std::shared_ptr<const Vp8Decoded> vp8{};
     std::shared_ptr<const Mpeg2Decoded> mpeg2{};
-    std::optional<BlockLinear444> avc_444{};
+    std::optional<BlockLinear444> video_444{};
     std::shared_ptr<GemBuffer> vp9_encode_chroma{};
     std::shared_ptr<const NvjpgDecoded> jpeg{};
 

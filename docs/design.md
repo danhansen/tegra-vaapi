@@ -768,3 +768,29 @@ The SDK decode traces are under
 in the recognize-backend checkout. The current-reference pointer
 resolves the exact artifact directory.
 [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+### VA-API HEVC Main 4:4:4 decode
+
+The VA frontend exposes Main 4:4:4 and Main 4:4:4 10 on NVDEC.
+The worker retains native NV24 and P410 GEM backing and uses
+VIC for linear readback. VA exposes 444P for eight-bit surfaces
+and Y410 for ten-bit surfaces. Download converts the layout
+without spatial chroma resampling or reducing sample depth.
+
+The submitted slice syntax can select one SPS short-term set
+containing the preceding picture, or carry its own unpredicted
+set. The VA reference descriptors identify the single selected
+SPS reference and the active lists are checked before queueing.
+The parser consumes the explicit inter-prediction flag when an
+inline set follows an SPS set. The 4:4:4 path programs the
+supported transform, CABAC, deblocking and list controls from
+the VA picture parameters.
+
+The SDK fixture generator leaves the Main 4:4:4 depth constraints
+unset. The acceptance gate supplies those VPS and SPS metadata
+bits so FFmpeg selects the matching VA profile. It preserves the
+compressed slices and verifies all 32 VA output pictures against
+the exact direct decode. The driver’s encoder now writes these
+profile constraints itself. Its 320×240 eight-bit and ten-bit
+encode/decode round trips each passed with one IDR, three P
+pictures and all color samples matching native software decode.

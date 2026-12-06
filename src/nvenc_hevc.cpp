@@ -108,12 +108,14 @@ unsigned word(const std::byte *source, unsigned offset)
     return result;
 }
 
-void profile_tier_level(Rbsp &out, unsigned profile, unsigned level)
+void profile_tier_level(Rbsp &out, unsigned profile, unsigned level, unsigned depth_offset)
 {
     out.bits(0, 3); // Profile space and Main tier.
     out.bits(profile, 5);
     out.bits(1U << (31 - profile), 32);
-    out.bits(0, 24);
+    // HEVC Range Extensions signal the actual Main 4:4:4 depth bound
+    // and the lower-bit-rate constraint in the general PTL.
+    out.bits(profile == 4 ? (depth_offset ? 0x0c0800 : 0x0e0800) : 0, 24);
     out.bits(0, 24);
     out.bits(level, 8);
 }
@@ -137,7 +139,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     vps.bits(0, 9); // One layer and one sub-layer.
     vps.bit(true);
     vps.bits(0xffff, 16);
-    profile_tier_level(vps, profile, level);
+    profile_tier_level(vps, profile, level, depth_offset);
     ordering(vps);
     vps.bits(0, 6); // Maximum layer ID.
     vps.ue(0);     // One layer set.
@@ -146,7 +148,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
 
     Rbsp sps;
     sps.bits(1, 8); // VPS ID zero, one sub-layer, temporal nesting.
-    profile_tier_level(sps, profile, level);
+    profile_tier_level(sps, profile, level, depth_offset);
     sps.ue(0); // SPS ID.
     sps.ue(layout.full_chroma() ? 3 : 1);
     if (layout.full_chroma())

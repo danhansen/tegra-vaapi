@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER SMALL_SDK_ENCODE_DIR CROPPED_SDK_ENCODE_DIR DIRECT_REFERENCE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+small=$(realpath -- "$4")
+cropped=$(realpath -- "$5")
+direct=$(realpath -- "$6")
+out=$(realpath -m -- "$7")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+for size in 320x240 854x480; do
+    ref=$small
+    if [[ "$size" == 854x480 ]]; then ref=$cropped; fi
+    for depth in 8 10; do
+        format=nv24
+        download=yuv444p
+        if [[ "$depth" == 10 ]]; then format=p410le; download=xv30le; fi
+        name="$out/$size-$depth"
+        python3 "$tools/signal-hevc-444-fixture.py" "$ref/$format.hevc" "$name.hevc" "$depth"
+        cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        status=0
+        timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" LIBVA_TRACE="$name.va" \
+            "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -hwaccel vaapi -hwaccel_output_format vaapi \
+            -hwaccel_device "$node" -c:v hevc -i "$name.hevc" -vf "hwdownload,format=$download" \
+            -pix_fmt "$download" -c:v rawvideo -f rawvideo "$name.yuv" > "$name.log" 2>&1 || status=$?
+        journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+        if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
+            exit 1
+        fi
+        if ((status)); then tail -35 "$name.log" >&2; exit "$status"; fi
+        test "$("$tools/count-engine-submits" 0xf0 "$name.drm.log")" -eq 8
+        test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 8
+        python3 - "$size" "$depth" "$name.yuv" "$direct/$size-$format.raw" <<'PY'
+from array import array
+from pathlib import Path
+import sys
+
+size, depth, va, direct = sys.argv[1:]
+width, height = map(int, size.split("x"))
+pixels = width * height
+data, expected = (Path(path).read_bytes() for path in (va, direct))
+actual = bytearray()
+if depth == "8":
+    if len(data) != 8 * pixels * 3:
+        raise SystemExit("wrong planar 4:4:4 frame extent")
+    for frame in range(8):
+        start = frame * pixels * 3
+        actual.extend(data[start:start + pixels])
+        uv = bytearray(2 * pixels)
+        uv[::2] = data[start + pixels:start + 2 * pixels]
+        uv[1::2] = data[start + 2 * pixels:start + 3 * pixels]
+        actual.extend(uv)
+else:
+    if len(data) != 8 * pixels * 4:
+        raise SystemExit("wrong packed 10-bit frame extent")
+    packed = array("I", data)
+    for frame in range(8):
+        words = packed[frame * pixels:(frame + 1) * pixels]
+        luma = array("H", ((pixel >> 10 & 1023) << 6 for pixel in words))
+        chroma = array("H", (value for pixel in words for value in ((pixel & 1023) << 6, (pixel >> 20 & 1023) << 6)))
+        actual.extend(luma.tobytes())
+        actual.extend(chroma.tobytes())
+if actual != expected:
+    raise SystemExit("VA readback differs from the verified native decoder")
+PY
+        sha256sum "$ref/$format.hevc" "$name.hevc" "$name.yuv" "$name.drm.log" >> "$out/manifest.txt"
+        printf '%s %s-bit HEVC 4:4:4 matches all eight verified native frames\n' "$size" "$depth"
+    done
+done

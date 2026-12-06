@@ -62,7 +62,8 @@ private:
 
 }  // namespace
 
-HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vector<HevcShortRef> &sps_refs)
+HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vector<HevcShortRef> &sps_refs,
+                          unsigned sps_count)
 {
     constexpr std::array start{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
     constexpr std::array another_nal{std::byte{0}, std::byte{0}, std::byte{1}};
@@ -92,13 +93,17 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vec
         return slice;
     }
 
+    if (sps_count > 1)
+        throw std::invalid_argument("unsupported HEVC SPS reference-set count");
     const auto start_bit = bits.position();
     slice.poc_lsb = bits.read(8);
     if (bits.read(1)) {
-        if (sps_refs.empty() || sps_refs.size() > 15)
+        if (sps_count != 1 || sps_refs.empty() || sps_refs.size() > 15)
             throw std::invalid_argument("unavailable HEVC SPS short-term reference set");
         slice.short_term = sps_refs;
     } else {
+        if (sps_count && bits.read(1))
+            throw std::invalid_argument("inter-predicted HEVC reference sets are unsupported");
         const auto negative = bits.ue(15);
         const auto positive = bits.ue(15 - negative);
         int delta = 0;

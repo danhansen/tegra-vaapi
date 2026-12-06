@@ -69,7 +69,7 @@ std::vector<FixturePicture> prepare_sequence(const std::vector<std::byte> &strea
             continue;
         std::vector<std::byte> annex_b{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
         annex_b.insert(annex_b.end(), stream.begin() + payload, stream.begin() + end);
-        auto slice = tegra::parse_hevc_slice(annex_b, sps_refs);
+        auto slice = tegra::parse_hevc_slice(annex_b, sps_refs, sps_refs.empty() ? 0 : 1);
         if (slice.idr != pictures.empty() || !pocs.insert(slice.poc_lsb).second)
             throw std::runtime_error("the standalone sequence fixture must have one IDR and unwrapped POCs");
         pictures.push_back({std::move(annex_b), std::move(slice)});
@@ -140,6 +140,7 @@ void decode_sdk_rext(const std::shared_ptr<const tegra::DrmDevice> &device, cons
     sequence.weighted_pred = sequence.entropy_sync = false;
     sequence.amp = sequence.transform_skip = sequence.deblocking_control = true;
     sequence.qp_delta_depth = 0;
+    sequence.sps_rps_count = 1;
     sequence.sps_refs = {{-1, true}};
     tegra::NvdecHevc decoder(device, depth, width, height, 3);
     const auto format = depth == 8 ? tegra::Pixel444::nv24 : tegra::Pixel444::p410;
