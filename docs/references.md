@@ -2241,3 +2241,26 @@ pictures. All 20 host tests pass. The fixture generator uses
 libvpx's good deadline to reproduce the archived inputs.
 
 [NVIDIA NVDEC VP8 extent limits](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-video-decoder-api-prog-guide/index.html#video-decoder-capabilities)
+
+### Native H.264 CBR and VBR
+
+`h264-rate-control/qualified-capture/` contains eight NVIDIA H.264
+Main NVENC captures. Each uses the same deterministic 320×240 moving
+input and emits four 24-picture GOPs. The cases vary target rate,
+peak rate, buffer size and frame rate independently. The control word
+identifies macroblock-row CBR or VBR. Before the first submit, the
+fenced process-buffer traces show initial NAL fullness of one fifth
+of the configured VBV size for CBR and one tenth for VBR, in Q4 bits.
+The same buffer is updated between pictures and persists through IDRs.
+
+`h264-rate-control/direct-qualification/` records all eight matched
+native runs. They use the same rate fields and seed, preserve
+firmware state between jobs, and emit the four requested IDRs.
+Native average rates range from 8.3 to 11.6 percent above target at
+the tested settings, within the gate's 15 percent tolerance.
+Independent software decoding matches all 768 reconstructed
+pictures byte for byte. The 12-picture CQP regression and all 20
+host tests also pass. These results qualify the native path. VA
+rate-control negotiation remains open.
+
+[Jetson Xavier NX encode controls](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html) · [NVENC control and persistent state definitions](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)

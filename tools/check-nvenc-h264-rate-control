@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s NVENC_PROBE NATIVE_H264_FFMPEG OBSERVER REFERENCE_CAPTURE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+reference=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BLOCK_SUBMIT
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$probe" "$ffmpeg" "$observer" "$reference/source.nv12" "$reference/cases.txt"
+} > "$out/manifest.txt"
+
+while read -r name mode avg peak vbv fps; do
+    run="$out/$name"
+    mkdir -m 700 -- "$run"
+    args=(--rate-control "$mode" "$avg" "$peak" "$vbv" "$fps" 24 "$reference/source.nv12" --ip)
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "$probe" "$node" "$run/guard.h264" "${args[@]}" > "$run/guard.log" 2>&1; then
+        printf 'Unexpected success with hardware submits blocked\n' >&2
+        exit 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$run/guard.drm.log"
+    test "$("$tools/count-engine-submits" 0x21 "$run/guard.drm.log")" -eq 0
+
+    journalctl -k -n 1 --show-cursor --no-pager > "$run/kernel.cursor"
+    cursor=$(sed -n 's/^-- cursor: //p' "$run/kernel.cursor")
+    test -n "$cursor"
+    result=0
+    timeout -k 2 40 env LD_PRELOAD="$observer" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 TEGRA_DRM_NVENC_RC=1 \
+        TEGRA_DRM_TRACE="$run/native.drm.log" "$probe" "$node" "$run/native.h264" "${args[@]}" "$run/recon.nv12" \
+        > "$run/native.log" 2>&1 || result=$?
+    journalctl -k --after-cursor "$cursor" --no-pager > "$run/kernel.log"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then
+        cat "$run/kernel.log" >&2
+        exit 1
+    fi
+    if (( result != 0 )); then
+        tail -25 "$run/native.log" >&2
+        exit "$result"
+    fi
+    test "$("$tools/count-engine-submits" 0x21 "$run/native.drm.log")" -eq 96
+    test "$("$tools/count-engine-submits" 0x5d "$run/native.drm.log")" -eq 192
+    "$ffmpeg" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$run/native.h264" \
+        -an -fps_mode passthrough -c:v rawvideo -threads:v 1 -pix_fmt nv12 -f rawvideo "$run/software.nv12"
+    cmp "$run/software.nv12" "$run/recon.nv12"
+    python3 -I -B - "$run" "$reference/$name" "$mode" "$avg" "$fps" <<'PY'
+from collections import defaultdict
+from pathlib import Path
+import re
+import struct
+import sys
+
+out, reference = map(Path, sys.argv[1:3])
+mode = sys.argv[3]
+target, fps = map(int, sys.argv[4:])
+
+
+def captures(path):
+    jobs = defaultdict(dict)
+    with path.open() as stream:
+        for line in stream:
+            _, _, job, _, kind, remainder = line.split(maxsplit=5)
+            if kind == 'config.before' and 'method=0x710 ' not in remainder:
+                continue
+            if kind in {'config.before', 'nvenc.rc.before', 'nvenc.rc.after'}:
+                payload = remainder.split(' data ', 1)[1].strip()
+                if payload not in ('no_completion', 'unavailable'):
+                    jobs[job][kind] = bytes.fromhex(payload)
+            elif kind == 'gather':
+                match = re.search(r'10100002 000001c0 ([0-9a-f]{8})', remainder)
+                if match:
+                    jobs[job]['mode'] = int(match[1], 16) >> 24
+    return [fields for fields in jobs.values() if 'mode' in fields]
+
+
+vendor = captures(reference / 'vendor.drm.log')
+native = captures(out / 'native.drm.log')
+if len(native) != 96:
+    raise ValueError('expected 96 visible native encoder gathers')
+if any(job['mode'] != (18 if mode == 'cbr' else 17) for job in native):
+    raise ValueError('incorrect native firmware rate-control mode')
+expected = next(job['config.before'][0x70:0xb4] for job in vendor if 'config.before' in job)
+if any(job.get('config.before', b'')[0x70:0xb4] != expected for job in native):
+    raise ValueError('rate-control record differs from the NVIDIA trace')
+seed = next(job['nvenc.rc.before'] for job in vendor if 'nvenc.rc.before' in job)
+if native[0].get('nvenc.rc.before') != seed:
+    raise ValueError('initial rate-control state differs from the NVIDIA trace')
+for index, (left, right) in enumerate(zip(native, native[1:])):
+    if 'nvenc.rc.after' not in left or left['nvenc.rc.after'] != right.get('nvenc.rc.before'):
+        raise ValueError(f'picture {index}: committed rate-control state was not reused')
+
+stream = (out / 'native.h264').read_bytes()
+types = [match[0] & 31 for match in re.findall(rb'\x00\x00(?:\x00)?\x01(.)', stream, flags=re.S)]
+pictures = [kind for kind in types if kind in (1, 5)]
+if pictures != [5 if index % 24 == 0 else 1 for index in range(96)]:
+    raise ValueError('unexpected native I/P or IDR cadence')
+bitrate = len(stream) * 8 * fps / len(pictures)
+reference_bitrate = (reference / 'video.h264').stat().st_size * 8 * fps / len(pictures)
+if abs(bitrate - target) > target * 0.15:
+    raise ValueError(f'encoded bitrate {bitrate:.0f} is outside 15% of target {target}')
+qps = {int(qp) for qp in re.findall(r'avg_qp=(\d+)', (out / 'native.log').read_text())}
+if len(qps) < 2:
+    raise ValueError('encoder never adjusted QP')
+print(f'{out.name}: {bitrate:.0f} bit/s, reference {reference_bitrate:.0f} bit/s, target {target}; '
+      f'96 exact reconstructions, QP {min(qps)}–{max(qps)}')
+PY
+    sha256sum "$run/native.h264" "$run/recon.nv12" "$run/software.nv12" >> "$out/manifest.txt"
+done < "$reference/cases.txt"

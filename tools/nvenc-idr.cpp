@@ -22,14 +22,15 @@ void upload(std::shared_ptr<tegra::GemBuffer> linear, tegra::Nv12Layout layout,
 
 void encode(const char *node, const char *output, const char *filename, bool ip,
             const char *reconstruction_path, unsigned width, unsigned height, unsigned level,
-            unsigned profile, bool transform8x8, bool constrained_high)
+            unsigned profile, bool transform8x8, bool constrained_high,
+            std::optional<tegra::NvencH264RateControl> rate)
 {
     const auto device = std::make_shared<tegra::DrmDevice>(node);
     const auto layout = tegra::NvencH264::input_layout(width, height);
     const tegra::Nv12Layout planar{layout.width, layout.height, (layout.width + 255U) & ~255U};
     const auto linear = std::make_shared<tegra::GemBuffer>(device, planar.size());
     tegra::Vic42 vic(device);
-    tegra::NvencH264 encoder(device, width, height);
+    tegra::NvencH264 encoder(device, width, height, false, rate);
     const auto luma_size = layout.width * layout.height;
     std::vector<std::byte> frame(luma_size * 3 / 2);
 
@@ -53,6 +54,13 @@ void encode(const char *node, const char *output, const char *filename, bool ip,
     parameters.headers.profile_idc = profile;
     parameters.headers.transform8x8 = transform8x8;
     parameters.headers.constrained_high = constrained_high;
+    if (rate) {
+        auto &vui = parameters.headers.vui.emplace();
+        vui.timing = vui.fixed_rate = true;
+        vui.tick = 256;
+        vui.scale = 2 * rate->fps_256;
+    }
+    const unsigned intra_period = rate ? rate->intra_period : 8;
     std::array<std::shared_ptr<tegra::GemBuffer>, 2> reconstruction;
     if (ip) {
         parameters.headers.max_references = 1;
@@ -79,7 +87,7 @@ void encode(const char *node, const char *output, const char *filename, bool ip,
         }
         upload(linear, planar, frame);
         const auto &target = reconstruction[count & 1];
-        const auto result = ip && count % 8 != 0
+        const auto result = ip && count % intra_period != 0
             ? encoder.encode_p(vic, linear, planar, parameters, target)
             : encoder.encode_idr(vic, linear, planar, parameters, target);
         stream.write(reinterpret_cast<const char *>(result.packet.data()), result.packet.size());
@@ -207,12 +215,25 @@ int main(int argc, char **argv)
                 ++first;
             }
         }
+        std::optional<tegra::NvencH264RateControl> rate;
+        if (argc >= first + 7 && std::string_view(argv[first]) == "--rate-control") {
+            const std::string_view mode(argv[first + 1]);
+            const unsigned fps = number(argv[first + 5]);
+            if ((mode != "cbr" && mode != "vbr") || !fps || fps > 240)
+                throw std::invalid_argument("invalid rate control mode or frame rate");
+            const auto control = mode == "cbr" ? tegra::NvencH264RateMode::cbr : tegra::NvencH264RateMode::vbr;
+            rate = tegra::NvencH264RateControl{
+                control, number(argv[first + 2]), number(argv[first + 3]),
+                number(argv[first + 4]), fps * 256, number(argv[first + 6])};
+            first += 7;
+        }
         const int remaining = argc - first;
         const bool ip = (remaining == 2 || remaining == 3) && std::string_view(argv[first + 1]) == "--ip";
-        if (remaining < 0 || (remaining > 1 && !ip)) {
+        if (remaining < 0 || (remaining > 1 && !ip) || (rate && (!ip || profile == 244))) {
             std::cerr << "usage: " << argv[0]
                       << " RENDER_NODE OUTPUT.264 [--geometry WIDTH HEIGHT LEVEL_IDC]"
-                      << " [--high|--high-4x4|--baseline|--constrained-high|--lossless-444] [INPUT [--ip [RECONSTRUCTION]]]\n";
+                      << " [--high|--high-4x4|--baseline|--constrained-high|--lossless-444]"
+                      << " [--rate-control cbr|vbr TARGET PEAK VBV FPS GOP] [INPUT [--ip [RECONSTRUCTION]]]\n";
             return 2;
         }
         if (profile == 244) {
@@ -221,7 +242,8 @@ int main(int argc, char **argv)
             return 0;
         }
         encode(argv[1], argv[2], remaining ? argv[first] : nullptr, ip,
-               remaining == 3 ? argv[first + 2] : nullptr, width, height, level, profile, transform8x8, constrained_high);
+               remaining == 3 ? argv[first + 2] : nullptr, width, height, level, profile, transform8x8, constrained_high,
+               rate);
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;

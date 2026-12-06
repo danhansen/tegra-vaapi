@@ -129,8 +129,65 @@ void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant
     set_u16(data, quant + 82, 0x156);
 }
 
+std::optional<NvencH264RateControl> validate_rate(std::optional<NvencH264RateControl> rate, bool lossless)
+{
+    if (rate && (lossless || (rate->mode != NvencH264RateMode::vbr && rate->mode != NvencH264RateMode::cbr) ||
+                 !rate->target_bps || rate->target_bps > rate->peak_bps || rate->peak_bps > 120'000'000 ||
+                 !rate->buffer_bits || rate->buffer_bits > std::numeric_limits<int>::max() / 16U ||
+                 rate->fps_256 < 256 || rate->fps_256 > 240U * 256 ||
+                 !rate->intra_period || rate->intra_period > NvencH264::max_ip_frames ||
+                 (rate->mode == NvencH264RateMode::cbr && rate->target_bps != rate->peak_bps)))
+        throw std::invalid_argument("invalid Xavier H.264 rate control");
+    return rate;
+}
+
+unsigned fullness_divisor(const NvencH264RateControl &rate)
+{
+    return rate.mode == NvencH264RateMode::cbr ? 5U : 10U;
+}
+
+void initialize_rate(Buffer &state, const NvencH264RateControl &rate)
+{
+    const auto cpu = state.backing->map_cpu();
+    auto *data = cpu.data();
+    std::fill_n(data, state.backing->size(), std::byte{0});
+    set_le(data, 0, static_cast<unsigned>(std::uint64_t(rate.buffer_bits) * 16 / fullness_divisor(rate)));
+    constexpr std::array complexity{24U, 19U, 48U};
+    for (unsigned type = 0; type < complexity.size(); ++type) {
+        set_le(data, 0x08 + type * 4, complexity[type]);
+        for (unsigned frame = 0; frame < 3; ++frame)
+            set_le(data, 0x14 + (type * 3 + frame) * 4, complexity[type]);
+    }
+    set_le(data, 0x38, (rate.intra_period - 1) * 16);
+    set_le(data, 0x50, 256); // Initial quantizer scale.
+    set_le(data, 0x54, 26);  // Previous QP.
+}
+
+void make_rate_setup(std::byte *data, const Sizes &sizes, const NvencH264RateControl &rate)
+{
+    const bool cbr = rate.mode == NvencH264RateMode::cbr;
+    const auto pixels = sizes.macroblocks * 256U;
+    const auto fixed_rate = [pixels, &rate](unsigned bitrate) {
+        return static_cast<unsigned>(std::uint64_t(bitrate) * 65536 / (std::uint64_t(pixels) * rate.fps_256));
+    };
+    set_le(data, 0x70, cbr ? 0x191e1c02 : 0x191f1c02); // NAL HRD and P/B/I QP seeds.
+    set_le(data, 0x74, cbr ? 0x33000000 : 0x33010101); // P/B/I minimums and P maximum.
+    set_le(data, 0x80, cbr ? 307 : 317); // B/I quantizer ratio in Q8.
+    set_le(data, 0x88, rate.fps_256);
+    set_le(data, 0x8c, rate.buffer_bits);
+    set_le(data, 0x90, rate.buffer_bits);
+    set_le(data, 0x94, rate.peak_bps);
+    set_le(data, 0xa0, rate.intra_period);
+    set_le(data, 0xa4, rate.intra_period - 1);
+    set_le(data, 0xa8, static_cast<unsigned>(std::uint64_t(rate.buffer_bits) * 256 /
+                                            (std::uint64_t(pixels) * fullness_divisor(rate))));
+    set_le(data, 0xac, cbr ? 0 : fixed_rate(rate.target_bps));
+    set_le(data, 0xb0, fixed_rate(rate.peak_bps));
+}
+
 void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes, unsigned chroma_pitch,
-                const NvencIdrParameters &parameters, unsigned idr_pic_id, unsigned frame)
+                const NvencIdrParameters &parameters, unsigned idr_pic_id, unsigned frame,
+                const std::optional<NvencH264RateControl> &rate)
 {
     const auto &headers = parameters.headers;
     const unsigned qp = parameters.qp;
@@ -176,6 +233,8 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     set_le(data, 0xa0, 8);
     set_le(data, 0xb8, 0x10000);
     set_le(data, 0xbc, 0x10200);
+    if (rate)
+        make_rate_setup(data, sizes, *rate);
 
     constexpr unsigned me_table = 0x200;
     constexpr unsigned md_table = 0x300;
@@ -267,16 +326,19 @@ struct NvencH264::Workspace {
     }
 };
 
-NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, bool lossless_444)
+NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, bool lossless_444,
+                     std::optional<NvencH264RateControl> rate)
     : device_(std::move(device)), channel_(open_encoder(device_)), sync_(device_->ioctl()),
       layout_(input_layout(width, height)),
       layout_444_(lossless_444 ? std::optional{lossless_layout(width, height)} : std::nullopt),
-      workspace_(std::make_unique<Workspace>(device_, channel_, layout_,
+      rate_(validate_rate(rate, lossless_444)), workspace_(std::make_unique<Workspace>(device_, channel_, layout_,
           layout_444_ ? reconstruction_size(*layout_444_) : reconstruction_size(layout_),
           layout_444_ ? layout_444_->uv_offset : layout_.uv_offset))
 {
     if (sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVENC syncpoint is outside the supported gather range");
+    if (rate_)
+        initialize_rate(workspace_->rate_control, *rate_);
 }
 
 NvencH264::~NvencH264() = default;
@@ -423,11 +485,11 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     auto input_use = memory.tiled->access_.reserve();
     auto input = std::make_unique<ChannelMapping>(channel_, memory.tiled, read);
     memory.status.fill(std::byte{0});
-    make_setup(memory.config, layout, sizes, uv_pitch, parameters, idr, frame);
+    make_setup(memory.config, layout, sizes, uv_pitch, parameters, idr, frame, rate_);
 
     tegra::Gather gather(64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
-    method(gather, 0x700, const_qp_control);
+    method(gather, 0x700, const_qp_control | (rate_ ? static_cast<unsigned>(rate_->mode) << 24 : 0U));
     method(gather, 0x704, index_);
     method(gather, 0x200, 1);
     address(gather, 0x710, memory.config);

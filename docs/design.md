@@ -728,6 +728,27 @@ ordinary High profile with a packed Constrained High SPS. The
 packed-header checks preserve those flags and reject incompatible
 slice syntax.
 
+## Native H.264 rate control
+
+For H.264 I/P, NVENC mode 17 performs VBR and mode 18 performs
+CBR at macroblock-row granularity. Keep target rate, peak rate,
+VBV size, frame rate and intra period as session parameters. The
+firmware picture record carries frame rate in Q8, bitrate and
+buffer size in bits, and the normalized per-picture rates in Q8
+bits per coded pixel. CBR uses the target as its peak and zero
+for the separate VBR average field. This path uses the documented
+NAL buffer selector and bounds the VBV value to the firmware's
+signed 28.4 fullness field.
+
+Allocate a private writable rate-control process buffer with
+the encoder workspace. Initialize it once before the first
+submission with the trace-confirmed fullness and complexity
+seeds. The encoder mutex serializes access, and its fence protects
+the firmware-updated state between jobs. An ordinary GOP boundary
+does not reinitialize it. The native mode is selected explicitly
+at construction. VA rate-control negotiation and SPS HRD signalling
+remain separate acceptance items. [NVIDIA NVENC rate-control ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
+
 ## Native GEM diagnostics
 
 The DRM observer snapshots an exported DMA-BUF through an observer-owned

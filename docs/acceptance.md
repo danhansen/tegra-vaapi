@@ -514,6 +514,19 @@ and reconstructions. Run `va-h264-packed-xavier DRM_NODE
 the application-provided constraint flags, and independently
 decode the resulting IDR and P picture.
 
+Use `tools/capture-h264-rate-control` for matched NVIDIA H.264 Main
+CBR and VBR baselines. Vary the target, peak, VBV size and frame rate
+independently. Run `tools/check-nvenc-h264-rate-control` with the
+native probe, a native H.264 software decoder, the observer, and the
+reference capture. Require 96 output pictures, IDRs at the requested
+24-picture interval, matching firmware control fields and initial
+state, and rate-control state reuse after each fence. Compare the
+full software decode with the NVENC reconstruction byte for byte.
+Require QP to vary and the four-GOP clip average to fall within
+15 percent of its target at the tested operating points. Separately
+verify the VA configuration switch and rate-control parameters before
+advertising these modes through libva.
+
 Run `tools/check-nvenc-h264-lossless` for direct AVC High 4:4:4
 Predictive. Verify one I and seven P pictures, profile 244, CAVLC,
 QP zero and transform bypass at 320×240 and cropped 854×480. The

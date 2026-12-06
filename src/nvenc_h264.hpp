@@ -27,10 +27,18 @@ struct NvencH264Result {
 
 using NvencH264Source = std::variant<Nv12Layout, Linear444>;
 
+enum class NvencH264RateMode { vbr = 17, cbr = 18 };
+
+struct NvencH264RateControl {
+    NvencH264RateMode mode;
+    unsigned target_bps, peak_bps, buffer_bits, fps_256, intra_period;
+};
+
 class NvencH264 {
 public:
     explicit NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width = 320,
-                       unsigned height = 240, bool lossless_444 = false);
+                       unsigned height = 240, bool lossless_444 = false,
+                       std::optional<NvencH264RateControl> rate = std::nullopt);
     ~NvencH264();
 
     static constexpr unsigned min_width = 320, max_width = 1920;
@@ -62,6 +70,7 @@ private:
     Syncpoint sync_;
     const BlockLinear420 layout_;
     const std::optional<BlockLinear444> layout_444_;
+    const std::optional<NvencH264RateControl> rate_;
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<ChannelMapping> pending_input_, pending_reconstruction_, pending_reference_;
     std::mutex mutex_;
