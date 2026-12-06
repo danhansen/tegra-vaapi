@@ -37,6 +37,17 @@ bool has_start_code(const std::byte *bytes)
     return bytes[0] == std::byte{0} && bytes[1] == std::byte{0} && bytes[2] == std::byte{1};
 }
 
+bool valid_slice(Mpeg2SliceView slice, unsigned max_row)
+{
+    if (!slice.data || slice.size < 5 || !has_start_code(slice.data) ||
+        slice.data[3] < std::byte{1} || std::to_integer<unsigned>(slice.data[3]) > max_row)
+        return false;
+    for (size_t i = 4; i + 2 < slice.size; ++i)
+        if (has_start_code(slice.data + i))
+            return false;
+    return true;
+}
+
 bool has_zero_weight(const Mpeg2Matrix &matrix)
 {
     return std::find(matrix.begin(), matrix.end(), 0) != matrix.end();
@@ -59,13 +70,8 @@ Mpeg2SliceStream mpeg2_slice_stream(const std::vector<Mpeg2SliceView> &slices)
 
     std::size_t extent = eos.size();
     for (const auto &slice : slices) {
-        if (!slice.data || slice.size < 5 ||
-            slice.size > std::numeric_limits<std::uint32_t>::max() - extent ||
-            !has_start_code(slice.data) || slice.data[3] < std::byte{1} || slice.data[3] > std::byte{0xaf})
+        if (slice.size > std::numeric_limits<std::uint32_t>::max() - extent || !valid_slice(slice, 0xaf))
             throw std::invalid_argument("invalid complete MPEG-2 slice");
-        for (size_t i = 4; i + 2 < slice.size; ++i)
-            if (has_start_code(slice.data + i))
-                throw std::invalid_argument("unexpected start code inside MPEG-2 slice");
         extent += slice.size;
     }
 
@@ -98,9 +104,9 @@ Mpeg2FirmwareSetup mpeg2_progressive_setup(const Mpeg2Picture &picture,
     for (size_t i = 0; i < stream.offsets.size(); ++i) {
         const auto start = stream.offsets[i];
         const size_t end = i + 1 < stream.offsets.size() ? stream.offsets[i + 1] : payload_size;
-        if (end > payload_size || end < start || end - start < 5 ||
-            !has_start_code(stream.bytes.data() + start) ||
-            stream.bytes[start + 3] < std::byte{1} || stream.bytes[start + 3] > std::byte{0xaf})
+        const auto max_row = std::min(0xafU, (picture.height + 15) / 16);
+        if (end > payload_size || end < start ||
+            !valid_slice({stream.bytes.data() + start, end - start}, max_row))
             throw std::invalid_argument("invalid MPEG-2 slice offset");
     }
 

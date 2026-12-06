@@ -1,9 +1,10 @@
-#include "nvdec_mpeg2_setup.hpp"
+#include "nvdec_mpeg2.hpp"
 
 #include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -66,7 +67,59 @@ void write(const std::filesystem::path &path, const std::byte *bytes, size_t cou
         throw std::runtime_error("could not write " + path.string());
 }
 
-void replay(const std::vector<std::byte> &data, const std::filesystem::path &output)
+class DecodeOutput {
+public:
+    explicit DecodeOutput(const char *node)
+        : device_(std::make_shared<tegra::DrmDevice>(node)), decoder_(device_), vic_(device_) {}
+
+    void picture(const tegra::Mpeg2Picture &picture, const tegra::Mpeg2SliceStream &stream)
+    {
+        const bool b_picture = picture.type == 3;
+        auto decoded = decoder_.decode(picture, stream, b_picture ? past_.get() : future_.get(),
+                                       b_picture ? future_.get() : nullptr);
+        if (b_picture) {
+            write_frame(decoded);
+        } else {
+            if (future_)
+                write_frame(*future_);
+            past_ = std::move(future_);
+            future_ = std::make_unique<tegra::Mpeg2Decoded>(std::move(decoded));
+        }
+    }
+
+    void drain()
+    {
+        if (future_)
+            write_frame(*future_);
+        std::cerr << "MPEG-2 presented " << presented_ << " pictures\n";
+    }
+
+private:
+    void write_frame(const tegra::Mpeg2Decoded &frame)
+    {
+        const auto width = frame.layout.width, height = frame.layout.height;
+        const tegra::Nv12Layout layout{width, height, (width + 255) & ~255U};
+        if (!linear_ || linear_->size() < layout.size())
+            linear_ = std::make_shared<tegra::GemBuffer>(device_, layout.size());
+        frame.detile(vic_, linear_, layout);
+        const auto cpu = linear_->map_cpu();
+        for (unsigned row = 0; row < height * 3 / 2; ++row)
+            std::cout.write(reinterpret_cast<const char *>(cpu.data() + row * layout.stride), width);
+        if (!std::cout)
+            throw std::runtime_error("could not write MPEG-2 output");
+        ++presented_;
+    }
+
+    std::shared_ptr<tegra::DrmDevice> device_;
+    tegra::NvdecMpeg2 decoder_;
+    tegra::Vic42 vic_;
+    std::shared_ptr<tegra::GemBuffer> linear_;
+    std::unique_ptr<tegra::Mpeg2Decoded> past_, future_;
+    unsigned presented_ = 0;
+};
+
+template<class Picture>
+void replay(const std::vector<std::byte> &data, std::size_t limit, Picture &&deliver)
 {
     tegra::Mpeg2Picture picture;
     std::vector<tegra::Mpeg2SliceView> slices;
@@ -79,15 +132,7 @@ void replay(const std::vector<std::byte> &data, const std::filesystem::path &out
         if (!picture_extension || slices.empty())
             throw std::invalid_argument("incomplete MPEG-2 picture");
         const auto stream = tegra::mpeg2_slice_stream(slices);
-        const auto setup = tegra::mpeg2_progressive_setup(picture, stream, (picture.width + 63) & ~63U);
-        const auto name = std::to_string(index++);
-        write(output / (name + ".setup"), setup.data(), setup.size());
-        write(output / (name + ".stream"), stream.bytes.data(), stream.bytes.size());
-        std::vector<std::byte> offsets;
-        for (auto offset : stream.offsets)
-            for (unsigned i = 0; i < 4; ++i)
-                offsets.push_back(static_cast<std::byte>(offset >> (8 * i)));
-        write(output / (name + ".slices"), offsets.data(), offsets.size());
+        deliver(index++, picture, stream);
         slices.clear();
         picture_open = false;
     };
@@ -101,8 +146,11 @@ void replay(const std::vector<std::byte> &data, const std::filesystem::path &out
             throw std::invalid_argument("overlapping MPEG-2 start codes");
         const auto code = std::to_integer<unsigned>(bytes[3]);
         Bits bits(bytes + 4, length - 4);
-        if (code == 0 || code == 0xb3 || code == 0xb7)
+        if (code == 0 || code == 0xb3 || code == 0xb7) {
             finish();
+            if (index == limit)
+                return;
+        }
         if (code == 0xb3) {
             sequence_header = true;
             progressive_sequence = false;
@@ -171,9 +219,13 @@ void replay(const std::vector<std::byte> &data, const std::filesystem::path &out
 int main(int argc, char **argv)
 {
     try {
-        if (argc != 3)
-            throw std::invalid_argument("usage: tegra-mpeg2-setup INPUT.m2v OUTPUT_DIRECTORY");
-        std::ifstream input(argv[1], std::ios::binary | std::ios::ate);
+        const bool decode = (argc == 4 || argc == 5) && std::string(argv[1]) == "--decode";
+        const bool first = decode && argc == 5 && std::string(argv[4]) == "--first";
+        if ((!decode && argc != 3) || (argc == 5 && !first))
+            throw std::invalid_argument("usage: tegra-mpeg2-setup INPUT.m2v OUTPUT_DIRECTORY | "
+                                        "--decode DRM_NODE INPUT.m2v [--first]");
+        const auto limit = first ? 1 : std::numeric_limits<std::size_t>::max();
+        std::ifstream input(argv[decode ? 3 : 1], std::ios::binary | std::ios::ate);
         const auto size = input.tellg();
         if (size <= 0 || size > 128 * 1024 * 1024)
             throw std::invalid_argument("invalid MPEG-2 reference file size");
@@ -181,8 +233,30 @@ int main(int argc, char **argv)
         input.seekg(0);
         if (!input.read(reinterpret_cast<char *>(data.data()), size))
             throw std::runtime_error("could not read MPEG-2 reference file");
-        std::filesystem::create_directory(argv[2]);
-        replay(data, argv[2]);
+        if (decode) {
+            std::ifstream soc("/sys/devices/soc0/soc_id");
+            unsigned id = 0;
+            if (!(soc >> id) || id != 25)
+                throw std::runtime_error("this probe requires Tegra194");
+            DecodeOutput output(argv[2]);
+            replay(data, limit, [&](auto, const auto &picture, const auto &stream) { output.picture(picture, stream); });
+            output.drain();
+        } else {
+            const std::filesystem::path output(argv[2]);
+            if (!std::filesystem::create_directory(output))
+                throw std::invalid_argument("MPEG-2 output directory already exists");
+            replay(data, limit, [&](auto index, const auto &picture, const auto &stream) {
+                const auto setup = tegra::mpeg2_progressive_setup(picture, stream, (picture.width + 63) & ~63U);
+                const auto name = std::to_string(index);
+                write(output / (name + ".setup"), setup.data(), setup.size());
+                write(output / (name + ".stream"), stream.bytes.data(), stream.bytes.size());
+                std::vector<std::byte> offsets;
+                for (auto offset : stream.offsets)
+                    for (unsigned i = 0; i < 4; ++i)
+                        offsets.push_back(static_cast<std::byte>(offset >> (8 * i)));
+                write(output / (name + ".slices"), offsets.data(), offsets.size());
+            });
+        }
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

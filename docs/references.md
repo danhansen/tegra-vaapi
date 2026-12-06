@@ -1001,3 +1001,34 @@ vendor trace uses a 384-byte pitch, bottom offsets of 192 and 96, and
 separate luma and chroma DMA-BUFs. The interlaced mismatch's cause
 remains open. The present packer is offline and the driver offers
 no MPEG-2 VA capability yet.
+
+### Direct Xavier progressive MPEG-2 qualification
+
+`mpeg2-transport-20261206T024648Z/` retains the ARM probe and observer,
+host test results, native DRM traces, frame output and hashes. With
+both submit guards active, the first progressive job matched the
+vendor trace on 47 gather words and 11 relocation descriptors after
+normalizing mapping addresses and the syncpoint ID. The setup, coded
+bytes, and slice offsets match exactly. The guards withheld the
+post-submit status and the probe emitted no pixels.
+
+The isolated live picture then matched the vendor NV12 frame byte
+for byte with one NVDEC and one VIC job. Each full 320×240 progressive
+fixture had 12 NVDEC and 12 VIC jobs. Both default and custom matrices
+produced all 12 vendor-identical frames in display order, including
+the open-GOP B pictures that use anchors on either side of a later
+I picture. The native trace replay matched all 24 setup records,
+logical coded streams and slice tables. Against software, the worst
+sample difference was two for both fixtures, with per-frame mean
+errors below 0.027 on all planes. The per-run kernel logs recorded
+no new entries.
+
+The 17-test host suite and the focused MPEG-2 ASan/UBSan transport
+test passed. The fake DRM test covers rejected slice rows, foreign
+references, B pictures offered as anchors, explicit firmware failure,
+and missing status. Missing status retains the pending mappings and
+poisons the referenced backings. An explicit completed error requires
+a fresh I picture before prediction resumes. The live probe is
+`tegra-mpeg2-setup --decode DRM_NODE INPUT.m2v`, with `--first`
+for the single-picture acceptance check. VA callback integration,
+additional geometry, interlaced handling and MPEG-1 remain open.

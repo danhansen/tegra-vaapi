@@ -1,0 +1,89 @@
+#include "fake_nvdec.hpp"
+#include "nvdec_mpeg2.hpp"
+
+#include <stdexcept>
+
+namespace {
+template<class Error, class F> void rejects(F decode)
+{
+    try {
+        decode();
+    } catch (const Error &) {
+        return;
+    }
+    std::abort();
+}
+}
+
+int main()
+{
+    using namespace tegra;
+    using namespace tegra::test;
+    constexpr auto current = 0x430, forward = 0x434, backward = 0x438;
+    constexpr std::array slice{std::byte{0}, std::byte{0}, std::byte{1}, std::byte{1}, std::byte{0x22}};
+    const auto stream = mpeg2_slice_stream({{slice.data(), slice.size()}});
+    Mpeg2Picture picture;
+    picture.width = 320;
+    picture.height = 240;
+    picture.type = 1;
+    picture.f_code = {3, 3, 3, 3};
+    picture.intra.fill(16);
+    picture.non_intra.fill(16);
+
+    FakeDrm fake;
+    {
+        const auto device = fake.device();
+        NvdecMpeg2 decoder(device), other(device);
+        auto p = picture, b = picture;
+        p.type = 2;
+        b.type = 3;
+
+        rejects<std::invalid_argument>([&] { decoder.decode(p, stream); });
+        const auto first = decoder.decode(picture, stream);
+        const auto first_map = fake.binding(current).mapping;
+        CHECK(fake.binding(forward).mapping == first_map && fake.binding(backward).mapping == first_map);
+        CHECK(fake.method_value(0x400) == 0x2051 && fake.method_value(0x200) == 1);
+        CHECK(fake.binding(0x404).permissions == DRM_TEGRA_CHANNEL_MAP_READ);
+        CHECK(fake.binding(0x408).permissions == DRM_TEGRA_CHANNEL_MAP_READ);
+        CHECK(fake.binding(0x410).permissions == DRM_TEGRA_CHANNEL_MAP_READ_WRITE);
+        CHECK(fake.binding(0x420).permissions == DRM_TEGRA_CHANNEL_MAP_READ_WRITE);
+        CHECK(fake.binding(0x424).permissions == DRM_TEGRA_CHANNEL_MAP_READ_WRITE);
+        for (auto slot : {current, forward, backward}) {
+            CHECK(fake.binding(slot).flags == DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
+            CHECK(fake.binding(slot + 0x44).flags == DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
+            CHECK(fake.binding(slot + 0x44).offset == 131072);
+        }
+        CHECK(fake.read_binding(0x408, stream.bytes.size()) == stream.bytes);
+        CHECK(first.layout.block_height == 4 && first.layout.uv_offset == 131072);
+
+        const auto future = decoder.decode(p, stream, &first);
+        const auto future_map = fake.binding(current).mapping;
+        CHECK(fake.binding(forward).mapping == first_map && fake.binding(backward).mapping == first_map);
+        const auto open_gop = decoder.decode(picture, stream, &future);
+        const auto new_intra_map = fake.binding(current).mapping;
+        CHECK(fake.binding(forward).mapping == future_map && fake.binding(backward).mapping == future_map);
+        CHECK(new_intra_map != future_map && new_intra_map != first_map);
+        const auto non_anchor = decoder.decode(b, stream, &future, &open_gop);
+        CHECK(fake.binding(forward).mapping == future_map && fake.binding(backward).mapping == new_intra_map);
+        rejects<std::invalid_argument>([&] { decoder.decode(p, stream, &non_anchor); });
+        auto out_of_range_slice = stream;
+        out_of_range_slice.bytes[3] = std::byte{16};
+        rejects<std::invalid_argument>([&] { decoder.decode(picture, out_of_range_slice); });
+        rejects<std::invalid_argument>([&] { other.decode(picture, stream, &first); });
+        CHECK(fake.nvdec_submits == 4);
+
+        fake.outcome = Outcome::macroblock_error;
+        rejects<std::runtime_error>([&] { decoder.decode(p, stream, &open_gop); });
+        CHECK(!open_gop.poisoned());
+        rejects<std::invalid_argument>([&] { decoder.decode(p, stream, &open_gop); });
+        fake.outcome = Outcome::success;
+        const auto recovered = decoder.decode(picture, stream);
+        fake.outcome = Outcome::no_status;
+        rejects<std::runtime_error>([&] { decoder.decode(b, stream, &open_gop, &recovered); });
+        CHECK(open_gop.poisoned() && recovered.poisoned() && !first.poisoned());
+        CHECK(fake.last_job_mapped());
+        rejects<std::logic_error>([&] { decoder.decode(picture, stream); });
+        CHECK(fake.nvdec_submits == 7);
+    }
+    CHECK(fake.empty());
+}
