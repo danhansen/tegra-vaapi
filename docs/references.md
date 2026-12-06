@@ -1836,3 +1836,36 @@ pictures matched direct NVDEC byte for byte. Against native
 FFmpeg software the largest pixel error was three code values
 and the largest mean for any frame plane was 0.033.
 [Stock FFmpeg MPEG-4 VA callback](https://www.ffmpeg.org/doxygen/trunk/vaapi__mpeg4_8c_source.html) · [Published Tegra MPEG-4 submission reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328559.html)
+
+
+### Interlaced MPEG-4 Advanced Simple through VA-API
+
+`mpeg4-interlace-KNqVP2Y0/` retains the true interlaced source
+clips, raw NVIDIA reconstructions, guarded and live traces,
+and the exact comparisons. The 320×240 and 854×480 I/P/B
+fixtures cover both field orders, including alternate scan.
+The 720×486 I/P clip covers visible cropping at uneven
+macroblock height. The 24000/1001 I/P/B clip exercises timing
+whose raw timestamp distances are 3003 and 1001 or 2002.
+
+The vendor programs split-field reconstructions with separate
+base offsets and uses XBAR sector order in the CPU capture.
+Its exported linear output from the wrapper is corrupted.
+Untiling the raw fenced planes, weaving the fields, and sorting
+by presentation timestamp recovers the vendor reference. On
+the fractional fixture the vendor uses frame distances of 3
+and 1 or 2. Passing the raw timestamp distances to NVDEC
+changed 414 samples. Normalizing to frame intervals eliminated
+every difference against the raw vendor output.
+
+All 96 pictures match between standalone direct NVDEC and VA.
+The 36 I/P pictures pass the software pixel checks. Of the
+60 I/P/B pictures, 59 match raw NVIDIA reconstruction exactly.
+NVMPi never submits the last coded B picture of the 854×480
+bottom-first stream, which is display index 10. The VA driver
+returns all twelve. The extra picture differs from software
+by at most two sample levels. The tested B-picture differences
+against software on the other frames are also present in the
+raw NVIDIA output. The progressive 320×240 vendor gate and
+all host tests passed.
+[FFmpeg's Tegra MPEG-4 setup reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328559.html) · [NVIDIA block-linear sector addressing](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/a/0/8/a0808d84bcb2524b5ee54ddea208b294887cd42e.pdf#page=245)

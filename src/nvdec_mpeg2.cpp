@@ -246,12 +246,17 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg4Picture &picture, const std::byte *vo
 {
     if (!supports_mpeg4_extent(picture.width, picture.height) ||
         vop_size > max_mpeg4_payload_bytes(picture.width, picture.height))
-        throw std::invalid_argument("MPEG-4 VOP exceeds the qualified progressive transport layout");
+        throw std::invalid_argument("MPEG-4 VOP exceeds the qualified transport extent");
     const auto layout = progressive_layout(picture.width, picture.height);
     const auto stream = mpeg4_vop_stream(vop, vop_size);
-    const auto setup = mpeg4_progressive_setup(picture, stream.size(), layout.stride);
     std::lock_guard lock(mutex_);
-    return submit_picture(MpegVersion::mpeg4, picture.type + 1, layout, setup, stream, {}, {forward, backward});
+    auto timing = mpeg4_timing_;
+    if (!work_ || work_->version != MpegVersion::mpeg4)
+        timing = {};
+    const auto setup = mpeg4_picture_setup(timing.normalize(picture), stream.size(), layout.stride);
+    auto result = submit_picture(MpegVersion::mpeg4, picture.type + 1, layout, setup, stream, {}, {forward, backward});
+    mpeg4_timing_ = timing;
+    return result;
 }
 
 Mpeg2Decoded NvdecMpeg2::decode(const Vc1Picture &picture, const std::vector<std::byte> &annex_b,

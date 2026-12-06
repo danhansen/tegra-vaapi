@@ -570,8 +570,19 @@ padding. The shared NVDEC path appends its measured end records.
 When resynchronization is enabled, the packet markers and their
 headers stay in-band. The firmware takes one picture submission
 and parses the packet boundaries internally. The frontend rejects
-data partitioning, sprites, interlaced pictures and partial
-VOP payloads. Video-packet header extensions remain unqualified.
+data partitioning, sprites and partial VOP payloads.
+Video-packet header extensions remain unqualified.
+
+Interlaced Advanced Simple uses a frame submission with the VOL
+interlace flag, VOP field order and alternate scan. The decoder
+keeps both fields in one woven reconstruction and VIC reads
+one visible frame. An interlaced B-VOP establishes the frame
+cadence from the first preceding-anchor distance. Normalize
+both B-VOP reference distances from timestamp ticks to frame
+intervals before the firmware applies field parity. Preserve
+the interval across reference pictures and reset it when
+geometry or time-increment resolution changes. Reject B timing
+off that cadence before submission.
 
 ## Native 12-bit 4:2:0 readback
 

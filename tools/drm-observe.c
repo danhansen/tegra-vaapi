@@ -34,7 +34,7 @@ static int nvjpg_capture;
 static int hevc_capture;
 static int mpeg2_capture;
 static int vc1_capture;
-static int mpeg4_capture;
+static int mpeg4_capture, mpeg4_reconstruction;
 static int vp9_capture;
 static int vp9_segments;
 static int vp8_capture;
@@ -66,6 +66,7 @@ static void initialize(void)
     mpeg2_capture = getenv("TEGRA_DRM_MPEG2_SETUP") != NULL;
     vc1_capture = getenv("TEGRA_DRM_VC1_SETUP") != NULL;
     mpeg4_capture = getenv("TEGRA_DRM_MPEG4_SETUP") != NULL;
+    mpeg4_reconstruction = getenv("TEGRA_DRM_MPEG4_RECON") != NULL;
     vp9_capture = getenv("TEGRA_DRM_VP9_SETUP") != NULL;
     vp9_segments = getenv("TEGRA_DRM_VP9_SEGMENTS") != NULL;
     vp8_capture = getenv("TEGRA_DRM_VP8_SETUP") != NULL;
@@ -167,6 +168,7 @@ struct status_target {
     struct after_target status, motion, motion_writer, counts, jpeg_packet;
     struct after_target vp8_setup, vp8_probabilities, vp8_history;
     struct after_target vp9_segment_input, vp9_segment_output;
+    struct after_target mpeg4_luma, mpeg4_chroma;
     struct after_target vp9_encode[sizeof(vp9_encode_samples) / sizeof(vp9_encode_samples[0])];
 };
 
@@ -409,7 +411,8 @@ static int has_after_targets(const struct status_target *target)
     for (size_t i = 0; i < sizeof(target->vp9_encode) / sizeof(target->vp9_encode[0]); ++i)
         if (target->vp9_encode[i].fd >= 0)
             return 1;
-    return target->status.fd >= 0 || target->motion.fd >= 0 || target->motion_writer.fd >= 0 ||
+    return target->mpeg4_luma.fd >= 0 || target->mpeg4_chroma.fd >= 0 ||
+           target->status.fd >= 0 || target->motion.fd >= 0 || target->motion_writer.fd >= 0 ||
            target->counts.fd >= 0 || target->jpeg_packet.fd >= 0 || target->vp8_setup.fd >= 0 ||
            target->vp8_probabilities.fd >= 0 || target->vp8_history.fd >= 0 ||
            target->vp9_segment_input.fd >= 0 || target->vp9_segment_output.fd >= 0;
@@ -524,6 +527,11 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
             const int stream = method == 0x408;
             record_mapping_payload(id, fd, context, method, reloc,
                                    stream ? "stream.before" : "slices.before", stream ? 65536 : 4096, 1);
+        }
+        if (mpeg4_reconstruction && codec == 4 && (method == 0x430 || method == 0x474)) {
+            struct after_target *target = method == 0x430 ? &status->mpeg4_luma : &status->mpeg4_chroma;
+            // Bound captures of the split-field qualification fixtures.
+            select_after(fd, context, method, reloc, target, 0, 512 * 1024, 1);
         }
         if (mpeg4_capture && codec == 4 && method == 0x408)
             record_mapping_payload(id, fd, context, method, reloc, "stream.before", 65536, 1);
@@ -809,6 +817,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         .jpeg_packet.fd = -1,
         .vp8_setup.fd = -1, .vp8_probabilities.fd = -1, .vp8_history.fd = -1,
         .vp9_segment_input.fd = -1, .vp9_segment_output.fd = -1,
+        .mpeg4_luma.fd = -1, .mpeg4_chroma.fd = -1,
     };
     for (size_t i = 0; i < sizeof(status.vp9_encode) / sizeof(status.vp9_encode[0]); ++i)
         status.vp9_encode[i].fd = -1;
@@ -885,6 +894,8 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
             fputc('\n', log_file);
         }
         record_after(number, fd, "status.after", &status.status, waited);
+        record_after(number, fd, "mpeg4.luma.after", &status.mpeg4_luma, waited);
+        record_after(number, fd, "mpeg4.chroma.after", &status.mpeg4_chroma, waited);
         record_after(number, fd, "jpeg.packet.after", &status.jpeg_packet, waited);
         record_after(number, fd, "motion.after", &status.motion, waited);
         release_target(&status.motion_writer);

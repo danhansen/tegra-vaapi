@@ -744,6 +744,8 @@ VAStatus Display::enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data)
 
 VAStatus Display::enqueue_mpeg4(Picture &picture, Mpeg4DecodeData data)
 {
+    if (data.picture.interlaced && picture.profile != VAProfileMPEG4AdvancedSimple)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     return enqueue_referenced(picture, std::move(data));
 }
 

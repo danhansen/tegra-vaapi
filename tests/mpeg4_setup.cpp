@@ -39,7 +39,7 @@ int main()
     picture.backward_code = 2;
     picture.intra.fill(16);
     picture.non_intra.fill(17);
-    const auto setup = mpeg4_progressive_setup(picture, stream.size(), 320);
+    const auto setup = mpeg4_picture_setup(picture, stream.size(), 320);
     CHECK(setup[0x48] == byte{21} && setup[0x5c] == byte{5} && setup[0x5e] == byte{12});
     CHECK(setup[0x88] == byte{37});
     CHECK(setup[0x8c] == byte{3} && setup[0x90] == byte{3} &&
@@ -47,5 +47,28 @@ int main()
     CHECK(setup[0xa2] == byte{2} && setup[0xa9] == byte{2});
     CHECK(setup[0xb0] == byte{16} && setup[0xf0] == byte{17});
     picture.past_distance = 3;
-    rejects([&] { mpeg4_progressive_setup(picture, stream.size(), 320); });
+    rejects([&] { mpeg4_picture_setup(picture, stream.size(), 320); });
+
+    Mpeg4FieldTiming timing;
+    picture.interlaced = true;
+    picture.top_field_first = true;
+    picture.alternate_scan = true;
+    picture.time_resolution = 24000;
+    picture.time_bits = 15;
+    picture.reference_distance = 3003;
+    picture.past_distance = 1001;
+    const auto first = mpeg4_picture_setup(timing.normalize(picture), stream.size(), 320);
+    CHECK(first[0x8c] == byte{3} && first[0x90] == byte{3} &&
+          first[0x94] == byte{1} && first[0x98] == byte{1});
+    CHECK(first[0xa4] == byte{1} && first[0xab] == byte{1} && first[0xac] == byte{1});
+    picture.reference_distance = 4004;
+    picture.past_distance = 2002;
+    const auto next = timing.normalize(picture);
+    CHECK(next.reference_distance == 4 && next.past_distance == 2);
+    ++picture.past_distance;
+    rejects([&] { timing.normalize(picture); });
+    picture.time_resolution = 24;
+    picture.reference_distance = 3;
+    picture.past_distance = 1;
+    CHECK(timing.normalize(picture).past_distance == 1);
 }

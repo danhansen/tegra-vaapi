@@ -77,6 +77,7 @@ private:
     std::unique_ptr<Workspace> work_;
     std::shared_ptr<const Mpeg2Backing> pending_;
     std::array<std::shared_ptr<const Mpeg2Backing>, 2> pending_anchors_;
+    Mpeg4FieldTiming mpeg4_timing_;
     std::uint32_t picture_index_ = 0;
     bool needs_intra_ = true;
     std::mutex mutex_;

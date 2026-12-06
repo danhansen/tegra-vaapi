@@ -37,6 +37,28 @@ unsigned mpeg4_time_bits(unsigned resolution)
     return bits;
 }
 
+Mpeg4Picture Mpeg4FieldTiming::normalize(Mpeg4Picture picture)
+{
+    if (width_ != picture.width || height_ != picture.height || resolution_ != picture.time_resolution) {
+        width_ = picture.width;
+        height_ = picture.height;
+        resolution_ = picture.time_resolution;
+        frame_ticks_ = 0;
+    }
+    if (!picture.interlaced || picture.type != 2)
+        return picture;
+
+    // The first intervening B picture establishes the frame interval.
+    // Normalize both firmware distances before it applies field parity.
+    if (!frame_ticks_)
+        frame_ticks_ = picture.past_distance;
+    if (!frame_ticks_ || picture.reference_distance % frame_ticks_ || picture.past_distance % frame_ticks_)
+        throw std::invalid_argument("interlaced MPEG-4 B-VOP is off the established frame cadence");
+    picture.reference_distance /= frame_ticks_;
+    picture.past_distance /= frame_ticks_;
+    return picture;
+}
+
 std::vector<std::byte> mpeg4_vop_stream(const std::byte *data, std::size_t size)
 {
     if (!data || size < 5 || size > std::numeric_limits<std::uint32_t>::max() - eos.size() ||
@@ -50,7 +72,7 @@ std::vector<std::byte> mpeg4_vop_stream(const std::byte *data, std::size_t size)
     return stream;
 }
 
-Mpeg4FirmwareSetup mpeg4_progressive_setup(const Mpeg4Picture &picture, std::size_t stream_size, unsigned pitch)
+Mpeg4FirmwareSetup mpeg4_picture_setup(const Mpeg4Picture &picture, std::size_t stream_size, unsigned pitch)
 {
     if (!picture.width || !picture.height || picture.width > 4095 || picture.height > 4095 ||
         pitch < picture.width || pitch % 64 || !picture.time_bits || picture.time_bits > 16 ||
@@ -58,9 +80,10 @@ Mpeg4FirmwareSetup mpeg4_progressive_setup(const Mpeg4Picture &picture, std::siz
         !picture.backward_code || picture.backward_code > 7 || !picture.reference_distance ||
         !picture.past_distance || picture.reference_distance > 65535 ||
         (picture.type == 2 && picture.past_distance >= picture.reference_distance) ||
+        (!picture.interlaced && (picture.top_field_first || picture.alternate_scan)) ||
         stream_size <= eos.size() + 4 || stream_size > std::numeric_limits<std::uint32_t>::max() ||
         has_zero_weight(picture.intra) || has_zero_weight(picture.non_intra))
-        throw std::invalid_argument("invalid MPEG-4 progressive firmware picture");
+        throw std::invalid_argument("invalid MPEG-4 firmware picture");
 
     Mpeg4FirmwareSetup setup{};
     const unsigned width = (picture.width + 15) & ~15U;
@@ -84,10 +107,13 @@ Mpeg4FirmwareSetup mpeg4_progressive_setup(const Mpeg4Picture &picture, std::siz
     write(setup, 0x98, 4, picture.past_distance);
     write(setup, 0xa0, 2, picture.forward_code);
     write(setup, 0xa2, 2, picture.backward_code);
+    write(setup, 0xa4, 1, picture.interlaced);
     write(setup, 0xa5, 1, picture.matrix_quantization);
     write(setup, 0xa6, 1, picture.quarter_sample);
     write(setup, 0xa9, 1, picture.type);
     write(setup, 0xaa, 1, picture.rounding);
+    write(setup, 0xab, 1, picture.alternate_scan);
+    write(setup, 0xac, 1, picture.top_field_first);
     for (unsigned i = 0; i < picture.intra.size(); ++i) {
         write(setup, 0xb0 + i, 1, picture.intra[i]);
         write(setup, 0xf0 + i, 1, picture.non_intra[i]);

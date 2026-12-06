@@ -104,6 +104,7 @@ Layer parse_layer(Bits bits)
     bits.marker();
     layer.resolution = bits.read(16);
     bits.marker();
+    picture.time_resolution = layer.resolution;
     picture.time_bits = tegra::mpeg4_time_bits(layer.resolution);
     if (bits.read(1))
         bits.read(picture.time_bits); // Fixed VOP increment.
@@ -112,10 +113,10 @@ Layer parse_layer(Bits bits)
     bits.marker();
     picture.height = bits.read(13);
     bits.marker();
-    const bool interlaced = bits.read(1);
+    picture.interlaced = bits.read(1);
     const bool obmc_disabled = bits.read(1);
-    if (interlaced || !obmc_disabled || bits.read(version == 1 ? 1 : 2) || bits.read(1))
-        throw std::invalid_argument("unsupported interlaced, OBMC, sprite or non-8-bit MPEG-4 layer");
+    if (!obmc_disabled || bits.read(version == 1 ? 1 : 2) || bits.read(1))
+        throw std::invalid_argument("unsupported OBMC, sprite or non-8-bit MPEG-4 layer");
     picture.matrix_quantization = bits.read(1);
     if (picture.matrix_quantization) {
         picture.intra = bits.read(1) ? bits.matrix() : default_intra;
@@ -181,6 +182,10 @@ tegra::Mpeg4Picture parse_picture(Bits bits, const Layer &layer, Clock &clock)
     if (picture.type == 1)
         picture.rounding = bits.read(1);
     bits.read(3); // Intra DC VLC threshold.
+    if (picture.interlaced) {
+        picture.top_field_first = bits.read(1);
+        picture.alternate_scan = bits.read(1);
+    }
     if (!bits.read(5))
         throw std::invalid_argument("zero MPEG-4 VOP quantizer");
     if (picture.type != 0)
@@ -273,9 +278,11 @@ int main(int argc, char **argv)
             const std::filesystem::path out(argv[2]);
             if (!std::filesystem::create_directory(out))
                 throw std::invalid_argument("MPEG-4 output directory already exists");
+            tegra::Mpeg4FieldTiming timing;
             replay(data, limit, [&](auto index, const auto &picture, const auto *vop, auto size) {
                 const auto stream = tegra::mpeg4_vop_stream(vop, size);
-                const auto setup = tegra::mpeg4_progressive_setup(picture, stream.size(), (picture.width + 63) & ~63U);
+                const auto setup = tegra::mpeg4_picture_setup(timing.normalize(picture), stream.size(),
+                                                             (picture.width + 63) & ~63U);
                 const auto name = std::to_string(index);
                 write(out / (name + ".setup"), setup.data(), setup.size());
                 write(out / (name + ".stream"), stream.data(), stream.size());

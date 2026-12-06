@@ -311,6 +311,28 @@ and packet macroblock addresses. Require exact equality against
 the direct NVDEC readback and check native software pixels with
 `tools/check-mpeg2-pixels.py --mpeg4`.
 
+For interlaced MPEG-4 Advanced Simple, generate genuinely
+time-separated fields with 48 Hz `testsrc2`,
+`tinterlace=interleave_top` or `interleave_bottom`, and
+`-c:v mpeg4 -flags +ildct+ilme -g 6 -q:v 3 -profile:v 15
+-mpeg_quant 1`. Use alternate scan on bottom-first clips.
+Test I/P with `-bf 0` at 320×240 and 720×486, and I/P/B
+with `-bf 2` at 320×240 and 854×480. Repeat 320×240 top-first
+I/P/B at 48000/1001 input to obtain 24000/1001 coded frames.
+Generate twelve coded frames per clip and extract a VOL-bearing
+elementary stream with `dump_extra=freq=keyframe`.
+
+Run `tools/check-vaapi-mpeg4-interlace`. Require complete
+direct and VA output, one NVDEC and VIC job per picture, exact
+direct/VA agreement and correct display order. For the B clips,
+run the vendor with `TEGRA_DRM_MPEG4_RECON=1`. Use
+`tools/extract-mpeg4-field-reference.py` with the individually
+captured planes and coded-order PTS. For the 854×480 bottom-first
+sample, use PTS for the first eleven coded packets, after
+checking the omitted packet against the coded-stream trace.
+Require exact raw reconstruction agreement for those eleven
+and check the omitted picture against native software.
+
 Capture the 1280×720 Main12 and Profile 2 12-bit references with
 `tools/capture-p012-decode` and the pinned P012-capable vendor build.
 Verify native first commands under the submit guard, then compare

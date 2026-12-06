@@ -55,7 +55,7 @@ std::vector<std::byte> make_vop(const Mpeg4Picture &p, const VASliceParameterBuf
 {
     VopHeader header;
     const unsigned type_bits = p.type == 1 ? 4 : p.type == 2 ? 6 : 0;
-    const unsigned natural_size = 14 + p.time_bits + type_bits;
+    const unsigned natural_size = 14 + p.time_bits + type_bits + (p.interlaced ? 2 : 0);
     const unsigned modulo = (8 + slice.macroblock_offset - natural_size % 8) % 8;
 
     // VA supplies reference distances separately but omits the absolute
@@ -71,6 +71,10 @@ std::vector<std::byte> make_vop(const Mpeg4Picture &p, const VASliceParameterBuf
     if (p.type == 1)
         header.put(p.rounding, 1);
     header.put(dc_threshold, 3);
+    if (p.interlaced) {
+        header.put(p.top_field_first, 1);
+        header.put(p.alternate_scan, 1);
+    }
     header.put(slice.quant_scale, 5);
     if (p.type != 0)
         header.put(p.forward_code, 3);
@@ -93,9 +97,9 @@ VAStatus Mpeg4Input::append(VABufferType type, unsigned element_size, const std:
         const auto &vop = p.vop_fields.bits;
         if (!NvdecMpeg2::supports_mpeg4_extent(p.vop_width, p.vop_height) || !p.vop_time_increment_resolution ||
             p.quant_precision != 5 || vol.short_video_header || vol.chroma_format != 1 ||
-            vol.interlaced || !vol.obmc_disable || vol.sprite_enable || p.no_of_sprite_warping_points ||
-            vol.data_partitioned || vol.reversible_vlc ||
-            vop.vop_coding_type > 2 || vop.top_field_first || vop.alternate_vertical_scan_flag)
+            !vol.obmc_disable || vol.sprite_enable || p.no_of_sprite_warping_points ||
+            vol.data_partitioned || vol.reversible_vlc || vop.vop_coding_type > 2 ||
+            (!vol.interlaced && (vop.top_field_first || vop.alternate_vertical_scan_flag)))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if ((vop.vop_coding_type != 0 && p.forward_reference_picture == VA_INVALID_SURFACE) ||
             (vop.vop_coding_type == 2 && p.backward_reference_picture == VA_INVALID_SURFACE))
@@ -149,11 +153,15 @@ Mpeg4DecodeData Mpeg4Input::finish(unsigned width, unsigned height) const
     picture.width = width;
     picture.height = height;
     picture.type = vop.vop_coding_type;
-    picture.time_bits = mpeg4_time_bits(p.vop_time_increment_resolution);
+    picture.time_resolution = p.vop_time_increment_resolution;
+    picture.time_bits = mpeg4_time_bits(picture.time_resolution);
     picture.resync_disabled = vol.resync_marker_disable;
     picture.matrix_quantization = vol.quant_type;
     picture.quarter_sample = vol.quarter_sample;
     picture.rounding = picture.type == 1 && vop.vop_rounding_type;
+    picture.interlaced = vol.interlaced;
+    picture.top_field_first = vop.top_field_first;
+    picture.alternate_scan = vop.alternate_vertical_scan_flag;
     if (picture.type != 0)
         picture.forward_code = p.vop_fcode_forward;
     if (picture.type == 2) {
