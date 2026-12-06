@@ -337,6 +337,36 @@ anchor, P pictures require a forward anchor, and B pictures require
 both. Reject field pictures, interlaced frame pictures, partial
 slices and separate chroma matrices before submitting a job.
 
+## MPEG-4 Part 2 picture submission
+
+The firmware takes a complete VOP with its start code and two eight-byte
+sequence-end records. The layer header supplies visible geometry, time
+increment width, resynchronization mode and quantization matrices. It
+does not enter the submitted VOP stream. Compute B-picture distance from
+the previous reference and the interval between both references using
+VOP timestamps across time-base changes. Keep the earlier and later
+reference generations through the fence and display B pictures before
+the later anchor. The captured progressive setup repeats these distances
+in both firmware slots.
+
+On the first 320×240 Simple and Advanced Simple cases, the vendor uses
+application 4 and control 0x2054. Setup and coded input are read-only.
+Bind colocated motion at 0x414, history at 0x418, histogram at 0x420,
+picture scratch at 0x4b8 and status at 0x424. They use read-write
+mappings. The colocated and history backings are 20 KiB and 12 KiB.
+The setup gives 37 history units of 256 bytes and a 1 KiB scratch
+extent. The decoded, forward and backward picture slots use the same
+sector-stored pitch and plane split as the measured progressive MPEG-2
+case. Preserve opaque temporal state across pictures and stop reuse
+after ambiguous completion.
+
+The current offline parser covers rectangular, progressive, coded I/P/B
+VOPs. Resynchronization, quantization mode, quarter-sample mode and
+rounding are represented explicitly. Qualify their combinations with
+appropriate fixtures before advertising the corresponding feature.
+Sprite, field and data-partitioned streams need separate capture and VA
+qualification. [NVIDIA firmware record](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvdec_drv.h) · [Published Tegra MPEG-4 command draft](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328559.html)
+
 ## Native GEM diagnostics
 
 The DRM observer snapshots an exported DMA-BUF through an observer-owned

@@ -1118,3 +1118,25 @@ The direct functionality is verified. Stock FFmpeg 9.0.2 lists
 MPEG-2 VA acceleration and has no equivalent MPEG-1 VA entry point.
 The driver therefore still exposes only the MPEG-2 profile through
 VA. [FFmpeg MPEG-1 and MPEG-2 decoder registrations](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/mpeg12dec.c)
+
+### MPEG-4 Part 2 vendor capture and progressive setup
+
+`mpeg4-reference-20261206T031712Z/` retains the vendor image and
+binary hashes, input streams, decoded pixels, and traces for two
+320×240 fixtures. Simple Profile uses I/P pictures and scalar
+quantization. Advanced Simple uses I/P/B pictures and MPEG
+quantization. Each decoded 12 pictures through NVDEC with successful
+diagnostic fences and no NVDEC or SMMU faults. The worst differences
+against independent software were three sample values in Simple and
+two in Advanced Simple. The worst frame chroma mean differences
+were 0.103 and 0.037 respectively.
+
+For replay, the elementary stream must include the layer header.
+Use `-bsf:v dump_extra=freq=keyframe` when extracting it from these
+Matroska inputs. The offline parser reproduced all 24 full setup
+snapshots and coded VOP inputs byte for byte, including MPEG-4
+B-picture reference distances, quantization matrices and the
+16-byte sequence-end trailer. `simple-comparison.json` and
+`asp-comparison.json` record hashes per firmware job. The 19 host
+tests passed. Native command submission and VA translation are
+still separate work.

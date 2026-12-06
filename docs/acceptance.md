@@ -127,6 +127,14 @@ controls, and compare the live setup records with
 to qualify display order and decode fidelity. The stock FFmpeg VA
 case remains in the software fallback gate.
 
+For MPEG-4 Part 2, capture with the `--mpeg4` mode of
+`tools/capture-mpeg2-decode`. Keep the layer header in the elementary
+input passed to `tegra-mpeg4-setup`. Use
+`tools/check-mpeg2-reference.py --mpeg4` to compare the setup and VOP
+bytes with each fenced vendor record. The direct and VA tests must
+also check opaque workspace lifetimes, B-picture timing and ordering,
+and independent software output.
+
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
 to test unadvertised profiles without submitting engine work. The gate generates
 small fixtures, verifies the loaded module and the codec rejection, and compares
