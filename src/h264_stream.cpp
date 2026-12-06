@@ -5,6 +5,19 @@
 #include <stdexcept>
 
 namespace tegra {
+
+std::optional<unsigned> h264_mvc_view(const std::byte *nal, std::size_t size)
+{
+    if (size < 5 || (std::to_integer<unsigned>(nal[0]) & 0x9f) != 20 ||
+        (std::to_integer<unsigned>(nal[1]) & 0x80))
+        return std::nullopt;
+    const auto low = std::to_integer<unsigned>(nal[3]);
+    const auto view = (std::to_integer<unsigned>(nal[2]) << 2) | (low >> 6);
+    if (!(low & 1) || !view)
+        return std::nullopt;
+    return view;
+}
+
 namespace {
 
 constexpr std::array start_code{std::byte{0}, std::byte{0}, std::byte{1}};

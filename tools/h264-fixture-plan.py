@@ -78,7 +78,7 @@ def mvc_plan(payloads, parser):
         print(*data, len(slots), *(v for ref in slots for v in ref),
               *(v for start, count in zip((688, 704), counts)
                 for v in (count, *payload[start:start + count])))
-        if flags & 16:
+        if flags & 16 or view == 0:
             backings[(current >> 2) & 127] = picture
 
 

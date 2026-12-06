@@ -1477,3 +1477,28 @@ FFmpeg 9.0.2 VA run decoded the 12 base-view frames exactly.
 Dependent-view VA submission remains to be qualified. The pinned
 FFmpeg H.264 decoder has no MVC view-selection option.
 [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h) · [FFmpeg MVC software decoder proposal](https://www.mail-archive.com/ffmpeg-devel%40ffmpeg.org/msg190357.html)
+
+
+### H.264 Stereo High dependent-view qualification through VA-API
+
+`h264-mvc-A8zx5FZ5/va-qualified/` and
+`h264-mvc-A8zx5FZ5/b-frames/va-qualified/` retain the I/P and
+B-picture qualification. Generate the second fixture with the
+same JM Stereo High configuration and the recorded SPS fix.
+Use 12 frames of 1280×720 `testsrc2` at 24 fps and its mirror
+as the two sources. Set `NumberBFrames=2`, `HierarchicalCoding=0`,
+`FrameSkip=0`, `SearchRange=16` and `Transform8x8Mode=0`.
+Decode both views independently with JM and retain them as the
+grouped NV12 oracle for the test.
+
+The client uses standard libva picture and slice buffers and a
+single Stereo High decode context with distinct per-view
+surfaces. All twelve frames of each requested view matched JM
+byte for byte in display order on both streams. Both-view output
+required 24 NVDEC and 24 VIC jobs per stream. Base-only required
+12 NVDEC and 12 VIC jobs. Dependent-only required 24 NVDEC and
+12 VIC jobs because prediction still uses the base view.
+The B fixture exercises non-temporal base pictures that are
+retained for their dependent views. Stock FFmpeg 9.0.2 still
+uses the separately verified base-only path.
+[libva Stereo High profile](https://intel.github.io/libva/group__api__core.html) · [GStreamer MVC VA buffers](https://github.com/GStreamer/gstreamer-vaapi/blob/master/gst-libs/gst/vaapi/gstvaapidecoder_h264.c)

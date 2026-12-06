@@ -81,12 +81,9 @@ void validate(const H264SliceStream &stream, const H264Picture &picture)
             throw std::invalid_argument("H.264 slice NAL contradicts its picture parameters");
         const auto type = nal & 31;
         if (picture.mvc && picture.mvc->view_id) {
-            if (type != 20 || stream.offsets[index + 1] - pos < 8)
-                throw std::invalid_argument("expected H.264 MVC slice extension");
-            const unsigned mvc_flags = std::to_integer<unsigned>(stream.bytes[pos + 4]);
-            const unsigned view_low = std::to_integer<unsigned>(stream.bytes[pos + 6]);
-            const unsigned view = (std::to_integer<unsigned>(stream.bytes[pos + 5]) << 2) | (view_low >> 6);
-            if ((mvc_flags & 0x80) || !(view_low & 1) || view != picture.mvc->view_id || picture.idr)
+            const auto view = h264_mvc_view(stream.bytes.data() + pos + 3,
+                                            stream.offsets[index + 1] - pos - 3);
+            if (!view || *view != picture.mvc->view_id || picture.idr)
                 throw std::invalid_argument("unsupported H.264 MVC extension header");
         } else if (type != (picture.idr ? 5U : 1U)) {
             throw std::invalid_argument("H.264 slice NAL contradicts its picture type");
@@ -337,7 +334,7 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     std::vector<H264Slots::PictureId> mvc_retained;
     if (picture.mvc) {
         view = picture.mvc->view_id != 0;
-        if (!picture.idr && view != unsigned(awaiting_dependent_view_))
+        if (view && !awaiting_dependent_view_)
             throw std::invalid_argument("H.264 MVC pictures must arrive in base/dependent order");
         if (view && dependent_view_id_ && dependent_view_id_ != picture.mvc->view_id)
             throw std::invalid_argument("H.264 MVC dependent view changed without an IDR");
@@ -357,7 +354,7 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
         }
         if (picture.reference)
             mvc_retained.push_back(picture.id);
-        if (!picture.idr)
+        if (!picture.idr && (view || !awaiting_dependent_view_))
             for (const auto id : mvc_live_[1 - view])
                 if (std::find(reference_ids.begin(), reference_ids.end(), id) == reference_ids.end())
                     reference_ids.push_back(id);
@@ -493,7 +490,7 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     auto done = std::move(pending_);
     slots_.commit(plan);
     if (picture.mvc) {
-        if (picture.idr) {
+        if (picture.idr || (mvc_base && awaiting_dependent_view_)) {
             mvc_live_[1].clear();
             dependent_view_id_ = 0;
         }

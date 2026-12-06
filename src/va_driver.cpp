@@ -246,7 +246,7 @@ bool hevc_decode_profile(VAProfile profile)
 
 bool decode_profile(VAProfile profile)
 {
-    return h264_profile(profile) || hevc_decode_profile(profile) ||
+    return h264_profile(profile) || profile == VAProfileH264StereoHigh || hevc_decode_profile(profile) ||
            (vp8_exposed && vp8_profile(profile)) || (vp9_exposed && vp9_profile(profile)) ||
            (mpeg2_exposed && mpeg2_profile(profile)) || (mpeg4_exposed && mpeg4_profile(profile));
 }
@@ -368,6 +368,8 @@ VAStatus profiles(VADriverContextP ctx, VAProfile *out, int *count)
     for (const auto profile : h264_profiles)
         if (state.h264_available || (encode_profile(profile) && state.encode_available))
             out[(*count)++] = profile;
+    if (state.h264_available)
+        out[(*count)++] = VAProfileH264StereoHigh;
     if (state.h264_available || state.encode_available) {
         out[(*count)++] = VAProfileHEVCMain;
         out[(*count)++] = VAProfileHEVCMain10;
@@ -1338,7 +1340,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         auto state = std::make_unique<Display>(drm->fd);
         ctx->version_major = VA_MAJOR_VERSION;
         ctx->version_minor = VA_MINOR_VERSION;
-        ctx->max_profiles = 8 + h264_profiles.size() + (vp8_exposed ? 1 : 0) + (vp9_exposed ? 1 : 0) + (mpeg2_exposed ? 1 : 0) + (mpeg4_exposed ? 2 : 0) + (p012_exposed ? 1 : 0);
+        ctx->max_profiles = 9 + h264_profiles.size() + (vp8_exposed ? 1 : 0) + (vp9_exposed ? 1 : 0) + (mpeg2_exposed ? 1 : 0) + (mpeg4_exposed ? 2 : 0) + (p012_exposed ? 1 : 0);
         ctx->max_entrypoints = 2;
         ctx->max_attributes = config_types.size();
         ctx->max_image_formats = 7 + (p012_exposed ? 1 : 0);

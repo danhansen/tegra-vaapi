@@ -82,11 +82,14 @@ VA test reads the bitstreams directly. Keep separate qualification rows
 for field parity and any additional reference modes.
 
 Use `tools/check-nvdec-h264-mvc` with the validated two-view JM
-fixture. Require twelve exact pictures per view and 24 successful
-NVDEC and VIC jobs. Independently check the base view via VA-API
-against the same software plane data. Dependent-view VA acceptance
-requires a client that submits MVC slices and their inter-view
-reference lists, and returns each requested view separately.
+fixture. Run `tools/check-vaapi-h264-mvc` with the Stereo High
+libva client on the I/P and B-picture fixtures. Require twelve
+exact pictures per requested view against JM. Both-view mode
+requires 24 NVDEC and 24 VIC jobs. Base-only mode requires 12 of
+each. Dependent-only mode requires 24 NVDEC and 12 VIC jobs.
+Both elementary stream cases must reach a blocked gather in the
+guarded check. The pinned stock FFmpeg base-only VA result is a
+separate client check.
 
 Use `tools/check-nvjpg-decode` with the SDK decoder captures and
 extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical

@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s DRIVER_DIR VA_CLIENT OBSERVER MVC_ANNEX_B VENDOR_DRM_LOG GROUPED_SOFTWARE_NV12 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+client=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+input=$(realpath -- "$4")
+vendor=$(realpath -- "$5")
+software=$(realpath -- "$6")
+out=$(realpath -m -- "$7")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVERS_PATH="$driver" LIBVA_DRIVER_NAME=tegra_direct
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION
+{
+    uname -r
+    sha256sum "$driver/tegra_direct_drv_video.so" "$client" "$observer" "$input" "$vendor" "$software"
+} > "$out/manifest.txt"
+python3 -I -B "$tools/h264-fixture-plan.py" --mvc "$vendor" > "$out/mvc.plan"
+
+if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+    env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+    "$client" "$node" "$input" "$out/mvc.plan" "$out/guard" both > "$out/guard.log" 2>&1; then
+    printf 'MVC unexpectedly completed a guarded VA decode\n' >&2
+    exit 1
+fi
+grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+
+frame_bytes=$((1280 * 720 * 3 / 2))
+for view in 0 1; do
+    dd if="$software" of="$out/software.view$view.nv12" bs="$frame_bytes" skip="$((12 * view))" count=12 status=none
+done
+for mode in both base dependent; do
+    stem="$out/$mode"
+    timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" \
+        "$client" "$node" "$input" "$out/mvc.plan" "$stem" "$mode" > "$stem.log" 2>&1
+    jobs=24
+    readbacks=12
+    if [[ $mode == base ]]; then jobs=12; fi
+    if [[ $mode == both ]]; then readbacks=24; fi
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$jobs"
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$readbacks"
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
+             awk '{sum += $1} END {print sum}')" -eq "$jobs"
+    if [[ $mode == dependent ]]; then
+        test ! -e "$stem.view0.nv12"
+    else
+        cmp "$stem.view0.nv12" "$out/software.view0.nv12"
+    fi
+    if [[ $mode == base ]]; then
+        test ! -e "$stem.view1.nv12"
+    else
+        cmp "$stem.view1.nv12" "$out/software.view1.nv12"
+    fi
+    sha256sum "$stem".view*.nv12 "$stem.drm.log" >> "$out/manifest.txt"
+    printf '%s: %s MVC hardware pictures, %s exact view readbacks\n' "$mode" "$jobs" "$readbacks"
+done

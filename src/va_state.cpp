@@ -853,6 +853,8 @@ TiledSurface Display::decode(const Decode &job)
     const auto prepare_h264 = [&](const H264FieldData &field) {
         H264Picture picture = field.picture;
         picture.id = data.picture.id;
+        std::optional<H264Reference> base;
+        VASurfaceID base_id = VA_INVALID_SURFACE;
         for (const auto &record : field.references) {
             const auto fields = h264_fields(record.flags);
             H264Reference reference{};
@@ -871,8 +873,31 @@ TiledSurface Display::decode(const Decode &job)
                 reference.id = ref->identity;
                 reference.pixels = tiled.pixels;
                 reference.field_coded = tiled.h264_field_pair || reference.fields != 3;
+                if (picture.mvc) {
+                    if (!tiled.h264_view)
+                        throw std::invalid_argument("VA MVC reference has no view");
+                    if (*tiled.h264_view != picture.mvc->view_id) {
+                        if (base || *tiled.h264_view != 0 || reference.top_order != picture.top_order ||
+                            reference.bottom_order != picture.bottom_order)
+                            throw std::invalid_argument("invalid VA MVC inter-view surface");
+                        base_id = record.picture_id;
+                        base = reference;
+                        continue;
+                    }
+                }
             }
             picture.refs.push_back(std::move(reference));
+        }
+        if (base) {
+            for (unsigned list = 0; list < 2; ++list) {
+                const auto &surfaces = data.mvc_slice_lists[list];
+                if (std::find(surfaces.begin(), surfaces.end(), base_id) != surfaces.end()) {
+                    if (picture.refs.size() >= H264Slots::reference_count)
+                        throw std::invalid_argument("VA MVC aliases exceed the firmware DPB");
+                    picture.mvc->inter_view[list].push_back(picture.refs.size());
+                    picture.refs.push_back(*base);
+                }
+            }
         }
         return picture;
     };
@@ -885,7 +910,7 @@ TiledSurface Display::decode(const Decode &job)
             session.decoder.reset();
             session.decoder = std::make_unique<NvdecH264>(device, data.max_references,
                                                          session.width, session.height,
-                                                         picture.controls.frame_mbs_only);
+                                                         picture.controls.frame_mbs_only, picture.mvc.has_value());
             session.max_references = data.max_references;
             session.h264_frame_mbs_only = picture.controls.frame_mbs_only;
             session.failed = false;
@@ -898,6 +923,8 @@ TiledSurface Display::decode(const Decode &job)
             : session.decoder->decode(data.stream, picture);
         TiledSurface tiled{std::move(output.pixels), output.layout};
         tiled.h264_field_pair = data.second_field.has_value();
+        if (picture.mvc)
+            tiled.h264_view = picture.mvc->view_id;
         return tiled;
     } catch (...) {
         // Pre-submit failures leave the decoder's committed references intact.

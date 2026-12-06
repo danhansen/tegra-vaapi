@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace tegra {
@@ -12,6 +13,8 @@ inline constexpr std::array<std::byte, 16> h264_stream_end{
     std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
     std::byte{0}, std::byte{0}, std::byte{1}, std::byte{11},
 };
+
+std::optional<unsigned> h264_mvc_view(const std::byte *nal, std::size_t size);
 
 enum class SlicePiece { complete, begin, continuation, end };
 

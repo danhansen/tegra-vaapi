@@ -17,6 +17,7 @@ struct H264DecodeData : H264FieldData {
     unsigned max_references = 0;
     VASurfaceID field_surface = VA_INVALID_SURFACE;
     std::optional<H264FieldData> second_field;
+    std::array<std::vector<VASurfaceID>, 2> mvc_slice_lists;
 };
 
 unsigned h264_fields(unsigned flags);
@@ -36,6 +37,8 @@ private:
     H264Slices stream_{4 * 1024 * 1024, 255};
     std::optional<VASliceParameterBufferH264> first_slice_;
     std::optional<bool> idr_;
+    unsigned mvc_view_ = 0;
+    std::array<std::vector<VASurfaceID>, 2> mvc_slice_lists_;
 };
 
 }  // namespace tegra::va

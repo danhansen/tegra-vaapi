@@ -157,11 +157,19 @@ temporal reference set. An IDR starts a new two-view sequence.
 The direct transport publishes each view as its own NV12 output
 after its own fence and status check.
 
-VA's H.264 picture and slice records carry the cross-view reference
-surface and slice reference lists, as used by the GStreamer MVC
-frontend. The VA driver still needs to identify the view from its
-slice, map those records to firmware DPB aliases, and qualify an
-end-to-end client that exposes the dependent surface.
+The VA driver exposes Stereo High through VLD and accepts ordinary
+H.264 picture, matrix and slice buffers. It derives the dependent
+view ID from the MVC NAL and retains referenced surface generations
+as in ordinary H.264. The decode worker distinguishes temporal
+references from the current base view using the generation's
+published view ID. It creates the firmware inter-view aliases for
+the slice reference lists that include the base backing. Both
+pictures use the same context with separate destination surfaces.
+A base-only client can submit consecutive base pictures. Skipping
+the dependent view drops its temporal reference set on the next
+successful base submission. A dependent-only output client still
+submits base pictures for cross-view prediction and downloads only
+the dependent surfaces.
 [GStreamer H.264 VA translation](https://github.com/GStreamer/gstreamer-vaapi/blob/master/gst-libs/gst/vaapi/gstvaapidecoder_h264.c)
 
 ## HEVC state required for inter pictures

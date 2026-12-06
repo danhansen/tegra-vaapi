@@ -64,10 +64,39 @@ VAStatus H264Input::append(VABufferType type, unsigned element_size,
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
             const auto fragment = piece(slice.slice_data_flag);
             if (fragment == SlicePiece::begin || fragment == SlicePiece::complete) {
-                const auto nal = std::to_integer<unsigned>(bytes[slice.slice_data_offset]) & 31;
-                if ((nal != 1 && nal != 5) || (idr_ && *idr_ != (nal == 5)))
+                const auto *data = bytes.data() + slice.slice_data_offset;
+                const auto nal = std::to_integer<unsigned>(*data) & 31;
+                unsigned view = 0;
+                if (nal == 20 && profile_ == VAProfileH264StereoHigh) {
+                    const auto mvc = h264_mvc_view(data, slice.slice_data_size);
+                    if (!mvc)
+                        return VA_STATUS_ERROR_INVALID_PARAMETER;
+                    view = *mvc;
+                } else if (nal != 1 && nal != 5) {
+                    return VA_STATUS_ERROR_INVALID_PARAMETER;
+                }
+                if (idr_ && (*idr_ != (nal == 5) || mvc_view_ != view))
                     return VA_STATUS_ERROR_INVALID_PARAMETER;
                 idr_ = nal == 5;
+                mvc_view_ = view;
+                if (view && slice.slice_type != 2) {
+                    const auto add_refs = [](auto &list, const auto &refs, unsigned count) {
+                        if (count > std::size(refs))
+                            return false;
+                        for (unsigned index = 0; index < count; ++index) {
+                            const auto &ref = refs[index];
+                            if (ref.picture_id == VA_INVALID_SURFACE || ref.flags & VA_PICTURE_H264_INVALID)
+                                break;
+                            if (std::find(list.begin(), list.end(), ref.picture_id) == list.end())
+                                list.push_back(ref.picture_id);
+                        }
+                        return true;
+                    };
+                    if (!add_refs(mvc_slice_lists_[0], slice.RefPicList0, 1U + slice.num_ref_idx_l0_active_minus1) ||
+                        (slice.slice_type == 1 &&
+                         !add_refs(mvc_slice_lists_[1], slice.RefPicList1, 1U + slice.num_ref_idx_l1_active_minus1)))
+                        return VA_STATUS_ERROR_INVALID_PARAMETER;
+                }
                 if (!first_slice_)
                     first_slice_ = slice;
             }
@@ -109,6 +138,7 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
     const auto &p = *parameters_;
     const auto &first = *first_slice_;
     const auto &sequence = p.seq_fields.bits;
+    const bool mvc = profile_ == VAProfileH264StereoHigh;
     const auto field = h264_fields(p.CurrPic.flags);
     if (p.CurrPic.picture_id != target ||
         p.picture_width_in_mbs_minus1 + 1U != h264_macroblocks(layout.width) ||
@@ -119,10 +149,10 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
         p.seq_fields.bits.residual_colour_transform_flag ||
         (p.pic_fields.bits.field_pic_flag ? (field != 1 && field != 2) : field == 1 || field == 2) ||
         (p.pic_fields.bits.entropy_coding_mode_flag && profile_ == VAProfileH264ConstrainedBaseline) ||
-        (p.pic_fields.bits.transform_8x8_mode_flag && profile_ != VAProfileH264High) ||
+        (p.pic_fields.bits.transform_8x8_mode_flag && profile_ != VAProfileH264High && !mvc) ||
         p.seq_fields.bits.pic_order_cnt_type == 1 ||
         (p.CurrPic.flags & (VA_PICTURE_H264_INVALID | VA_PICTURE_H264_NON_EXISTING)) ||
-        p.num_ref_frames > 16)
+        (mvc && !sequence.frame_mbs_only_flag) || p.num_ref_frames > 16)
         throw std::invalid_argument("picture is outside the supported 8-bit H.264 frame path");
 
 #pragma GCC diagnostic push
@@ -131,7 +161,13 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
         throw std::invalid_argument("H.264 flexible macroblock ordering is unsupported");
 #pragma GCC diagnostic pop
     H264DecodeData data;
-    data.max_references = p.num_ref_frames;
+    data.max_references = mvc ? std::min(2U * p.num_ref_frames + 1, H264Slots::reference_count)
+                            : p.num_ref_frames;
+    if (mvc) {
+        data.picture.mvc.emplace();
+        data.picture.mvc->view_id = mvc_view_;
+        data.mvc_slice_lists = mvc_slice_lists_;
+    }
     data.picture.idr = *idr_;
     data.picture.reference = p.pic_fields.bits.reference_pic_flag;
     data.picture.frame_number = p.frame_num;
@@ -168,7 +204,13 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
                     sizeof(weights_->ScalingList8x8));
     }
     data.references = references();
-    if (data.references.size() > p.num_ref_frames + (data.picture.field ? 1U : 0U))
+    if (mvc)
+        for (const auto &list : data.mvc_slice_lists)
+            for (const auto id : list)
+                if (std::none_of(data.references.begin(), data.references.end(),
+                    [&](const auto &ref) { return ref.picture_id == id; }))
+                    throw std::invalid_argument("VA MVC slice reference is missing from the DPB");
+    if (data.references.size() > p.num_ref_frames + (data.picture.field || mvc_view_ ? 1U : 0U))
         throw std::invalid_argument("too many H.264 picture references");
     data.stream = stream_.finish();
     return data;
