@@ -24,12 +24,14 @@ private:
     std::shared_ptr<const Vp8Backing> backing_;
 };
 
-// Direct VP8 transport for isolated qualification of the measured input fixtures.
+// Xavier VP8 decode with per-stream firmware history and reference pictures.
 class NvdecVp8 {
 public:
     explicit NvdecVp8(std::shared_ptr<const DrmDevice> device);
     ~NvdecVp8();
 
+    static constexpr unsigned min_width = 48, min_height = 16;
+    static constexpr unsigned max_width = 4096, max_height = 4096;
     static constexpr std::size_t max_packet_bytes = 1572864 - 4096;
     static bool supports_extent(unsigned width, unsigned height);
     Vp8Decoded decode(const std::vector<std::byte> &packet);

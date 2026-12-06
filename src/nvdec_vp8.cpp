@@ -23,7 +23,7 @@ BlockLinear420 decode_layout(const Vp8Dimensions &size)
 {
     if (size.horizontal_scale || size.vertical_scale ||
         !NvdecVp8::supports_extent(size.width, size.height))
-        throw std::invalid_argument("VP8 geometry outside the qualification fixtures");
+        throw std::invalid_argument("VP8 coded geometry outside the supported range");
     const auto pitch = static_cast<unsigned>(align(size.width, 64));
     // VP8's firmware GOB selector zero represents two GOBs. The VIC
     // representation uses the base-2 exponent, independently of sector order.
@@ -101,7 +101,9 @@ void Vp8Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destinatio
 
 bool NvdecVp8::supports_extent(unsigned width, unsigned height)
 {
-    return (width == 320 && height == 240) || (width == 1280 && height == 720);
+    return width >= min_width && width <= max_width &&
+           height >= min_height && height <= max_height &&
+           width % 2 == 0 && height % 2 == 0;
 }
 
 NvdecVp8::NvdecVp8(std::shared_ptr<const DrmDevice> device)

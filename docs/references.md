@@ -2216,3 +2216,28 @@ keeps the larger scratch capacity and allocates less reconstruction
 memory. The fenced trace verifies both segment-map resets and the
 larger map's persistence. Output hashes include presentation order
 and match software. All 20 host tests pass.
+
+### VP8 fixed-resolution decode from 48×16 through 4096×4096
+
+`vp8-geometry/` retains the NVIDIA firmware captures, IVF inputs,
+host test output, and matching native and VA samples. NVIDIA
+submits six NVDEC jobs for each tested geometry. The geometry
+replay matches its coded alignment, history extent, partition
+sizes and pitches at all tested sizes. NVIDIA chooses different
+tile heights by resolution. The direct module uses its already
+qualified two-GOB layout and passes the independent pixel oracle
+with that layout on the same hardware.
+
+With stock FFmpeg, all 72 pictures across the 12 deterministic
+fixtures match software byte for byte, with six NVDEC and six VIC
+jobs per fixture. The matrix covers all four token partition
+counts and includes 48×16, 4096×2160 and 4096×4096. At those
+three boundaries, native FFmpeg and libvpx also match each other
+and the ARM software reference. The VA queries and context
+creation report and enforce even dimensions within the tested
+bounds. No new engine faults appeared. A separate run with the
+patched VP8 resize client matches all 36 existing transition
+pictures. All 20 host tests pass. The fixture generator uses
+libvpx's good deadline to reproduce the archived inputs.
+
+[NVIDIA NVDEC VP8 extent limits](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-video-decoder-api-prog-guide/index.html#video-decoder-capabilities)

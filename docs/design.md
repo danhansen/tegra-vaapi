@@ -389,12 +389,18 @@ to firmware. A completed error clears the prediction chain and
 requires a key. A missing status write or ambiguous fence pins
 the submitted allocations and poisons participating references.
 
-The candidate uses the GPU sector relocation on every picture
-plane and the VIC representation of two GOBs. It requires the
-common status word to report the expected number of 16×16
-macroblocks. The Tegra194 VP8 sector order, buffer geometry and
-status-count convention still require a matching vendor trace
-and independent pixel readback.
+The transport uses the GPU sector relocation on every picture
+plane and a two-GOB block height. It requires the common status
+word to report the expected number of 16×16 macroblocks. For
+even coded widths from 48 through 4096 and even heights from 16
+through 4096, align the coded dimensions to 16 pixels for the
+firmware. The byte pitch aligns to 64 and the firmware pitch
+fields count 16-byte units. Chroma starts at the next 128 KiB
+boundary after the aligned luma plane. Its VIC descriptor uses the
+same pitch and block height. Use the coded extent for visible
+readback. A VP8 key picture may replace the workspace when the
+extent changes. The VP8 display-scale bits remain separate from
+the coded extent.
 [Published Tegra VP8 implementation](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328565.html) · [libvpx reference commits](https://github.com/webmproject/libvpx/blob/main/vp8/decoder/onyxd_if.c#L204-L239)
 
 ### VP8 for VA clients

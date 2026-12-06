@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER VP8_INSPECTOR FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+inspector=$(realpath -- "$4")
+fixtures=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+test -s "$fixtures/cases.txt"
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$inspector" "$fixtures/cases.txt" "$fixtures"/*.ivf
+} > "$out/manifest.txt"
+while read -r size partitions; do
+    sample="$size-$partitions"
+    src="$fixtures/$sample.ivf"
+    run="$out/$sample"
+    mkdir -m 700 -- "$run"
+    "$inspector" "$src" > "$run/pictures.jsonl"
+    python3 -I -B - "$run/pictures.jsonl" "$size" "$partitions" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+pictures = [json.loads(row) for row in Path(sys.argv[1]).read_text().splitlines()]
+if len(pictures) != 6:
+    raise ValueError('expected six VP8 packets')
+for index, picture in enumerate(pictures):
+    if (f'{picture["width"]}x{picture["height"]}' != sys.argv[2] or
+        len(picture['tokens']) != int(sys.argv[3]) or
+        picture['key'] != (index == 0) or not picture['visible']):
+        raise ValueError('unexpected VP8 fixture layout or frame type')
+PY
+    software="$run/software.i420"
+    "$ffmpeg" -nostdin -v error -xerror -threads 1 -hwaccel none -c:v vp8 -i "$src" \
+        -an -fps_mode passthrough -pix_fmt yuv420p -c:v rawvideo -threads:v 1 -f rawvideo "$software"
+    "$tools/check-vaapi-vp8" "$driver" "$ffmpeg" "$observer" "$src" "$software" "$run/guard" "$size" 6 6 dry
+    journalctl -k -n 1 --show-cursor --no-pager > "$run/kernel.cursor"
+    cursor=$(sed -n 's/^-- cursor: //p' "$run/kernel.cursor")
+    test -n "$cursor"
+    result=0
+    "$tools/check-vaapi-vp8" "$driver" "$ffmpeg" "$observer" "$src" "$software" "$run/output" "$size" 6 6 live || result=$?
+    journalctl -k --after-cursor "$cursor" --no-pager > "$run/kernel.log"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then
+        cat "$run/kernel.log" >&2
+        exit 1
+    fi
+    if (( result != 0 )); then
+        exit "$result"
+    fi
+    test "$("$tools/count-engine-submits" 0x5d "$run/output/ffmpeg.drm.log")" -eq 6
+    printf '%s: six matching VP8 pictures\n' "$sample"
+done < "$fixtures/cases.txt"

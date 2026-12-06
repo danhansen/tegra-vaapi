@@ -278,6 +278,15 @@ in dry mode to verify stock FFmpeg's prefix-free input with
 transmission blocked. Live mode must pass exact pixels and
 engine counts after the direct decoder qualifies.
 
+Use `tools/generate-vp8-geometry-fixtures` and
+`tools/check-vaapi-vp8-geometry` to exercise 48×16 through
+4096×4096, including DCI 4K and even dimensions that require
+macroblock padding. Cover one, two, four and eight token
+partitions. For each clip, require six successful NVDEC and VIC
+jobs and byte-exact software readback after the blocked-submit
+control. Verify matching firmware dimensions, history span,
+partition lengths and pitches against the NVIDIA captures.
+
 Generate keyframe-aligned VP8 and VP9 resize fixtures with
 `tools/generate-vpx-resize-fixtures`. Run `tools/check-vaapi-vpx-resize`
 on a clean kernel log with the experimental VP8, VP9 and P012 profiles
