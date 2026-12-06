@@ -113,6 +113,17 @@ as well as a reached threshold with an empty status record. It
 checks the behavior of the normal C++ decoder entry points.
 [Linux Tegra submit and job release](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/tegra/submit.c) · [Host1x syncpoint wait](https://github.com/torvalds/linux/blob/master/drivers/gpu/host1x/syncpt.c)
 
+## Progressive H.264 decode geometry at 4K
+
+The VA-API Constrained Baseline, Main and High paths accept
+progressive 4:2:0 AVC through a coded extent of 3840×2176.
+The field-coded and MVC paths retain their 1920×1088 limit.
+The same macroblock, pitch and GOB calculations apply through
+4K. For 3840×2160, MBHIST uses 25,088 bytes, HISTORY uses
+127,488 bytes and each COLOC slot uses 2,088,960 bytes. The
+bitstream crop and the VA surface's coded layout continue to
+determine the coordinates of visible readback.
+
 ## H.264 MBAFF frame pictures
 
 H.264 frame pictures in a sequence with frame_mbs_only clear round

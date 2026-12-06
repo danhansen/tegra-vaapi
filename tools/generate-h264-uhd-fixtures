@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+    printf 'usage: %s FFMPEG NEW_DISK_OUTPUT_DIR [baseline|main|high60|cropped]\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+out=$(realpath -m -- "$2")
+fixture=${3-}
+case "$fixture" in
+    ''|baseline|main|high60|cropped) ;;
+    *) exit 2 ;;
+esac
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+for entry in 'baseline 3840x2160 24 5.1 baseline 0' 'main 3840x2160 24 5.1 main 2' \
+             'high60 3840x2160 60 5.2 high 2' 'cropped 3834x2150 24 5.1 high 2'; do
+    read -r name size fps level profile bframes <<< "$entry"
+    if [[ -n $fixture && $name != "$fixture" ]]; then continue; fi
+    "$ffmpeg" -nostdin -hide_banner -v error -f lavfi -i "testsrc2=size=$size:rate=$fps" \
+        -an -frames:v 16 -pix_fmt yuv420p -c:v libx264 -preset veryfast -profile:v "$profile" -level:v "$level" \
+        -x264-params "bframes=$bframes:b-adapt=0:b-pyramid=none:keyint=8:min-keyint=8:scenecut=0:ref=2" \
+        -threads:v 4 "$out/$name.mkv" > "$out/$name.log" 2>&1
+done
+sha256sum "$out/"*.mkv > "$out/manifest.sha256"

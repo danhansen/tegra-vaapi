@@ -61,6 +61,16 @@ Leave `TEGRA_DRM_VP9_SEGMENTS` unset for this fixed keyframe comparison.
 
 Decode acceptance checks include actual pixel depth, frame count, expected output extent/range, sample checksums or accepted differences, and correct presentation order after seeks and changes. For an unsupported profile or a midstream failure, verify a deterministic error and successful playback through the general fallback where applicable.
 
+For progressive H.264 at 4K, generate the Constrained Baseline,
+Main, High 60 fps and cropped High fixtures with
+`tools/generate-h264-uhd-fixtures`. Capture each through NVIDIA
+and run `tools/check-vaapi-h264-uhd` against those traces. The
+guarded picture setup must match the vendor macroblock dimensions,
+GOB layout, pitches, MBHIST and HISTORY values. Require all 16
+pictures for each fixture to match software at the visible extent
+in display order. Exercise 4K decode through VIC scaling and
+1080p hardware encoding as a separate integration check.
+
 Use `tools/check-vaapi-h264-mbaff` for frame-coded H.264 interlace.
 Exercise both field orders and two slices per picture at 320×240 and
 854×480, with genuinely time-separated fields. Also exercise spatial

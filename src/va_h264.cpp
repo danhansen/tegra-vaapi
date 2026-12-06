@@ -141,6 +141,7 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
     const bool mvc = profile_ == VAProfileH264StereoHigh;
     const auto field = h264_fields(p.CurrPic.flags);
     if (p.CurrPic.picture_id != target ||
+        !h264_extent(layout.width, layout.height, sequence.frame_mbs_only_flag && !mvc) ||
         p.picture_width_in_mbs_minus1 + 1U != h264_macroblocks(layout.width) ||
         p.picture_height_in_mbs_minus1 + 1U != h264_frame_rows(layout.height, sequence.frame_mbs_only_flag) ||
         p.bit_depth_luma_minus8 ||

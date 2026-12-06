@@ -2436,3 +2436,20 @@ and P010 precision regressions pass. The resolution cycle uses
 two readback allocations per display and retains the larger
 allocation when returning to 4K. All 20 host tests pass.
 [FFmpeg Tegra documentation of NvMap ioctl flags](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328552.html)
+
+### Progressive H.264 decoding at 4K
+
+`h264-decode-4k-20261206T130346Z/` records the vendor and direct
+VA traces for Constrained Baseline, Main, High 60 fps, and
+cropped 3834×2150 High. Guarded setup matches NVIDIA for all
+four cases. At 3840×2160 the vendor uses a 3840-byte pitch with
+the GOB selector 12 and a chroma offset of 8,388,608 bytes.
+The vendor has 6,266,880 allocated bytes for three COLOC slots.
+
+All 64 output pictures match software byte for byte. Each of
+Main, High 60 fps and cropped High exercises eight B slices.
+The separate 4K High input transcode produces a 1080p60 High
+stream using CQP 22 and Level 4.2, with 16 NVDEC, 32 VIC and
+16 NVENC jobs and 16 frames decoded by software. The existing
+geometry and crop, MBAFF, PAFF and MVC regressions and all
+20 host tests pass.

@@ -16,9 +16,9 @@ constexpr unsigned align(unsigned value, unsigned boundary)
     return (value + boundary - 1) & ~(boundary - 1);
 }
 
-BlockLinear420 decode_layout(unsigned width, unsigned height, bool frame_mbs_only)
+BlockLinear420 decode_layout(unsigned width, unsigned height, bool frame_mbs_only, bool mvc)
 {
-    if (!h264_extent(width, height))
+    if (!h264_extent(width, height, frame_mbs_only && !mvc))
         throw std::invalid_argument("unsupported Tegra194 H.264 extent");
     constexpr unsigned chroma_alignment = 128 * 1024;
     const unsigned coded_width = h264_macroblocks(width) * 16;
@@ -224,7 +224,7 @@ NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_refer
                      unsigned width, unsigned height, bool frame_mbs_only, bool mvc)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
       syncpoint_(device_->ioctl()), max_references_(max_references), frame_mbs_only_(frame_mbs_only), mvc_(mvc),
-      layout_(decode_layout(width, height, frame_mbs_only))
+      layout_(decode_layout(width, height, frame_mbs_only, mvc))
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||

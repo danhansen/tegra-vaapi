@@ -7,12 +7,15 @@
 namespace tegra {
 
 inline constexpr unsigned h264_min_width = 160, h264_min_height = 120;
-inline constexpr unsigned h264_max_width = 1920, h264_max_height = 1088;
+inline constexpr unsigned h264_max_width = 3840, h264_max_height = 2176;
+inline constexpr unsigned h264_narrow_max_width = 1920, h264_narrow_max_height = 1088;
 
-constexpr bool h264_extent(unsigned width, unsigned height)
+constexpr bool h264_extent(unsigned width, unsigned height, bool progressive_avc)
 {
-    return width >= h264_min_width && width <= h264_max_width &&
-           height >= h264_min_height && height <= h264_max_height &&
+    const auto max_width = progressive_avc ? h264_max_width : h264_narrow_max_width;
+    const auto max_height = progressive_avc ? h264_max_height : h264_narrow_max_height;
+    return width >= h264_min_width && width <= max_width &&
+           height >= h264_min_height && height <= max_height &&
            width % 2 == 0 && height % 2 == 0;
 }
 

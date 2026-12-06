@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR H264_FFMPEG DRM_OBSERVER VENDOR_CAPTURE_ROOT NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+reference=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$reference/fixtures/"*.mkv > "$out/manifest.txt"
+
+common=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1 -flags +unaligned)
+hardware=(-hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi)
+observe=(env LD_PRELOAD="$observer" TEGRA_DRM_BUFFERS=1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5)
+for entry in 'baseline 3840x2160' 'main 3840x2160' 'high60 3840x2160' 'cropped 3834x2150'; do
+    read -r name size <<< "$entry"
+    stem="$out/$name"
+    input="$reference/fixtures/$name.mkv"
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        "${observe[@]}" TEGRA_DRM_TRACE="$stem.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "${common[@]}" "${hardware[@]}" -c:v h264 -i "$input" \
+        -vf hwdownload,format=nv12 -frames:v 1 "${output[@]}" "$stem.guard.md5" > "$stem.guard.log" 2>&1; then
+        printf '%s completed despite the submit guard\n' "$name" >&2
+        exit 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$stem.guard.drm" || { tail -30 "$stem.guard.log" >&2; exit 1; }
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm")" -eq 0
+
+    python3 -I -B - "$reference/$name.vendor.drm" "$stem.guard.drm" <<'PY'
+from pathlib import Path
+import struct
+import sys
+
+
+def layouts(path):
+    for row in Path(path).open():
+        if ' config.before ' in row and 'method=0x404 ' in row and ' data ' in row:
+            data = row.split(' data ', 1)[1].strip()
+            if data in ('unavailable', 'no_completion'):
+                continue
+            setup = bytes.fromhex(data)
+            offsets = (80, 100, 104, 108, 140, 144, 172)
+            return tuple(struct.unpack_from('<I', setup, offset)[0] for offset in offsets)
+    raise ValueError(f'{path}: no H.264 setup record')
+
+
+vendor, candidate = map(layouts, sys.argv[1:])
+if candidate != vendor:
+    raise SystemExit(f'{sys.argv[2]}: MBHIST, geometry, GOB, pitch or HISTORY mismatch: {candidate} vs {vendor}')
+PY
+
+    cursor=$(journalctl -k -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    status=0
+    timeout -k 2 35 "${observe[@]}" TEGRA_DRM_TRACE="$stem.drm" LIBVA_TRACE="$stem.va" \
+        "${common[@]}" "${hardware[@]}" -c:v h264 -i "$input" \
+        -vf hwdownload,format=nv12 "${output[@]}" "$stem.hardware.md5" > "$stem.hardware.log" 2>&1 || status=$?
+    journalctl -k --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        exit 1
+    fi
+    if ((status)); then tail -35 "$stem.hardware.log" >&2; exit "$status"; fi
+    "${common[@]}" -c:v h264 -i "$input" -pix_fmt nv12 "${output[@]}" "$stem.software.md5" \
+        > "$stem.software.log" 2>&1
+    cmp "$stem.hardware.md5" "$stem.software.md5"
+    grep -Fxq "#dimensions 0: $size" "$stem.hardware.md5"
+    test "$(grep -c '^[0-9]' "$stem.hardware.md5")" -eq 16
+    expected_b_slices=8
+    if [[ $name == baseline ]]; then expected_b_slices=0; fi
+    actual_b_slices=$(awk '/slice_type = 1[[:space:]]*$/ { ++n } END { print n+0 }' "$stem.va".*)
+    test "$actual_b_slices" -eq "$expected_b_slices"
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 16
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 16
+    sha256sum "$stem.hardware.md5" "$stem.drm" >> "$out/manifest.txt"
+    printf '%s %s matches software across all 16 pictures\n' "$name" "$size"
+done
