@@ -144,17 +144,23 @@ bool Mpeg2Decoded::poisoned() const
     return backing_->picture.pixels->poisoned();
 }
 
-void Mpeg2Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
-                         std::optional<VicRect> region) const
+void Mpeg2Decoded::blit(Vic42 &vic, Linear420View destination, Pixel420 format,
+                      std::optional<VicRect> region, VicTransform transform) const
 {
     if (const auto &display = backing_->display) {
         auto planes = layout;
         planes.uv_offset = 0;
         const auto &luma = display->use_luma ? display->luma : backing_->picture;
-        vic.detile_planes_420(luma.pixels, display->chroma.pixels, planes, destination, target, region);
+        vic.blit_tiled_420(luma.pixels, display->chroma.pixels, planes, std::move(destination), format, region, transform);
     } else {
-        vic.detile_420(backing_->picture.pixels, layout, destination, target, region);
+        vic.blit_tiled_420(backing_->picture.pixels, {}, layout, std::move(destination), format, region, transform);
     }
+}
+
+void Mpeg2Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
+                         std::optional<VicRect> region) const
+{
+    blit(vic, {target, destination}, layout.format, region, {});
 }
 
 bool NvdecMpeg2::supports_extent(unsigned width, unsigned height)

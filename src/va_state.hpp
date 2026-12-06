@@ -206,6 +206,7 @@ struct Picture {
     std::shared_ptr<Surface> destination;
     std::shared_ptr<Surface> source;
     std::optional<VicRect> source_region;
+    VicTransform transform;
     VASurfaceID destination_id = VA_INVALID_SURFACE;
     std::shared_ptr<DecodeSession> decode;
     std::optional<H264Input> h264;
@@ -240,6 +241,7 @@ struct Picture {
         destination_id = VA_INVALID_SURFACE;
         source.reset();
         source_region.reset();
+        transform = {};
         h264.reset();
         hevc.reset();
         vp9.reset();
@@ -362,6 +364,7 @@ private:
         std::optional<Decode> decode;
         std::optional<VicRect> source_region;
         std::optional<Encode> encode;
+        VicTransform transform{};
     };
     VAStatus queue(Job job);
     VAStatus reserve_field(Picture &picture, decltype(PendingField::data) data);
@@ -379,6 +382,8 @@ private:
     void detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuffer> &linear, Linear444 layout);
     void detile(const TiledSurface &tiled, SurfaceFormat format, const std::shared_ptr<GemBuffer> &linear,
                 Nv12Layout layout, std::optional<VicRect> region);
+    void detile(const TiledSurface &tiled, Linear420View target, Pixel420 format,
+                std::optional<VicRect> region, VicTransform transform);
     void detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear,
                 Nv12Layout layout, std::optional<VicRect> region);
 

@@ -60,6 +60,6 @@ cd "$build"
     --enable-encoder=h264_vaapi,hevc_vaapi,libx264,aac,rawvideo,wrapped_avframe \
     --enable-muxer=mp4,mov,hls,mpegts,h264,hevc,rawvideo,framehash,framemd5,null \
     --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
-    --enable-filter=scale_vaapi,hwupload,hwdownload,hwmap,scale,format,transpose,setsar,fps,aresample,aformat,pad,settb,setpts,crop,showinfo \
+    --enable-filter=scale_vaapi,hwupload,hwdownload,hwmap,scale,format,transpose,transpose_vaapi,setsar,fps,aresample,aformat,pad,settb,setpts,crop,showinfo \
     "${hdr[@]}" "${drm[@]}"
 make -j"$jobs" ffmpeg ffprobe

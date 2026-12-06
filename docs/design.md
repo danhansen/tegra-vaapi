@@ -146,9 +146,14 @@ ordinary completion and failure.
   reduce to NV12 in the same VIC job that scales or detiles the image.
   Program source and output plane geometry independently and preserve the
   physical UV byte order when changing selectors. This depth conversion
-  preserves the source range and color interpretation. Go-VOD uses its
-  separately qualified CPU path for tone mapping and rotation. VA-to-OpenCL
-  interop requires its own qualification.
+  preserves the source range and color interpretation. VA rotation and
+  mirroring use the VIC output transform. Program canvas and plane geometry
+  in pre-transpose coordinates. Convert VA's post-rotation mirror to the
+  appropriate VIC pre-transpose axis. Keep the chroma sample grid centered
+  during transforms. The same job can process tiled decoder storage or
+  linear split-plane imports. The existing Go-VOD pipeline uses its CPU
+  filters for tone mapping and rotation. VA-to-OpenCL interop requires
+  its own qualification.
 - **Encode** negotiate H.264 profiles, level, surface input, IDR/GOP behavior, reference limits and supported rate-control modes. Distinguish bitrate and constant QP. Seed the direct path with trace-confirmed parameters. Emit consistent SPS/PPS, honor keyframe requests and verify packet bytes and frame order. Advertise packed headers, B-frames, slice layout and additional codecs only after implementing and validating their semantics. Implement coded buffer readiness and segment lifetime before advertising encode.
 - **App policy** Go-VOD still chooses fallback, starts or seeks rendition workers, and handles HTTP and HLS publication. Keep the existing production path available during qualification. Measure startup and seek behavior before considering deployment.
 

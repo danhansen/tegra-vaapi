@@ -89,22 +89,23 @@ void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &l
 void Display::detile(const TiledSurface &tiled, SurfaceFormat format, const std::shared_ptr<GemBuffer> &linear,
                      Nv12Layout layout, std::optional<VicRect> region)
 {
+    detile(tiled, {layout, linear}, std::get<Pixel420>(format), region, {});
+}
+
+void Display::detile(const TiledSurface &tiled, Linear420View target, Pixel420 format,
+                     std::optional<VicRect> region, VicTransform transform)
+{
     if (tiled.vp9)
-        tiled.vp9->detile(vic_, linear, layout, region);
+        tiled.vp9->blit(vic_, std::move(target), format, region, transform);
     else if (tiled.vp8)
-        tiled.vp8->detile(vic_, linear, layout, region);
+        tiled.vp8->blit(vic_, std::move(target), format, region, transform);
     else if (tiled.mpeg2)
-        tiled.mpeg2->detile(vic_, linear, layout, region);
+        tiled.mpeg2->blit(vic_, std::move(target), format, region, transform);
     else if (tiled.hevc_reconstruction)
-        tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
-    else if (tiled.vp9_encode_chroma)
-        vic_.detile_planes_420(tiled.pixels, tiled.vp9_encode_chroma, tiled.layout, linear, layout, region);
-    else if (format == SurfaceFormat{Pixel420::p012})
-        vic_.detile_p012(tiled.pixels, tiled.layout, linear, p010_layout(layout), region);
-    else if (format == SurfaceFormat{Pixel420::p010})
-        vic_.detile_p010(tiled.pixels, tiled.layout, linear, p010_layout(layout), region);
+        tiled.hevc_reconstruction->blit(vic_, std::move(target), format, region, transform);
     else
-        vic_.detile_420(tiled.pixels, tiled.layout, linear, layout, region);
+        vic_.blit_tiled_420(tiled.pixels, tiled.vp9_encode_chroma, tiled.layout,
+                            std::move(target), format, region, transform);
 }
 
 void Display::detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuffer> &linear,
@@ -428,7 +429,8 @@ VAStatus Display::queue(Job job)
 
 VAStatus Display::enqueue(Picture &picture)
 {
-    return queue({picture.source, picture.destination, std::nullopt, picture.source_region, std::nullopt});
+    return queue({picture.source, picture.destination, std::nullopt, picture.source_region,
+                  std::nullopt, picture.transform});
 }
 
 VAStatus Display::enqueue_encode(Picture &picture)
@@ -1471,40 +1473,22 @@ void Display::process()
                         output = allocate(job.destination->layout);
                     }
                     const auto &source = *job.source;
-                    const auto target = job.destination->layout;
                     if (job.destination->native_layout)
-                        output = allocate(target);
+                        output = allocate(job.destination->layout);
                     const auto region = job.source_region.value_or(
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
-                    if (source.format != job.destination->format) {
-                        const Linear420View dest = job.destination->linear_view(output);
-                        if (source.native_layout) {
-                            vic_.detile_to_nv12(source.backing, {}, *source.native_layout, dest, region);
-                        } else if (source.backing) {
-                            vic_.blit_linear_420(source.linear_view(source.backing), dest,
-                                                std::get<Pixel420>(source.format), Pixel420::nv12, region);
-                        } else if (source.tiled && source.tiled->vp9) {
-                            source.tiled->vp9->detile_to_nv12(vic_, dest, region);
-                        } else if (source.tiled && source.tiled->hevc_reconstruction) {
-                            source.tiled->hevc_reconstruction->detile_to_nv12(vic_, dest, region);
-                        } else if (source.tiled) {
-                            vic_.detile_to_nv12(source.tiled->pixels, {}, source.tiled->layout, dest, region);
-                        } else {
-                            throw std::invalid_argument("uninitialized high-depth VPP source");
-                        }
-                    } else if (source.split || job.destination->split) {
-                        const auto input = source.backing && !source.native_layout
-                            ? source.backing : linear_for_encode(source);
-                        const auto pixels = std::get<Pixel420>(source.format);
-                        vic_.blit_linear_420(source.linear_view(input), job.destination->linear_view(output),
-                                            pixels, pixels, region);
-                    } else if (source.native_layout) {
-                        detile(TiledSurface{source.backing, *source.native_layout}, source.format, output, target, region);
-                    } else if (source.tiled && !source.backing) {
-                        detile(source, output, target, region);
+                    const auto target_view = job.destination->linear_view(output);
+                    const auto target_format = std::get<Pixel420>(job.destination->format);
+                    if (source.native_layout) {
+                        vic_.blit_tiled_420(source.backing, {}, *source.native_layout, target_view,
+                                            target_format, region, job.transform);
+                    } else if (source.backing) {
+                        vic_.blit_linear_420(source.linear_view(source.backing), target_view,
+                                             std::get<Pixel420>(source.format), target_format, region, job.transform);
+                    } else if (source.tiled) {
+                        detile(*source.tiled, target_view, target_format, region, job.transform);
                     } else {
-                        const auto pixels = std::get<Pixel420>(source.format);
-                        vic_.blit_linear_420(source.linear_view(source.backing), {target, output}, pixels, pixels, region);
+                        throw std::invalid_argument("uninitialized VPP source");
                     }
                 }
                 // AVC and HEVC decode give each picture its own GEM. Keep

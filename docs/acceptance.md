@@ -944,6 +944,11 @@ For each encode test use a software decoder to confirm independent playback, fra
 
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
 - For HDR10, generate the Main10 fixtures with `tools/generate-hevc-hdr-fixtures` and build the unmodified FFmpeg sources with `tools/build-go-vod-test-ffmpeg CROSS_WORKSPACE ZIMG_SOURCE`. Run `tools/check-vaapi-hdr-transcode` for all four decode/encode combinations. Require NVDEC and NVENC submissions on their selected axes, CPU tone mapping with P010 readback, independent BT.709 playback, and matching decoded sample digests between the VA and software input decoders for each output encoder.
+- Run `tools/check-vaapi-rotation` on NV12, P010 and P012 patterns.
+  Verify clockwise, counter-clockwise, half-turn, horizontal and vertical
+  mirror and both rotated mirror directions byte for byte through stock
+  FFmpeg. Require one VIC job for the transform on linear and tiled
+  sources. Run `tests/va_vpp_xavier.c` for the exact cropped NV12 rotation.
 - For HDR10 Go-VOD playback, pass `--expect-hdr10-tonemap` to the existing loopback gate. Use `--expect-width 480 --expect-height 854` for the 90-degree portrait fixture and verify the display rotation has been baked into the frames.
 - Use Go-VOD with generated fixtures for HLS and progressive MP4. Verify forward and backward seeks, independently decodable HLS segments, clean EOF and truncated or stalled pipeline handling. Check that incomplete output is not published as a successful rendition.
 - Run the Go-VOD gate with `--origin-fault truncate` and `--origin-fault stall` on the fast-start H.264/AAC fixture. Allow source probes to read the complete fixture. Cut the rendition workers off at the first media-data box and require empty HLS HTTP 408 and progressive HTTP 500 responses, with zero encode submissions from those workers. Verify that worker processes are gone after teardown and that healthy playback still passes.

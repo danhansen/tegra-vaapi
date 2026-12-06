@@ -76,6 +76,11 @@ struct VicRect {
     std::uint32_t left, top, right, bottom;
 };
 
+struct VicTransform {
+    bool flip_x = false, flip_y = false, transpose = false;
+    explicit operator bool() const { return flip_x || flip_y || transpose; }
+};
+
 constexpr std::size_t vic42_config_size = 2960;
 using Vic42Config = std::array<std::byte, vic42_config_size>;
 
@@ -102,7 +107,7 @@ public:
 
     void blit_linear_420(Linear420View source, Linear420View destination,
                          Pixel420 source_format, Pixel420 destination_format,
-                         std::optional<VicRect> source_region = std::nullopt);
+                         std::optional<VicRect> source_region = std::nullopt, VicTransform transform = {});
 
     void tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                   std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
@@ -131,9 +136,9 @@ public:
                            BlockLinear420 source_layout, std::shared_ptr<GemBuffer> destination,
                            Nv12Layout destination_layout, std::optional<VicRect> source_region);
 
-    void detile_to_nv12(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
-                        BlockLinear420 source_layout, Linear420View destination,
-                        std::optional<VicRect> source_region);
+    void blit_tiled_420(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
+                        BlockLinear420 source_layout, Linear420View destination, Pixel420 destination_format,
+                        std::optional<VicRect> source_region = std::nullopt, VicTransform transform = {});
 
     void tile_444(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
                   std::shared_ptr<GemBuffer> destination, BlockLinear444 destination_layout);
@@ -147,10 +152,6 @@ private:
     void tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
               std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
               std::optional<VicRect> source_region);
-
-    void detile(std::shared_ptr<GemBuffer> source, std::shared_ptr<GemBuffer> separate_chroma,
-                BlockLinear420 source_layout, Linear420View destination, Pixel420 destination_format,
-                std::optional<VicRect> source_region);
 
     struct Planes {
         std::shared_ptr<GemBuffer> buffer;

@@ -377,16 +377,16 @@ bool NvencHevcSurface::poisoned() const
     return luma_->poisoned() || chroma_->poisoned();
 }
 
-void NvencHevcSurface::detile_to_nv12(Vic42 &vic, Linear420View destination,
-                                 std::optional<VicRect> region) const
+void NvencHevcSurface::blit(Vic42 &vic, Linear420View destination, Pixel420 format,
+                      std::optional<VicRect> region, VicTransform transform) const
 {
-    vic.detile_to_nv12(luma_, chroma_, layout(), std::move(destination), region);
+    vic.blit_tiled_420(luma_, chroma_, layout(), std::move(destination), format, region, transform);
 }
 
 void NvencHevcSurface::detile(Vic42 &vic, std::shared_ptr<GemBuffer> destination,
                               Nv12Layout destination_layout, std::optional<VicRect> source_region) const
 {
-    vic.detile_planes_420(luma_, chroma_, layout(), std::move(destination), destination_layout, source_region);
+    blit(vic, {destination_layout, std::move(destination)}, layout().format, source_region, {});
 }
 
 void NvencHevcSurface::detile(Vic42 &vic, std::shared_ptr<GemBuffer> destination,

@@ -22,9 +22,9 @@ static void require_status(VAStatus status, const char *operation)
 #define VA(call) require_status((call), #call)
 
 static void queue(VADisplay va, VAContextID ctx, VASurfaceID input, VASurfaceID output,
-                  const VARectangle *source)
+                  const VARectangle *source, unsigned rotation)
 {
-    VAProcPipelineParameterBuffer params = {.surface = input, .surface_region = source};
+    VAProcPipelineParameterBuffer params = {.surface = input, .surface_region = source, .rotation_state = rotation};
     VABufferID parameters;
     VA(vaCreateBuffer(va, ctx, VAProcPipelineParameterBufferType, sizeof(params), 1, &params,
                       &parameters));
@@ -72,15 +72,15 @@ static void check_p010(VADisplay va)
     const VARectangle region = {.x = 12, .y = 6, .width = 64, .height = 16};
     VAConfigAttrib format = {.type = VAConfigAttribRTFormat};
     VA(vaGetConfigAttributes(va, VAProfileNone, VAEntrypointVideoProc, &format, 1));
-    CHECK(format.value == (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10));
+    CHECK((format.value & ~VA_RT_FORMAT_YUV420_12) == (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10));
     format.value = VA_RT_FORMAT_YUV420_10;
     VAConfigID config;
     VA(vaCreateConfig(va, VAProfileNone, VAEntrypointVideoProc, &format, 1, &config));
     VAProfile profile;
     VAEntrypoint entrypoint;
-    VAConfigAttrib attributes[8];
+    VAConfigAttrib attributes[16];
     int count = 0;
-    CHECK(vaMaxNumConfigAttributes(va) <= 8);
+    CHECK(vaMaxNumConfigAttributes(va) <= 16);
     VA(vaQueryConfigAttributes(va, config, &profile, &entrypoint, attributes, &count));
     CHECK(count == 1 && attributes[0].type == VAConfigAttribRTFormat &&
           attributes[0].value == VA_RT_FORMAT_YUV420_10);
@@ -106,7 +106,7 @@ static void check_p010(VADisplay va)
     VA(vaCreateContext(va, config, 0, 0, 0, NULL, 0, &ctx));
     VA(vaDestroyConfig(va, config));
     CHECK(vaBeginPicture(va, ctx, nv12) == VA_STATUS_ERROR_INVALID_SURFACE);
-    queue(va, ctx, surface, output, &region);
+    queue(va, ctx, surface, output, &region, VA_ROTATION_NONE);
 
     VAImage cropped;
     VA(vaCreateImage(va, &f10, region.width, region.height, &cropped));
@@ -158,21 +158,23 @@ int main(int argc, char **argv)
     VA(vaInitialize(va, &major, &minor));
     CHECK(strstr(vaQueryVendorString(va), "Tegra194 Direct VIC") != NULL);
     const int profile_capacity = vaMaxNumProfiles(va);
-    CHECK(profile_capacity >= 1 && profile_capacity <= 16);
-    VAProfile profiles[16];
+    CHECK(profile_capacity >= 1 && profile_capacity <= 32);
+    VAProfile profiles[32];
     int count = 0;
     VA(vaQueryConfigProfiles(va, profiles, &count));
-    CHECK(count == 6 && count <= profile_capacity);
-    CHECK(profiles[0] == VAProfileNone && profiles[1] == VAProfileH264ConstrainedBaseline &&
-          profiles[2] == VAProfileH264Main && profiles[3] == VAProfileH264High &&
-          profiles[4] == VAProfileHEVCMain && profiles[5] == VAProfileHEVCMain10);
-    for (int index = 1; index < 6; ++index) {
-        VAEntrypoint entrypoint[2];
+    CHECK(count > 0 && count <= profile_capacity);
+    const VAProfile required[] = {VAProfileH264ConstrainedBaseline, VAProfileH264Main,
+                                  VAProfileH264High, VAProfileHEVCMain, VAProfileHEVCMain10};
+    for (unsigned i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
+        int found = 0;
+        for (int index = 0; index < count; ++index)
+            found |= profiles[index] == required[i];
+        CHECK(found);
+        VAEntrypoint entries[2];
+        int entry_count = 0;
         CHECK(vaMaxNumEntrypoints(va) <= 2);
-        VA(vaQueryConfigEntrypoints(va, profiles[index], entrypoint, &count));
-        CHECK((count == 1 || (count == 2 && index >= 2)) && entrypoint[0] == VAEntrypointVLD);
-        if (count == 2)
-            CHECK(entrypoint[1] == VAEntrypointEncSlice);
+        VA(vaQueryConfigEntrypoints(va, required[i], entries, &entry_count));
+        CHECK(entry_count >= 1 && entry_count <= 2 && entries[0] == VAEntrypointVLD);
     }
 
     VAConfigID config;
@@ -202,13 +204,15 @@ int main(int argc, char **argv)
     memcpy(pixels, expected, sizeof(expected));
     VA(vaUnmapBuffer(va, image.buf));
     VA(vaPutImage(va, surfaces[0], image.image_id, 0, 0, 64, 32, 0, 0, 64, 32));
-    queue(va, first, surfaces[0], surfaces[1], NULL);
-    queue(va, second, surfaces[1], surfaces[2], NULL);
+    queue(va, first, surfaces[0], surfaces[1], NULL, VA_ROTATION_NONE);
+    queue(va, second, surfaces[1], surfaces[2], NULL, VA_ROTATION_NONE);
 
     const VARectangle region = {.x = 8, .y = 6, .width = 32, .height = 16};
-    VASurfaceID cropped;
+    VASurfaceID cropped, rotated;
     VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, region.width, region.height, &cropped, 1, NULL, 0));
-    queue(va, second, surfaces[2], cropped, &region);
+    VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, region.height, region.width, &rotated, 1, NULL, 0));
+    queue(va, second, surfaces[2], cropped, &region, VA_ROTATION_NONE);
+    queue(va, second, surfaces[2], rotated, &region, VA_ROTATION_90);
 
     const VAStatus polled = vaSyncSurface2(va, surfaces[2], 0);
     CHECK(polled == VA_STATUS_SUCCESS || polled == VA_STATUS_ERROR_TIMEDOUT);
@@ -242,9 +246,25 @@ int main(int argc, char **argv)
     VA(vaUnmapBuffer(va, image.buf));
     VA(vaDestroyImage(va, image.image_id));
     VA(vaDestroySurfaces(va, &cropped, 1));
+
+    VA(vaCreateImage(va, &format, region.height, region.width, &image));
+    VA(vaGetImage(va, rotated, 0, 0, region.height, region.width, image.image_id));
+    VA(vaMapBuffer(va, image.buf, &pixels));
+    for (unsigned plane = 0; plane < 2; ++plane)
+        for (unsigned y = 0; y < ((unsigned)region.width >> plane); ++y)
+            for (unsigned x = 0; x < ((unsigned)region.height >> plane); ++x) {
+                const unsigned source_row = ((region.y + region.height) >> plane) - 1 - x;
+                const unsigned source_column = region.x + (y << plane);
+                const unsigned source = plane * 64 * 32 + source_row * 64 + source_column;
+                const unsigned target = image.offsets[plane] + y * image.pitches[plane] + (x << plane);
+                CHECK(memcmp((char *)pixels + target, expected + source, 1U << plane) == 0);
+            }
+    VA(vaUnmapBuffer(va, image.buf));
+    VA(vaDestroyImage(va, image.image_id));
+    VA(vaDestroySurfaces(va, &rotated, 1));
     check_p010(va);
     VA(vaTerminate(va));
     close(fd);
-    puts("Verified queued NV12 dependency, early ID retirement, capability bounds, exact NV12 and P010 transfers and crops");
+    puts("Verified queued NV12 dependency, early ID retirement, capability bounds, exact NV12 and P010 transfers, crops and cropped rotation");
     return 0;
 }

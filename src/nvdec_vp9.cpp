@@ -198,23 +198,16 @@ Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *
     return setup;
 }
 
-void Vp9Decoded::detile_to_nv12(Vic42 &vic, Linear420View destination,
-                                 std::optional<VicRect> region) const
+void Vp9Decoded::blit(Vic42 &vic, Linear420View destination, Pixel420 format,
+                      std::optional<VicRect> region, VicTransform transform) const
 {
-    vic.detile_to_nv12(pixels_, {}, layout, std::move(destination), region);
+    vic.blit_tiled_420(pixels_, {}, layout, std::move(destination), format, region, transform);
 }
 
 void Vp9Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
                         std::optional<VicRect> region) const
 {
-    if (layout.format == Pixel420::p012)
-        vic.detile_p012(pixels_, layout, destination,
-                        {target.width, target.height, target.stride, target.luma_offset, target.chroma_offset}, region);
-    else if (layout.format == Pixel420::p010)
-        vic.detile_p010(pixels_, layout, destination,
-                        {target.width, target.height, target.stride, target.luma_offset, target.chroma_offset}, region);
-    else
-        vic.detile_420(pixels_, layout, destination, target, region);
+    blit(vic, {target, destination}, layout.format, region, {});
 }
 
 bool NvdecVp9::supports_extent(unsigned width, unsigned height)

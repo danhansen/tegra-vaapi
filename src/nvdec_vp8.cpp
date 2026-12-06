@@ -93,10 +93,16 @@ bool Vp8Decoded::poisoned() const
     return backing_->picture.pixels->poisoned();
 }
 
+void Vp8Decoded::blit(Vic42 &vic, Linear420View destination, Pixel420 format,
+                      std::optional<VicRect> region, VicTransform transform) const
+{
+    vic.blit_tiled_420(backing_->picture.pixels, {}, layout, std::move(destination), format, region, transform);
+}
+
 void Vp8Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
                         std::optional<VicRect> region) const
 {
-    vic.detile_420(backing_->picture.pixels, layout, destination, target, region);
+    blit(vic, {target, destination}, layout.format, region, {});
 }
 
 bool NvdecVp8::supports_extent(unsigned width, unsigned height)

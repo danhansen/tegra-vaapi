@@ -1339,8 +1339,8 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (source == picture->destination || params.num_filters || params.blend_state ||
         params.num_forward_references || params.num_backward_references ||
-        params.num_additional_outputs || params.rotation_state != VA_ROTATION_NONE ||
-        params.mirror_state != VA_MIRROR_NONE || params.output_hdr_metadata ||
+        params.num_additional_outputs || params.rotation_state > VA_ROTATION_270 ||
+        params.mirror_state > VA_MIRROR_VERTICAL || params.output_hdr_metadata ||
         (params.filter_flags != VA_FILTER_SCALING_DEFAULT &&
          params.filter_flags != VA_FILTER_SCALING_HQ) ||
         params.input_surface_flag || params.output_surface_flag || params.pipeline_flags ||
@@ -1351,6 +1351,13 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     // Consume only supported fields now. No pointers into client buffers
     // are held by the queued processing job.
     picture->source = source;
+    const auto angle = params.rotation_state;
+    const bool transpose = angle == VA_ROTATION_90 || angle == VA_ROTATION_270;
+    const bool mirror_pre_x = params.mirror_state == (transpose ? VA_MIRROR_VERTICAL : VA_MIRROR_HORIZONTAL);
+    const bool mirror_pre_y = params.mirror_state == (transpose ? VA_MIRROR_HORIZONTAL : VA_MIRROR_VERTICAL);
+    // VIC flips before transposing. VA mirrors after rotating.
+    picture->transform = {(angle == VA_ROTATION_180 || angle == VA_ROTATION_270) != mirror_pre_x,
+                          (angle == VA_ROTATION_180 || angle == VA_ROTATION_90) != mirror_pre_y, transpose};
     if (params.surface_region) {
         const auto &rect = *params.surface_region;
         const auto x = static_cast<unsigned>(rect.x);
@@ -1664,6 +1671,9 @@ VAStatus pipeline_caps(VADriverContextP ctx, VAContextID id, VABufferID *, unsig
     *out = {};
     out->min_input_width = out->min_input_height = out->min_output_width = out->min_output_height = 16;
     out->max_input_width = out->max_input_height = out->max_output_width = out->max_output_height = max_extent;
+    out->rotation_flags = (1U << VA_ROTATION_NONE) | (1U << VA_ROTATION_90) |
+                          (1U << VA_ROTATION_180) | (1U << VA_ROTATION_270);
+    out->mirror_flags = VA_MIRROR_HORIZONTAL | VA_MIRROR_VERTICAL;
     return VA_STATUS_SUCCESS;
 }
 

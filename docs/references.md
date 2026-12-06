@@ -3392,3 +3392,23 @@ checks retained DMA-BUFs after VA surface IDs are reused. The guarded
 runs prevent submission and the live kernel logs show no media faults.
 The normal NV12/P010 mapping and all six VIC depth reduction cases
 pass along with all 22 host tests.
+
+### Native VIC rotation and mirroring
+
+`vic-rotation-20261206/final/` retains guarded geometry and live
+stock FFmpeg output for all seven transform directions at 8, 10
+and 12 bits. All 21 cases match software sample coordinates for
+both luma and chroma and use one VIC submission apiece. The guarded
+config verifies the pre-transpose canvas, plane pitches and flip
+bits. Both HEVC and VP9 P012 rotate directly from the tiled decoder
+output with one NVDEC and one VIC job. A two-object P012 import and
+output also transform in one VIC job and match the single-object
+result byte for byte.
+
+The current libva SDK test verifies a 90-degree rotation of a
+cropped NV12 image and its queued surface dependency, with exact
+Y and UV coordinates. The same fixture checks ordinary NV12 and
+P010 crops. The six depth conversions and MPEG-2 separate-field
+readbacks pass after the tiled conversion refactor. All 22 host
+tests pass. Live runs record no new media faults.
+[libdrm VIC4.2 output fields](https://raw.githubusercontent.com/NetBSD/xsrc/trunk/external/mit/libdrm/dist/tests/tegra/vic42.h) · [NVIDIA output transform geometry](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/a/0/8/a0808d84bcb2524b5ee54ddea208b294887cd42e.pdf#page=170)

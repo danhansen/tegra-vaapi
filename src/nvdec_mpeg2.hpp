@@ -13,6 +13,8 @@ class Mpeg2Decoded {
 public:
     const BlockLinear420 layout;
     bool poisoned() const;
+    void blit(Vic42 &vic, Linear420View destination, Pixel420 format, std::optional<VicRect> region,
+              VicTransform transform) const;
     void detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
                 std::optional<VicRect> region = std::nullopt) const;
 
