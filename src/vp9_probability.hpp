@@ -42,5 +42,6 @@ private:
 
 // Build the Xavier hardware layout after the key frame's forward updates.
 Vp9ProbabilityTable vp9_keyframe_probabilities(const std::vector<std::byte> &packet);
+Vp9ProbabilityTable vp9_xavier_keyframe_encode_probabilities();
 
 }  // namespace tegra

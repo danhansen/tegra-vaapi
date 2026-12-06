@@ -221,9 +221,13 @@ the matching Xavier userspace libraries, and the observer. Run
 `tools/check-nvenc-vp9-capture.py` with the built
 `tegra-vp9-forward-contexts` and the five IVF files. Confirm fenced
 hardware completion, packet sizes, byte-exact tile extraction, and
-keyframe reconstruction of the IVF payload at both sizes. These are
-reference checks. The direct and VA encoders require independent
-payload, reconstruction and interoperability qualification.
+keyframe reconstruction of the IVF payload at both sizes. Then run
+`tools/check-nvenc-vp9-keyframe` using the capture directory and
+`tegra-nvenc-vp9-keyframe`. Require setup and initial probability table
+parity, one NVENC job, two VIC jobs, and an exact match between VIC
+reconstruction and native FFmpeg decode. The gate also checks each
+source component for fidelity. Direct inter-frame and VA encode tests
+remain separate.
 
 For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 

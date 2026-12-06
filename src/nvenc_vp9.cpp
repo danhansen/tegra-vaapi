@@ -1,0 +1,250 @@
+#include "nvenc_vp9.hpp"
+#include "vp9_header.hpp"
+#include "vp9_probability.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <stdexcept>
+#include <system_error>
+
+namespace tegra {
+namespace {
+
+constexpr unsigned page = 4096;
+constexpr unsigned plane_alignment = 128 * 1024;
+constexpr unsigned quantizer = 80, filter_level = 7;
+constexpr unsigned read = DRM_TEGRA_CHANNEL_MAP_READ;
+constexpr unsigned rw = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
+constexpr unsigned sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
+
+unsigned align(unsigned value, unsigned multiple)
+{
+    return (value + multiple - 1) & ~(multiple - 1);
+}
+
+unsigned ceil_log2(unsigned value)
+{
+    unsigned bits = 0;
+    for (unsigned n = value - 1; n; n >>= 1)
+        ++bits;
+    return bits;
+}
+
+struct Geometry {
+    unsigned width, height, sb, luma, chroma, capacity, history, motion;
+};
+
+Geometry geometry(unsigned width, unsigned height)
+{
+    // The first direct submission uses the two verified workspace geometries.
+    if (!((width == 320 && height == 240) || (width == 854 && height == 480)))
+        throw std::invalid_argument("unqualified Xavier VP9 encode dimensions");
+    const unsigned w = align(width, 64), h = align(height, 64);
+    return {w, h, w * h / 4096, align(w * h, plane_alignment), align(w * h / 2, plane_alignment),
+            3 * w * h, 192 * (w / 16) * (h / 16 + 1), w == 320 ? 8192U : 32768U};
+}
+
+void put(NvencVp9Setup &setup, unsigned offset, unsigned value)
+{
+    for (unsigned i = 0; i < 4; ++i)
+        setup[offset + i] = static_cast<std::byte>(value >> (i * 8));
+}
+
+unsigned word(const std::byte *data, unsigned offset)
+{
+    unsigned value = 0;
+    for (unsigned i = 0; i < 4; ++i)
+        value |= std::to_integer<unsigned>(data[offset + i]) << (i * 8);
+    return value;
+}
+
+struct Buffer {
+    std::shared_ptr<GemBuffer> pixels;
+    ChannelMapping mapping;
+
+    Buffer(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
+           std::size_t bytes, unsigned permissions = rw)
+        : pixels(std::make_shared<GemBuffer>(device, bytes)), mapping(channel, pixels, permissions) {}
+
+    BufferRange range() const { return mapping.range(0, pixels->size()); }
+};
+
+void method(Gather &gather, unsigned address, unsigned value)
+{
+    gather.append(0x10100002);
+    gather.append(address / 4);
+    gather.append(value);
+}
+
+void bind(Gather &gather, unsigned address, BufferRange range, unsigned flags = 0)
+{
+    gather.append(0x10100002);
+    gather.append(address / 4);
+    gather.address(0, range, 8, flags);
+}
+
+}  // namespace
+
+NvencVp9Setup nvenc_vp9_key_setup(unsigned width, unsigned height)
+{
+    const auto g = geometry(width, height);
+    NvencVp9Setup data{};
+    put(data, 0, 0xc5b70006);
+    const auto extent = (g.width - 1) | ((g.height - 1) << 16);
+    for (const unsigned offset : {0x04, 0x24, 0x44}) {
+        put(data, offset, extent);
+        put(data, offset + 4, g.width | (g.width << 16));
+        put(data, offset + 28, offset == 0x24 ? 0x802 : 2);
+    }
+    // Fixed progressive Profile 0 tools and the first-picture rate model.
+    constexpr std::pair<unsigned, unsigned> controls[] = {
+        {0x64, 0x020f6421}, {0x6c, 0x04400000},
+        {0x74, 0x1a501f60}, {0x78, 0xffff0a01}, {0x7c, 0xff}, {0x80, 307}, {0x88, 256},
+        {0x8c, 24 << 8}, {0x90, 10737408}, {0x94, 10737408}, {0x98, 4000000}, {0x9c, 30},
+        {0x15c, 4}, {0x164, 0x400}, {0x168, 0x700}, {0x16c, 0x500}, {0x170, 0x600},
+        {0x188, 0xffffffff}, {0x18c, 0xffffffff}, {0x190, 256}, {0x194, 0x101300}, {0x1a0, 1},
+        {0x1c4, 1}, {0x288, 0x800}, {0x2a0, 8}, {0x2a4, 0xffffff00}, {0x2a8, 0xffffffff},
+        {0x314, 16}, {0x31c, 2560}, {0x404, 0xcc0304},
+    };
+    for (const auto &field : controls)
+        put(data, field.first, field.second);
+    put(data, 0xa0, (10737408 / 160) / g.sb);
+    put(data, 0xa8, 10416 / g.sb);
+    std::fill(data.begin() + 0xbc, data.begin() + 0x154, std::byte{0xff});
+    put(data, 0x174, g.history);
+    put(data, 0x178, g.capacity);
+    put(data, 0x180, 0xffc0c7 | (ceil_log2(4 * g.sb) << 8));
+    put(data, 0x2c4, 0x10000000 | ((height / 8) << 16) | align(width, 4));
+    put(data, 0x2d8, filter_level);
+    put(data, 0x2e8, 0x20202000 | quantizer);
+    put(data, 0x2ec, 0x20202020);
+    for (unsigned offset = 0x2f4; offset <= 0x310; offset += 4)
+        put(data, offset, 0x78da);
+    put(data, 0x324, g.capacity);
+    put(data, 0x328, 320 * g.sb);
+    put(data, 0x32c, 1024 * g.sb);
+    put(data, 0x330, 1024 * g.sb);
+    put(data, 0x400, (quantizer << 17) | (4 * g.sb));
+    put(data, 0xa00, 12 * g.sb << 16);
+
+    // Key-picture search, mode decision and quantization table controls.
+    constexpr std::pair<unsigned, unsigned> tables[] = {
+        {0x504, 0xffffffff}, {0x508, 0xffffffff}, {0x50c, 0xffffffff}, {0x510, 0xffffffff},
+        {0x518, 0x3fffffff}, {0x51c, 0x0e00060f}, {0x520, 0x701f},
+        {0x54c, 0x283a0000}, {0x55c, 0x11111000}, {0x600, 0xaaff056b},
+        {0x604, 0x000fffaa}, {0x608, 0x000f0f0f}, {0x700, 0x00074002},
+        {0x70c, 0x280}, {0x714, 0xa9000000}, {0x72c, 0x3c3c0089},
+        {0x730, 0x89003c3c}, {0x734, 3}, {0x75c, 0x1c080800},
+        {0x760, 0x808}, {0x790, 0x07fe0000}, {0x794, 0x06000649}, {0x798, 0x46880000},
+    };
+    for (const auto &field : tables)
+        put(data, field.first, field.second);
+    return data;
+}
+
+NvencVp9Keyframe NvencVp9::encode_keyframe(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+                                          Nv12Layout source_layout)
+{
+    const auto width = source_layout.width, height = source_layout.height;
+    const auto g = geometry(width, height);
+    auto channel = std::make_shared<EngineChannel>(device_, 0x21);
+    Syncpoint sync(device_->ioctl());
+    if (channel->channel().version() != 0x19 ||
+        !(channel->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) || sync.id() >= 1024)
+        throw std::invalid_argument("incompatible Xavier VP9 encode channel");
+
+    const BlockLinear420 input_layout{g.width, g.height, g.width, 1, g.luma, false};
+    Buffer input(device_, channel, g.luma + g.chroma, read);
+    {
+        const auto mapped = input.pixels->map_cpu();
+        std::fill_n(mapped.data(), g.luma, std::byte{16});
+        std::fill_n(mapped.data() + g.luma, g.chroma, std::byte{128});
+    }
+    // The SDK's VIC copy covers the visible source rectangle. Keep its
+    // surface geometry while retaining the full backing for padded reads.
+    auto upload = input_layout;
+    upload.width = width;
+    upload.height = height;
+    vic.tile_420(std::move(source), source_layout, input.pixels, upload);
+
+    Buffer setup(device_, channel, page, read), status(device_, channel, page),
+        rate(device_, channel, page), packet(device_, channel, align(g.capacity, page)),
+        history(device_, channel, align(g.history, page));
+    Buffer y(device_, channel, g.luma), uv(device_, channel, g.chroma),
+        aux_y(device_, channel, g.luma), aux_uv(device_, channel, align(2 * g.width * g.height, plane_alignment));
+    Buffer motion_a(device_, channel, g.motion), motion_b(device_, channel, g.motion),
+        counters(device_, channel, 16384), probabilities(device_, channel, page, read),
+        edge(device_, channel, align(320 * g.sb, page)),
+        segments_a(device_, channel, 1024 * g.sb), segments_b(device_, channel, 1024 * g.sb),
+        mode_data(device_, channel, align(5376 * g.sb, page));
+    {
+        const auto data = nvenc_vp9_key_setup(width, height);
+        const auto setup_map = setup.pixels->map_cpu();
+        std::copy(data.begin(), data.end(), setup_map.data());
+        const auto probs = vp9_xavier_keyframe_encode_probabilities();
+        const auto probability_map = probabilities.pixels->map_cpu();
+        std::copy(probs.begin(), probs.end(), probability_map.data());
+    }
+
+    Gather gather(76);
+    method(gather, 0x700, 0x1103);
+    method(gather, 0x704, 0);
+    method(gather, 0x200, 4);
+    bind(gather, 0x710, setup.range());
+    bind(gather, 0x718, status.range());
+    bind(gather, 0x724, rate.range());
+    bind(gather, 0x71c, packet.range());
+    bind(gather, 0x720, history.range());
+    bind(gather, 0x734, input.mapping.range(0, g.luma), sector);
+    const auto input_uv = input.mapping.range(g.luma, g.chroma);
+    bind(gather, 0x740, input_uv, sector);
+    bind(gather, 0x744, input_uv, sector);
+    bind(gather, 0x730, y.range(), sector);
+    bind(gather, 0x74c, uv.range(), sector);
+    bind(gather, 0x52c, motion_a.range());
+    bind(gather, 0x530, motion_b.range());
+    bind(gather, 0x544, aux_y.range(), sector);
+    bind(gather, 0x548, aux_uv.range(), sector);
+    bind(gather, 0x524, counters.range());
+    bind(gather, 0x528, probabilities.range());
+    bind(gather, 0x534, edge.range());
+    bind(gather, 0x538, segments_a.range());
+    bind(gather, 0x53c, segments_b.range());
+    bind(gather, 0x750, mode_data.range());
+    method(gather, 0x300, 0x100);
+    gather.append(0x20000001);
+    gather.append((1U << 10) | sync.id());
+
+    drm_tegra_submit_cmd command{};
+    command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;
+    command.gather_uptr.words = gather.words().size();
+    drm_tegra_channel_submit submit{};
+    submit.context = channel->channel().id();
+    submit.num_bufs = gather.relocations().size();
+    submit.num_cmds = 1;
+    submit.gather_data_words = command.gather_uptr.words;
+    submit.bufs_ptr = reinterpret_cast<std::uintptr_t>(gather.relocations().data());
+    submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(&command);
+    submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
+    submit.syncpt.id = sync.id();
+    submit.syncpt.increments = 1;
+    if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
+        throw std::system_error(errno, std::generic_category(), "submit VP9 NVENC keyframe");
+    if (!sync.wait(submit.syncpt.value, std::chrono::seconds(2)))
+        throw std::runtime_error("VP9 NVENC keyframe timed out");
+
+    const auto report = status.pixels->map_cpu();
+    const auto length = word(report.data(), 8);
+    if (word(report.data(), 0) || word(report.data(), 4) != 2 ||
+        (word(report.data(), 16) & 0xffff) || !length || length > g.capacity - 4)
+        throw std::runtime_error("invalid VP9 keyframe completion record");
+    const auto coded = packet.pixels->map_cpu();
+    if (word(coded.data(), 0))
+        throw std::runtime_error("unexpected VP9 tile prefix");
+    return {vp9_xavier_key_frame(width, height, quantizer, filter_level,
+                                {coded.data() + 4, coded.data() + 4 + length}),
+            y.pixels, uv.pixels, {g.width, g.height, g.width, 1, 0, false}};
+}
+
+}  // namespace tegra

@@ -552,3 +552,27 @@ and the machine-readable submission report are in
 `state/vaapi-tegra-review/nvenc-vp9-buffers-20261206T043706Z` in
 the host's recognize-backend checkout.
 [NVIDIA V4L2 encoder formats](https://docs.nvidia.com/jetson/archives/r36.4.3/ApiReference/group__V4L2Enc.html)
+
+The direct keyframe transport regenerates the 4096-byte setup and
+the probability table for both measured sizes byte for byte. The
+NVENC seed puts the active keyframe chroma and partition
+probabilities in the inter slots as well as their normal slots.
+Unused segment probabilities are set to 255 and unused compound
+reference probabilities are zero. The direct probe submits each
+keyframe with private GEM allocations and publishes the
+reconstruction only after the channel fence and status validate.
+
+Independent software decode matched the direct VIC reconstruction
+byte for byte for both sizes. The complete 320×240 packet matched
+the SDK packet. At 854×480 the direct packet was 20443 bytes and the
+SDK packet was 16562 bytes. The direct reconstruction at 854×480
+recorded 47.86 dB luma PSNR and at least 46.42 dB chroma PSNR
+against the original. These results qualify the fixed first-picture
+setup at base quantizer 80. They do not establish SDK packet parity
+for cropped input or rate control for arbitrary sequences.
+
+The first two captured inter-picture tables match the forward
+decoder probability table in active fields, after copying active
+inter chroma and partition models into the otherwise unused key
+slots and normalizing segment and compound-reference fields. This
+establishes the table layout for the first inter-frame implementation.
