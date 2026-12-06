@@ -27,31 +27,37 @@ void write(std::ofstream &out, const std::byte *data, std::size_t size)
 void dump_setup(unsigned width, unsigned height, const char *setup_path, const char *prob_path)
 {
     const auto setup = tegra::nvenc_vp9_key_setup(width, height);
-    const auto prob = tegra::vp9_xavier_keyframe_encode_probabilities();
+    const auto prob = tegra::vp9_xavier_encode_probabilities(true);
     std::ofstream config(setup_path, std::ios::binary), probabilities(prob_path, std::ios::binary);
     write(config, setup.data(), setup.size());
     write(probabilities, prob.data(), prob.size());
 }
 
-void save_ivf(const char *path, unsigned width, unsigned height, const std::vector<std::byte> &bytes)
+void save_ivf(const char *path, unsigned width, unsigned height,
+              const std::vector<std::vector<std::byte>> &packets)
 {
-    std::array<std::byte, 44> header{};
-    const auto set = [&](unsigned offset, unsigned value, unsigned count) {
+    const auto set = [](auto &header, unsigned offset, unsigned value, unsigned count) {
         for (unsigned i = 0; i < count; ++i)
             header[offset + i] = static_cast<std::byte>(value >> (i * 8));
     };
-    set(0, 0x46494b44, 4); // DKIF.
-    set(6, 32, 2);
-    set(8, 0x30395056, 4); // VP90.
-    set(12, width, 2);
-    set(14, height, 2);
-    set(16, 24, 4);
-    set(20, 1, 4);
-    set(24, 1, 4);
-    set(32, bytes.size(), 4);
+    std::array<std::byte, 32> header{};
+    set(header, 0, 0x46494b44, 4); // DKIF.
+    set(header, 6, 32, 2);
+    set(header, 8, 0x30395056, 4); // VP90.
+    set(header, 12, width, 2);
+    set(header, 14, height, 2);
+    set(header, 16, 24, 4);
+    set(header, 20, 1, 4);
+    set(header, 24, packets.size(), 4);
     std::ofstream out(path, std::ios::binary);
     write(out, header.data(), header.size());
-    write(out, bytes.data(), bytes.size());
+    for (unsigned i = 0; i < packets.size(); ++i) {
+        std::array<std::byte, 12> picture{};
+        set(picture, 0, packets[i].size(), 4);
+        set(picture, 4, i, 4);
+        write(out, picture.data(), picture.size());
+        write(out, packets[i].data(), packets[i].size());
+    }
 }
 } // namespace
 
@@ -62,8 +68,8 @@ int main(int argc, char **argv)
             dump_setup(number(argv[2]), number(argv[3]), argv[4], argv[5]);
             return 0;
         }
-        if (argc != 7) {
-            std::fprintf(stderr, "usage: %s DRM_NODE WIDTH HEIGHT INPUT.nv12 OUTPUT.ivf RECON.nv12\n"
+        if (argc != 7 && argc != 9) {
+            std::fprintf(stderr, "usage: %s DRM_NODE WIDTH HEIGHT INPUT.nv12 OUTPUT.ivf RECON.nv12 [FRAMES GOP]\n"
                                  "       %s --setup WIDTH HEIGHT SETUP.bin PROBABILITIES.bin\n", argv[0], argv[0]);
             return 2;
         }
@@ -78,22 +84,33 @@ int main(int argc, char **argv)
         tegra::NvencVp9 encoder(device);
         const tegra::Nv12Layout layout{width, height, (width + 255U) & ~255U};
         auto linear = std::make_shared<tegra::GemBuffer>(device, layout.size());
-        {
-            std::ifstream input(argv[4], std::ios::binary);
+        const auto frames = argc == 9 ? number(argv[7]) : 1;
+        const auto gop = argc == 9 ? number(argv[8]) : 1;
+        if (!frames || frames > 256 || !gop || gop > frames)
+            throw std::invalid_argument("invalid VP9 probe frame count or GOP length");
+        std::ifstream input(argv[4], std::ios::binary);
+        std::ofstream recon(argv[6], std::ios::binary);
+        std::vector<std::vector<std::byte>> packets;
+        packets.reserve(frames);
+        for (unsigned i = 0; i < frames; ++i) {
+            {
+                const auto pixels = linear->map_cpu();
+                for (unsigned row = 0; row < height * 3 / 2; ++row)
+                    if (!input.read(reinterpret_cast<char *>(pixels.data() + row * layout.stride), width))
+                        throw std::runtime_error("incomplete VP9 input frame");
+            }
+            const bool key = i % gop == 0;
+            auto picture = key ? encoder.encode_keyframe(vic, linear, layout) : encoder.encode_inter(vic, linear, layout);
+            vic.detile_planes_420(picture.luma, picture.chroma, picture.layout, linear, layout,
+                                  tegra::VicRect{0, 0, width - 1, height - 1});
             const auto pixels = linear->map_cpu();
             for (unsigned row = 0; row < height * 3 / 2; ++row)
-                if (!input.read(reinterpret_cast<char *>(pixels.data() + row * layout.stride), width))
-                    throw std::runtime_error("incomplete VP9 input frame");
+                write(recon, pixels.data() + row * layout.stride, width);
+            std::printf("VP9 Profile 0 %s frame %u %ux%u, %zu bytes\n",
+                        key ? "key" : "inter", i, width, height, picture.packet.size());
+            packets.push_back(std::move(picture.packet));
         }
-        const auto picture = encoder.encode_keyframe(vic, linear, layout);
-        vic.detile_planes_420(picture.luma, picture.chroma, picture.layout, linear, layout,
-                              tegra::VicRect{0, 0, width - 1, height - 1});
-        save_ivf(argv[5], width, height, picture.packet);
-        std::ofstream recon(argv[6], std::ios::binary);
-        const auto pixels = linear->map_cpu();
-        for (unsigned row = 0; row < height * 3 / 2; ++row)
-            write(recon, pixels.data() + row * layout.stride, width);
-        std::printf("VP9 Profile 0 keyframe %ux%u, %zu bytes\n", width, height, picture.packet.size());
+        save_ivf(argv[5], width, height, packets);
         return 0;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());

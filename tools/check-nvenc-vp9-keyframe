@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 5 ]]; then
-    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG SDK_CAPTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 5 && ( $# != 6 || $6 != --ip ) ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG SDK_CAPTURE_DIR NEW_DISK_OUTPUT_DIR [--ip]\n' "$0" >&2
     exit 2
 fi
 probe=$(realpath -- "$1")
@@ -11,6 +11,12 @@ reference=$(realpath -- "$4")
 out=$(realpath -m -- "$5")
 tools=$(dirname -- "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+frames=1
+gop=1
+if [[ ${6:-} == --ip ]]; then
+    frames=8
+    gop=4
+fi
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 {
@@ -42,7 +48,7 @@ PY
     status=0
     timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
         "$probe" "$node" "${size%x*}" "${size#*x}" "$reference/$size.nv12" \
-        "$name.ivf" "$name.recon" > "$name.probe.log" 2>&1 || status=$?
+        "$name.ivf" "$name.recon" "$frames" "$gop" > "$name.probe.log" 2>&1 || status=$?
     journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
     if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
         exit 1
@@ -55,34 +61,43 @@ PY
         -pix_fmt nv12 -f rawvideo "$name.software" > "$name.decode.log" 2>&1
     grep -Eq "Video: vp9 [(]Profile 0[)].*, yuv420p[(,].* $size," "$name.decode.log"
     cmp "$name.recon" "$name.software"
-    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 1
-    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 2
-    PYTHONDONTWRITEBYTECODE=1 python3 - "$tools" "$reference/$size" "$name" <<'PY'
+    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
+    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$((2 * frames))"
+    PYTHONDONTWRITEBYTECODE=1 python3 - "$tools" "$reference/$size" "$name" "$frames" "$gop" <<'PY'
 from pathlib import Path
 import math
 import runpy
 import sys
 
-tools, reference, run = map(Path, sys.argv[1:])
+tools, reference, run = map(Path, sys.argv[1:4])
+frames, gop = map(int, sys.argv[4:])
 read_ivf = runpy.run_path(str(tools / "check-nvenc-vp9-capture.py"))["read_ivf"]
 width, height, _, _, output = read_ivf(run.with_suffix(".ivf"))
-if len(output) != 1 or output[0][0] != 0:
-    raise SystemExit("expected exactly one VP9 picture at timestamp zero")
+if [timestamp for timestamp, _ in output] != list(range(frames)):
+    raise SystemExit("unexpected VP9 picture count or timestamp")
+for index, (_, packet) in enumerate(output):
+    if bool(packet[0] & 4) != (index % gop != 0):
+        raise SystemExit(f"unexpected VP9 picture type at frame {index}")
 if width == 320 and read_ivf(reference.with_suffix(".ivf"))[-1][0][1] != output[0][1]:
-    raise SystemExit("direct 320x240 keyframe differs from SDK bitstream")
+    raise SystemExit("direct 320x240 first keyframe differs from SDK bitstream")
 pixels = width * height
 recon = run.with_suffix(".recon").read_bytes()
-if len(recon) != pixels * 3 // 2:
+frame_bytes = pixels * 3 // 2
+if len(recon) != frame_bytes * frames:
     raise SystemExit("incorrect visible reconstruction extent")
 source = reference.with_suffix(".nv12").read_bytes()[:len(recon)]
-for component, indices in (
-    ("Y", range(pixels)), ("U", range(pixels, len(recon), 2)), ("V", range(pixels + 1, len(recon), 2)),
-):
-    mse = sum((source[i] - recon[i]) ** 2 for i in indices) / len(indices)
-    psnr = 10 * math.log10(255**2 / mse) if mse else math.inf
-    if psnr < 40:
-        raise SystemExit(f"{run.name} {component}: unexpectedly low PSNR {psnr:.2f} dB")
-    print(f"{run.name} {component}: {psnr:.2f} dB")
+for frame in range(frames):
+    start = frame * frame_bytes
+    for component, indices in (
+        ("Y", range(start, start + pixels)),
+        ("U", range(start + pixels, start + frame_bytes, 2)),
+        ("V", range(start + pixels + 1, start + frame_bytes, 2)),
+    ):
+        mse = sum((source[i] - recon[i]) ** 2 for i in indices) / len(indices)
+        psnr = 10 * math.log10(255**2 / mse) if mse else math.inf
+        if psnr < 40:
+            raise SystemExit(f"{run.name} frame {frame} {component}: unexpectedly low PSNR {psnr:.2f} dB")
+        print(f"{run.name} frame {frame} {component}: {psnr:.2f} dB")
 PY
     sha256sum "$reference/$size.nv12" "$name.ivf" "$name.recon" "$name.software" \
         "$name.setup" "$name.probabilities" "$name.drm.log" >> "$out/manifest.txt"

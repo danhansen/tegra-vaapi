@@ -71,5 +71,7 @@ Vp9ReferenceGeometry vp9_reference_geometry(const Vp9Frame &frame);
 // single-tile payload in the measured default-probability encode mode.
 std::vector<std::byte> vp9_xavier_key_frame(unsigned width, unsigned height, unsigned qindex,
                                            unsigned filter, const std::vector<std::byte> &tile);
+std::vector<std::byte> vp9_xavier_inter_frame(unsigned width, unsigned height, unsigned qindex,
+                                             unsigned filter, const std::vector<std::byte> &tile);
 
 }  // namespace tegra

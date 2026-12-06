@@ -324,12 +324,12 @@ Vp9ReferenceGeometry vp9_reference_geometry(const Vp9Frame &frame)
     return {frame.width, frame.height, frame.profile, frame.depth, frame.color_space, frame.full_range};
 }
 
-std::vector<std::byte> vp9_xavier_key_frame(unsigned width, unsigned height, unsigned qindex,
+static std::vector<std::byte> xavier_frame(bool key, unsigned width, unsigned height, unsigned qindex,
                                            unsigned filter, const std::vector<std::byte> &tile)
 {
     if (!width || width > 4096 || !height || height > 65536 || !qindex || qindex > 255 ||
         filter > 63 || tile.empty())
-        throw std::invalid_argument("invalid Xavier VP9 Profile 0 keyframe parameters");
+        throw std::invalid_argument("invalid Xavier VP9 Profile 0 frame parameters");
     std::array<std::byte, 14> header{};
     unsigned offset = 0;
     const auto put = [&](unsigned value, unsigned count) {
@@ -339,12 +339,20 @@ std::vector<std::byte> vp9_xavier_key_frame(unsigned width, unsigned height, uns
             ++offset;
         }
     };
-    put(0x83, 8); // Profile 0, shown keyframe, error resilient.
-    put(0x498342, 24); // Frame sync code.
-    put(0, 4); // Unknown colour space, limited range.
+    put(key ? 0x83 : 0x87, 8); // Profile 0, shown, error resilient.
+    if (key) {
+        put(0x498342, 24); // Frame sync code.
+        put(0, 4); // Unknown colour space, limited range.
+    } else {
+        put(0xff, 8); // Refresh every slot with this picture.
+        put(0, 15); // All reference indices and sign biases zero. Signal size explicitly.
+    }
     put(width - 1, 16);
     put(height - 1, 16);
-    put(0, 3); // No render-size override, frame context zero.
+    put(0, 1); // No render-size override.
+    if (!key)
+        put(0, 4); // No high-precision vectors. Fixed eight-tap interpolation.
+    put(0, 2); // Frame context zero.
     put(filter, 6);
     put(0, 4); // Sharpness zero, no loop-filter deltas.
     put(qindex, 8);
@@ -352,19 +360,32 @@ std::vector<std::byte> vp9_xavier_key_frame(unsigned width, unsigned height, uns
     if ((width + 63) / 64 >= 8)
         put(0, 1); // No extra tile columns when the syntax permits them.
     put(0, 1); // One tile row.
-    put(2, 16); // Compressed header length in bytes.
+    put(key ? 2 : 3, 16); // Compressed header length in bytes.
 
     std::vector<std::byte> packet;
     packet.reserve(header.size() + 3 + tile.size());
     packet.insert(packet.end(), header.begin(), header.end());
-    // The measured compressed keyframe header selects transform size
-    // per block and leaves the default probabilities unchanged.
+    // Transform-size selection per block and no probability updates.
     packet.insert(packet.end(), {std::byte{0x70}, std::byte{0x00}});
+    if (!key)
+        packet.push_back(std::byte{0});
     packet.insert(packet.end(), tile.begin(), tile.end());
     // A terminal byte in this range would otherwise look like a superframe index.
     if ((std::to_integer<unsigned>(tile.back()) & 0xe0) == 0xc0)
         packet.push_back(std::byte{0});
     return packet;
+}
+
+std::vector<std::byte> vp9_xavier_key_frame(unsigned width, unsigned height, unsigned qindex,
+                                           unsigned filter, const std::vector<std::byte> &tile)
+{
+    return xavier_frame(true, width, height, qindex, filter, tile);
+}
+
+std::vector<std::byte> vp9_xavier_inter_frame(unsigned width, unsigned height, unsigned qindex,
+                                             unsigned filter, const std::vector<std::byte> &tile)
+{
+    return xavier_frame(false, width, height, qindex, filter, tile);
 }
 
 }  // namespace tegra

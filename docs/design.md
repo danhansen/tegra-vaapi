@@ -576,3 +576,26 @@ decoder probability table in active fields, after copying active
 inter chroma and partition models into the otherwise unused key
 slots and normalizing segment and compound-reference fields. This
 establishes the table layout for the first inter-frame implementation.
+
+Direct inter coding uses the preceding reconstruction in slot zero
+and refreshes every logical reference slot. The firmware motion
+workspaces swap roles between pictures. The error-resilient stream
+uses default probabilities with transform-size selection and no
+per-picture probability updates. A keyframe starts a new workspace
+and reference chain. The driver holds the preceding planes under a
+backing reservation until the submit completes. A failed submission
+retires that workspace, and an ambiguous fence poisons the shared
+reference planes.
+
+At 854×480 the firmware processes a partial block at the right edge.
+Programming the unaligned visible width in the firmware prediction
+field timed out. With the SDK's aligned value, small chroma errors
+appeared near the right edge in reconstructed P-frames. Extending
+visible luma and interleaved chroma samples into the hidden horizontal
+padding of each completed reference eliminated the mismatch with
+loop filtering enabled. The CPU update follows the sector order of
+the two-GOB reconstruction backing and runs before the reference
+is published. The direct gate matched native FFmpeg on all 16
+pictures across both geometries and two four-picture GOPs per
+geometry at the fixed base quantizer 80.
+[NVIDIA XBAR sector mapping](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/a/0/8/a0808d84bcb2524b5ee54ddea208b294887cd42e.pdf#page=245) · [Linux DRM Tegra sector layout](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/refs/heads/master/include/uapi/drm/drm_fourcc.h)

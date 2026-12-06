@@ -226,8 +226,10 @@ keyframe reconstruction of the IVF payload at both sizes. Then run
 `tegra-nvenc-vp9-keyframe`. Require setup and initial probability table
 parity, one NVENC job, two VIC jobs, and an exact match between VIC
 reconstruction and native FFmpeg decode. The gate also checks each
-source component for fidelity. Direct inter-frame and VA encode tests
-remain separate.
+source component for fidelity. Pass `--ip` to require two
+four-picture GOPs at each size, sequential timestamps, two keyframes,
+and byte-exact reconstruction of all P-frames. Run VA encode
+qualification separately.
 
 For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 

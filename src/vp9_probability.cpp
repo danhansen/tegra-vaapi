@@ -488,14 +488,16 @@ Vp9ProbabilityTable vp9_keyframe_probabilities(const std::vector<std::byte> &pac
     return Vp9ForwardContexts().prepare(packet, parse_vp9_keyframe(packet)).table;
 }
 
-Vp9ProbabilityTable vp9_xavier_keyframe_encode_probabilities()
+Vp9ProbabilityTable vp9_xavier_encode_probabilities(bool key)
 {
     auto table = default_context();
-    // NVENC reads the active chroma and partition models from the inter
-    // slots even for a keyframe. Segmentation is disabled.
-    std::copy_n(table.begin() + key_uv, 80, table.begin() + inter_uv);
-    std::copy_n(table.begin() + key_uv_extra, 10, table.begin() + inter_uv_extra);
-    std::copy_n(table.begin() + key_partition, 64, table.begin() + inter_partition);
+    // NVENC expects the active chroma and partition models in both slots.
+    std::copy_n(table.begin() + (key ? key_uv : inter_uv), 80,
+                table.begin() + (key ? inter_uv : key_uv));
+    std::copy_n(table.begin() + (key ? key_uv_extra : inter_uv_extra), 10,
+                table.begin() + (key ? inter_uv_extra : key_uv_extra));
+    std::copy_n(table.begin() + (key ? key_partition : inter_partition), 64,
+                table.begin() + (key ? inter_partition : key_partition));
     std::fill_n(table.begin() + 903, 10, std::byte{0xff}); // Segment tree and prediction probabilities.
     std::fill_n(table.begin() + compound_inter, 5, std::byte{});
     std::fill_n(table.begin() + compound_ref, 5, std::byte{});
