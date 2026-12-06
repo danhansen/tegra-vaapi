@@ -1220,3 +1220,27 @@ P012 for Main12 and both P010 and P012 for VP9 Profile 2. All 20
 host tests pass. The qualification is native 4:2:0 readback on
 the tested fixtures. Separate range-extension tools, chroma
 formats, and P012 processing and encode remain open.
+
+### Xavier H.264 Constrained Baseline CAVLC encode
+
+`nvenc-h264-baseline-20261206T034957Z/` retains the vendor trace,
+native firmware captures, encoded streams and raw reconstructions.
+The capture uses the documented NVENC profile and entropy
+controls. [NVIDIA MMAPI encoder controls](https://docs.nvidia.com/jetson/l4t-multimedia/classNvVideoEncoder.html)
+
+The matched Main and Constrained Baseline vendor pictures change
+only five firmware words at 0x64, 0x68, 0x1a8, 0x1408 and 0x140c.
+The latter two are entropy-dependent quantization controls.
+`native/baseline-controls.json` verifies the selected fields in
+all 32 native records against the vendor captures. The native and
+stock FFmpeg VA sequences each encode one IDR and seven P pictures
+at both 320×240 and cropped 854×480. Every output signals profile
+66, constraint set 1 and CAVLC. Both direct reconstructed sequences
+match independent software decode byte for byte. The VA sequences
+also decode all eight pictures at the expected dimensions.
+
+All 20 host tests passed. The packed-header test exercises Baseline
+with CAVLC and rejects a CABAC PPS or a missing constraint.
+The sampled Main and High outputs match the previously qualified
+binary byte for byte. The functional Baseline cases exercise
+progressive 8-bit 4:2:0 and constant-QP I/P coding.

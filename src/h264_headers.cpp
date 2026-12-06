@@ -86,7 +86,7 @@ void validate_h264_headers(const H264Headers &headers)
     const auto width = headers.width;
     const auto height = headers.height;
     if (!width || !height || width > 4096 || height > 4096 || (width | height) % 2 ||
-        (headers.profile_idc != 77 && !headers.high()) || (headers.transform8x8 && !headers.high()) ||
+        (!headers.baseline() && headers.profile_idc != 77 && !headers.high()) || (headers.transform8x8 && !headers.high()) ||
         !headers.level || headers.level > 62 || (headers.poc_type != 0 && headers.poc_type != 2) ||
         headers.frame_number_bits < 4 ||
         headers.frame_number_bits > 16 || headers.poc_bits < 4 || headers.poc_bits > 16 ||
@@ -111,7 +111,7 @@ std::vector<std::byte> h264_headers(const H264Headers &headers)
     std::vector<std::byte> output;
     Rbsp sps;
     sps.bits(headers.profile_idc, 8);
-    sps.bits(0, 8); // Constraint flags and reserved bits.
+    sps.bits(headers.baseline() ? 0x40 : 0, 8); // Constrained Baseline sets constraint_set1_flag.
     sps.bits(headers.level, 8);
     sps.ue(0); // SPS ID.
     if (headers.high()) {
@@ -146,7 +146,7 @@ std::vector<std::byte> h264_headers(const H264Headers &headers)
     Rbsp pps;
     pps.ue(0); // PPS and SPS IDs.
     pps.ue(0);
-    pps.bit(H264Headers::cabac);
+    pps.bit(headers.cabac());
     pps.bit(false); // Bottom-field picture order in frame slices.
     pps.ue(0); // One slice group.
     pps.ue(headers.default_l0_references - 1);

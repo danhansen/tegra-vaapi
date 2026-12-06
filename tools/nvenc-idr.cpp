@@ -22,7 +22,7 @@ void upload(std::shared_ptr<tegra::GemBuffer> linear, tegra::Nv12Layout layout,
 
 void encode(const char *node, const char *output, const char *filename, bool ip,
             const char *reconstruction_path, unsigned width, unsigned height, unsigned level,
-            bool high, bool transform8x8)
+            unsigned profile, bool transform8x8)
 {
     const auto device = std::make_shared<tegra::DrmDevice>(node);
     const auto layout = tegra::NvencH264::input_layout(width, height);
@@ -50,7 +50,7 @@ void encode(const char *node, const char *output, const char *filename, bool ip,
     parameters.headers.width = width;
     parameters.headers.height = height;
     parameters.headers.level = level;
-    parameters.headers.profile_idc = high ? 100 : 77;
+    parameters.headers.profile_idc = profile;
     parameters.headers.transform8x8 = transform8x8;
     std::array<std::shared_ptr<tegra::GemBuffer>, 2> reconstruction;
     if (ip) {
@@ -126,24 +126,26 @@ int main(int argc, char **argv)
             level = number(argv[6]);
             first += 4;
         }
-        bool high = false, transform8x8 = false;
+        unsigned profile = 77;
+        bool transform8x8 = false;
         if (argc > first) {
             const std::string_view flag(argv[first]);
-            high = flag == "--high" || flag == "--high-4x4";
-            transform8x8 = flag == "--high";
-            if (high)
+            if (flag == "--high" || flag == "--high-4x4" || flag == "--baseline") {
+                profile = flag == "--baseline" ? 66 : 100;
+                transform8x8 = flag == "--high";
                 ++first;
+            }
         }
         const int remaining = argc - first;
         const bool ip = (remaining == 2 || remaining == 3) && std::string_view(argv[first + 1]) == "--ip";
         if (remaining < 0 || (remaining > 1 && !ip)) {
             std::cerr << "usage: " << argv[0]
                       << " RENDER_NODE OUTPUT.264 [--geometry WIDTH HEIGHT LEVEL_IDC]"
-                      << " [--high|--high-4x4] [INPUT.nv12 [--ip [RECONSTRUCTION.nv12]]]\n";
+                      << " [--high|--high-4x4|--baseline] [INPUT.nv12 [--ip [RECONSTRUCTION.nv12]]]\n";
             return 2;
         }
         encode(argv[1], argv[2], remaining ? argv[first] : nullptr, ip,
-               remaining == 3 ? argv[first + 2] : nullptr, width, height, level, high, transform8x8);
+               remaining == 3 ? argv[first + 2] : nullptr, width, height, level, profile, transform8x8);
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;

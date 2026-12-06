@@ -175,6 +175,11 @@ Go-VOD retry path require separate qualification.
 | VP8/VP9 and JPEG | Exercise each availability claim from the board inventory, with an explicit VP9 encode test and confirmed engine class for JPEG. For JPEG cover chroma and quality controls and verify frame-to-frame table behavior for MJPEG output where available. |
 | AV1 and remaining formats | Verify capability response and application fallback on unsupported combinations. Do not infer encode support from working decode. |
 
+Use `tools/check-nvenc-h264-baseline` for Constrained Baseline.
+Compare the direct readback with software decode and confirm
+stock VA I/P encoding at 320×240 and cropped 854×480. Check
+profile 66, constraint set 1 and CAVLC in the emitted syntax.
+
 For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 
 ## Integrated behavior

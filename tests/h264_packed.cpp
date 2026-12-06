@@ -28,7 +28,7 @@ int main()
     try {
         H264Headers main{854, 480, 30, 8, 8, 1, 1};
         main.vui = H264Vui{true, true, true, true, true, 255, 4, 3, 1, 48, 15, 15};
-        for (const unsigned profile : {77U, 100U}) {
+        for (const unsigned profile : {66U, 77U, 100U}) {
             auto expected = main;
             expected.profile_idc = profile;
             expected.transform8x8 = profile == 100;
@@ -47,8 +47,16 @@ int main()
             rejects([&] { h264_headers(wrong, packed); });
 
             auto baseline_constraint = packed;
-            baseline_constraint.sps[6] |= std::byte{0x80};
+            if (expected.baseline())
+                baseline_constraint.sps[6] &= std::byte{0xbf};
+            else
+                baseline_constraint.sps[6] |= std::byte{0x80};
             rejects([&] { h264_headers(expected, baseline_constraint); });
+
+            if (expected.baseline()) {
+                const auto cabac = split_h264_packed_headers(h264_headers(main), true);
+                rejects([&] { h264_headers(expected, {packed.sps, cabac.pps}); });
+            }
 
             auto truncated = packed;
             truncated.sps.pop_back();

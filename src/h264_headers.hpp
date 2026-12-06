@@ -6,7 +6,7 @@
 
 namespace tegra {
 
-// Progressive Main and High Annex B SPS and PPS for native NVENC slices.
+// Progressive Constrained Baseline, Main, and High Annex B SPS and PPS for native NVENC slices.
 // The caller uses the same values when programming the firmware.
 struct H264Vui {
     bool aspect = false, timing = false, restriction = false;
@@ -17,7 +17,6 @@ struct H264Vui {
 };
 
 struct H264Headers {
-    static constexpr bool cabac = true;
     unsigned width, height;
     unsigned level;
     unsigned frame_number_bits;
@@ -30,7 +29,9 @@ struct H264Headers {
     std::optional<H264Vui> vui{};
     unsigned profile_idc = 77;
     bool transform8x8 = false;
+    bool baseline() const { return profile_idc == 66; }
     bool high() const { return profile_idc == 100; }
+    bool cabac() const { return !baseline(); }
 };
 
 void validate_h264_headers(const H264Headers &headers);

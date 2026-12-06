@@ -117,6 +117,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     const auto layout = NvencH264::input_layout(width, height);
     const bool ip = seq.intra_period > 1;
     const bool high = profile == VAProfileH264High;
+    const bool baseline = profile == VAProfileH264ConstrainedBaseline;
     if (seq.seq_parameter_set_id || !seq.intra_period ||
         seq.intra_period > NvencH264::max_ip_frames || seq.intra_idr_period != seq.intra_period ||
         seq.ip_period > 1 || (ip && (seq.ip_period != 1 || seq.max_num_ref_frames != 1 ||
@@ -138,7 +139,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     if (p.pic_parameter_set_id || p.seq_parameter_set_id || !p.pic_fields.bits.reference_pic_flag ||
         (idr ? p.frame_num != 0 : !ip || !p.frame_num || p.frame_num >= seq.intra_period) ||
         !progressive_picture(p.CurrPic, p.frame_num) ||
-        !p.pic_fields.bits.entropy_coding_mode_flag ||
+        (bool(p.pic_fields.bits.entropy_coding_mode_flag) == baseline) ||
         (!high && p.pic_fields.bits.transform_8x8_mode_flag) || p.pic_fields.bits.pic_order_present_flag ||
         p.pic_fields.bits.weighted_pred_flag || p.pic_fields.bits.weighted_bipred_idc ||
         p.pic_fields.bits.constrained_intra_pred_flag || p.pic_fields.bits.redundant_pic_cnt_present_flag ||
@@ -203,7 +204,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
             vui.scale = 2 * numerator;
         }
     }
-    parameters.headers.profile_idc = high ? 100 : 77;
+    parameters.headers.profile_idc = baseline ? 66 : high ? 100 : 77;
     parameters.headers.transform8x8 = p.pic_fields.bits.transform_8x8_mode_flag;
     validate_h264_headers(parameters.headers);
     if (packed_parameter || ((packed_modes & VA_ENC_PACKED_HEADER_SEQUENCE) && sequence && packed.sps.empty()))

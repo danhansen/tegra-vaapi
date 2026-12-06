@@ -78,7 +78,7 @@ void set_u16(std::byte *bytes, unsigned offset, unsigned value)
     bytes[offset + 1] = static_cast<std::byte>(value >> 8);
 }
 
-void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant, bool transform8x8)
+void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant, bool transform8x8, bool cabac)
 {
     // Documented C5B7 ME controls with the measured Xavier one-picture policy.
     // These enable the default refinement and integer search hints.
@@ -108,7 +108,9 @@ void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant
     // Quantization run vectors, plane thresholds and transform dead zones.
     set_le(data, quant, 0xaaff056b);
     set_le(data, quant + 4, 0x000fffaa);
-    set_le(data, quant + 8, 0x000f0f0f);
+    set_le(data, quant + 8, cabac ? 0x000f0f0f : 0xc00f0f0f);
+    if (!cabac)
+        set_le(data, quant + 12, 0x080f080f);
     constexpr std::array luma4x4_intra{
         0x3ffU, 0x36eU, 0x334U, 0x2aaU, 0x36eU, 0x334U, 0x2aaU, 0x200U,
         0x334U, 0x2aaU, 0x200U, 0x19aU, 0x2aaU, 0x200U, 0x19aU, 0x19aU,
@@ -145,7 +147,7 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     set_le(data, 0x64, headers.profile_idc | (1U << 16) | (headers.poc_type << 18) |
                        ((headers.frame_number_bits - 4) << 20) |
                        ((headers.poc_bits - 4) << 24) | (1U << 28));
-    set_le(data, 0x68, (unsigned(headers.cabac) << 8) |
+    set_le(data, 0x68, (unsigned(headers.cabac()) << 8) |
                        ((headers.default_l0_references - 1) << 9) |
                        ((static_cast<unsigned>(static_cast<int>(headers.initial_qp) - 26) & 63) << 21));
     set_le(data, 0x6c, (unsigned(headers.deblocking) << 6) | (unsigned(headers.transform8x8) << 7));
@@ -192,10 +194,10 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     set_le(data, 0x198, quant_table);
     set_le(data, 0x19c, sizes.history);
     set_le(data, 0x1a0, sizes.packet_capacity);
-    set_le(data, 0x1a8, (frame ? 0U : 3U << 2) | (1U << 4) | (1U << 7));
+    set_le(data, 0x1a8, (frame ? 0U : 3U << 2) | (1U << 4) | (unsigned(headers.cabac()) << 7));
     set_le(data, 0x1b4, 128); // Slice status follows the picture status.
 
-    make_intra_tables(data, me_table, md_table, quant_table, headers.transform8x8);
+    make_intra_tables(data, me_table, md_table, quant_table, headers.transform8x8, headers.cabac());
     set_le(data, slice_table, sizes.macroblocks | (qp << 19));
     set_le(data, slice_table + 8, (1U << 8) | (51U << 16));
     if (frame)

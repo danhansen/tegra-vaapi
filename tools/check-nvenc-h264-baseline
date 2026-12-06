@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRIVER_DIR VA_FFMPEG NATIVE_FFMPEG OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+driver=$(realpath -- "$2")
+ffmpeg=$(realpath -- "$3")
+software=$(realpath -- "$4")
+observer=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+{
+    uname -r
+    sha256sum "$probe" "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$software" "$observer"
+} > "$out/manifest.txt"
+
+for shape in '320 240 21' '854 480 30'; do
+    read -r width height level <<< "$shape"
+    size="${width}x${height}"
+    source="$out/$size.input.nv12"
+    ffmpeg -nostdin -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24" \
+        -frames:v 8 -an -pix_fmt nv12 -threads:v 1 -f rawvideo "$source"
+    for mode in direct va; do
+        stem="$out/$size-$mode"
+        observe=(env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log"
+                 TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1)
+        readbacks=0
+        if [[ $mode == direct ]]; then
+            timeout -k 2 30 "${observe[@]}" "$probe" "$node" "$stem.264" \
+                --geometry "$width" "$height" "$level" --baseline "$source" --ip "$stem.reconstruction" \
+                > "$stem.log" 2>&1
+            readbacks=8
+        else
+            timeout -k 2 30 "${observe[@]}" LIBVA_TRACE="$stem.va" \
+                "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -init_hw_device vaapi=tegra:"$node" \
+                -filter_hw_device tegra -f rawvideo -pixel_format nv12 -video_size "$size" -framerate 24 -i "$source" \
+                -an -vf hwupload -c:v h264_vaapi -profile:v constrained_baseline -level:v "$level" -coder cavlc \
+                -async_depth 1 -g 8 -bf 0 -refs 1 -qp 25 -rc_mode CQP -f h264 "$stem.264" > "$stem.log" 2>&1
+            test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
+                     awk '{ sum += $1 } END { print sum }')" -eq 8
+        fi
+        test "$("$tools/count-engine-submits" 0x21 "$stem.drm.log")" -eq 8
+        test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$((8 + readbacks))"
+        "$software" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$stem.264" \
+            -c:v rawvideo -threads:v 1 -pix_fmt nv12 -f rawvideo "$stem.decoded"
+        test "$(stat -c %s "$stem.decoded")" -eq "$((width * height * 3 / 2 * 8))"
+        if [[ $mode == direct ]]; then
+            cmp "$stem.reconstruction" "$stem.decoded"
+        fi
+        ffmpeg -nostdin -v info -xerror -i "$stem.264" -map 0:v:0 -c:v copy \
+            -bsf:v trace_headers -f null - > "$stem.headers.log" 2>&1
+        grep -qE 'profile_idc +[01]+ = 66$' "$stem.headers.log"
+        grep -qE 'constraint_set1_flag +[01]+ = 1$' "$stem.headers.log"
+        grep -qE 'entropy_coding_mode_flag +[01]+ = 0$' "$stem.headers.log"
+        test "$(grep -cE 'slice_type +[01]+ = (2|7)$' "$stem.headers.log")" -eq 1
+        test "$(grep -cE 'slice_type +[01]+ = (0|5)$' "$stem.headers.log")" -eq 7
+        sha256sum "$stem.264" "$stem.decoded" "$stem.drm.log" >> "$out/manifest.txt"
+        printf '%s %s: eight hardware Constrained Baseline pictures with CAVLC\n' "$size" "$mode"
+    done
+done

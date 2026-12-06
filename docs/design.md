@@ -411,6 +411,18 @@ Preserve the depth in the NVDEC picture record and reject unsupported
 range-extension tools. P012 scaling and encoding remain outside
 this measured readback path.
 
+## H.264 Constrained Baseline encoding
+
+The H.264 encoder shares one 8-bit 4:2:0 I/P picture path across
+Constrained Baseline, Main, and High. Choose the entropy mode from
+the profile. Constrained Baseline writes profile 66, sets constraint
+set 1, uses CAVLC and disables the High 8×8 transform. Main and High
+keep their CABAC controls. The CAVLC firmware profile follows the
+five-word difference measured against vendor Main for both I and
+P pictures, including the two entropy-dependent quantization
+control words. Validate packed SPS constraints and PPS entropy
+before handing off any frame.
+
 ## Native GEM diagnostics
 
 The DRM observer snapshots an exported DMA-BUF through an observer-owned

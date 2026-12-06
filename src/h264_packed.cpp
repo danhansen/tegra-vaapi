@@ -142,7 +142,11 @@ void validate_sps(const std::vector<std::byte> &nal, H264Headers expected)
     // Baseline/Extended exclude CABAC. Constraint set 3 can select
     // Level 1b or an intra-only profile, neither of which this path uses.
     const auto forbidden = 0xb3U | (expected.transform8x8 ? 0x40U : 0U);
-    require(!(constraints & forbidden), "unsupported packed H.264 SPS constraints");
+    if (expected.baseline()) {
+        require((constraints & 0x40) && !(constraints & 0x13), "expected packed Constrained Baseline SPS");
+    } else {
+        require(!(constraints & forbidden), "unsupported packed H.264 SPS constraints");
+    }
     require(bits.read(8) == expected.level && bits.ue() == 0, "packed H.264 SPS level or ID differs from VA");
     if (expected.high())
         require(bits.ue() == 1 && bits.ue() == 0 && bits.ue() == 0 && bits.read(2) == 0,
@@ -175,7 +179,7 @@ void validate_sps(const std::vector<std::byte> &nal, H264Headers expected)
 void validate_pps(const std::vector<std::byte> &nal, const H264Headers &expected)
 {
     RbspReader bits(nal);
-    require(bits.ue() == 0 && bits.ue() == 0 && bits.read(2) == 2 && bits.ue() == 0,
+    require(bits.ue() == 0 && bits.ue() == 0 && bits.read(2) == (expected.cabac() ? 2U : 0U) && bits.ue() == 0,
             "unsupported packed H.264 PPS IDs, entropy coding, POC or slice groups");
     require(bits.ue() + 1 == expected.default_l0_references && bits.ue() == 0 && bits.read(3) == 0,
             "unsupported packed H.264 PPS reference lists or weighting");

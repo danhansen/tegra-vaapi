@@ -222,7 +222,7 @@ bool decode_profile(VAProfile profile)
 
 bool encode_profile(VAProfile profile)
 {
-    return profile == VAProfileH264Main || profile == VAProfileH264High || hevc_profile(profile);
+    return h264_profile(profile) || hevc_profile(profile);
 }
 
 unsigned rt_format(Pixel420 format)
