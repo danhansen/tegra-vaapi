@@ -938,3 +938,37 @@ focused progressive race tests passed on bunnybox.
 
 This change is in the isolated Go-VOD worktree. The automatic plain
 VA-API retry policy remains open.
+
+### Go-VOD automatic VA-API startup fallback
+
+Commit `7b36a1c` on Go-VOD branch `danhansen/va-progressive-startup`
+probes the requested decoder and encoder in order. It tries VA on both
+axes, software decode with VA encode, VA decode with software encode,
+and software on both axes. It caches the selected mode by source revision
+and rendition. Plain VA HLS and progressive runs have separate cache
+entries. An HLS stream retains the selected mode across seeks once its
+init segment is published. Progressive retries use request-local state
+and occur before the first video fragment has committed the response.
+A hardware attempt preserves some of the startup budget for the next
+attempt and invalidates its cached generation after a startup failure.
+
+`govod-va-fallback-final-20261206T023034Z/` retains the final candidate
+and input hashes, unmodified FFmpeg arguments, HTTP outcomes and DRM
+traces. With the daemon and children under the submit filter, both HLS
+and progressive requested VA and probed all four modes in order. Six
+hardware probe attempts were canceled. The software workers served
+five independently decodable HLS segments and all 336 progressive
+pictures with stereo AAC. No rendition submitted an engine job. The
+healthy accelerated MP4 delivered the same number of pictures, with
+336 NVDEC, 672 VIC, and 336 NVENC jobs and matching initial AVC
+configuration. First complete media arrived after 3.059 seconds.
+
+The Go suite and the core and FFmpeg race suites passed on bunnybox.
+Argument tests check both mixed frame domains, and a real HTTP unit
+test verifies retry after a successful probe followed by audio-only
+startup. That request preserves an already-published HLS choice.
+The trace establishes the actual hardware jobs in the healthy control.
+The cached flag identifies the requested decoder, since FFmpeg can
+fall back internally on some software-decodable formats. Successful
+mixed-mode hardware output and broader HDR and codec cases still
+require functional qualification.

@@ -313,12 +313,46 @@ def verify_blocked_renditions(output, expected):
     print(f"Blocked submissions {blocked_jobs}")
 
 
+def verify_software_fallback(output, expected):
+    probes = []
+    renditions = set()
+    blocked = 0
+    commands = sorted(output.glob("ffmpeg-*.args.json"), key=lambda path: int(path.name.split(".")[0].split("-")[1]))
+    for args_path in commands:
+        argv = json.loads(args_path.read_text())
+        if "-f" not in argv:
+            continue
+        kind = argv[argv.index("-f") + 1]
+        decode_hw = "-hwaccel" in argv and argv[argv.index("-hwaccel") + 1] == "vaapi"
+        encode_hw = "h264_vaapi" in argv
+        trace = args_path.with_name(args_path.name.replace(".args.json", ".drm.log"))
+        records = trace.read_text().splitlines() if trace.exists() else []
+        if kind == "null":
+            probes.append((decode_hw, encode_hw))
+            returns = [line for line in records if " submit.return " in line]
+            canceled = f"rc=-1 errno={errno.ECANCELED} blocked=1"
+            if any(not line.endswith(canceled) for line in returns):
+                raise RuntimeError(f"{trace}: probe attempted an unguarded submission")
+            blocked += len(returns)
+        elif kind in expected:
+            if decode_hw or encode_hw or "libx264" not in argv or any(" submit.begin " in line for line in records):
+                raise RuntimeError(f"{args_path}: final rendition did not use software")
+            renditions.add(kind)
+    chain = [(True, True), (False, True), (True, False), (False, False)]
+    if probes != chain * len(expected) or renditions != set(expected) or blocked < 3 * len(expected):
+        raise RuntimeError(f"incomplete fallback evidence: probes={probes}, renditions={renditions}, blocked={blocked}")
+    (output / "fallback.json").write_text(json.dumps({"probes": probes, "blocked": blocked}, indent=2) + "\n")
+    print(f"Both hardware axes degraded in order, with {blocked} blocked probe submissions")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("daemon", "ffmpeg", "ffprobe", "driver", "observer", "clip", "output"):
         parser.add_argument(name, type=lambda x: Path(x).resolve())
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--software", action="store_true")
+    mode.add_argument("--va-fallback", action="store_true",
+                      help="verify that VA requests fall back to software when Tegra submissions are denied")
     mode.add_argument("--blocked-va", action="store_true",
                       help="verify that the pinned daemon rejects media when VA submissions are denied")
     mode.add_argument("--qualified-main", action="store_true",
@@ -327,8 +361,9 @@ def main():
                         help="delay the progressive MP4 header without changing encoder arguments")
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
     args = parser.parse_args()
-    if args.blocked_va and args.delay_progressive_moov:
-        parser.error("--blocked-va requires unmodified rendition arguments")
+    guarded = args.blocked_va or args.va_fallback
+    if guarded and args.delay_progressive_moov:
+        parser.error("guarded modes require unmodified rendition arguments")
     out = args.output
     block_guard = Path(__file__).resolve().with_name("block-tegra-submits.py")
     out.mkdir(mode=0o700)
@@ -356,7 +391,7 @@ if argv != sys.argv[1:]:
 ffmpeg = {str(args.ffmpeg)!r}
 trace_env = {{"LD_PRELOAD": {str(args.observer)!r}, "TEGRA_DRM_TRACE": str(base.with_suffix(".drm.log")),
               "LIBVA_TRACE": str(base) + ".va"}}
-if {args.blocked_va!r}:
+if {guarded!r}:
     trace_env["TEGRA_DRM_BLOCK_SUBMIT"] = "1"
 os.environ.update(trace_env)
 os.execv(ffmpeg, [ffmpeg, *argv])
@@ -379,7 +414,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
     try:
         with (out / "govod.log").open("wb") as log:
             daemon = [args.daemon, config]
-            if args.blocked_va:
+            if guarded:
                 env.pop("LD_PRELOAD", None)
                 daemon = [sys.executable, "-I", "-B", block_guard, *daemon]
             child = subprocess.Popen(daemon, env=env, stdout=log, stderr=log, start_new_session=True)
@@ -397,7 +432,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                     raise RuntimeError("go-vod did not become ready")
                 quality = "480p"
                 vaapi = not args.software
-                profile = None if args.software else "Main" if args.qualified_main else "High"
+                profile = None if args.software or args.va_fallback else "Main" if args.qualified_main else "High"
                 if args.blocked_va:
                     for kind, leaf, client, status in (
                             ("hls", "480p-000003.m4s", "0123456789abcdef", 408),
@@ -439,7 +474,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         mp4 = out / "progressive.mp4"
                         mp4.write_bytes(data)
                         check_media(args.ffmpeg, args.ffprobe, mp4, 480, 336, profile)
-                        if vaapi:
+                        if vaapi and not args.va_fallback:
                             verify_initial_avc_sample(args.ffprobe, mp4, out)
                         completed.append("mp4")
                         print("Progressive MP4 decoded all 336 frames with stereo AAC")
@@ -462,9 +497,11 @@ os.execv(ffmpeg, [ffmpeg, *argv])
     if args.blocked_va:
         verify_blocked_renditions(out, completed)
     else:
-        verify_engine_traces(out, args.software, completed)
+        verify_engine_traces(out, args.software or args.va_fallback, completed)
     if errors:
         raise SystemExit("\n".join(errors))
+    if args.va_fallback:
+        verify_software_fallback(out, completed)
 
 
 if __name__ == "__main__":
