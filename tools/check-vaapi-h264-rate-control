@@ -92,7 +92,7 @@ while read -r name mode avg peak vbv fps; do
     fi
     "$ffmpeg" -nostdin -v info -xerror -i "$run/va.h264" -map 0:v:0 -c copy \
         -bsf:v trace_headers -f null - > "$run/headers.log" 2>&1
-    python3 -I -B - "$run" "$reference/$name" "$mode" "$avg" "$vbv" "$fps" "$fullness" "$frames" <<'PY'
+    python3 -I -B - "$run" "$reference/$name" "$mode" "$avg" "$vbv" "$fps" "$fullness" "$frames" "$size" <<'PY'
 from collections import defaultdict
 from pathlib import Path
 import re
@@ -100,7 +100,8 @@ import sys
 
 out, reference = map(Path, sys.argv[1:3])
 mode = sys.argv[3]
-target, buffer_bits, fps, fullness, frames = map(int, sys.argv[4:])
+target, buffer_bits, fps, fullness, frames = map(int, sys.argv[4:9])
+size = sys.argv[9]
 
 
 def capture(path):
@@ -126,6 +127,15 @@ encoded = capture(out / 'va.drm.log')
 if len(encoded) != frames or any(job['mode'] != (18 if mode == 'cbr' else 17) for job in encoded):
     raise ValueError('wrong H.264 firmware rate-control mode or picture count')
 setup = next(job['config.before'][0x70:0xb4] for job in vendor if 'config.before' in job)
+if mode == 'vbr' and size == '3840x2160':
+    # The pinned NVIDIA 4K AVC VBR path sets Bmin to zero. Check the
+    # independent Q8 minimum buffer level and match every other field.
+    index = 0xa8 - 0x70
+    if setup[index:index + 4] != bytes(4):
+        raise ValueError('unexpected NVIDIA 4K VBR Bmin policy')
+    macroblocks = (3840 // 16) * (2160 // 16)
+    bmin = (buffer_bits // (10 * macroblocks)).to_bytes(4, 'little')
+    setup = setup[:index] + bmin + setup[index + 4:]
 if any(job.get('config.before', b'')[0x70:0xb4] != setup for job in encoded):
     raise ValueError('VA rate-control fields disagree with the NVIDIA reference')
 if encoded[0].get('nvenc.rc.before', b'')[:4] != (fullness << 4).to_bytes(4, 'little'):
@@ -150,7 +160,7 @@ if pictures != [5 if index % 24 == 0 else 1 for index in range(frames)]:
 actual = len(stream) * 8 * fps / len(pictures)
 if abs(actual - target) > target * 0.15:
     raise ValueError(f'VA average {actual:.0f} bit/s is outside 15% of {target}')
-print(f'{out.name}: {frames} decoded pictures, {actual:.0f} bit/s, target {target}, matching firmware controls and HRD')
+print(f'{out.name}: {frames} decoded pictures, {actual:.0f} bit/s, target {target}, verified firmware controls and HRD')
 PY
     sha256sum "$run/va.h264" "$software" >> "$out/manifest.txt"
 done < "$reference/cases.txt"

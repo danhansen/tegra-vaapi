@@ -2454,7 +2454,7 @@ stream using CQP 22 and Level 4.2, with 16 NVDEC, 32 VIC and
 geometry and crop, MBAFF, PAFF and MVC regressions and all
 20 host tests pass.
 
-### H.264 4K encode candidate
+### H.264 4K encode geometry and fault recovery
 
 `h264-encode-4k-20261206T131121Z/` holds the 3840×2160 High
 60 fps and cropped 3834×2150 Main reference captures. Eight
@@ -2477,8 +2477,8 @@ The fault is archived in `cqp-final/main-direct.kernel`.
 The padded candidate uses 3840×2160 VIC upload geometry for
 that cropped case. The direct and VA guard traces match the
 vendor's geometry fields, with zero hardware submissions.
-All 20 host tests pass. Live verification of the padded
-candidate and the 4K bitrate matrix require a board reboot.
+All 20 host tests passed before reboot. The subsequent live
+checks are recorded below.
 
 `guard-samples-zero-map/` adds an input-content check to both
 cropped guards. The observer samples the first visible, last visible
@@ -2516,3 +2516,30 @@ passes all 20 host tests and 100 additional repetitions of the
 VA worker test. The runs use the native compilers in the pinned
 bunnybox build container without access to Xavier's engines.
 `tools/check-host-sanitizers` reproduces both builds and checks.
+
+
+After reboot, `live-cqp/` verified eight exact direct
+reconstructions and eight software-decoded VA pictures per
+profile across full-size Baseline, cropped Main, and full-size
+High. None of these runs produced further media-controller
+faults. The candidate holds the crop in H.264 signalling and
+uses NVIDIA's full coded dimensions for the VIC upload. The
+trace identifies the failing VIC submission, while its precise
+firmware address calculation remains undetermined.
+
+`qualification.tsv` also records the Main 4K60 rate controls.
+The 96-picture CBR run averaged 20,366,970 bit/s against
+20,000,000, and the 240-picture VBR run averaged 17,348,662
+bit/s against 16,000,000. Both passed firmware state persistence,
+HRD, IDR cadence and independent decode. NVIDIA's 4K AVC VBR
+capture has zero in the minimum buffer field at VBV sizes from
+10 through 32 Mbit. The independent implementation calculates
+the Q8 floor from the configured buffer. The gate checks that
+value explicitly at 4K VBR and requires exact agreement for the
+other rate fields. The eight earlier 320×240 rate cases also
+pass a replay through the updated checker.
+[NVIDIA NVENC firmware rate-control ABI](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvenc_drv.h)
+
+The existing VA H.264 geometry regression also passes through
+1920×1080, and all 20 host tests pass. The post-reboot SMMU
+global-fault interrupt counter is zero after qualification.

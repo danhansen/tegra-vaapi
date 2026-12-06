@@ -25,7 +25,7 @@ families** and all four listed encode families.
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Experimental, with P012 separately enabled | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Experimental | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
-| AVC encode | Default | Main I/P at 1080p and separate profile, lossless 4:4:4 and bitrate gates. The cropped and bitrate 4K candidate needs live verification after reboot. |
+| AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings. Lossless 4:4:4 has a separate geometry and codec gate. |
 | HEVC encode | Default | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P at 320×240 and 854×480. The coded surface bounds extend to 896×512. Wider shapes, other rate modes, and the hardware's published 4K extent need qualification. |
@@ -606,6 +606,11 @@ VA pictures with the negotiated profile, level and visible size.
 Use the 3840×2160 option of `tools/capture-nvenc-rate-control`
 and `tools/check-vaapi-h264-rate-control` to check 60 fps CBR
 and VBR streams against the vendor pictures and rate controls.
+For 4K AVC VBR, verify the independent Q8 minimum buffer level
+in the `Bmin` field. The tested NVIDIA VBR reference sets that
+field to zero. The remaining rate fields, initial occupancy,
+buffering-period SEI and picture timing still undergo their
+individual checks.
 
 Run `tools/check-nvenc-h264-high --constrained-high` with the
 required paths to compare direct High and Constrained High output
