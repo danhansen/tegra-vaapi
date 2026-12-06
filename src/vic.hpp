@@ -39,6 +39,26 @@ struct BlockLinear420 {
     std::size_t chroma_size(bool separate = false) const;
 };
 
+enum class Pixel444 { nv24, p410 };
+
+unsigned sample_bytes(Pixel444 format);
+
+struct Linear444 {
+    std::uint32_t width, height, stride, chroma_stride; // Pitches in bytes.
+    Pixel444 format;
+    std::size_t luma_size() const;
+    std::size_t chroma_size() const;
+    std::size_t size() const { return luma_size() + chroma_size(); }
+};
+
+struct BlockLinear444 {
+    std::uint32_t width, height, stride, chroma_stride, block_height;
+    std::size_t uv_offset; // Zero for two separate GEM objects.
+    Pixel444 format;
+    std::size_t luma_size() const;
+    std::size_t chroma_size(bool separate = false) const;
+};
+
 struct VicRect {
     std::uint32_t left, top, right, bottom;
 };
@@ -88,6 +108,14 @@ public:
     void detile_planes_420(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
                            BlockLinear420 source_layout, std::shared_ptr<GemBuffer> destination,
                            Nv12Layout destination_layout, std::optional<VicRect> source_region);
+
+    void tile_444(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
+                  std::shared_ptr<GemBuffer> destination, BlockLinear444 destination_layout);
+
+    // Pass an empty chroma buffer to read both planes from the luma buffer.
+    void detile_444(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
+                    BlockLinear444 source_layout, std::shared_ptr<GemBuffer> destination,
+                    Linear444 destination_layout, std::optional<VicRect> source_region = std::nullopt);
 
 private:
     void tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,

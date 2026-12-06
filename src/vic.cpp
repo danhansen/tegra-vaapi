@@ -142,6 +142,22 @@ std::size_t P010Layout::size() const
     return Nv12Layout{width, height, stride}.size();
 }
 
+static Vic42Config copy_config(VicRect crop, unsigned width, unsigned height)
+{
+    Vic42Config config{};
+    const auto bounds = rectangle({0, 0, width - 1, height - 1});
+    write_le(config, 0x10, 255U << 8);
+    write_le(config, 0x18, bounds);
+    // Slot zero: enable the current frame, opaque constant alpha, and a
+    // full-range clamp. Source rectangle coordinates use unsigned 14.16.
+    write_le(config, 0x90, (1U << 8) | 1);
+    write_le(config, 0xa0, (1023ULL << 10) | (255ULL << 34) | (1ULL << 42));
+    write_le(config, 0xb0, (std::uint64_t(crop.left) << 16) | (std::uint64_t(crop.right) << 48));
+    write_le(config, 0xb8, (std::uint64_t(crop.top) << 16) | (std::uint64_t(crop.bottom) << 48));
+    write_le(config, 0xc0, bounds);
+    return config;
+}
+
 static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
                                      std::optional<VicRect> source_region = std::nullopt,
                                      Pixel420 pixels = Pixel420::nv12)
@@ -157,21 +173,10 @@ static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
         source.stride /= 2;
         destination.stride /= 2;
     }
-    Vic42Config config{};
-    const auto bounds = rectangle({0, 0, destination.width - 1, destination.height - 1});
-    write_le(config, 0x10, 255U << 8);
-    write_le(config, 0x18, bounds);
+    auto config = copy_config(crop, destination.width, destination.height);
     write_le(config, 0x20, surface_geometry(format, destination.width, destination.height));
     write_le(config, 0x28, plane_geometry(destination.stride, destination.height,
              destination.stride / 2, destination.height / 2));
-
-    // Slot zero: enable the current frame, opaque constant alpha, and a
-    // full-range clamp. Source rectangle coordinates use unsigned 14.16.
-    write_le(config, 0x90, (1U << 8) | 1);
-    write_le(config, 0xa0, (1023ULL << 10) | (255ULL << 34) | (1ULL << 42));
-    write_le(config, 0xb0, (std::uint64_t(crop.left) << 16) | (std::uint64_t(crop.right) << 48));
-    write_le(config, 0xb8, (std::uint64_t(crop.top) << 16) | (std::uint64_t(crop.bottom) << 48));
-    write_le(config, 0xc0, bounds);
     write_le(config, 0xd0, surface_geometry(format | (2U << 19), source.width, source.height));
     write_le(config, 0xd8, plane_geometry(source.stride, source.height,
              source.stride / 2, source.height / 2));
@@ -207,6 +212,54 @@ std::size_t BlockLinear420::chroma_size(bool separate) const
         throw std::invalid_argument("invalid block-linear VIC chroma stride");
     const unsigned rows = 8U << block_height;
     return std::size_t(pitch) * ((height / 2 + rows - 1) & ~(rows - 1));
+}
+
+unsigned sample_bytes(Pixel444 format)
+{
+    switch (format) {
+    case Pixel444::nv24: return 1;
+    case Pixel444::p410: return 2;
+    }
+    throw std::invalid_argument("invalid VIC 4:4:4 pixel format");
+}
+
+static std::size_t plane_444_size(unsigned width, unsigned height, unsigned stride,
+                                  unsigned pixel_bytes, unsigned pitch_alignment)
+{
+    if (!width || !height || width > stride / pixel_bytes || height > extent_limit ||
+        stride / pixel_bytes > extent_limit || stride % pitch_alignment)
+        throw std::invalid_argument("invalid VIC 4:4:4 plane layout");
+    return std::size_t(stride) * height;
+}
+
+std::size_t Linear444::luma_size() const
+{
+    return plane_444_size(width, height, stride, sample_bytes(format), 256);
+}
+
+std::size_t Linear444::chroma_size() const
+{
+    return plane_444_size(width, height, chroma_stride, 2 * sample_bytes(format), 256);
+}
+
+std::size_t BlockLinear444::luma_size() const
+{
+    if (block_height > 5 || height > extent_limit)
+        throw std::invalid_argument("invalid VIC 4:4:4 block height");
+    const auto rows = 8U << block_height;
+    return plane_444_size(width, (height + rows - 1) & ~(rows - 1),
+                          stride, sample_bytes(format), 64);
+}
+
+std::size_t BlockLinear444::chroma_size(bool separate) const
+{
+    const auto luma = luma_size();
+    if ((separate && uv_offset) || (!separate && uv_offset < luma) ||
+        uv_offset % 256 || uv_offset > (1ULL << 32))
+        throw std::invalid_argument("invalid VIC 4:4:4 chroma offset");
+    const auto rows = 8U << block_height;
+    return plane_444_size(width, (height + rows - 1) & ~(rows - 1),
+                          chroma_stride, 2 * sample_bytes(format), 64);
 }
 
 Vic42::Vic42(std::shared_ptr<const DrmDevice> device)
@@ -364,6 +417,68 @@ void Vic42::detile(std::shared_ptr<GemBuffer> source, std::shared_ptr<GemBuffer>
     submit(config, {std::move(destination), output_luma, output_luma / 2},
            {std::move(source), luma, chroma, source_layout.uv_offset,
             DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT, std::move(separate_chroma)});
+}
+
+static unsigned vic_444_format(Pixel444 format)
+{
+    return format == Pixel444::nv24 ? 62 : 76;
+}
+
+void Vic42::tile_444(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
+                     std::shared_ptr<GemBuffer> destination, BlockLinear444 destination_layout)
+{
+    if (source_layout.format != destination_layout.format ||
+        source_layout.width != destination_layout.width || source_layout.height != destination_layout.height)
+        throw std::invalid_argument("VIC 4:4:4 upload requires matching input and output formats and dimensions");
+    const auto source_y = source_layout.luma_size();
+    const auto source_uv = source_layout.chroma_size();
+    const auto target_y = destination_layout.luma_size();
+    const auto target_uv = destination_layout.chroma_size();
+    const auto width = source_layout.width;
+    const auto height = source_layout.height;
+    const auto bytes = sample_bytes(source_layout.format);
+    const auto format = vic_444_format(source_layout.format);
+    auto config = copy_config({0, 0, width - 1, height - 1}, width, height);
+    write_le(config, 0x20, surface_geometry(format | block_linear |
+             (destination_layout.block_height << 15), width, height));
+    write_le(config, 0x28, plane_geometry(destination_layout.stride / bytes, height,
+             destination_layout.chroma_stride / (2 * bytes), height));
+    write_le(config, 0xd0, surface_geometry(format | (2U << 19), width, height));
+    write_le(config, 0xd8, plane_geometry(source_layout.stride / bytes, height,
+             source_layout.chroma_stride / (2 * bytes), height));
+    submit(config, {std::move(destination), target_y, target_uv, destination_layout.uv_offset,
+                    DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT},
+           {std::move(source), source_y, source_uv});
+}
+
+void Vic42::detile_444(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
+                       BlockLinear444 source_layout, std::shared_ptr<GemBuffer> destination,
+                       Linear444 destination_layout, std::optional<VicRect> source_region)
+{
+    const auto source_y = source_layout.luma_size();
+    const auto source_uv = source_layout.chroma_size(bool(chroma));
+    const auto target_y = destination_layout.luma_size();
+    const auto target_uv = destination_layout.chroma_size();
+    const auto width = destination_layout.width;
+    const auto height = destination_layout.height;
+    const auto crop = source_region.value_or(VicRect{0, 0, source_layout.width - 1, source_layout.height - 1});
+    if (source_layout.format != destination_layout.format || crop.left > crop.right || crop.top > crop.bottom ||
+        crop.right >= source_layout.width || crop.bottom >= source_layout.height ||
+        crop.right - crop.left + 1 != width || crop.bottom - crop.top + 1 != height)
+        throw std::invalid_argument("invalid VIC 4:4:4 readback format or crop");
+    const auto bytes = sample_bytes(source_layout.format);
+    const auto format = vic_444_format(source_layout.format);
+    auto config = copy_config(crop, width, height);
+    write_le(config, 0x20, surface_geometry(format, width, height));
+    write_le(config, 0x28, plane_geometry(destination_layout.stride / bytes, height,
+             destination_layout.chroma_stride / (2 * bytes), height));
+    write_le(config, 0xd0, surface_geometry(format | block_linear |
+             (source_layout.block_height << 15) | (2U << 19), source_layout.width, source_layout.height));
+    write_le(config, 0xd8, plane_geometry(source_layout.stride / bytes, source_layout.height,
+             source_layout.chroma_stride / (2 * bytes), source_layout.height));
+    submit(config, {std::move(destination), target_y, target_uv},
+           {std::move(luma), source_y, source_uv, source_layout.uv_offset,
+            DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT, std::move(chroma)});
 }
 
 void Vic42::submit(const Vic42Config &config, const Planes &destination, const Planes &source)

@@ -111,6 +111,78 @@ void check_tiled_p010(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vi
     std::puts("VIC4.2 verified exact patterned 320x256 tiled P010 round trip");
 }
 
+void check_tiled_444(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic,
+                     tegra::Pixel444 format)
+{
+    const auto bytes = tegra::sample_bytes(format);
+    const tegra::Linear444 input_layout{864, 480, 1024 * bytes, 2048 * bytes, format};
+    const tegra::Linear444 output_layout{854, 480, 1024 * bytes, 2048 * bytes, format};
+    const tegra::BlockLinear444 layout{864, 480, 896 * bytes, 1728 * bytes, 1, 524288 * bytes, format};
+    auto source = std::make_shared<tegra::GemBuffer>(device, input_layout.size());
+    auto tiled = std::make_shared<tegra::GemBuffer>(device, layout.uv_offset + layout.chroma_size());
+    auto output = std::make_shared<tegra::GemBuffer>(device, output_layout.size() + 4096);
+    constexpr auto sentinel = std::byte{0x67};
+    {
+        const auto src = source->map_cpu();
+        const auto dst = output->map_cpu();
+        std::fill_n(dst.data(), output->size(), sentinel);
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            const auto offset = plane ? input_layout.luma_size() : 0;
+            const auto pitch = plane ? input_layout.chroma_stride : input_layout.stride;
+            for (unsigned y = 0; y < input_layout.height; ++y) {
+                auto *row = src.data() + offset + y * pitch;
+                for (unsigned x = 0; x < (plane + 1) * input_layout.width; ++x) {
+                    const auto base = plane ? (x % 2 ? 160 : 48) : 24;
+                    const auto delta = (x * 13 + y * 7) % 48;
+                    const auto value = bytes == 1 ? base + delta :
+                        ((base + delta) * 4 + (x + 3 * y) % 4) << 6;
+                    for (unsigned b = 0; b < bytes; ++b)
+                        row[x * bytes + b] = static_cast<std::byte>(value >> (8 * b));
+                }
+            }
+        }
+    }
+    vic.tile_444(source, input_layout, tiled, layout);
+    const tegra::VicRect crop{0, 0, output_layout.width - 1, output_layout.height - 1};
+    vic.detile_444(tiled, {}, layout, output, output_layout, crop);
+    const auto verify = [&] {
+        const auto src = source->map_cpu();
+        const auto dst = output->map_cpu();
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            const auto src_offset = plane ? input_layout.luma_size() : 0;
+            const auto dst_offset = plane ? output_layout.luma_size() : 0;
+            const auto src_pitch = plane ? input_layout.chroma_stride : input_layout.stride;
+            const auto dst_pitch = plane ? output_layout.chroma_stride : output_layout.stride;
+            for (unsigned y = 0; y < output_layout.height; ++y) {
+                const auto *row = src.data() + src_offset + y * src_pitch;
+                if (!std::equal(row, row + (plane + 1) * bytes * output_layout.width,
+                                dst.data() + dst_offset + y * dst_pitch))
+                    throw std::runtime_error("VIC 4:4:4 mismatch in plane " + std::to_string(plane) +
+                                             " row " + std::to_string(y));
+            }
+        }
+        if (!std::all_of(dst.data() + output_layout.size(), dst.data() + output->size(),
+                         [](std::byte value) { return value == sentinel; }))
+            throw std::runtime_error("VIC 4:4:4 copy wrote outside its layout");
+    };
+    verify();
+
+    auto chroma = std::make_shared<tegra::GemBuffer>(device, layout.chroma_size());
+    {
+        const auto packed = tiled->map_cpu();
+        const auto separate = chroma->map_cpu();
+        const auto dst = output->map_cpu();
+        std::copy_n(packed.data() + layout.uv_offset, chroma->size(), separate.data());
+        std::fill_n(dst.data(), output_layout.size(), sentinel);
+    }
+    auto separate_layout = layout;
+    separate_layout.uv_offset = 0;
+    vic.detile_444(tiled, chroma, separate_layout, output, output_layout, crop);
+    verify();
+    std::printf("VIC4.2 verified exact cropped %s round trip with both plane arrangements\n",
+                bytes == 1 ? "NV24" : "P410");
+}
+
 void check_scale(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)
 {
     constexpr tegra::Nv12Layout source_layout{64, 32, 256};
@@ -217,6 +289,8 @@ int main(int argc, char **argv)
         check_scale(device, vic);
         check_tiled_nv12(device, vic);
         check_tiled_p010(device, vic);
+        check_tiled_444(device, vic, tegra::Pixel444::nv24);
+        check_tiled_444(device, vic, tegra::Pixel444::p410);
         return 0;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
