@@ -14,6 +14,7 @@ struct HevcSequence {
     unsigned min_cb = 3, max_cb = 6, min_tb = 2, max_tb = 5;
     unsigned transform_depth_inter = 0, transform_depth_intra = 0;
     int initial_qp = 26;
+    int cb_qp_offset = 0, cr_qp_offset = 0;
     unsigned default_l0 = 1, default_l1 = 1;
     unsigned qp_delta_depth = 1, parallel_merge_log2 = 2;
     bool sao = true, temporal_mvp = true, smooth_intra = true;

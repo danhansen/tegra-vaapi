@@ -87,6 +87,7 @@ void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice
         p.min_tb > p.max_tb || p.min_tb > p.min_cb ||
         p.transform_depth_inter > p.max_cb - p.min_tb || p.transform_depth_intra > p.max_cb - p.min_tb ||
         p.initial_qp < -6 * (static_cast<int>(p.depth) - 8) || p.initial_qp > 51 ||
+        p.cb_qp_offset < -12 || p.cb_qp_offset > 12 || p.cr_qp_offset < -12 || p.cr_qp_offset > 12 ||
         !p.default_l0 || p.default_l0 > 15 || !p.default_l1 || p.default_l1 > 15 ||
         p.extra_header_bits > 7 || p.qp_delta_depth > p.max_cb - p.min_cb || p.parallel_merge_log2 < 2 || p.parallel_merge_log2 > 4)
         throw std::invalid_argument("unsupported Xavier HEVC sequence settings");
@@ -121,6 +122,8 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
                    (p.default_l0 << 7) |
                    (p.default_l1 << 11) | (static_cast<unsigned>(p.initial_qp + (static_cast<int>(p.depth) - 8) * 6) << 15) |
                    (unsigned(p.transform_skip) << 23) | (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
+    put(out, 0x68, static_cast<std::uint8_t>(p.cb_qp_offset) |
+                   (unsigned(static_cast<std::uint8_t>(p.cr_qp_offset)) << 8));
     put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(!p.tiles.widths.empty()) << 4) |
                    (unsigned(p.entropy_sync) << 5) | (p.tiles.widths.size() << 6) | (p.tiles.heights.size() << 11) |
                    (unsigned(p.loop_filter_across_tiles) << 16) | (unsigned(p.loop_filter_across_slices) << 17) | (unsigned(p.deblocking_control) << 18) |

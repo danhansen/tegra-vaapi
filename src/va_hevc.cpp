@@ -173,7 +173,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         h.pps_slice_chroma_qp_offsets_present_flag || h.deblocking_filter_override_enabled_flag ||
         h.slice_segment_header_extension_present_flag ||
         p.num_short_term_ref_pic_sets > 1 || p.num_long_term_ref_pic_sps ||
-        p.pps_cb_qp_offset || p.pps_cr_qp_offset || p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
+        p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
         p.st_rps_bits != (nal.idr ? 0 : nal.skip_bits - poc_bits - 1) ||
         (h.IdrPicFlag != 0) != nal.idr || (h.RapPicFlag != 0) != (nal.idr || nal.cra))
         throw std::invalid_argument("VA picture is outside the qualified HEVC path");
@@ -190,6 +190,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     seq.transform_depth_inter = p.max_transform_hierarchy_depth_inter;
     seq.transform_depth_intra = p.max_transform_hierarchy_depth_intra;
     seq.initial_qp = 26 + p.init_qp_minus26;
+    seq.cb_qp_offset = p.pps_cb_qp_offset;
+    seq.cr_qp_offset = p.pps_cr_qp_offset;
     seq.default_l0 = 1 + p.num_ref_idx_l0_default_active_minus1;
     seq.default_l1 = 1 + p.num_ref_idx_l1_default_active_minus1;
     seq.qp_delta_depth = p.diff_cu_qp_delta_depth;
