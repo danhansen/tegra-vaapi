@@ -267,6 +267,7 @@ static void write_prime_reconstruction(FILE *raw, const VADRMPRIMESurfaceDescrip
 int main(int argc, char **argv)
 {
     const int update = argc == 6 && !strcmp(argv[5], "--rate-reset");
+    const int fractional = argc == 6 && !strcmp(argv[5], "--fractional");
     const int split = argc == 6 && !strcmp(argv[5], "--prime-split");
     const int tiled = argc == 6 && !strcmp(argv[5], "--prime-tiled");
     const int prime = split || tiled || (argc == 6 && !strcmp(argv[5], "--prime"));
@@ -274,7 +275,7 @@ int main(int argc, char **argv)
     const int split_target = argc == 6 && !strcmp(argv[5], "--prime-split-target");
     const int tiled_target = argc == 6 && !strcmp(argv[5], "--prime-tiled-target");
     const int prime_target = split_target || tiled_target || (argc == 6 && !strcmp(argv[5], "--prime-target"));
-    CHECK(argc == 5 || argc == 7 || update || prime || prime_recon || prime_target);
+    CHECK(argc == 5 || argc == 7 || fractional || update || prime || prime_recon || prime_target);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
     CHECK((depth == 8 || depth == 10) && (!(update || prime || prime_recon || prime_target) || !full));
@@ -283,6 +284,7 @@ int main(int argc, char **argv)
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
     const struct geometry g = {width, height, coded_width, coded_height, depth, full};
     const unsigned sample = depth == 10 ? 2 : 1;
+    const unsigned rate = fractional ? (1001U << 16) | 30000U : 24U;
     const unsigned rt = full ? (depth == 10 ? VA_RT_FORMAT_YUV444_10 : VA_RT_FORMAT_YUV444)
                              : (depth == 10 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420);
     const VAProfile profile = full ? (depth == 10 ? VAProfileHEVCMain444_10 : VAProfileHEVCMain444)
@@ -375,7 +377,7 @@ int main(int argc, char **argv)
         VA(vaUnmapBuffer(va, input.buf));
         VA(vaPutImage(va, source, input.image_id, 0, 0, width, height, 0, 0, width, height));
         VA(submit(va, ctx, source, recon[frame], frame ? recon[frame - 1] : VA_INVALID_SURFACE,
-                  coded[frame], frame, g, 120, 0, 24, update));
+                  coded[frame], frame, g, 120, 0, rate, update));
     }
     VA(vaDestroyContext(va, ctx));
 

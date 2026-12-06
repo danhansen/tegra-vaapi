@@ -307,14 +307,23 @@ private:
 
     void complete_nvenc()
     {
+        unsigned application = 0, index = 0;
+        for (std::size_t i = 0; i + 2 < submitted_words_.size(); ++i) {
+            if (submitted_words_[i] != 0x10100002)
+                continue;
+            if (submitted_words_[i + 1] == 0x200 / 4)
+                application = submitted_words_[i + 2];
+            if (submitted_words_[i + 1] == 0x704 / 4)
+                index = submitted_words_[i + 2];
+        }
+        if (application == 3) {
+            complete_hevc_nvenc(index);
+            return;
+        }
         unsigned char flags = 0;
         const auto config = checked_offset(binding_locked(0x710), 0x1a8, 1);
         CHECK(pread(fd_, &flags, 1, config) == 1);
         const unsigned picture_type = flags >> 2 & 3;
-        unsigned index = 0;
-        for (std::size_t i = 0; i + 2 < submitted_words_.size(); ++i)
-            if (submitted_words_[i] == 0x10100002 && submitted_words_[i + 1] == 0x704 / 4)
-                index = submitted_words_[i + 2];
 
         const std::array<std::uint32_t, 16> report{
             index, 2, 48, 0, 0x10000 | picture_type, 25 << 16, 0, 0, 0, 6,
@@ -327,6 +336,26 @@ private:
         const auto payload = checked_offset(binding_locked(0x71c), 0, packet.size());
         CHECK(pwrite(fd_, report.data(), sizeof(report), status) == sizeof(report));
         CHECK(pwrite(fd_, packet.data(), packet.size(), payload) == static_cast<ssize_t>(packet.size()));
+    }
+
+    void complete_hevc_nvenc(unsigned index)
+    {
+        const auto setup = binding_locked(0x710);
+        unsigned char type = 0;
+        std::uint32_t ctbs = 0;
+        CHECK(pread(fd_, &type, 1, checked_offset(setup, 0x1a8, 1)) == 1);
+        CHECK(pread(fd_, &ctbs, sizeof(ctbs), checked_offset(setup, 0x17c, sizeof(ctbs))) == sizeof(ctbs));
+        type &= 3;
+        const std::array<std::uint32_t, 16> report{
+            index, 2, 56, 0, 0x10000U | type, 25 << 16, 0, 0, 0, 0, ctbs
+        };
+        const std::array<unsigned char, 7> payload{
+            0, 0, 0, 1, static_cast<unsigned char>(type == 3 ? 38 : type == 1 ? 0 : 2), 1, 0x80
+        };
+        const auto status = checked_offset(binding_locked(0x718), 0, sizeof(report));
+        const auto output = checked_offset(binding_locked(0x71c), 0, payload.size());
+        CHECK(pwrite(fd_, report.data(), sizeof(report), status) == sizeof(report));
+        CHECK(pwrite(fd_, payload.data(), payload.size(), output) == sizeof(payload));
     }
 
     struct Submission {

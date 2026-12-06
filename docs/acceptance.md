@@ -154,6 +154,10 @@ a VIC wait during readback, queues a dependent decode and injects
 a timeout. The dependent decode must inherit the existing backing
 failure without submitting an NVDEC job, and a fresh key picture
 must restore the NVDEC prediction chain.
+The same test queues an HEVC B-picture while its earlier anchor is
+reserved for image readback. Require the coded buffer to remain
+pending with no new engine submissions. Release the readback and
+require successful B-picture completion.
 
 The host `tegra-drm-capture` test exercises the pipe copy with readable and
 protected pages and checks overlap detection using independent and duplicated
@@ -844,7 +848,10 @@ including across IDRs. Separately run `va-hevc-encode-xavier` with
 `--rate-reset` for both bit depths under the fenced RC observer and
 compare the coded reconstruction with software decode. Pass the trace
 to `tools/check-hevc-rate-trace.py --reset` to verify changed settings,
-unchanged settings, and explicit resets within a GOP. For stream HRD signaling, compare NVIDIA VPS, SPS and SEI evidence
+unchanged settings, and explicit resets within a GOP. Use
+`va-hevc-encode-xavier --fractional` in CQP for Main and Main10 and
+verify 30000/1001 in the SPS plus byte-exact coded reconstructions.
+For stream HRD signaling, compare NVIDIA VPS, SPS and SEI evidence
 before treating it as a hardware parity requirement. The retained
 4K60 Main and Main10 CBR/VBR SDK clips have no VUI or buffering and
 picture timing SEI. The direct driver's SPS timing has a separate

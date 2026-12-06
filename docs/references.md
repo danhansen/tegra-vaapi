@@ -3330,3 +3330,21 @@ The software x265 Main12 retry decodes back to all four original P012
 frames byte for byte, including significant bits below P010 precision.
 These results establish the rejection and fallback boundaries of the
 tested interfaces. [NVIDIA Xavier V4L2 encode formats](https://docs.nvidia.com/jetson/archives/r35.4.1/ApiReference/group__V4L2Enc.html)
+
+### HEVC CQP timing and B-picture readback ordering
+
+`hevc-cqp-timing-20261206/live/` records the live baseline and fix
+with the SDK client submitting `VAEncMiscParameterFrameRate` at
+30000/1001 under CQP. The baseline omits the SPS VUI. Corrected
+Main and Main10 each signal `vui_time_scale=30000` and
+`vui_num_units_in_tick=1001`. All four coded reconstructions at
+each bit depth match native software with conformance cropping
+disabled. The full stock forced-IDR matrix passes on the corrected
+module and the runs record no new media faults.
+
+A fake-DRM worker regression queues a valid HEVC B-picture after
+encoding both anchors. While the past anchor is busy with readback,
+the coded buffer stays pending and the worker issues no new engine
+submits. After release the B-picture completes. The old scheduling
+predicate completes the queued request before readback releases,
+which makes the regression fail. All 22 host tests pass with the fix.

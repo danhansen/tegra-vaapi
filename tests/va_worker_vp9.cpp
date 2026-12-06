@@ -2,6 +2,7 @@
 #include "va_state.hpp"
 #include "vp9_header.hpp"
 
+#include <cstdio>
 #include <future>
 
 namespace {
@@ -250,6 +251,84 @@ void check_imported_output(bool timeout)
     CHECK(fake.empty());
 }
 
+#ifdef TEGRA_EXPERIMENTAL_HEVC_B
+void check_hevc_past_anchor_readback()
+{
+    constexpr unsigned coded_height = 256;
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        const auto source = target(display), past = target(display), future = target(display), b = target(display);
+        for (auto surface : {source.surface, past.surface, future.surface, b.surface})
+            surface->layout.height = coded_height;
+        auto context = std::make_shared<Picture>();
+        context->profile = VAProfileHEVCMain;
+        context->encode = std::make_shared<EncodeSession>(width, coded_height);
+        context->destination = source.surface;
+        auto &seq = context->hevc_encode_sequence.emplace();
+        seq.general_profile_idc = 1;
+        seq.general_level_idc = 120;
+        seq.pic_width_in_luma_samples = width;
+        seq.pic_height_in_luma_samples = coded_height;
+        seq.intra_period = seq.intra_idr_period = 8;
+        seq.ip_period = 3;
+        seq.seq_fields.bits.chroma_format_idc = 1;
+        seq.seq_fields.bits.amp_enabled_flag = seq.seq_fields.bits.sample_adaptive_offset_enabled_flag = 1;
+        seq.log2_diff_max_min_luma_coding_block_size = 2;
+        seq.log2_diff_max_min_transform_block_size = 3;
+        seq.max_transform_hierarchy_depth_intra = seq.max_transform_hierarchy_depth_inter = 3;
+
+        const auto submit = [&](const Target &dest, unsigned poc, bool bidirectional) {
+            auto coded = std::make_shared<Buffer>();
+            coded->type = VAEncCodedBufferType;
+            coded->owner = context;
+            coded->bytes.resize(1024);
+            auto &input = context->hevc_encode.emplace();
+            auto &pic = input.picture.emplace();
+            pic.decoded_curr_pic = {dest.id, static_cast<int>(poc), 0, {}};
+            pic.coded_buf = display.buffers.insert(coded);
+            pic.pic_init_qp = 25;
+            pic.nal_unit_type = bidirectional ? 0 : poc ? 1 : 19;
+            pic.pic_fields.bits.coding_type = bidirectional ? 3 : poc ? 2 : 1;
+            pic.pic_fields.bits.idr_pic_flag = poc == 0;
+            pic.pic_fields.bits.reference_pic_flag = !bidirectional;
+            pic.pic_fields.bits.transform_skip_enabled_flag = 1;
+            auto &slice = input.slice.emplace();
+            slice.slice_type = bidirectional ? 0 : poc ? 1 : 2;
+            slice.num_ctu_in_slice = width / 32 * (coded_height / 32);
+            slice.slice_fields.bits.last_slice_of_pic_flag = 1;
+            slice.slice_fields.bits.slice_sao_luma_flag = slice.slice_fields.bits.slice_sao_chroma_flag = 1;
+            for (unsigned i = 0; i < 15; ++i)
+                pic.reference_frames[i].picture_id = slice.ref_pic_list0[i].picture_id =
+                    slice.ref_pic_list1[i].picture_id = VA_INVALID_SURFACE;
+            if (poc)
+                pic.reference_frames[0] = slice.ref_pic_list0[0] = {past.id, 0, 0, {}};
+            if (bidirectional)
+                pic.reference_frames[1] = slice.ref_pic_list1[0] = {future.id, 3, 0, {}};
+            CHECK(display.enqueue_hevc_encode(*context) == VA_STATUS_SUCCESS);
+            return coded;
+        };
+        std::unique_lock lock(display.mutex);
+        CHECK(display.wait_coded(*submit(past, 0, false), lock, wait_ns) == VA_STATUS_SUCCESS);
+        CHECK(display.wait_coded(*submit(future, 3, false), lock, wait_ns) == VA_STATUS_SUCCESS);
+        const auto anchor_jobs = fake.submits.load();
+        past.surface->cpu_busy = true;
+        const auto output = submit(b, 1, true);
+        const auto while_busy = display.wait_coded(*output, lock, 100'000'000);
+        if (while_busy != VA_STATUS_ERROR_TIMEDOUT) {
+            std::fprintf(stderr, "B-picture completed with status %d while its past anchor was busy\n", while_busy);
+            std::abort();
+        }
+        CHECK(fake.submits == anchor_jobs);
+        past.surface->cpu_busy = false;
+        display.completed_cpu_access();
+        CHECK(display.wait_coded(*output, lock, wait_ns) == VA_STATUS_SUCCESS);
+        CHECK(fake.submits > anchor_jobs && output->segment.size == 7);
+    }
+    CHECK(fake.empty());
+}
+#endif
+
 void check_poisoned_readback()
 {
     FakeDrm fake;
@@ -417,6 +496,9 @@ int main()
     check_context_replacement();
     check_failed_dependency();
     check_poisoned_readback();
+#ifdef TEGRA_EXPERIMENTAL_HEVC_B
+    check_hevc_past_anchor_readback();
+#endif
     check_imported_output(false);
     check_imported_output(true);
     check_mpeg2_field_lifetime();

@@ -557,6 +557,7 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     const bool bidirectional = input.slice->slice_type == 0;
     const auto &rate = input.rate_control ? input.rate_control : picture.encode_rate;
     const auto &hrd = input.hrd ? input.hrd : picture.encode_hrd;
+    parameters.frame_rate = frame_rate;
     if (session.rc_mode == VA_RC_CBR || session.rc_mode == VA_RC_VBR) {
         if (source.full_chroma())
             return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
@@ -564,7 +565,6 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
         fallback.bits_per_second = sequence->bits_per_second;
         fallback.target_percentage = 100;
         parameters.rate = hevc_rate_control(session.rc_mode, *sequence, frame_rate, rate ? *rate : fallback, hrd);
-        parameters.frame_rate = frame_rate;
         parameters.reset_rate = input.rate_control && input.rate_control->rc_flags.bits.reset;
     }
     const auto align32 = [](unsigned extent) { return (extent + 31) & ~31U; };
@@ -1267,7 +1267,8 @@ void Display::process()
             const auto &job = jobs_.front();
             if ((job.destination && job.destination->cpu_busy) || (job.source && job.source->cpu_busy))
                 return false;
-            if (job.encode && job.encode->reference && job.encode->reference->cpu_busy)
+            if (job.encode && ((job.encode->reference && job.encode->reference->cpu_busy) ||
+                               (job.encode->past_anchor && job.encode->past_anchor->cpu_busy)))
                 return false;
             return !job.decode || std::none_of(job.decode->refs.begin(), job.decode->refs.end(),
                 [](const DecodeReference &ref) { return ref.surface->cpu_busy; });
