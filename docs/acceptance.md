@@ -94,6 +94,14 @@ in dry mode to verify stock FFmpeg's prefix-free input with
 transmission blocked. Live mode must pass exact pixels and
 engine counts after the direct decoder qualifies.
 
+For MPEG-2, start with `tools/capture-mpeg2-decode`. Run
+`tegra-mpeg2-setup` on both progressive elementary streams, then use
+`tools/check-mpeg2-reference.py` to require exact setup, logical coded
+stream, and slice offsets for every fenced I/P/B picture. Exercise both
+default and custom matrices. The direct and VA gates must check open-GOP
+references, reordered display, extent, pixel tolerance and real engine
+counts. Qualify interlaced frame and separate field pictures independently.
+
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
 to test unadvertised profiles without submitting engine work. The gate generates
 small fixtures, verifies the loaded module and the codec rejection, and compares

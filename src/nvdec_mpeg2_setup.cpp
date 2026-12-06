@@ -1,0 +1,135 @@
+#include "nvdec_mpeg2_setup.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+
+namespace tegra {
+namespace {
+
+constexpr std::array<unsigned, 64> zigzag{
+     0,  1,  8, 16,  9,  2,  3, 10,
+    17, 24, 32, 25, 18, 11,  4,  5,
+    12, 19, 26, 33, 40, 48, 41, 34,
+    27, 20, 13,  6,  7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36,
+    29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46,
+    53, 60, 61, 54, 47, 55, 62, 63,
+};
+
+// Both EOS records are included in the size passed to Xavier firmware.
+constexpr std::array<std::byte, 16> eos{
+    std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0xb7},
+    std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+    std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0xb7},
+    std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+};
+
+void write(Mpeg2FirmwareSetup &setup, unsigned offset, unsigned bytes, std::uint32_t value)
+{
+    for (unsigned i = 0; i < bytes; ++i)
+        setup[offset + i] = static_cast<std::byte>(value >> (8 * i));
+}
+
+bool has_start_code(const std::byte *bytes)
+{
+    return bytes[0] == std::byte{0} && bytes[1] == std::byte{0} && bytes[2] == std::byte{1};
+}
+
+bool has_zero_weight(const Mpeg2Matrix &matrix)
+{
+    return std::find(matrix.begin(), matrix.end(), 0) != matrix.end();
+}
+
+} // namespace
+
+Mpeg2Matrix mpeg2_matrix_to_raster(const Mpeg2Matrix &scan_order)
+{
+    Mpeg2Matrix raster{};
+    for (size_t i = 0; i < zigzag.size(); ++i)
+        raster[zigzag[i]] = scan_order[i];
+    return raster;
+}
+
+Mpeg2SliceStream mpeg2_slice_stream(const std::vector<Mpeg2SliceView> &slices)
+{
+    if (slices.empty() || slices.size() > std::numeric_limits<std::uint32_t>::max() / sizeof(std::uint32_t))
+        throw std::invalid_argument("invalid MPEG-2 slice table length");
+
+    std::size_t extent = eos.size();
+    for (const auto &slice : slices) {
+        if (!slice.data || slice.size < 5 ||
+            slice.size > std::numeric_limits<std::uint32_t>::max() - extent ||
+            !has_start_code(slice.data) || slice.data[3] < std::byte{1} || slice.data[3] > std::byte{0xaf})
+            throw std::invalid_argument("invalid complete MPEG-2 slice");
+        for (size_t i = 4; i + 2 < slice.size; ++i)
+            if (has_start_code(slice.data + i))
+                throw std::invalid_argument("unexpected start code inside MPEG-2 slice");
+        extent += slice.size;
+    }
+
+    Mpeg2SliceStream stream;
+    stream.bytes.reserve(extent);
+    stream.offsets.reserve(slices.size());
+    for (const auto &slice : slices) {
+        stream.offsets.push_back(static_cast<std::uint32_t>(stream.bytes.size()));
+        stream.bytes.insert(stream.bytes.end(), slice.data, slice.data + slice.size);
+    }
+    stream.bytes.insert(stream.bytes.end(), eos.begin(), eos.end());
+    return stream;
+}
+
+Mpeg2FirmwareSetup mpeg2_progressive_setup(const Mpeg2Picture &picture,
+                                          const Mpeg2SliceStream &stream, unsigned pitch)
+{
+    if (!picture.width || !picture.height || picture.width > 4095 || picture.height > 4095 ||
+        picture.type < 1 || picture.type > 3 || picture.intra_dc_precision > 3 ||
+        pitch < picture.width || pitch % 64 ||
+        stream.bytes.size() <= eos.size() || stream.bytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        stream.offsets.empty() || stream.offsets.size() > std::numeric_limits<std::uint32_t>::max() ||
+        has_zero_weight(picture.intra) || has_zero_weight(picture.non_intra) ||
+        std::any_of(picture.f_code.begin(), picture.f_code.end(), [](unsigned code) { return !code || code > 15; }))
+        throw std::invalid_argument("invalid MPEG-2 firmware picture arguments");
+
+    const auto payload_size = stream.bytes.size() - eos.size();
+    if (stream.offsets.front() != 0 || !std::equal(eos.begin(), eos.end(), stream.bytes.begin() + payload_size))
+        throw std::invalid_argument("invalid MPEG-2 stream framing");
+    for (size_t i = 0; i < stream.offsets.size(); ++i) {
+        const auto start = stream.offsets[i];
+        const size_t end = i + 1 < stream.offsets.size() ? stream.offsets[i + 1] : payload_size;
+        if (end > payload_size || end < start || end - start < 5 ||
+            !has_start_code(stream.bytes.data() + start) ||
+            stream.bytes[start + 3] < std::byte{1} || stream.bytes[start + 3] > std::byte{0xaf})
+            throw std::invalid_argument("invalid MPEG-2 slice offset");
+    }
+
+    Mpeg2FirmwareSetup setup{};
+    write(setup, 0x48, 4, static_cast<std::uint32_t>(stream.bytes.size()));
+    write(setup, 0x4c, 4, static_cast<std::uint32_t>(stream.offsets.size()));
+    write(setup, 0x54, 2, picture.width);
+    write(setup, 0x56, 2, picture.height);
+    write(setup, 0x58, 1, 3); // Frame picture.
+    write(setup, 0x59, 1, picture.type);
+    write(setup, 0x5a, 1, picture.intra_dc_precision);
+    write(setup, 0x5b, 1, picture.frame_pred_frame_dct);
+    write(setup, 0x5c, 1, picture.concealment_motion_vectors);
+    write(setup, 0x5d, 1, picture.intra_vlc_format);
+    write(setup, 0x5e, 1, 0x0c); // TBL GOB_16 from the progressive capture.
+    for (unsigned i = 0; i < picture.f_code.size(); ++i)
+        write(setup, 0x60 + i, 1, picture.f_code[i]);
+    write(setup, 0x64, 2, (picture.width + 15) / 16);
+    write(setup, 0x66, 2, (picture.height + 15) / 16);
+    write(setup, 0x68, 4, pitch);
+    write(setup, 0x6c, 4, pitch);
+    write(setup, 0x8e, 2, picture.alternate_scan);
+    write(setup, 0x98, 4, picture.q_scale_type);
+    write(setup, 0x9c, 4, picture.top_field_first);
+    for (unsigned i = 0; i < picture.intra.size(); ++i) {
+        write(setup, 0xa8 + i, 1, picture.intra[i]);
+        write(setup, 0xe8 + i, 1, picture.non_intra[i]);
+    }
+    return setup;
+}
+
+} // namespace tegra

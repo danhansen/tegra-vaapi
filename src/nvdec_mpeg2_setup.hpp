@@ -1,0 +1,44 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace tegra {
+
+using Mpeg2Matrix = std::array<std::uint8_t, 64>;
+using Mpeg2FirmwareSetup = std::array<std::byte, 1024>;
+
+struct Mpeg2Picture {
+    unsigned width = 0;
+    unsigned height = 0;
+    unsigned type = 0; // 1 = I, 2 = P, 3 = B.
+    unsigned intra_dc_precision = 0;
+    bool frame_pred_frame_dct = true;
+    bool concealment_motion_vectors = false;
+    bool intra_vlc_format = false;
+    bool alternate_scan = false;
+    bool q_scale_type = false;
+    bool top_field_first = false;
+    std::array<unsigned, 4> f_code{};
+    Mpeg2Matrix intra{};
+    Mpeg2Matrix non_intra{};
+};
+
+struct Mpeg2SliceView {
+    const std::byte *data;
+    std::size_t size;
+};
+
+struct Mpeg2SliceStream {
+    std::vector<std::byte> bytes;
+    std::vector<std::uint32_t> offsets;
+};
+
+Mpeg2Matrix mpeg2_matrix_to_raster(const Mpeg2Matrix &scan_order);
+Mpeg2SliceStream mpeg2_slice_stream(const std::vector<Mpeg2SliceView> &slices);
+Mpeg2FirmwareSetup mpeg2_progressive_setup(const Mpeg2Picture &picture,
+                                          const Mpeg2SliceStream &stream, unsigned pitch);
+
+} // namespace tegra

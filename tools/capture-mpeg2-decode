@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s OBSERVER IMAGE VENDOR_FFMPEG NVMPI_LIB_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+observer=$(realpath -- "$1")
+image=$2
+vendor=$(realpath -- "$3")
+lib=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+
+{
+    uname -r
+    podman image inspect "$image" --format '{{.Id}}'
+    ffmpeg -version
+    sha256sum "$observer" "$vendor" "$lib/libnvmpi.so.1"
+} > "$out/manifest.txt"
+
+run=(podman run --rm --network none --cap-drop ALL --group-add keep-groups
+    --security-opt label=disable --security-opt no-new-privileges
+    --device /dev/dri/renderD128 --device /dev/host1x-fence --device /dev/nvmap --device /dev/nvsciipc
+    --device /dev/nvgpu/igpu0/ctrl --device /dev/nvgpu/igpu0/power --device /dev/null:/dev/v4l2-nvdec
+    -v "$out:/out" -v "$observer:/observer.so:ro" -v "$vendor:/ffmpeg:ro" -v "$lib:/patched:ro"
+    -e LD_LIBRARY_PATH=/patched:/opt/jetson/lib --entrypoint /usr/bin/timeout "$image" -k 2 45)
+
+for mode in progressive progressive-custom interlaced; do
+    flags=()
+    case $mode in
+        progressive-custom) flags=(-intra_matrix "$(seq -s, 8 71)" -inter_matrix "$(seq -s, 16 79)") ;;
+        interlaced) flags=(-vf setfield=tff -flags +ildct+ilme) ;;
+    esac
+    ffmpeg -nostdin -v error -xerror -f lavfi -i testsrc2=size=320x240:rate=24 -frames:v 12 \
+        -an -c:v mpeg2video -pix_fmt yuv420p -threads:v 1 -g 6 -bf 2 "${flags[@]}" "$out/$mode.mkv"
+    ffmpeg -nostdin -v error -xerror -i "$out/$mode.mkv" -map 0:v:0 -c:v copy -f mpeg2video "$out/$mode.m2v"
+    ffprobe -v error -select_streams v:0 -show_streams -show_frames -of json "$out/$mode.mkv" > "$out/$mode.json"
+    ffmpeg -nostdin -v error -xerror -threads 1 -c:v mpeg2video -i "$out/$mode.mkv" \
+        -an -fps_mode passthrough -c:v rawvideo -threads:v 1 -pix_fmt nv12 -f rawvideo "$out/$mode.software"
+    "${run[@]}" /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_TRACE="/out/$mode.drm.log" \
+        TEGRA_DRM_BUFFERS=1 TEGRA_DRM_MPEG2_SETUP=1 /ffmpeg -nostdin -hide_banner -v verbose -xerror \
+        -c:v mpeg2_nvmpi -i "/out/$mode.mkv" -an -fps_mode passthrough -c:v rawvideo -threads:v 1 \
+        -pix_fmt nv12 -f rawvideo "/out/$mode.hardware" > "$out/$mode.hardware.log" 2>&1
+    test "$(stat -c %s "$out/$mode.hardware")" -eq "$((320 * 240 * 3 / 2 * 12))"
+    test "$(stat -c %s "$out/$mode.software")" -eq "$((320 * 240 * 3 / 2 * 12))"
+    dec0=$("$tools/count-engine-submits" 0xf0 "$out/$mode.drm.log")
+    dec1=$("$tools/count-engine-submits" 0xf5 "$out/$mode.drm.log")
+    test "$((dec0 + dec1))" -eq 12
+    test "$(grep -c 'diagnostic_wait.end .*completed=1' "$out/$mode.drm.log")" -eq 12
+    sha256sum "$out/$mode.mkv" "$out/$mode.hardware" "$out/$mode.software" "$out/$mode.drm.log" >> "$out/manifest.txt"
+    printf 'Captured %s MPEG-2 with 12 fenced hardware jobs and software reference frames\n' "$mode"
+done

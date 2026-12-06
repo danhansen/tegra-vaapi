@@ -30,6 +30,7 @@ static int bitstream_capture;
 static int motion_capture;
 static int enc_setup_capture;
 static int hevc_capture;
+static int mpeg2_capture;
 static int vp9_capture;
 static int vp9_segments;
 static int vp8_capture;
@@ -46,6 +47,7 @@ static void initialize(void)
     motion_capture = getenv("TEGRA_DRM_H264_MOTION") != NULL;
     enc_setup_capture = getenv("TEGRA_DRM_NVENC_SETUP") != NULL;
     hevc_capture = getenv("TEGRA_DRM_HEVC_SETUP") != NULL;
+    mpeg2_capture = getenv("TEGRA_DRM_MPEG2_SETUP") != NULL;
     vp9_capture = getenv("TEGRA_DRM_VP9_SETUP") != NULL;
     vp9_segments = getenv("TEGRA_DRM_VP9_SEGMENTS") != NULL;
     vp8_capture = getenv("TEGRA_DRM_VP8_SETUP") != NULL;
@@ -459,6 +461,11 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
                 record_mapping_payload(id, fd, context, method, reloc, "control.before", 65536, 1);
                 break;
             }
+        }
+        if (mpeg2_capture && codec == 1 && (method == 0x408 || method == 0x410)) {
+            const int stream = method == 0x408;
+            record_mapping_payload(id, fd, context, method, reloc,
+                                   stream ? "stream.before" : "slices.before", stream ? 65536 : 4096, 1);
         }
         if (vp9_capture && codec == 9) {
             if (method == 0x5c4) {

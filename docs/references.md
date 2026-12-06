@@ -972,3 +972,32 @@ The cached flag identifies the requested decoder, since FFmpeg can
 fall back internally on some software-decodable formats. Successful
 mixed-mode hardware output and broader HDR and codec cases still
 require functional qualification.
+
+### MPEG-2 vendor reference and progressive firmware replay
+
+`mpeg2-reference-20261206T023319Z/final/` retains 320×240 Main
+profile fixtures, the pinned vendor image and binary hashes, software
+and vendor pixels, and traces. Each of the progressive default-matrix,
+progressive custom-matrix and interlaced streams completed 12 NVDEC
+jobs and 12 diagnostic waits. No NVDEC or SMMU fault was logged.
+FFmpeg's MPEG-2 VA frontend supplies complete start-coded slices,
+explicit forward and backward surface IDs, picture fields and
+zigzag matrices. The public Tegra implementation provides a second
+description of the input methods and setup fields. [FFmpeg MPEG-2 VA-API source](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vaapi_mpeg2.c) · [Public Tegra driver](https://github.com/cyndis/vaapi-tegra-driver)
+
+The independent replay matches all 24 progressive 1,024-byte setup
+snapshots, logical streams including their 16-byte end marker trailer,
+and all 15 slice offsets per picture. The two streams cover I/P/B
+coding and non-symmetric custom intra and non-intra weights signaled
+in sequence headers. Each trace status reported 300 macroblocks,
+zero bad blocks and no firmware error. The JSON comparisons and
+their hashes are retained beside the captures.
+
+The original progressive fixture's worst sample difference against
+software is two. Its maximum per-frame mean absolute difference is
+0.0191 for luma and 0.0266 for interleaved chroma. The interlaced
+fixture is frame-coded and differs by up to 248 sample values. Its
+vendor trace uses a 384-byte pitch, bottom offsets of 192 and 96, and
+separate luma and chroma DMA-BUFs. The interlaced mismatch's cause
+remains open. The present packer is offline and the driver offers
+no MPEG-2 VA capability yet.

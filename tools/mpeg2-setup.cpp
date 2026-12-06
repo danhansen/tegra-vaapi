@@ -1,0 +1,191 @@
+#include "nvdec_mpeg2_setup.hpp"
+
+#include <array>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using tegra::Mpeg2Matrix;
+
+// The MPEG-2 default intra matrix is specified in raster order.
+constexpr Mpeg2Matrix default_intra{
+    8,16,19,22,26,27,29,34, 16,16,22,24,27,29,34,37,
+    19,22,26,27,29,34,34,38, 22,22,26,27,29,34,37,40,
+    22,26,27,29,32,35,40,48, 26,27,29,32,35,40,48,58,
+    26,27,29,34,38,46,56,69, 27,29,35,38,46,56,69,83,
+};
+
+class Bits {
+public:
+    Bits(const std::byte *data, size_t size) : data_(data), size_(size) {}
+
+    unsigned read(unsigned count)
+    {
+        unsigned value = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            if (position_ / 8 >= size_)
+                throw std::invalid_argument("truncated MPEG-2 header");
+            value = value * 2 + ((std::to_integer<unsigned>(data_[position_ / 8]) >> (7 - position_ % 8)) & 1);
+            ++position_;
+        }
+        return value;
+    }
+
+    Mpeg2Matrix matrix()
+    {
+        Mpeg2Matrix scanned{};
+        for (auto &weight : scanned)
+            weight = static_cast<uint8_t>(read(8));
+        return tegra::mpeg2_matrix_to_raster(scanned);
+    }
+
+private:
+    const std::byte *data_;
+    size_t size_, position_ = 0;
+};
+
+std::vector<size_t> start_codes(const std::vector<std::byte> &data)
+{
+    std::vector<size_t> positions;
+    for (size_t pos = 0; pos + 3 < data.size(); ++pos)
+        if (data[pos] == std::byte{0} && data[pos + 1] == std::byte{0} && data[pos + 2] == std::byte{1})
+            positions.push_back(pos);
+    positions.push_back(data.size());
+    return positions;
+}
+
+void write(const std::filesystem::path &path, const std::byte *bytes, size_t count)
+{
+    std::ofstream out(path, std::ios::binary);
+    if (!out.write(reinterpret_cast<const char *>(bytes), count))
+        throw std::runtime_error("could not write " + path.string());
+}
+
+void replay(const std::vector<std::byte> &data, const std::filesystem::path &output)
+{
+    tegra::Mpeg2Picture picture;
+    std::vector<tegra::Mpeg2SliceView> slices;
+    bool sequence_header = false, progressive_sequence = false;
+    bool picture_open = false, picture_extension = false;
+    size_t index = 0;
+    const auto finish = [&] {
+        if (!picture_open)
+            return;
+        if (!picture_extension || slices.empty())
+            throw std::invalid_argument("incomplete MPEG-2 picture");
+        const auto stream = tegra::mpeg2_slice_stream(slices);
+        const auto setup = tegra::mpeg2_progressive_setup(picture, stream, (picture.width + 63) & ~63U);
+        const auto name = std::to_string(index++);
+        write(output / (name + ".setup"), setup.data(), setup.size());
+        write(output / (name + ".stream"), stream.bytes.data(), stream.bytes.size());
+        std::vector<std::byte> offsets;
+        for (auto offset : stream.offsets)
+            for (unsigned i = 0; i < 4; ++i)
+                offsets.push_back(static_cast<std::byte>(offset >> (8 * i)));
+        write(output / (name + ".slices"), offsets.data(), offsets.size());
+        slices.clear();
+        picture_open = false;
+    };
+
+    const auto positions = start_codes(data);
+    for (size_t i = 0; i + 1 < positions.size(); ++i) {
+        const auto start = positions[i];
+        const auto *bytes = data.data() + start;
+        const auto length = positions[i + 1] - start;
+        if (length < 4)
+            throw std::invalid_argument("overlapping MPEG-2 start codes");
+        const auto code = std::to_integer<unsigned>(bytes[3]);
+        Bits bits(bytes + 4, length - 4);
+        if (code == 0 || code == 0xb3 || code == 0xb7)
+            finish();
+        if (code == 0xb3) {
+            sequence_header = true;
+            progressive_sequence = false;
+            picture.width = bits.read(12);
+            picture.height = bits.read(12);
+            bits.read(32); // Aspect ratio, frame rate, bitrate, marker and VBV prefix.
+            bits.read(6);  // Remaining VBV bits and the constrained-parameters flag.
+            picture.intra = bits.read(1) ? bits.matrix() : default_intra;
+            picture.non_intra.fill(16);
+            if (bits.read(1))
+                picture.non_intra = bits.matrix();
+        } else if (code == 0xb7) {
+            sequence_header = progressive_sequence = false;
+        } else if (code == 0) {
+            if (!progressive_sequence)
+                throw std::invalid_argument("MPEG-2 picture needs a progressive sequence");
+            picture_open = true;
+            picture_extension = false;
+            bits.read(10); // Temporal reference.
+            picture.type = bits.read(3);
+        } else if (code == 0xb5) {
+            const auto extension = bits.read(4);
+            if (extension == 1) {
+                if (!sequence_header || progressive_sequence || picture_open)
+                    throw std::invalid_argument("unexpected MPEG-2 sequence extension");
+                bits.read(8); // Profile and level.
+                progressive_sequence = bits.read(1);
+                if (!progressive_sequence || bits.read(2) != 1)
+                    throw std::invalid_argument("only progressive 4:2:0 MPEG-2 is supported");
+                picture.width |= bits.read(2) << 12;
+                picture.height |= bits.read(2) << 12;
+            } else if (extension == 8) {
+                if (!picture_open || picture_extension)
+                    throw std::invalid_argument("unexpected MPEG-2 picture coding extension");
+                for (auto &code : picture.f_code)
+                    code = bits.read(4);
+                picture.intra_dc_precision = bits.read(2);
+                if (bits.read(2) != 3)
+                    throw std::invalid_argument("expected MPEG-2 frame picture");
+                picture.top_field_first = bits.read(1);
+                picture.frame_pred_frame_dct = bits.read(1);
+                picture.concealment_motion_vectors = bits.read(1);
+                picture.q_scale_type = bits.read(1);
+                picture.intra_vlc_format = bits.read(1);
+                picture.alternate_scan = bits.read(1);
+                bits.read(2); // Repeat-first-field and chroma 4:2:0 type.
+                if (!bits.read(1))
+                    throw std::invalid_argument("expected a progressive frame");
+                picture_extension = true;
+            } else if (extension == 3) {
+                throw std::invalid_argument("MPEG-2 quantization matrix extension requires a separate reference");
+            }
+        } else if (code >= 1 && code <= 0xaf) {
+            if (!picture_open || !picture_extension)
+                throw std::invalid_argument("MPEG-2 slice without an active picture");
+            slices.push_back({bytes, length});
+        }
+    }
+    finish();
+    if (!index)
+        throw std::invalid_argument("no complete MPEG-2 pictures");
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    try {
+        if (argc != 3)
+            throw std::invalid_argument("usage: tegra-mpeg2-setup INPUT.m2v OUTPUT_DIRECTORY");
+        std::ifstream input(argv[1], std::ios::binary | std::ios::ate);
+        const auto size = input.tellg();
+        if (size <= 0 || size > 128 * 1024 * 1024)
+            throw std::invalid_argument("invalid MPEG-2 reference file size");
+        std::vector<std::byte> data(static_cast<size_t>(size));
+        input.seekg(0);
+        if (!input.read(reinterpret_cast<char *>(data.data()), size))
+            throw std::runtime_error("could not read MPEG-2 reference file");
+        std::filesystem::create_directory(argv[2]);
+        replay(data, argv[2]);
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -257,6 +257,46 @@ opens the decoder and checks that stock FFmpeg reaches a VP8
 gather. Live acceptance uses the separate pixel and engine-count
 mode.
 
+## MPEG-2 picture submission
+
+The frame-coded progressive path takes picture parameters, quantization
+matrices and complete start-coded slices from the VA client. Read the matrix
+weights in zigzag order and place them in raster order for firmware. Bound
+slice sizes, reject embedded start codes in an already-delimited slice,
+and validate ordered offsets before creating mappings. The firmware input
+contains only the slices plus two observed eight-byte sequence-end records.
+Slice offsets point to the start of the prefix. Use the validated visible
+extent, macroblock geometry and pitch in the picture record.
+
+For the first 320×240 progressive gate, the vendor uses application 1 and
+control 0x2051, with a 320-byte luma and chroma pitch and sector-stored
+TBL GOB_16 output. Bind setup at 0x404, the guarded coded stream at 0x408,
+the slice offsets at 0x410, histogram scratch at 0x420 and status at 0x424.
+The observed setup and stream mappings are read-only. Offsets, scratch,
+status and picture mappings are read-write. The luma and chroma planes
+of each progressive reference share one backing, with chroma at 128 KiB.
+The distinct firmware picture slots are current, forward and backward,
+using the luma/chroma method pairs 0x430/0x474, 0x434/0x478 and
+0x438/0x47c. Establish fence and allocation behavior on the direct path
+before broadening geometry.
+
+Pin both referenced surface generations through decode completion.
+An available reference can stand in for unused bindings, as observed on
+the first I picture and P pictures. A later I picture can start an open
+GOP with B pictures that still reference the preceding P picture.
+Preserve both anchors where the client supplies them. Publish the output
+only after a confirmed fence and status with valid decoded macroblocks
+and no firmware error. Keep command buffers, scratch and reference mappings
+pinned on uncertain completion. Compare presentation output in display
+order even though the surface references and command submissions use decode
+order.
+
+The interlaced frame-coded vendor fixture uses a separate plane layout.
+It has a 384-byte pitch, per-field offsets, two backing objects per picture,
+and a different GOB selector. Its pixel mismatch remains open. Qualify
+interlaced frame and paired-field pictures independently and retain
+software fallback for unadvertised layouts.
+
 ## Native GEM diagnostics
 
 The DRM observer snapshots an exported DMA-BUF through an observer-owned
