@@ -26,7 +26,7 @@ families** and all four listed encode families.
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Default | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. Main and High CQP B pictures pass at cropped and full 4K. High also passes 4K60 CBR and VBR with B pictures. Lossless 4:4:4 has a separate geometry and codec gate. |
-| HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
+| HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles pass CQP and CBR with I/P pictures. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. CBR and VBR through 4K30 pass in builds linked with libvpx RTC. |
 
@@ -922,6 +922,16 @@ stock FFmpeg and the libva client at the same two sizes. The client
 reads coded buffers and reconstructions after context teardown and
 compares visible samples byte for byte with independent software
 decode. These encode profiles accept 444P and Y410 images, respectively.
+
+For both 4:4:4 profiles, run `va-hevc-encode-xavier DRM_NODE MODE OUTPUT_HEVC
+OUTPUT_YUV --rate-reset` with `MODE` set to `444` and `444-10`. With
+the fenced rate observer, apply `tools/check-hevc-rate-trace.py --reset`
+and compare the reconstruction with native software decode. Also encode
+96 frames at 320×240, 24 fps, and 1.8 Mbit/s through stock FFmpeg using
+`yuv444p` and `xv30le` inputs. Check all output frames and require the
+average rate within 15% of target. On the matched eight-picture 4 Mbit/s
+traces, verify the CBR mode, previous fenced state inheritance and the
+vendor rate fields, with the driver's established HEVC I/P QP seeds.
 
 Run `tools/capture-nvenc-vp9` with the instrumented SDK sample,
 the matching Xavier userspace libraries, and the observer. Run

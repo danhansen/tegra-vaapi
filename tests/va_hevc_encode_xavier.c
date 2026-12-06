@@ -278,7 +278,7 @@ int main(int argc, char **argv)
     CHECK(argc == 5 || argc == 7 || fractional || update || prime || prime_recon || prime_target);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
-    CHECK((depth == 8 || depth == 10) && (!(update || prime || prime_recon || prime_target) || !full));
+    CHECK((depth == 8 || depth == 10) && (!(prime || prime_recon || prime_target) || !full));
     const unsigned width = argc == 7 ? atoi(argv[5]) : 320;
     const unsigned height = argc == 7 ? atoi(argv[6]) : 240;
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;

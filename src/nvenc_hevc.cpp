@@ -530,8 +530,8 @@ NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, un
         throw std::invalid_argument("unsupported HEVC Main tier level");
     if (rate_) {
         rate_->validate(256);
-        if (std::holds_alternative<Pixel444>(format))
-            throw std::invalid_argument("rate control requires 4:2:0 HEVC");
+        if (std::holds_alternative<Pixel444>(format) && rate_->mode != NvencRateMode::cbr)
+            throw std::invalid_argument("HEVC 4:4:4 rate control supports CBR");
     }
     work_ = std::make_unique<Workspace>(device_, channel_, make_layout(width, height, format));
     if (rate_)
@@ -670,8 +670,8 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto &layout = work.layout;
     if (update) {
         update->validate(256);
-        if (layout.full_chroma())
-            throw std::invalid_argument("rate control requires 4:2:0 HEVC");
+        if (layout.full_chroma() && update->mode != NvencRateMode::cbr)
+            throw std::invalid_argument("HEVC 4:4:4 rate control supports CBR");
     }
     const auto &rate = update ? update : rate_;
     auto &slot = work.recon[target];

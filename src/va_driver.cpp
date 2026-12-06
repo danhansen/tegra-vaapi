@@ -377,6 +377,8 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
         }
         switch (type) {
         case VAConfigAttribRateControl:
+            if (hevc_444_profile(profile))
+                return VA_RC_CQP | VA_RC_CBR;
             return h264_profile(profile) || profile == VAProfileHEVCMain || profile == VAProfileHEVCMain10 ||
                    (profile == VAProfileVP9Profile0 && Vp9RateControl::available())
                 ? VA_RC_CQP | VA_RC_CBR | VA_RC_VBR : VA_RC_CQP;

@@ -2337,6 +2337,30 @@ ratio at 320×240, with 96 pictures decoded per fractional-rate run.
 The 320×240 CQP regressions and all 20 host tests passed.
 
 
+### HEVC Main 4:4:4 and Main 4:4:4 10 constant bitrate
+
+The archived NVIDIA captures `nvenc-hevc-444-20261206T040250Z/`
+use CBR for NV24 and P410 as well as the NV12 and P010 controls.
+The firmware rate records agree across all four captures. The
+4:4:4 streams omit VPS timing, SPS VUI, and HRD timing messages.
+
+`hevc444-cbr-20261206/probe/` records stock FFmpeg through VA-API
+at 320×240 and 24 fps. Both eight-picture encodes use the NVIDIA
+4 Mbit/s rate settings with the driver's existing I/P QP seeds,
+preserve the preceding fenced rate state, and decode all eight
+pictures as the expected 4:4:4 format. At a 1.8 Mbit/s target the
+96-picture runs average 1,812,986 bit/s at 8 bits and 1,763,376
+bit/s at 10 bits, with every frame decoded by native FFmpeg.
+
+The libva client queues four CBR pictures at each depth and reads
+their reconstructions after context teardown. Software matches both
+byte for byte. The trace verifies unchanged state, an updated
+bitrate and fullness, and a separate explicit reset. The CQP
+controls also match software reconstruction. The board logs contain
+no new media faults, and all 22 host tests pass. The driver
+advertises CQP and CBR for these two profiles. VBR and B pictures
+have separate qualification pending.
+
 ### HEVC Main and Main10 at 3840×2160
 
 `hevc-rate-control/uhd-20261206T120027Z/` contains matching NVIDIA

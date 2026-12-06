@@ -563,8 +563,6 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     const auto &hrd = input.hrd ? input.hrd : picture.encode_hrd;
     parameters.frame_rate = frame_rate;
     if (session.rc_mode == VA_RC_CBR || session.rc_mode == VA_RC_VBR) {
-        if (source.full_chroma())
-            return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
         VAEncMiscParameterRateControl fallback{};
         fallback.bits_per_second = sequence->bits_per_second;
         fallback.target_percentage = 100;
