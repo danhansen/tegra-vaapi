@@ -103,7 +103,15 @@ Use `tools/check-vaapi-vc1-main` for the progressive Main fixtures.
 Require an exact native software comparison for SMM0015 and an exact
 NVIDIA OMX comparison for SMM0005. Check output and hardware counts
 for both. Compare SMM0005 against software as a separate check and
-record the known B-picture differences. Test Simple separately.
+record the known B-picture differences.
+
+Use `tools/check-vaapi-vc1 --simple` for the three archived
+`sb-spl` sequences, remuxed to Matroska using
+`ffmpeg -i INPUT.avi -map 0:v:0 -c:v copy OUTPUT.mkv`.
+Require a blocked gather, exact native software output and one
+successful VA picture, NVDEC job and VIC readback per remuxed
+packet. Keep the coded sequence dimensions and report the
+original samples' level conformance separately.
 
 Run `tools/check-vaapi-vc1` with `--interlaced` on FATE's
 SA10143.vc1 and ilaced_twomv.vc1. Require 60 successful NVDEC

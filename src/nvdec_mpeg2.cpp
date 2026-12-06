@@ -18,7 +18,8 @@ constexpr unsigned sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
 
 bool is_vc1_version(MpegVersion version)
 {
-    return version == MpegVersion::vc1_advanced || version == MpegVersion::vc1_main;
+    return version == MpegVersion::vc1_advanced || version == MpegVersion::vc1_main ||
+           version == MpegVersion::vc1_simple;
 }
 
 std::size_t align(std::size_t value, unsigned alignment)
@@ -236,7 +237,8 @@ Mpeg2Decoded NvdecMpeg2::decode(const Vc1Picture &picture, const std::vector<std
     const auto stream = vc1_frame_stream(annex_b, picture.profile);
     const auto setup = vc1_picture_setup(picture, stream, layout.stride);
     std::lock_guard lock(mutex_);
-    const auto version = picture.profile == Vc1Profile::advanced ? MpegVersion::vc1_advanced : MpegVersion::vc1_main;
+    const auto version = picture.profile == Vc1Profile::advanced ? MpegVersion::vc1_advanced
+        : picture.profile == Vc1Profile::main ? MpegVersion::vc1_main : MpegVersion::vc1_simple;
     return submit_picture(version, picture.type, layout, setup, stream.bytes, stream.offsets,
                           {forward, backward});
 }

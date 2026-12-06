@@ -1612,8 +1612,8 @@ The archived Simple Profile SP@ML stream has an older WMV3
 sequence revision. NVIDIA OMX and the trial VA path complete
 the initial I frame and report firmware error 8 on P frames.
 The vendor exports frames after the errors, and they differ from
-software. A Simple Profile pass still requires a successful
-fixture and valid firmware status.
+software. This early sequence has the RTM reserved bit cleared.
+The later Simple Profile fixtures below use the finalized value.
 [Archived WMV9 Simple Profile sample](https://samples.ffmpeg.org/V-codecs/WMV9/wmv-samples/)
 
 
@@ -1668,3 +1668,24 @@ last reference ahead of a B picture present in packet thirteen.
 The complete clip comparison accounts for output reordering.
 The progressive Advanced gate also passed all 135 pictures.
 [SA10143](https://fate-suite.ffmpeg.org/vc1/SA10143.vc1) · [ilaced_twomv](https://fate-suite.ffmpeg.org/vc1/ilaced_twomv.vc1) · [Published Tegra VC-1 decode reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328560.html)
+
+
+### WMV3 Simple Profile through VA-API on Xavier
+
+`vc1-simple-lALtA8bk/` retains three Microsoft WMV9 VCM fixtures
+from the FFmpeg sample archive and the board captures. Their
+WMV3 sequence starts with bytes `0f f1 8a 01`. Remuxing from AVI
+to Matroska omits empty AVI video slots and leaves 178, 192 and
+193 coded packets at the three quality settings. The Simple VA
+profile uses the firmware's shared Simple/Main value and the
+same start-code framing as Main. Each packet had one successful
+NVDEC job and one VIC readback. All 563 output pictures matched
+the native software decoder byte for byte.
+
+The fixtures are 640×480 at approximately 24 fps. They exercise
+Simple syntax beyond the published Simple Level ML size limit.
+A current low-resolution conformance stream is still needed for
+the normative level matrix. The early 352×288 SP@ML sample above
+continues to record a vendor failure with its pre-standard
+sequence value.
+[Archived Simple Profile sequences](https://samples.ffmpeg.org/V-codecs/WMV9/sb_wmv9_samples/) · [SMPTE RP 228 conformance matrix](https://pub.smpte.org/pub/rp228/rp0228-2008.pdf#page=9) · [DVB VC-1 decoder levels](https://www.etsi.org/deliver/etsi_ts/102000_102099/102005/01.02.01_60/ts_102005v010201p.pdf#page=30)

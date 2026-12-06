@@ -4,7 +4,7 @@
 
 namespace tegra {
 
-enum class Vc1Profile : unsigned { main = 1, advanced = 3 };
+enum class Vc1Profile : unsigned { simple = 0, main = 1, advanced = 3 };
 
 // VC-1 sequence and entry-point fields. The firmware
 // parses the remaining picture and slice syntax from the Annex B payload.

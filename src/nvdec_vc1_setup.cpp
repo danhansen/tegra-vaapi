@@ -62,7 +62,7 @@ Mpeg2FirmwareSetup vc1_picture_setup(const Vc1Picture &p, const Mpeg2SliceStream
     const auto height = advanced ? p.height : (p.height + 15) & ~15U;
     put(setup, 0x60, 2, width);
     put(setup, 0x62, 2, height);
-    put(setup, 0x64, 1, advanced ? 2 : 1);
+    put(setup, 0x64, 1, advanced ? 2 : 1); // Firmware combines Simple and Main.
     put(setup, 0x65, 1, p.postproc);
     put(setup, 0x66, 1, p.pulldown);
     put(setup, 0x67, 1, p.interlace);

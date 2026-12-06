@@ -246,7 +246,7 @@ bool hevc_decode_profile(VAProfile profile)
 
 bool vc1_profile(VAProfile profile)
 {
-    return profile == VAProfileVC1Advanced || profile == VAProfileVC1Main;
+    return profile == VAProfileVC1Advanced || profile == VAProfileVC1Main || profile == VAProfileVC1Simple;
 }
 
 bool decode_profile(VAProfile profile)
@@ -378,6 +378,7 @@ VAStatus profiles(VADriverContextP ctx, VAProfile *out, int *count)
         out[(*count)++] = VAProfileH264StereoHigh;
         out[(*count)++] = VAProfileVC1Advanced;
         out[(*count)++] = VAProfileVC1Main;
+        out[(*count)++] = VAProfileVC1Simple;
     }
     if (state.h264_available || state.encode_available) {
         out[(*count)++] = VAProfileHEVCMain;
@@ -907,9 +908,11 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
             picture->mpeg2.emplace();
         else if (mpeg4_profile(picture->profile))
             picture->mpeg4.emplace();
-        else if (vc1_profile(picture->profile))
-            picture->vc1.emplace(picture->profile == VAProfileVC1Advanced ? Vc1Profile::advanced : Vc1Profile::main);
-        else if (vp9_profile(picture->profile))
+        else if (vc1_profile(picture->profile)) {
+            const auto profile = picture->profile;
+            picture->vc1.emplace(profile == VAProfileVC1Advanced ? Vc1Profile::advanced
+                : profile == VAProfileVC1Main ? Vc1Profile::main : Vc1Profile::simple);
+        } else if (vp9_profile(picture->profile))
             picture->vp9.emplace();
         else
             picture->h264.emplace(picture->profile);
@@ -1358,7 +1361,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         auto state = std::make_unique<Display>(drm->fd);
         ctx->version_major = VA_MAJOR_VERSION;
         ctx->version_minor = VA_MINOR_VERSION;
-        ctx->max_profiles = 11 + h264_profiles.size() + (vp8_exposed ? 1 : 0) + (vp9_exposed ? 1 : 0) + (mpeg2_exposed ? 1 : 0) + (mpeg4_exposed ? 2 : 0) + (p012_exposed ? 1 : 0);
+        ctx->max_profiles = 12 + h264_profiles.size() + (vp8_exposed ? 1 : 0) + (vp9_exposed ? 1 : 0) + (mpeg2_exposed ? 1 : 0) + (mpeg4_exposed ? 2 : 0) + (p012_exposed ? 1 : 0);
         ctx->max_entrypoints = 2;
         ctx->max_attributes = config_types.size();
         ctx->max_image_formats = 7 + (p012_exposed ? 1 : 0);

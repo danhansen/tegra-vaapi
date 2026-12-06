@@ -461,7 +461,10 @@ without range remapping. Main uses its own sequence flags and
 firmware profile value. WMV3 packets are container-delimited and
 can contain byte sequences that would look like Advanced start
 codes. Frame their raw payloads without rescanning for slices.
-A Main/Advanced change requires a new I picture and workspace.
+Simple and Main share the firmware profile value and packet
+framing. The VA sequence still uses the specific profile declared
+at context creation. The direct backend starts a new workspace
+and requires an I picture when the profile changes.
 
 Advanced interlaced sequences can submit frame-coded pictures or
 two separately coded fields. For field coding, hold the first
@@ -474,8 +477,8 @@ second with 0x0c. Firmware reports a full-frame macroblock count
 for each field job. The completed pair produces one VIC readback.
 An I/P pair can predict its second field from the first in the
 shared destination. A failed second job invalidates the pair and
-requires an intra restart. Simple, BI field pairs and range
-remapping have separate qualification requirements.
+requires an intra restart. BI field pairs and range remapping
+have separate qualification requirements.
 [VC-1 VA buffer interface](https://intel.github.io/libva/va_8h_source.html) · [NVIDIA VC-1 picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
 
 ## MPEG-4 Part 2 picture submission

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 5 ]] && [[ $# != 6 || ${6-} != --interlaced ]]; then
-    printf 'usage: %s DRIVER_DIR NATIVE_VC1_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR [--interlaced]\n' "$0" >&2
+if [[ $# != 5 ]] && [[ $# != 6 || ( $6 != --interlaced && $6 != --simple ) ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_VC1_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR [--interlaced|--simple]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -21,16 +21,28 @@ unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
 } > "$out/manifest.txt"
 
 native=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
-decode=("${native[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -f vc1 -c:v vc1)
+codec=vc1
+extension=vc1
+demux=(-f vc1)
+profile=Advanced
 fixtures_to_check=('SA00040 15 15' 'SA00050 30 30' 'SA10091 30 30' 'SA20021 60 60')
-guard_fixture=SA00040
-if [[ ${6-} == --interlaced ]]; then
-    fixtures_to_check=('SA10143 30 60' 'ilaced_twomv 13 19')
-    guard_fixture=SA10143
-fi
+case ${6-} in
+    --interlaced)
+        fixtures_to_check=('SA10143 30 60' 'ilaced_twomv 13 19')
+        ;;
+    --simple)
+        codec=wmv3
+        extension=mkv
+        demux=()
+        profile=Simple
+        fixtures_to_check=('sb-spl-q60 178 178' 'sb-spl-q80 192 192' 'sb-spl-q94 193 193')
+        ;;
+esac
+read -r guard_fixture _ <<< "${fixtures_to_check[0]}"
+decode=("${native[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi "${demux[@]}" -c:v "$codec")
 if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
     env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
-    "${decode[@]}" -i "$fixtures/$guard_fixture.vc1" -an -frames:v 1 -vf hwdownload,format=nv12 \
+    "${decode[@]}" -i "$fixtures/$guard_fixture.$extension" -an -frames:v 1 -vf hwdownload,format=nv12 \
     -f null - > "$out/guard.log" 2>&1; then
     printf 'VC-1 unexpectedly completed a guarded VA decode\n' >&2
     exit 1
@@ -41,10 +53,10 @@ test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
 for row in "${fixtures_to_check[@]}"; do
     read -r name frames pictures <<< "$row"
     stem="$out/$name"
-    input="$fixtures/$name.vc1"
-    "${native[@]}" -f vc1 -c:v vc1 -i "$input" -an -pix_fmt nv12 -fps_mode passthrough \
+    input="$fixtures/$name.$extension"
+    "${native[@]}" "${demux[@]}" -c:v "$codec" -i "$input" -an -pix_fmt nv12 -fps_mode passthrough \
         -c:v rawvideo -threads:v 1 -f rawvideo "$stem.software.nv12" > "$stem.software.log" 2>&1
-    grep -q 'vc1 (native)' "$stem.software.log"
+    grep -Fq "$codec (native)" "$stem.software.log"
     timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" \
         "${decode[@]}" -i "$input" -an -vf hwdownload,format=nv12 -fps_mode passthrough \
         -c:v rawvideo -threads:v 1 -f rawvideo "$stem.nv12" > "$stem.log" 2>&1
@@ -54,5 +66,5 @@ for row in "${fixtures_to_check[@]}"; do
              awk '{sum += $1} END {print sum}')" -eq "$pictures"
     cmp "$stem.nv12" "$stem.software.nv12"
     sha256sum "$input" "$stem.software.nv12" "$stem.nv12" "$stem.drm.log" >> "$out/manifest.txt"
-    printf '%s: %s VC-1 Advanced pictures matched native software\n' "$name" "$frames"
+    printf '%s: %s VC-1 %s pictures matched native software\n' "$name" "$frames" "$profile"
 done
