@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 8 || ! $6 =~ ^[0-9]+x[0-9]+$ || ! $7 =~ ^[1-9][0-9]*$ || ! $8 =~ ^[1-9][0-9]*$ ]]; then
+    printf 'usage: %s PROBE DRM_OBSERVER VP8_IVF I420_REFERENCE NEW_DISK_OUTPUT_DIR SIZE CODED PRESENTED\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+input=$(realpath -- "$3")
+reference=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+size=$6
+coded=$7
+shown=$8
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+{
+    uname -r
+    rg 'MemAvailable|CmaFree' /proc/meminfo
+    sha256sum "$probe" "$observer" "$input" "$reference"
+} > "$out/manifest.txt"
+ffmpeg -nostdin -v error -xerror -f rawvideo -pixel_format yuv420p -video_size "$size" \
+    -i "$reference" -c:v rawvideo -threads:v 1 -pix_fmt nv12 -f rawvideo "$out/reference.nv12"
+
+timeout --kill-after=2 45 env -u TEGRA_DRM_BUFFERS LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/direct.drm.log" \
+    "$probe" "$node" "$input" > "$out/direct.nv12" 2> "$out/direct.log" \
+    || { tail -40 "$out/direct.log" >&2; exit 1; }
+grep -Fxq "VP8 decoded $coded pictures and presented $shown" "$out/direct.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/direct.drm.log")" -eq "$coded"
+test "$("$tools/count-engine-submits" 0x5d "$out/direct.drm.log")" -eq "$shown"
+cmp "$out/direct.nv12" "$out/reference.nv12"
+sha256sum "$out/direct.nv12" "$out/reference.nv12" "$out/direct.drm.log" >> "$out/manifest.txt"
+printf 'VP8 decoded %s pictures and matched %s software presentations at %s\n' "$coded" "$shown" "$size"

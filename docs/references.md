@@ -702,3 +702,29 @@ libvpx development headers matching the runtime or the retained
 v1.17.0 headers. Use `tools/generate-vp8-fixtures` followed by
 `tools/check-vp8-offline.py`. No independent VP8 NVDEC command
 was submitted and no local Xavier VP8 gather is yet available.
+
+### Isolated direct VP8 transport
+
+The candidate adds a synchronous direct VP8 submission path and
+isolated `tegra-nvdec-vp8-sequence` probe. The fake DRM test
+checks the original payload after the 10-byte or 3-byte prefix,
+application and control methods, all picture-plane bindings and
+the common probability/history allocation. It bounds fixture
+reads and writes to the requested GEM sizes. Synthetic pictures
+exercise hidden ALTREF refresh, copying into two aliased reference
+slots, retained state on inter pictures, reseeding on a key and
+failure with untouched status. A completed error leaves the
+previous backing readable and requires a new key. An ambiguous
+error pins the mappings and poisons the active reference backing.
+
+`frontend-vp8-transport-20261206T010045Z/` contains the
+AArch64 probe and verification logs. All thirteen host tests
+pass normally and with ASan/UBSan. Offline parser output and
+the probability seed still match the retained checks.
+
+The direct probe has yet to run on hardware. The sector flag,
+two-GOB geometry, 128 KiB UV offset, opaque firmware state
+updates and exact macroblock count are candidate settings.
+The public Tegra implementation and offline prior do not prove
+those settings on this Xavier. VP8 remains outside VA capability
+advertisement.

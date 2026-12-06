@@ -197,17 +197,29 @@ bytes remaining after VA client parsing. It cannot supply the
 complete control partition length from the packet tag.
 [VP8 packet specification](https://datatracker.ietf.org/doc/html/rfc6386) · [Libva VP8 slice interface](https://github.com/intel/libva/blob/master/va/va_dec_vp8.h)
 
-The C5B0 setup prototype packs a 192-byte picture record from the
-public struct and the published Tegra example. The candidate
-transport binds GOLDEN, ALTREF, LAST and current in that physical
-order. For the next logical reference map, apply the ALTREF
+The isolated C5B0 transport packs a 192-byte picture record from
+the public struct and the published Tegra example. It binds
+GOLDEN, ALTREF, LAST and current in that physical order. Its
+writable setup includes the firmware return field. For the next logical reference map, apply the ALTREF
 copy before the GOLDEN copy, then refresh the signalled slots
 with the current picture. Keep the old logical references alive
 until the picture finishes successfully. Hidden pictures update
 reference state and suppress presentation. Use a persistent
-19,200-byte probability workspace with a 1,228-byte initial seed
-and separate history of 512 bytes per macroblock column. The
-Tegra194 relocation and writeback behavior remains to be measured.
+19,200-byte probability area with a 1,228-byte seed and 512
+history bytes per macroblock column. Both regions share a
+writable GEM and keep separate relocation offsets. The host
+reseeds and clears history on key pictures and preserves opaque
+state on inter pictures. This leaves frame-local entropy behavior
+to firmware. A completed error clears the prediction chain and
+requires a key. A missing status write or ambiguous fence pins
+the submitted allocations and poisons participating references.
+
+The candidate uses the GPU sector relocation on every picture
+plane and the VIC representation of two GOBs. It requires the
+common status word to report the expected number of 16×16
+macroblocks. The Tegra194 VP8 sector order, buffer geometry and
+status-count convention still require a matching vendor trace
+and independent pixel readback.
 [Published Tegra VP8 implementation](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328565.html) · [libvpx reference commits](https://github.com/webmproject/libvpx/blob/main/vp8/decoder/onyxd_if.c#L204-L239)
 
 ## Implementation order

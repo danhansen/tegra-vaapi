@@ -62,10 +62,13 @@ The VP8 offline gate checks 1, 2, 4 and 8 token partitions,
 segmentation, hidden alternate references and malformed partition
 framing. It compares quantizer, visibility and refresh flags with
 independent libvpx controls and verifies the candidate setup bytes.
-After NVDEC recovery, capture the same vendor streams on Xavier,
-including writable probability and history regions, and compare
-a new direct decode with the retained software pixels before
-publishing a VA profile.
+The direct transport test checks exact gather bindings, opaque
+state persistence and reference recovery through fake DRM. After
+NVDEC recovery, run the known-good decode control and capture the
+same vendor streams on Xavier, including probability and history
+data. Use `tools/check-nvdec-vp8` to compare direct NV12 output
+with the retained I420 software reference and count actual
+NVDEC and VIC jobs before publishing a VA profile.
 
 ## Encode inventory
 

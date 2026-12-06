@@ -2,6 +2,7 @@
 
 #include "gem.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -31,13 +32,51 @@ public:
         });
     }
 
+    struct Binding {
+        std::uint32_t method, mapping, flags, shift, permissions;
+        std::uint64_t offset;
+    };
+
+    Binding binding(unsigned method) const
+    {
+        std::lock_guard lock(mutex_);
+        return binding_locked(method);
+    }
+
+    unsigned method_value(unsigned method) const
+    {
+        std::lock_guard lock(mutex_);
+        for (std::size_t i = 0; i + 2 < submitted_words_.size(); ++i)
+            if (submitted_words_[i] == 0x10100002 && submitted_words_[i + 1] == method / 4)
+                return submitted_words_[i + 2];
+        std::abort();
+    }
+
+    std::vector<std::byte> read_binding(unsigned method, std::size_t bytes) const
+    {
+        std::lock_guard lock(mutex_);
+        const auto binding = binding_locked(method);
+        const auto offset = checked_offset(binding, 0, bytes);
+        std::vector<std::byte> data(bytes);
+        CHECK(pread(fd_, data.data(), data.size(), offset) == static_cast<ssize_t>(data.size()));
+        return data;
+    }
+
+    void write_binding_byte(unsigned method, std::size_t relative, std::byte value)
+    {
+        std::lock_guard lock(mutex_);
+        const auto binding = binding_locked(method);
+        const auto offset = checked_offset(binding, relative, 1);
+        CHECK(pwrite(fd_, &value, 1, offset) == 1);
+    }
+
     bool last_job_mapped() const
     {
         std::lock_guard lock(mutex_);
-        for (const auto mapping : submitted_mappings_)
-            if (!mappings_.count(mapping))
+        for (const auto &binding : submitted_bindings_)
+            if (!mappings_.count(binding.mapping))
                 return false;
-        return !submitted_mappings_.empty();
+        return !submitted_bindings_.empty();
     }
 
     bool empty() const
@@ -70,6 +109,22 @@ public:
     std::atomic<unsigned> submits{0}, waits{0}, nvdec_submits{0}, vic_submits{0};
 
 private:
+    Binding binding_locked(unsigned method) const
+    {
+        const auto found = std::find_if(submitted_bindings_.begin(), submitted_bindings_.end(),
+                                       [method](const auto &entry) { return entry.method == method; });
+        CHECK(found != submitted_bindings_.end());
+        return *found;
+    }
+
+    off_t checked_offset(const Binding &binding, std::size_t relative, std::size_t length) const
+    {
+        const auto &mapping = mappings_.at(binding.mapping);
+        CHECK(binding.offset <= mapping.buffer.bytes && relative <= mapping.buffer.bytes - binding.offset &&
+              length <= mapping.buffer.bytes - binding.offset - relative);
+        return mapping.buffer.offset + static_cast<off_t>(binding.offset + relative);
+    }
+
     int ioctl(unsigned long request, void *data)
     {
         std::unique_lock lock(mutex_);
@@ -108,14 +163,14 @@ private:
             constexpr std::size_t granule = 65536;
             auto &value = *static_cast<drm_tegra_gem_create *>(data);
             value.handle = ++next_handle_;
-            buffers_[value.handle] = next_offset_;
+            buffers_[value.handle] = {next_offset_, value.size};
             next_offset_ += (value.size + granule - 1) & ~(granule - 1);
             CHECK(ftruncate(fd_, next_offset_) == 0);
             return 0;
         }
         case DRM_IOCTL_TEGRA_GEM_MMAP: {
             auto &value = *static_cast<drm_tegra_gem_mmap *>(data);
-            value.offset = buffers_.at(value.handle);
+            value.offset = buffers_.at(value.handle).offset;
             return 0;
         }
         case DRM_IOCTL_GEM_CLOSE:
@@ -125,7 +180,7 @@ private:
             auto &value = *static_cast<drm_tegra_channel_map *>(data);
             CHECK(channels_.count(value.context));
             value.mapping = ++next_mapping_;
-            mappings_[value.mapping] = {value.context, buffers_.at(value.handle)};
+            mappings_[value.mapping] = {value.context, value.flags, buffers_.at(value.handle)};
             return 0;
         }
         case DRM_IOCTL_TEGRA_CHANNEL_UNMAP:
@@ -169,16 +224,20 @@ private:
         syncpoints_.at(job.syncpt.id) = {index_of_job, mode};
         const auto *words = reinterpret_cast<const std::uint32_t *>(job.gather_data_ptr);
         const auto *relocs = reinterpret_cast<const drm_tegra_submit_buf *>(job.bufs_ptr);
-        submitted_mappings_.clear();
+        submitted_words_.assign(words, words + job.gather_data_words);
+        submitted_bindings_.clear();
         off_t status = -1;
         for (unsigned i = 0; i < job.num_bufs; ++i) {
             const auto &reloc = relocs[i];
-            submitted_mappings_.push_back(reloc.mapping);
             const auto index = reloc.reloc.gather_offset_words;
             CHECK(index > 0 && index < job.gather_data_words);
-            if (words[index - 1] == 0x424 / 4)
-                status = mappings_.at(reloc.mapping).offset + reloc.reloc.target_offset;
-            CHECK(mappings_.at(reloc.mapping).context == job.context);
+            const auto method = words[index - 1] * 4;
+            const auto &mapping = mappings_.at(reloc.mapping);
+            CHECK(mapping.context == job.context && reloc.reloc.target_offset < mapping.buffer.bytes);
+            submitted_bindings_.push_back({method, reloc.mapping, reloc.flags, reloc.reloc.shift,
+                                           mapping.permissions, reloc.reloc.target_offset});
+            if (method == 0x424)
+                status = checked_offset(submitted_bindings_.back(), 0, 64);
         }
         if (mode == Outcome::failed_submit) {
             // The kernel may already have accepted the job when copying
@@ -213,9 +272,14 @@ private:
         Outcome outcome = Outcome::success;
     };
 
-    struct Mapping {
-        std::uint32_t context;
+    struct Memory {
         off_t offset;
+        std::uint64_t bytes;
+    };
+
+    struct Mapping {
+        std::uint32_t context, permissions;
+        Memory buffer;
     };
 
     int fd_;
@@ -225,11 +289,12 @@ private:
     unsigned held_ = 0;
     bool paused_ = false;
     std::uint32_t next_handle_ = 0, next_mapping_ = 0, next_channel_ = 0, next_syncpoint_ = 6;
-    std::map<std::uint32_t, off_t> buffers_;
+    std::map<std::uint32_t, Memory> buffers_;
     std::map<std::uint32_t, Mapping> mappings_;
     std::map<std::uint32_t, unsigned> channels_;
     std::map<std::uint32_t, Submission> syncpoints_;
-    std::vector<std::uint32_t> submitted_mappings_;
+    std::vector<std::uint32_t> submitted_words_;
+    std::vector<Binding> submitted_bindings_;
 };
 
 class BitWriter {
