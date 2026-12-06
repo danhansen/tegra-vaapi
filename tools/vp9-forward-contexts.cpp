@@ -42,8 +42,10 @@ struct Hardware {
     std::shared_ptr<tegra::GemBuffer> destination;
 };
 
+enum class Dump { probabilities, setup, headers, check_keyframes };
+
 int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr,
-         const std::vector<std::byte> *rejected_packet = nullptr, bool dump_setup = false)
+         const std::vector<std::byte> *rejected_packet = nullptr, Dump output = Dump::probabilities)
 {
     tegra::tools::IvfInput stream(path, "VP90");
     tegra::Vp9ForwardContexts contexts;
@@ -54,23 +56,43 @@ int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr
         auto frame = tegra::parse_vp9_frame(bytes, references, previous ? &*previous : nullptr);
         if (frame.display_reference)
             return;
-        const auto probabilities = contexts.prepare(bytes, frame);
-        tegra::Vp9EntropyCounts counts;
-        if (counters && !counters->read(reinterpret_cast<char *>(counts.data()), counts.size()))
-            throw std::invalid_argument("missing VP9 counter table for a coded picture");
-        contexts.commit(frame, probabilities, counters ? &counts : nullptr);
-        adapted_frames += !frame.frame_parallel && frame.refresh_context;
+        if (output == Dump::check_keyframes) {
+            if (frame.key) {
+                const auto offset = frame.header_bytes + frame.compressed_bytes;
+                const auto begin = bytes.begin() + offset;
+                const auto end = bytes.end();
+                // A terminal pad added by the SDK should be added by the
+                // assembler rather than passed as part of the NVENC tile.
+                const bool padded = end - begin > 1 && end[-1] == std::byte{0} &&
+                                    (std::to_integer<unsigned>(end[-2]) & 0xe0) == 0xc0;
+                if (tegra::vp9_xavier_key_frame(frame.width, frame.height, frame.quantizer,
+                        frame.filter_level, {begin, padded ? end - 1 : end}) != bytes)
+                    throw std::runtime_error("assembled VP9 keyframe differs from the capture");
+            }
+        } else if (output == Dump::headers) {
+            std::cout << frame.key << ',' << frame.width << ',' << frame.height << ','
+                      << frame.header_bytes << ',' << frame.compressed_bytes << ','
+                      << frame.tile_columns_log2 << ',' << frame.tile_rows_log2 << ','
+                      << frame.quantizer << ',' << frame.filter_level << '\n';
+        } else {
+            const auto probabilities = contexts.prepare(bytes, frame);
+            tegra::Vp9EntropyCounts counts;
+            if (counters && !counters->read(reinterpret_cast<char *>(counts.data()), counts.size()))
+                throw std::invalid_argument("missing VP9 counter table for a coded picture");
+            contexts.commit(frame, probabilities, counters ? &counts : nullptr);
+            adapted_frames += !frame.frame_parallel && frame.refresh_context;
+            if (output == Dump::setup) {
+                const auto length = bytes.size() - frame.header_bytes - frame.compressed_bytes;
+                const auto setup = tegra::vp9_xavier_picture_setup(frame, previous ? &*previous : nullptr,
+                                                                   probabilities, length);
+                write_bytes(setup.data(), setup.size());
+            } else {
+                write_bytes(probabilities.table.data(), probabilities.table.size());
+            }
+        }
         for (unsigned index = 0; index < references.size(); ++index)
             if (frame.refresh_refs & (1U << index))
                 references[index] = tegra::vp9_reference_geometry(frame);
-        if (dump_setup) {
-            const auto length = bytes.size() - frame.header_bytes - frame.compressed_bytes;
-            const auto setup = tegra::vp9_xavier_picture_setup(frame, previous ? &*previous : nullptr,
-                                                               probabilities, length);
-            write_bytes(setup.data(), setup.size());
-        } else {
-            write_bytes(probabilities.table.data(), probabilities.table.size());
-        }
         previous = std::move(frame);
     };
     std::vector<std::byte> bytes;
@@ -117,11 +139,16 @@ int main(int argc, char **argv)
     try {
         if (argc == 2)
             return dump(argv[1], nullptr);
+        if (argc == 3 && std::string_view(argv[1]) == "--headers")
+            return dump(argv[2], nullptr, nullptr, nullptr, Dump::headers);
+        if (argc == 3 && std::string_view(argv[1]) == "--check-keyframes")
+            return dump(argv[2], nullptr, nullptr, nullptr, Dump::check_keyframes);
         if (argc == 4 && (std::string_view(argv[1]) == "--counters" || std::string_view(argv[1]) == "--setup")) {
             std::ifstream counters(argv[2], std::ios::binary);
             if (!counters)
                 throw std::invalid_argument("could not open the VP9 counter file");
-            return dump(argv[3], nullptr, &counters, nullptr, std::string_view(argv[1]) == "--setup");
+            return dump(argv[3], nullptr, &counters, nullptr,
+                        std::string_view(argv[1]) == "--setup" ? Dump::setup : Dump::probabilities);
         }
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--decode") {
             std::ifstream soc("/sys/devices/soc0/soc_id");
@@ -142,7 +169,7 @@ int main(int argc, char **argv)
             Hardware hardware(argv[2]);
             return dump(argv[3], &hardware, nullptr, argc == 5 ? &rejected : nullptr);
         }
-        std::cerr << "usage: tegra-vp9-forward-contexts [--decode DRM_NODE | --counters COUNTER_FILE | --setup COUNTER_FILE] input.ivf [REJECT_AFTER_FIRST] > output.bin\n";
+        std::cerr << "usage: tegra-vp9-forward-contexts [--headers | --check-keyframes | --decode DRM_NODE | --counters COUNTER_FILE | --setup COUNTER_FILE] input.ivf [REJECT_AFTER_FIRST] > output.bin\n";
         return 2;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

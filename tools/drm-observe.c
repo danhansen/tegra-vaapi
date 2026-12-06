@@ -29,6 +29,7 @@ static int buffer_capture;
 static int bitstream_capture;
 static int motion_capture;
 static int enc_setup_capture;
+static int vp9_encode_capture;
 static int hevc_capture;
 static int mpeg2_capture;
 static int mpeg4_capture;
@@ -47,6 +48,7 @@ static void initialize(void)
     bitstream_capture = getenv("TEGRA_DRM_H264_STREAM") != NULL;
     motion_capture = getenv("TEGRA_DRM_H264_MOTION") != NULL;
     enc_setup_capture = getenv("TEGRA_DRM_NVENC_SETUP") != NULL;
+    vp9_encode_capture = getenv("TEGRA_DRM_VP9_ENCODE") != NULL;
     hevc_capture = getenv("TEGRA_DRM_HEVC_SETUP") != NULL;
     mpeg2_capture = getenv("TEGRA_DRM_MPEG2_SETUP") != NULL;
     mpeg4_capture = getenv("TEGRA_DRM_MPEG4_SETUP") != NULL;
@@ -137,10 +139,21 @@ struct after_target {
     int writer_slot, ambiguous;
 };
 
+// Bounded prefixes are enough to distinguish firmware packet syntax and
+// persistent tables from transient VP9 workspaces.
+static const struct {
+    uint32_t method;
+    size_t bytes;
+} vp9_encode_samples[] = {
+    {0x71c, 32768}, {0x524, 4096}, {0x528, 4096}, {0x52c, 4096}, {0x530, 4096},
+    {0x534, 4096}, {0x538, 4096}, {0x53c, 4096}, {0x750, 4096},
+};
+
 struct status_target {
     struct after_target status, motion, motion_writer, counts;
     struct after_target vp8_setup, vp8_probabilities, vp8_history;
     struct after_target vp9_segment_input, vp9_segment_output;
+    struct after_target vp9_encode[sizeof(vp9_encode_samples) / sizeof(vp9_encode_samples[0])];
 };
 
 static struct after_target *active_targets[128];
@@ -379,6 +392,9 @@ static void select_after(int fd, uint32_t context, uint32_t method, const struct
 
 static int has_after_targets(const struct status_target *target)
 {
+    for (size_t i = 0; i < sizeof(target->vp9_encode) / sizeof(target->vp9_encode[0]); ++i)
+        if (target->vp9_encode[i].fd >= 0)
+            return 1;
     return target->status.fd >= 0 || target->motion.fd >= 0 || target->motion_writer.fd >= 0 ||
            target->counts.fd >= 0 || target->vp8_setup.fd >= 0 ||
            target->vp8_probabilities.fd >= 0 || target->vp8_history.fd >= 0 ||
@@ -433,6 +449,17 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
         }
         if (method == 0x718)
             select_after(fd, context, method, reloc, &status->status, 0, 64, 0);
+        if (vp9_encode_capture && codec == 4) {
+            for (size_t i = 0; i < sizeof(vp9_encode_samples) / sizeof(vp9_encode_samples[0]); ++i) {
+                if (vp9_encode_samples[i].method != method)
+                    continue;
+                const size_t size = vp9_encode_samples[i].bytes;
+                if (method != 0x71c)
+                    record_mapping_payload(id, fd, context, method, reloc, "vp9.encode.before", size, 1);
+                select_after(fd, context, method, reloc, &status->vp9_encode[i], 0, size, 1);
+                break;
+            }
+        }
         break;
     case 0xf0:
     case 0xf5:
@@ -753,6 +780,8 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         .vp8_setup.fd = -1, .vp8_probabilities.fd = -1, .vp8_history.fd = -1,
         .vp9_segment_input.fd = -1, .vp9_segment_output.fd = -1,
     };
+    for (size_t i = 0; i < sizeof(status.vp9_encode) / sizeof(status.vp9_encode[0]); ++i)
+        status.vp9_encode[i].fd = -1;
     unsigned long number = 0;
     int diagnose_completion = 0;
     if (trace) {
@@ -834,6 +863,8 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         record_after(number, fd, "history.after", &status.vp8_history, waited);
         record_after(number, fd, "segment.input.after", &status.vp9_segment_input, waited);
         record_after(number, fd, "segment.output.after", &status.vp9_segment_output, waited);
+        for (size_t i = 0; i < sizeof(status.vp9_encode) / sizeof(status.vp9_encode[0]); ++i)
+            record_after(number, fd, "vp9.encode.after", &status.vp9_encode[i], waited);
         fflush(log_file);
         funlockfile(log_file);
     }

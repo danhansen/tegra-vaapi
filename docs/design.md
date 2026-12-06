@@ -520,3 +520,35 @@ Reference inputs, raw firmware captures, slice-header logs and
 hashes are stored under
 `state/vaapi-tegra-review/nvenc-avc-444-lossless-20261206T042131Z`
 in the host's recognize-backend checkout.
+
+### VP9 Profile 0 encode packet and buffer evidence
+
+Xavier's SDK encodes NV12 through NVENC application 4. Eight-picture
+runs at 320×240 and 854×480 use single-tile, error-resilient Profile 0.
+The visible sizes remain 320×240 and 854×480 while the firmware surface
+descriptors cover 320×256 and 896×512. The usual NVENC luma and
+interleaved chroma methods bind source and reconstruction planes.
+Inter frames add the preceding reconstruction at 0x500 and 0x518
+and ping-pong buffers through 0x52c and 0x530. Map identities, extents,
+and before/after snapshots are recorded per submission.
+
+The firmware bitstream buffer at 0x71c begins with four zero bytes
+followed by tile data. The status record at 0x718 reports tile length
+in bytes at offset 0x08. The SDK prefixes the uncompressed and
+arithmetic-coded headers. It appends one zero byte when the tile
+ends with a byte in the reserved superframe-marker range. The
+keyframe header writer reproduces the measured single-tile,
+default-probability mode. Inter frames carry variable-length
+compressed headers and still require independent header generation.
+
+The SDK command-line requests for constant QP 24 and 80 produced
+identical IVF streams with parsed quantizer indices that changed
+across frames. Changing the requested bitrate from 4 Mb/s to
+900 kb/s changed the inter-picture indices and payload. Rate control
+for a direct encoder needs its own qualification.
+
+All five traces, raw NV12 inputs, IVF packets, software frame hashes
+and the machine-readable submission report are in
+`state/vaapi-tegra-review/nvenc-vp9-buffers-20261206T043706Z` in
+the host's recognize-backend checkout.
+[NVIDIA V4L2 encoder formats](https://docs.nvidia.com/jetson/archives/r36.4.3/ApiReference/group__V4L2Enc.html)

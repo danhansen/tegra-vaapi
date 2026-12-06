@@ -216,6 +216,15 @@ reads coded buffers and reconstructions after context teardown and
 compares visible samples byte for byte with independent software
 decode. These encode profiles accept 444P and Y410 images, respectively.
 
+Run `tools/capture-nvenc-vp9` with the instrumented SDK sample,
+the matching Xavier userspace libraries, and the observer. Run
+`tools/check-nvenc-vp9-capture.py` with the built
+`tegra-vp9-forward-contexts` and the five IVF files. Confirm fenced
+hardware completion, packet sizes, byte-exact tile extraction, and
+keyframe reconstruction of the IVF payload at both sizes. These are
+reference checks. The direct and VA encoders require independent
+payload, reconstruction and interoperability qualification.
+
 For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 
 ## Integrated behavior
