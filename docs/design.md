@@ -304,17 +304,22 @@ boundaries derived from the VP9 header. The fixed-size geometry does
 not select a tile layout. Stock clients can request any VP9 tile grid
 within the supported extent.
 
-For Profile 0 and 2 inter-frame transitions within the allocated
-extent, keep the workspace capacity and sample pitch from the preceding
-intra picture. Program the coded width and height independently for
-every reference and the output. The NVDEC command binds each luma and
-chroma address independently, so the reconstruction uses the coded
-height to size the planes and choose the chroma offset. VIC receives
-the visible extent. This permits a smaller allocation when a stream
-shrinks without discarding references. The decoder checks the scale
-ratios for every bound reference and signals coded size changes to the
-firmware. Growth beyond the preceding intra extent is a separate
-case that still needs qualification.
+For Profile 0 and 2, the workspace tracks the largest coded width
+and height since the preceding intra picture. If an inter picture
+exceeds either dimension, allocate the larger scratch before queuing
+its NVDEC submission. The previous submission has fenced, and the
+size-change flag disables previous motion-vector reuse. Keep decoder
+probability state and retain each active reference's immutable
+backing through the new submission.
+
+Program the coded width, height and sample pitch independently for
+every reference and output. Retained references use their actual
+backing pitches, including surfaces allocated before growth. A
+reconstruction's luma and chroma addresses bind independently. Size
+its planes and choose its chroma offset using the coded height, and
+give VIC the visible extent. This permits smaller allocations after
+a resize even while scratch retains the larger capacity. Check the
+scale ratios for all three bound references. [NVIDIA VP9 picture record](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
 On any coded size change, start with the zero segment map and retain
 the parsed segment feature parameters. If the resized picture updates
 the map, commit its destination after successful decode so the next

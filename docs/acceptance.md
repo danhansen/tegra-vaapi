@@ -304,7 +304,16 @@ setting. Require exactly one injected ENOMEM per FFmpeg decode,
 successful PRIME imports and DMA-buf CPU synchronization in the
 syscall trace, the same image hashes and timestamps, and no engine
 fault. Repeat under ordinary CMA pressure to verify that a real
-GEM allocation failure also reaches the fallback. Repeat with the generator's `roi` argument and
+GEM allocation failure also reaches the fallback.
+
+Use the generator's `grow` argument to start at 1920×1080, grow
+at an inter picture to 3840×2160, and return to 1920×1080.
+Use all three depths and the 8-bit temporal segmentation variant.
+The resize gate compares all 24 picture hashes and timestamps with
+software. For the segmented run, verify zeroed input maps on both
+transitions and the correct larger map after growth. Confirm the
+first 4K submission retains 1920-sample reference pitches and sets
+a 3840-sample output pitch. Repeat with the generator's `roi` argument and
 the gate's matching `roi` argument at each depth. This variant uses
 temporal segmentation on both resize pictures. Require the input map
 to be zero on those pictures and the next picture to bind the

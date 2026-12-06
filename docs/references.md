@@ -2196,3 +2196,23 @@ encode gate also passes in both libva and stock FFmpeg at 320×240
 and 854×480. All 20 host tests pass on the same source revision.
 
 [Tegra GEM and DMA IOMMU allocation history](https://www.mail-archive.com/dri-devel%40lists.freedesktop.org/msg646991.html)
+
+### VP9 growth beyond the first coded extent
+
+The `vpx-uhd-resize/uhd-grow-*` fixtures start at 1920×1080,
+grow to 3840×2160 at picture 8, then return to 1920×1080 at
+picture 16. NVIDIA's wrapper emitted only the initial eight
+pictures from the 8-bit control despite reading all 24 packets.
+The eight available hardware geometry records match the native
+setup replay. Native FFmpeg and libvpx agree on the full outputs.
+
+The Tegra VA driver and stock FFmpeg match all 96 pictures
+across the 8-, 10-, and 12-bit streams and the 8-bit segmented
+stream. Each run submits 24 NVDEC and 24 VIC jobs. The first 4K
+submission reads three 1080p references with 1920-sample pitches
+and writes a 3840-sample reconstruction. Subsequent jobs bind
+references from both sizes and both pitches. The return to 1080p
+keeps the larger scratch capacity and allocates less reconstruction
+memory. The fenced trace verifies both segment-map resets and the
+larger map's persistence. Output hashes include presentation order
+and match software. All 20 host tests pass.

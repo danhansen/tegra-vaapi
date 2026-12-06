@@ -40,12 +40,6 @@ struct Geometry {
             throw std::invalid_argument("VP9 picture outside the observed Xavier transport geometry");
     }
 
-    unsigned pitch_samples(unsigned depth) const
-    {
-        const unsigned bytes_per_sample = depth == 8 ? 1 : 2;
-        return align(width * bytes_per_sample, 64) / bytes_per_sample;
-    }
-
     BlockLinear420 layout(unsigned depth, unsigned pitch) const
     {
         const auto format = depth == 8 ? Pixel420::nv12 : depth == 10 ? Pixel420::p010 : Pixel420::p012;
@@ -58,27 +52,15 @@ bool same_extent(const Vp9ReferenceGeometry &a, const Vp9ReferenceGeometry &b)
     return a.width == b.width && a.height == b.height;
 }
 
-bool within_storage(const Vp9ReferenceGeometry &picture, const Vp9ReferenceGeometry &storage)
-{
-    return picture.depth == storage.depth &&
-        picture.width <= storage.width && picture.height <= storage.height;
-}
-
-void validate_picture(const Vp9Frame &frame, const Vp9ReferenceMap &references,
-                      const Vp9ReferenceGeometry &storage)
+void validate_picture(const Vp9Frame &frame, const Vp9ReferenceMap &references)
 {
     if (frame.display_reference)
         return;
     const Geometry geometry(frame);
     if (frame.is_intra())
         return;
-    const auto current = vp9_reference_geometry(frame);
-    if (!within_storage(current, storage))
-        throw std::invalid_argument("VP9 inter extent is outside the reconstruction backing");
     for (const auto index : frame.references) {
         const auto &reference = references[index];
-        if (!within_storage(reference, storage))
-            throw std::invalid_argument("VP9 reference extent is outside the reconstruction backing");
         // The firmware receives all three references. Keep every binding
         // within the qualified VP9 scaling ratios, even for unused slots.
         if (reference.width > 2 * frame.width || reference.height > 2 * frame.height ||
@@ -126,15 +108,27 @@ void bind(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
 
 }  // namespace
 
+unsigned vp9_xavier_pitch_samples(unsigned width, unsigned depth)
+{
+    const unsigned bytes_per_sample = depth == 8 ? 1 : 2;
+    return align(width * bytes_per_sample, 64) / bytes_per_sample;
+}
+
 Vp9ReferenceGeometry vp9_xavier_storage(const Vp9Frame &frame, Vp9ReferenceGeometry previous)
 {
-    return frame.is_intra() ? vp9_reference_geometry(frame) : previous;
+    auto storage = vp9_reference_geometry(frame);
+    if (!frame.is_intra()) {
+        storage.width = std::max(storage.width, previous.width);
+        storage.height = std::max(storage.height, previous.height);
+    }
+    return storage;
 }
 
 Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *previous,
                                          const Vp9ForwardProbabilities &probabilities,
                                          std::size_t tile_bytes, const Vp9ReferenceMap &references,
-                                         const Vp9ReferenceGeometry &storage)
+                                         const Vp9ReferenceGeometry &storage,
+                                         const std::array<unsigned, 3> &reference_pitches)
 {
     const Geometry geometry(storage.width, storage.height);
     Vp9PictureSetup setup{};
@@ -148,14 +142,15 @@ Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *
             const auto &reference = references[frame.references[ref]];
             put(data, offset, 2, reference.width);
             put(data, offset + 2, 2, reference.height);
-            put(data, offset + 4, 2, geometry.pitch_samples(frame.depth));
-            put(data, offset + 6, 2, geometry.pitch_samples(frame.depth));
+            put(data, offset + 4, 2, reference_pitches[ref]);
+            put(data, offset + 6, 2, reference_pitches[ref]);
             put(data, 0x6d + ref, 1, frame.sign_bias[ref]);
         }
     put(data, 0x60, 2, frame.width);
     put(data, 0x62, 2, frame.height);
-    put(data, 0x64, 2, geometry.pitch_samples(frame.depth)); // Both firmware pitches count samples.
-    put(data, 0x66, 2, geometry.pitch_samples(frame.depth));
+    const auto pitch = vp9_xavier_pitch_samples(storage.width, frame.depth);
+    put(data, 0x64, 2, pitch); // Both firmware pitches count samples.
+    put(data, 0x66, 2, pitch);
     const auto prev = frame.key ? nullptr : previous;
     const bool resized = !frame.is_intra() && prev &&
         (prev->width != frame.width || prev->height != frame.height);
@@ -306,7 +301,7 @@ Vp9Decoded NvdecVp9::decode_coded(const std::vector<std::byte> &packet,
     auto frame = parse_vp9_frame(packet, state_->geometry, previous);
     if (frame.display_reference)
         throw std::invalid_argument("a VA VP9 decode job must contain a coded picture");
-    validate_picture(frame, state_->geometry, work_ ? work_->storage : Vp9ReferenceGeometry{});
+    validate_picture(frame, state_->geometry);
     check_header(frame);
 
     if (!frame.is_intra())
@@ -353,7 +348,7 @@ std::vector<Vp9Decoded> NvdecVp9::decode(const std::vector<std::byte> &packet)
     };
     if (slices.size() == 1 && slices.front().bytes == packet.size()) {
         auto frame = parse_vp9_frame(packet, state.geometry, previous);
-        validate_picture(frame, state.geometry, work_ ? work_->storage : Vp9ReferenceGeometry{});
+        validate_picture(frame, state.geometry);
         submit_member(packet, std::move(frame));
         return visible;
     }
@@ -368,19 +363,17 @@ std::vector<Vp9Decoded> NvdecVp9::decode(const std::vector<std::byte> &packet)
     std::vector<Member> members;
     members.reserve(slices.size());
     auto slots = state.geometry;
-    auto storage = work_ ? work_->storage : Vp9ReferenceGeometry{};
     const Vp9Frame *preceding = previous;
     for (const auto &slice : slices) {
         const auto start = packet.begin() + slice.offset;
         std::vector<std::byte> bytes(start, start + slice.bytes);
         auto frame = parse_vp9_frame(bytes, slots, preceding);
-        validate_picture(frame, slots, storage);
+        validate_picture(frame, slots);
         if (!frame.display_reference)
             validate_vp9_forward_header(bytes, frame);
         members.push_back({std::move(bytes), std::move(frame)});
         const auto &next = members.back().frame;
         if (!next.display_reference) {
-            storage = vp9_xavier_storage(next, storage);
             for (unsigned slot = 0; slot < slots.size(); ++slot)
                 if (next.refresh_refs & (1U << slot))
                     slots[slot] = vp9_reference_geometry(next);
@@ -409,8 +402,8 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     const auto previous = state.previous ? &*state.previous : nullptr;
     const Geometry geometry(frame);
     const auto storage = vp9_xavier_storage(frame, work_ ? work_->storage : Vp9ReferenceGeometry{});
-    const Geometry storage_geometry(storage.width, storage.height);
-    const unsigned pitch = storage_geometry.pitch_samples(frame.depth) * (frame.depth == 8 ? 1 : 2);
+    const unsigned bytes_per_sample = frame.depth == 8 ? 1 : 2;
+    const unsigned pitch = vp9_xavier_pitch_samples(storage.width, frame.depth) * bytes_per_sample;
     // Keep the calibrated sample pitch and size the separately bound planes
     // for the coded height of this reconstruction.
     const auto layout = geometry.layout(frame.depth, pitch);
@@ -421,14 +414,14 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     // Hold each distinct reference backing through the fence. Two logical
     // slots can refer to the same picture after a single refresh.
     std::array<std::shared_ptr<Output>, 3> references{};
+    std::array<unsigned, 3> reference_pitches{};
     std::vector<BackingAccess::Reservation> reference_uses;
     if (!frame.is_intra()) {
         for (unsigned ref = 0; ref < references.size(); ++ref) {
             const auto slot = frame.references[ref];
             const auto earlier = references.begin() + ref;
             const auto &picture = state.pictures[slot];
-            if (picture->layout.stride != layout.stride)
-                throw std::invalid_argument("VP9 inter reference has incompatible backing geometry");
+            reference_pitches[ref] = picture->layout.stride / bytes_per_sample;
             if (std::find(references.begin(), earlier, picture) == earlier)
                 reference_uses.push_back(picture->picture.pixels->access_.reserve());
             references[ref] = picture;
@@ -446,7 +439,8 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     }
     auto output = std::make_shared<Output>(device_, channel_, layout);
     {
-        const auto setup = vp9_xavier_picture_setup(frame, previous, probabilities, length, state.geometry, storage);
+        const auto setup = vp9_xavier_picture_setup(frame, previous, probabilities, length, state.geometry, storage,
+                                                    reference_pitches);
         const auto mapped_setup = work.setup.pixels->map_cpu();
         std::fill_n(mapped_setup.data(), work.setup.pixels->size(), std::byte{0});
         std::copy(setup.begin(), setup.end(), mapped_setup.data());

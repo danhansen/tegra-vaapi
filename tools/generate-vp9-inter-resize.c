@@ -68,13 +68,14 @@ int main(int argc, char **argv)
     if (argc > 4 || (argc >= 2 && strcmp(argv[1], "8") &&
                      strcmp(argv[1], "10") && strcmp(argv[1], "12")) ||
         (argc >= 3 && strcmp(argv[2], "plain") && strcmp(argv[2], "roi")) ||
-        (argc == 4 && strcmp(argv[3], "uhd"))) {
-        fprintf(stderr, "usage: %s [8|10|12 [plain|roi [uhd]]] > output.ivf\n", argv[0]);
+        (argc == 4 && strcmp(argv[3], "uhd") && strcmp(argv[3], "grow"))) {
+        fprintf(stderr, "usage: %s [8|10|12 [plain|roi [uhd|grow]]] > output.ivf\n", argv[0]);
         return EXIT_FAILURE;
     }
     const unsigned depth = argc >= 2 ? (unsigned)atoi(argv[1]) : 8;
     const int roi = argc >= 3 && !strcmp(argv[2], "roi");
     const int uhd = argc == 4;
+    const int grow = uhd && !strcmp(argv[3], "grow");
     const unsigned large_width = uhd ? 3840 : 1280, large_height = uhd ? 2160 : 720;
     const unsigned small_width = uhd ? 1920 : 854, small_height = uhd ? 1080 : 480;
     vpx_codec_ctx_t encoder = {0};
@@ -98,8 +99,8 @@ int main(int argc, char **argv)
 
     if (fwrite("DKIF\0\0\x20\0VP90", 1, 12, stdout) != 12)
         return EXIT_FAILURE;
-    write_le(config.g_w, 2);
-    write_le(config.g_h, 2);
+    write_le(grow ? small_width : large_width, 2);
+    write_le(grow ? small_height : large_height, 2);
     write_le(24, 4);
     write_le(1, 4);
     write_le(frame_count, 4);
@@ -107,7 +108,7 @@ int main(int argc, char **argv)
     vpx_image_t image;
     for (unsigned frame = 0; frame < frame_count; ++frame) {
         if (frame % frames_per_size == 0) {
-            const int smaller = frame == frames_per_size;
+            const int smaller = (frame == frames_per_size) != grow;
             config.g_w = smaller ? small_width : large_width;
             config.g_h = smaller ? small_height : large_height;
             check(vpx_codec_enc_config_set(&encoder, &config), &encoder);

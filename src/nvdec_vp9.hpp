@@ -12,12 +12,14 @@ struct Vp9ForwardProbabilities;
 
 using Vp9PictureSetup = std::array<std::byte, 256>;
 
+unsigned vp9_xavier_pitch_samples(unsigned width, unsigned depth);
 Vp9ReferenceGeometry vp9_xavier_storage(const Vp9Frame &frame, Vp9ReferenceGeometry previous);
 
 Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *previous,
                                          const Vp9ForwardProbabilities &probabilities,
                                          std::size_t tile_bytes, const Vp9ReferenceMap &references,
-                                         const Vp9ReferenceGeometry &storage);
+                                         const Vp9ReferenceGeometry &storage,
+                                         const std::array<unsigned, 3> &reference_pitches);
 
 class Vp9Decoded {
 public:

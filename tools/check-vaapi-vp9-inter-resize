@@ -82,10 +82,10 @@ import sys
 out = Path(sys.argv[1])
 with Path(sys.argv[4]).open('rb') as ivf:
     width, height = struct.unpack_from('<HH', ivf.read(16), 12)
-large = f'{width}x{height}'
-small = {'1280x720': '854x480', '3840x2160': '1920x1080'}[large]
+initial = f'{width}x{height}'
+alternate = {'1280x720': '854x480', '3840x2160': '1920x1080', '1920x1080': '3840x2160'}[initial]
 frame = re.compile(r'pts:\s*(\d+) pts_time:[^\n]+? fmt:(\w+) [^\n]+? s:(\d+x\d+) [^\n]+? type:(\w)')
-expected = [(str(index), sys.argv[2], small if 8 <= index < 16 else large, 'P' if index else 'I')
+expected = [(str(index), sys.argv[2], alternate if 8 <= index < 16 else initial, 'P' if index else 'I')
             for index in range(24)]
 for name in ('software', 'va'):
     if frame.findall((out / f'{name}.log').read_text()) != expected:
@@ -100,16 +100,11 @@ if sys.argv[3].endswith('fragments'):
 PY
 cmp "$out/va.hash" "$out/software.hash"
 if [[ $mode == roi* ]]; then
-    python3 -I -B - "$out/va.drm.log" "$input" <<'PYTHON'
+    python3 -I -B - "$out/va.drm.log" <<'PYTHON'
 from collections import defaultdict
 from pathlib import Path
 import struct
 import sys
-
-with Path(sys.argv[2]).open('rb') as ivf:
-    width, height = struct.unpack_from('<HH', ivf.read(16), 12)
-map_bytes = ((width + 63) // 64) * ((height + 63) // 64) * 32
-map_bytes = (map_bytes + 4095) // 4096 * 4096
 
 fields = {'config.before', 'segment.input.before', 'segment.input.after', 'segment.output.after'}
 jobs = defaultdict(dict)
@@ -126,7 +121,12 @@ pictures = [job for job in jobs.values() if 'config.before' in job]
 if len(pictures) != 24:
     raise ValueError('missing segmented VP9 submissions')
 previous = b''
+max_width = max_height = 0
 for index, job in enumerate(pictures):
+    width, height = struct.unpack_from('<HH', job['config.before'], 0x60)
+    max_width, max_height = max(max_width, width), max(max_height, height)
+    map_bytes = ((max_width + 63) // 64) * ((max_height + 63) // 64) * 32
+    map_bytes = (map_bytes + 4095) // 4096 * 4096
     expected_flags = bytes((1, 1, 1, 0)) if index else bytes(4)
     if job['config.before'][0x80:0x84] != expected_flags:
         raise ValueError(f'picture {index}: expected an unsegmented key and temporal updates on inter pictures')

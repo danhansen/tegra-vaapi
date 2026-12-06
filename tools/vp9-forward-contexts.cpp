@@ -50,6 +50,7 @@ int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr
     tegra::tools::IvfInput stream(path, "VP90");
     tegra::Vp9ForwardContexts contexts;
     tegra::Vp9ReferenceMap references{};
+    std::array<unsigned, 8> pitches{};
     tegra::Vp9ReferenceGeometry storage{};
     std::optional<tegra::Vp9Frame> previous;
     unsigned frames = 0, adapted_frames = 0;
@@ -85,16 +86,22 @@ int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr
             adapted_frames += !frame.frame_parallel && frame.refresh_context;
             if (output == Dump::setup) {
                 const auto length = bytes.size() - frame.header_bytes - frame.compressed_bytes;
+                std::array<unsigned, 3> reference_pitches{};
+                for (unsigned ref = 0; ref < reference_pitches.size(); ++ref)
+                    reference_pitches[ref] = pitches[frame.references[ref]];
                 const auto setup = tegra::vp9_xavier_picture_setup(frame, previous ? &*previous : nullptr,
-                                                                   probabilities, length, references, storage);
+                                                                   probabilities, length, references, storage,
+                                                                   reference_pitches);
                 write_bytes(setup.data(), setup.size());
             } else {
                 write_bytes(probabilities.table.data(), probabilities.table.size());
             }
         }
         for (unsigned index = 0; index < references.size(); ++index)
-            if (frame.refresh_refs & (1U << index))
+            if (frame.refresh_refs & (1U << index)) {
                 references[index] = tegra::vp9_reference_geometry(frame);
+                pitches[index] = tegra::vp9_xavier_pitch_samples(storage.width, frame.depth);
+            }
         previous = std::move(frame);
     };
     std::vector<std::byte> bytes;
