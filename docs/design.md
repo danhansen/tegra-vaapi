@@ -289,10 +289,13 @@ the map, commit its destination after successful decode so the next
 picture can use it. Presenting a show-existing picture leaves the
 coded size and segment map unchanged. [VP9 compute_image_size semantics](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf#page=72)
 
-The experimental profiles require a complete packet and a target
-surface with the coded dimensions. The all-data buffer supports
-offset zero or an explicit offset at the compressed header, with
-the uncompressed header present in both cases. The public VA slice
+The experimental profiles require a target surface with the coded
+dimensions. Accept the frame as one all-data buffer or assemble
+ordered BEGIN, MIDDLE and END parameter/data pairs. The first buffer
+includes the uncompressed header and can specify a control-partition
+offset. Continuations contribute only their declared data ranges.
+Bound the aggregate to the same frame allocation as a single buffer
+and queue work only after the last fragment. The public VA slice
 contract also permits omitting the uncompressed header. That case
 requires translation from VA's derived quantization and filter
 parameters and remains in the acceptance matrix. [libva VP9 decode interface](https://github.com/intel/libva/blob/master/va/va_dec_vp9.h)

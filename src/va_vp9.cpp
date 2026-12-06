@@ -24,15 +24,35 @@ VAStatus Vp9Input::append(VABufferType type, unsigned element_size, const std::v
     case VAPictureParameterBufferType:
         return read_record(parameters, element_size, bytes);
     case VASliceParameterBufferType:
-        return read_record(slice, element_size, bytes);
-    case VASliceDataBufferType:
-        if (!slice || !packet.empty() || slice->slice_data_flag != VA_SLICE_DATA_FLAG_ALL ||
-            !slice->slice_data_size || slice->slice_data_size > bytes.size() ||
-            slice->slice_data_size > NvdecVp9::max_frame_bytes ||
-            slice->slice_data_offset >= slice->slice_data_size)
+        if (complete_)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
-        packet.assign(bytes.begin(), bytes.begin() + slice->slice_data_size);
+        return read_record(slice, element_size, bytes);
+    case VASliceDataBufferType: {
+        if (!slice || complete_)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        const auto flag = slice->slice_data_flag;
+        const bool first = packet.empty();
+        if (first ? flag != VA_SLICE_DATA_FLAG_ALL && flag != VA_SLICE_DATA_FLAG_BEGIN
+                  : flag != VA_SLICE_DATA_FLAG_MIDDLE && flag != VA_SLICE_DATA_FLAG_END)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+
+        // The initial offset points into the first partition, so retain the
+        // preceding uncompressed header. Continuations carry bytes of the
+        // same frame starting at their buffer offset.
+        const std::size_t offset = first ? 0 : slice->slice_data_offset;
+        const std::size_t size = slice->slice_data_size;
+        if (!size || offset > bytes.size() || size > bytes.size() - offset ||
+            size > NvdecVp9::max_frame_bytes - packet.size())
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+
+        const auto begin = bytes.begin() + offset;
+        packet.insert(packet.end(), begin, begin + size);
+        if (first)
+            control_offset_ = slice->slice_data_offset;
+        complete_ = flag == VA_SLICE_DATA_FLAG_ALL || flag == VA_SLICE_DATA_FLAG_END;
+        slice.reset();
         return VA_STATUS_SUCCESS;
+    }
     default:
         return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
     }
@@ -51,7 +71,7 @@ std::array<VASurfaceID, 3> Vp9Input::references() const
 
 Vp9DecodeData Vp9Input::finish(VAProfile profile, unsigned width, unsigned height)
 {
-    if (!parameters || !slice || packet.empty())
+    if (!parameters || !complete_)
         throw std::invalid_argument("incomplete VA VP9 picture");
     const auto &p = *parameters;
     const auto &f = p.pic_fields.bits;
@@ -62,7 +82,7 @@ Vp9DecodeData Vp9Input::finish(VAProfile profile, unsigned width, unsigned heigh
         p.frame_width != width || p.frame_height != height ||
         f.subsampling_x != 1 || f.subsampling_y != 1 ||
         !p.frame_header_length_in_bytes || !p.first_partition_size ||
-        (slice->slice_data_offset && slice->slice_data_offset != p.frame_header_length_in_bytes) ||
+        (control_offset_ && control_offset_ != p.frame_header_length_in_bytes) ||
         std::size_t(p.frame_header_length_in_bytes) + p.first_partition_size >= packet.size())
         throw std::invalid_argument("VA VP9 requires one complete 4:2:0 coded picture");
     return {p, references(), std::move(packet)};

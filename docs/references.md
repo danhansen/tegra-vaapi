@@ -2100,3 +2100,18 @@ update was written to the destination. Each following picture uses
 the last completed destination until the next resize. No new Tegra
 faults appeared. The host suite passes all 20 tests. The checked-in
 generator reproduces all six fixtures byte for byte.
+
+### VP9 fragmented VA slice input
+
+`vpx-resize/inter-frame/fragments/` retains the patched FFmpeg
+9.0.2 client, VA traces, guarded baseline rejection and verified
+output. The prior module rejects the first fragmented picture with
+`VA_STATUS_ERROR_INVALID_PARAMETER` in `vaRenderPicture` and submits
+no work. The updated module accepts ordered BEGIN, MIDDLE and END
+pairs for each picture. At 8, 10 and 12 bits, every 24-picture ROI
+run completes with three VA contexts, 24 NVDEC submits and 24 VIC
+submits. Picture timestamps, decoded samples and segment maps match
+the corresponding full-buffer controls. The unmodified FFmpeg
+client still passes the 8-bit resize regression.
+
+[libva VP9 slice parameters](https://intel.github.io/libva/structVASliceParameterBufferVP9.html) · [VA slice fragment ordering](https://github.com/intel/libva/blob/master/va/va.h)

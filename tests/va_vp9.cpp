@@ -130,10 +130,52 @@ int main()
     expect(misaligned.append(VASliceDataBufferType, bytes.size(), bytes) == VA_STATUS_SUCCESS);
     reject([&] { misaligned.finish(VAProfileVP9Profile2, 854, 480); });
 
-    auto partial = slice;
-    partial.slice_data_flag = VA_SLICE_DATA_FLAG_BEGIN;
-    auto partial_input = load(parameters, partial);
-    expect(partial_input.append(VASliceDataBufferType, bytes.size(), bytes) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    auto first = slice;
+    first.slice_data_size = 4;
+    first.slice_data_offset = parameters.frame_header_length_in_bytes;
+    first.slice_data_flag = VA_SLICE_DATA_FLAG_BEGIN;
+    const std::vector<std::byte> head(4, std::byte{1});
+    auto partial = load(parameters, first);
+    expect(partial.append(VASliceDataBufferType, head.size(), head) == VA_STATUS_SUCCESS);
+    reject([&] { partial.finish(VAProfileVP9Profile2, 854, 480); });
+    expect(partial.append(VASliceDataBufferType, head.size(), head) == VA_STATUS_ERROR_INVALID_PARAMETER);
+
+    auto middle = slice;
+    middle.slice_data_size = 6;
+    middle.slice_data_offset = 2;
+    middle.slice_data_flag = VA_SLICE_DATA_FLAG_MIDDLE;
+    const std::vector<std::byte> body{std::byte{9}, std::byte{9}, std::byte{2}, std::byte{2},
+                                      std::byte{2}, std::byte{2}, std::byte{2}, std::byte{2}};
+    auto missing_head = load(parameters, middle);
+    expect(missing_head.append(VASliceDataBufferType, body.size(), body) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    expect(append(partial, VASliceParameterBufferType, middle) == VA_STATUS_SUCCESS);
+    expect(partial.append(VASliceDataBufferType, body.size() - 1,
+                          {body.begin(), body.end() - 1}) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    expect(partial.append(VASliceDataBufferType, body.size(), body) == VA_STATUS_SUCCESS);
+    reject([&] { partial.finish(VAProfileVP9Profile2, 854, 480); });
+
+    auto end = slice;
+    end.slice_data_size = 14;
+    end.slice_data_flag = VA_SLICE_DATA_FLAG_END;
+    const std::vector<std::byte> tail(14, std::byte{3});
+    expect(append(partial, VASliceParameterBufferType, end) == VA_STATUS_SUCCESS);
+    expect(partial.append(VASliceDataBufferType, tail.size(), tail) == VA_STATUS_SUCCESS);
+    expect(append(partial, VASliceParameterBufferType, end) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    auto joined = partial.finish(VAProfileVP9Profile2, 854, 480);
+    auto expected = head;
+    expected.insert(expected.end(), body.begin() + 2, body.end());
+    expected.insert(expected.end(), tail.begin(), tail.end());
+    expect(joined.packet == expected);
+    joined.check_header(header);
+
+    auto large = first;
+    large.slice_data_size = tegra::NvdecVp9::max_frame_bytes;
+    std::vector<std::byte> maximum(large.slice_data_size);
+    auto limited = load(parameters, large);
+    expect(limited.append(VASliceDataBufferType, maximum.size(), maximum) == VA_STATUS_SUCCESS);
+    expect(append(limited, VASliceParameterBufferType, end) == VA_STATUS_SUCCESS);
+    expect(limited.append(VASliceDataBufferType, tail.size(), tail) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    reject([&] { limited.finish(VAProfileVP9Profile2, 854, 480); });
 
     auto twelve = parameters;
     twelve.bit_depth = 12;

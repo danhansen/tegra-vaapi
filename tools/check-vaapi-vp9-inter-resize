@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# -lt 5 || $# -gt 7 || ( $# == 7 && $7 != roi ) ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER IVF NEW_DISK_OUTPUT_DIR [8|10|12 [roi]]\n' "$0" >&2
+if [[ $# -lt 5 || $# -gt 7 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER IVF NEW_DISK_OUTPUT_DIR [8|10|12 [roi|fragments|roi-fragments]]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -10,6 +10,11 @@ observer=$(realpath -- "$3")
 input=$(realpath -- "$4")
 out=$(realpath -m -- "$5")
 depth=${6:-8}
+mode=${7:-plain}
+case "$mode" in
+    plain|roi|fragments|roi-fragments) ;;
+    *) exit 2 ;;
+esac
 case "$depth" in
     8) format=nv12 ;;
     10) format=p010le ;;
@@ -43,7 +48,7 @@ journalctl -k -n 1 --show-cursor --no-pager > "$out/kernel.cursor"
 cursor=$(sed -n 's/^-- cursor: //p' "$out/kernel.cursor")
 test -n "$cursor"
 trace=(env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/va.drm.log" LIBVA_TRACE="$out/va")
-if [[ ${7:-} == roi ]]; then
+if [[ $mode == roi* ]]; then
     trace+=(TEGRA_DRM_BUFFERS=1 TEGRA_DRM_VP9_SETUP=1 TEGRA_DRM_VP9_SEGMENTS=1)
 fi
 result=0
@@ -65,7 +70,7 @@ test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out"/va.*.thd-* | awk
 
 "${common[@]}" -hwaccel none -c:v vp9 -i "$input" -vf "format=$format,showinfo" \
     "${output[@]}" "$out/software.raw" > "$out/software.log" 2>&1
-python3 -I -B - "$out" "$format" <<'PY'
+python3 -I -B - "$out" "$format" "$mode" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -77,9 +82,16 @@ expected = [(str(index), sys.argv[2], '854x480' if 8 <= index < 16 else '1280x72
 for name in ('software', 'va'):
     if frame.findall((out / f'{name}.log').read_text()) != expected:
         raise ValueError(f'{name}: expected 24 pictures, one keyframe and two inter-picture size changes')
+
+if sys.argv[3].endswith('fragments'):
+    flags = [flag for trace in sorted(out.glob('va.*.thd-*'))
+             for flag in re.findall(r'slice_data_flag = (\d+)', trace.read_text(errors='replace'))]
+    if flags != ['1', '2', '4'] * 24:
+        raise ValueError('expected BEGIN, MIDDLE and END for each VP9 picture')
+    print('All 24 pictures used BEGIN, MIDDLE and END buffer pairs')
 PY
 cmp "$out/va.raw" "$out/software.raw"
-if [[ ${7:-} == roi ]]; then
+if [[ $mode == roi* ]]; then
     python3 -I -B - "$out/va.drm.log" <<'PYTHON'
 from collections import defaultdict
 from pathlib import Path

@@ -24,6 +24,10 @@ struct Vp9Input {
     VAStatus append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes);
     std::array<VASurfaceID, 3> references() const;
     Vp9DecodeData finish(VAProfile profile, unsigned width, unsigned height);
+
+private:
+    unsigned control_offset_ = 0;
+    bool complete_ = false;
 };
 
 } // namespace tegra::va

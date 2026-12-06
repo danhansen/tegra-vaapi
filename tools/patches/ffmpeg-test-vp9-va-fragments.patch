@@ -1,0 +1,34 @@
+--- a/libavcodec/vaapi_vp9.c
++++ b/libavcodec/vaapi_vp9.c
+@@ -158,12 +158,25 @@
+         memcpy(slice_param.seg_param[i].filter_level, h->h.segmentation.feat[i].lflvl, sizeof(slice_param.seg_param[i].filter_level));
+     }
+
+-    err = ff_vaapi_decode_make_slice_buffer(avctx, pic,
+-                                            &slice_param, 1, sizeof(slice_param),
+-                                            buffer, size);
+-    if (err) {
+-        ff_vaapi_decode_cancel(avctx, pic);
+-        return err;
++    for (uint32_t offset = 0; offset < size; ) {
++        const uint32_t remaining = size - offset;
++        // Exercise a split inside the uncompressed header and another
++        // inside the tile payload.
++        const uint32_t chunk = !offset ? FFMIN(4, size) :
++                               offset == 4 ? FFMIN(size / 2, remaining) : remaining;
++        slice_param.slice_data_size = chunk;
++        slice_param.slice_data_flag = !offset ?
++                                      (chunk == remaining ? VA_SLICE_DATA_FLAG_ALL : VA_SLICE_DATA_FLAG_BEGIN) :
++                                      chunk == remaining ? VA_SLICE_DATA_FLAG_END :
++                                      VA_SLICE_DATA_FLAG_MIDDLE;
++        err = ff_vaapi_decode_make_slice_buffer(avctx, pic,
++                                                &slice_param, 1, sizeof(slice_param),
++                                                buffer + offset, chunk);
++        if (err) {
++            ff_vaapi_decode_cancel(avctx, pic);
++            return err;
++        }
++        offset += chunk;
+     }
+
+     return 0;

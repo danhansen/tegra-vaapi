@@ -248,9 +248,9 @@ qualification. On controlled captures with `TEGRA_DRM_BUFFERS=1` and
 and offsets, and record each region before and after the diagnostic
 fence. An overlapping region is reported as unavailable. Follow each temporal update with map
 reuse and check the read binding and bytes against the last committed
-write. Keep compressed-header-only VA inputs, fragments,
-resolution changes, incompatible slot generations, and failed
-dependencies in the broader acceptance matrix.
+write. Keep compressed-header-only VA inputs, resolution changes,
+incompatible slot generations, and failed dependencies in the broader
+acceptance matrix.
 
 The VP8 offline gate checks 1, 2, 4 and 8 token partitions,
 segmentation, hidden alternate references and malformed partition
@@ -292,6 +292,15 @@ temporal segmentation on both resize pictures. Require the input map
 to be zero on those pictures and the next picture to bind the
 completed update. The gate checks both map contents after the fence
 and all visible samples and timestamps.
+
+For fragmented VP9 submissions, build FFmpeg 9.0.2 with
+`tools/patches/ffmpeg-test-vp9-va-fragments.patch`. The test client
+splits a picture within the uncompressed header and again before its
+last tile bytes. Run the same resize gate with the patched FFmpeg and
+`roi-fragments` at all three depths. The gate verifies the ordered
+buffer pairs as well as the completed pictures, pixel output and
+segmentation maps. The host tests exercise incomplete, out-of-order
+and oversized frame assembly.
 
 For MPEG-2, start with `tools/capture-mpeg2-decode`. Run
 `tegra-mpeg2-setup` on both progressive elementary streams, then use
