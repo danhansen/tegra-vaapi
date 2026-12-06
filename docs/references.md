@@ -489,8 +489,9 @@ matching opening marker is rejected since conforming bare VP9 frames
 cannot end in that byte range. A disposable default entropy context
 suffices to check bit consumption. The real submission remaps
 probabilities using the live context after each completed member.
-Runtime failure after a committed prefix clears the prediction chain
-and requires a new key picture. An ambiguous fence leaves all affected
+Runtime failure after a committed prefix clears the prediction chain.
+Recovery needs an intra picture that initializes its effective entropy
+context and establishes the reference slots used by subsequent pictures. An ambiguous fence leaves all affected
 allocations pinned. [VP9 superframe specification](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf#page=166)
 
 A hidden picture updates the slots, entropy and previous-coded-picture
@@ -555,3 +556,32 @@ cross-build pass. The 320×240 standalone key inputs in
 `recovery-inputs/` and concatenated segmented, unsegmented and
 segmented sequences in `reset-inputs/` are ready for isolated
 hardware qualification after a known-good NVDEC control passes.
+
+### VP9 intra-only syntax and entropy recovery
+
+Hidden intra-only pictures use the intra tile syntax with an explicit
+refresh mask. They decode using entropy context zero. Resets 0 and 1
+preserve saved contexts, reset 2 applies to the original signalled
+slot, and reset 3 or error-resilient mode resets all contexts. The
+decoder distinguishes an unavailable context from one initialized to
+defaults. After losing the prediction chain it rejects an intra-only
+picture that still needs the lost context. The seeded unit test
+distinguishes a reset of slot 2 from a reset of slot 0.
+
+`vp9-intra-reference-20261206T001217Z/verified/` records ten
+variants, with four reset modes and one error-resilient case at each
+depth. The generated hidden picture updates slot 5, then two
+show-existing commands present the old slot zero and the new slot
+five. Native FFmpeg reproduces all three expected pictures from
+each bundled input, including the padded show-existing header.
+Native FFmpeg and libvpx reproduce the same pixels from normalized,
+split packets. The libvpx wrapper did not produce all presentations
+when tested directly on a bundled sample.
+
+The offline gate generates two coded-picture setups for each
+variant. It verifies the intra-only flag, previous-picture flags,
+the absence of inter reference dimensions, and entropy equality
+with the donor key pictures. The existing 24 segmented and 104
+hidden-reference entropy replay records are unchanged. The host test
+suite and ARM cross-build pass. Xavier hardware qualification for
+intra-only and segmentation remains open.

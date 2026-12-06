@@ -135,7 +135,7 @@ void visit_coefficients(unsigned tx, Visit visit)
 constexpr std::array coefficient_defaults{defaults::coeff_4, defaults::coeff_8,
                                            defaults::coeff_16, defaults::coeff_32};
 
-Vp9ProbabilityTable default_context()
+Vp9ProbabilityTable build_default_context()
 {
     Vp9ProbabilityTable table{};
     split_modes(table, 0, key_y_extra, defaults::key_y_mode);
@@ -162,6 +162,12 @@ Vp9ProbabilityTable default_context()
             table[offset] = static_cast<std::byte>(coefficient_defaults[tx][i++]);
         });
     }
+    return table;
+}
+
+const Vp9ProbabilityTable &default_context()
+{
+    static const auto table = build_default_context();
     return table;
 }
 
@@ -378,29 +384,23 @@ void adapt_modes(Vp9ProbabilityTable &table, const Vp9ProbabilityTable &base,
 
 bool reset_all(const Vp9Frame &frame)
 {
-    return frame.key || frame.error_resilient;
+    return frame.key || frame.error_resilient || (frame.intra_only && frame.reset_context == 3);
 }
 
 unsigned context_index(const Vp9Frame &frame)
 {
-    return reset_all(frame) ? 0 : frame.context;
+    return frame.resets_past_state() ? 0 : frame.context;
 }
 
-}  // namespace
-
-const Vp9ProbabilityTable &Vp9ForwardContexts::base_context(const Vp9Frame &frame) const
+bool reset_signalled_context(const Vp9Frame &frame)
 {
-    static const auto initial = default_context();
-    const auto index = context_index(frame);
-    return reset_all(frame) || !initialized_[index] ? initial : contexts_[index];
+    return frame.intra_only && frame.reset_context == 2;
 }
 
-Vp9ForwardProbabilities Vp9ForwardContexts::prepare(const std::vector<std::byte> &packet,
-                                                    const Vp9Frame &frame) const
+Vp9ForwardProbabilities read_forward_header(const std::vector<std::byte> &packet, const Vp9Frame &frame,
+                                             const Vp9ProbabilityTable &base)
 {
-    // Inter pictures do not reset saved contexts unless they are
-    // error-resilient. Intra-only pictures use separate header handling.
-    Vp9ForwardProbabilities result{base_context(frame)};
+    Vp9ForwardProbabilities result{base};
     auto &table = result.table;
     // Segment syntax persists across pictures independently of the selected
     // entropy context. Disabled segmentation does not use these fields.
@@ -423,36 +423,63 @@ Vp9ForwardProbabilities Vp9ForwardContexts::prepare(const std::vector<std::byte>
             visit_coefficients(tx, [&](unsigned offset) { update(bits, table[offset]); });
     for (unsigned i = 0; i < defaults::skip.size(); ++i)
         update(bits, table[skip + i]);
-    if (!frame.key)
+    if (!frame.is_intra())
         update_inter(bits, frame, result);
     bits.finish();
     return result;
 }
 
+}  // namespace
+
+const Vp9ProbabilityTable &Vp9ForwardContexts::base_context(const Vp9Frame &frame) const
+{
+    const auto index = context_index(frame);
+    const bool reset = reset_all(frame) || (reset_signalled_context(frame) && frame.context == index);
+    if (reset || context_state_[index] == ContextState::defaults)
+        return default_context();
+    if (context_state_[index] == ContextState::unavailable)
+        throw std::invalid_argument("VP9 picture requires an uninitialized entropy context");
+    return contexts_[index];
+}
+
+Vp9ForwardProbabilities Vp9ForwardContexts::prepare(const std::vector<std::byte> &packet,
+                                                    const Vp9Frame &frame) const
+{
+    return read_forward_header(packet, frame, base_context(frame));
+}
+
+void validate_vp9_forward_header(const std::vector<std::byte> &packet, const Vp9Frame &frame)
+{
+    // Probabilities affect the remapped values. The compressed header
+    // uses fixed probabilities for deciding which values are present.
+    read_forward_header(packet, frame, default_context());
+}
+
 void Vp9ForwardContexts::commit(const Vp9Frame &frame, const Vp9ForwardProbabilities &probabilities,
                                 const Vp9EntropyCounts *counts)
 {
+    const auto index = context_index(frame);
     if (frame.refresh_context) {
         auto next = probabilities.table;
         if (!frame.frame_parallel) {
             if (!counts)
                 throw std::invalid_argument("VP9 context refresh requires post-decode counters");
-            // Merge into the pre-header context. A key picture adapts only
-            // coefficients and retains its forward skip and transform values.
+            // Merge into the pre-header context. Intra pictures adapt only
+            // coefficients and retain their forward skip and transform values.
             const auto &base = base_context(frame);
-            const auto factor = !frame.key && previous_key_ ? 128 : 112;
+            const auto factor = !frame.is_intra() && previous_key_ ? 128 : 112;
             adapt_coefficients(next, base, *counts, factor);
-            if (!frame.key)
+            if (!frame.is_intra())
                 adapt_modes(next, base, probabilities, frame, *counts);
         }
-        if (reset_all(frame))
-            initialized_.fill(false);
-        const auto index = context_index(frame);
         contexts_[index] = next;
-        initialized_[index] = true;
-    } else if (reset_all(frame)) {
-        initialized_.fill(false);
     }
+    if (reset_all(frame))
+        context_state_.fill(ContextState::defaults);
+    else if (reset_signalled_context(frame))
+        context_state_[frame.context] = ContextState::defaults;
+    if (frame.refresh_context)
+        context_state_[index] = ContextState::saved;
     previous_key_ = frame.key;
 }
 

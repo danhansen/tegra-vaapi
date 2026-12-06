@@ -20,6 +20,9 @@ struct Vp9ForwardProbabilities {
     std::array<unsigned, 2> variable_references{};
 };
 
+// Verify header consumption without depending on a decoded picture's counts.
+void validate_vp9_forward_header(const std::vector<std::byte> &packet, const Vp9Frame &frame);
+
 // Keep entropy updates tentative until the picture has decoded.
 class Vp9ForwardContexts {
 public:
@@ -33,7 +36,8 @@ private:
 
     bool previous_key_ = false;
     std::array<Vp9ProbabilityTable, 4> contexts_{};
-    std::array<bool, 4> initialized_{};
+    enum class ContextState { unavailable, defaults, saved };
+    std::array<ContextState, 4> context_state_{};
 };
 
 // Build the Xavier hardware layout after the key frame's forward updates.

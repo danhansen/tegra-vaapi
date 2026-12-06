@@ -1,6 +1,7 @@
 #include "vp9_header.hpp"
 #include "vp9_bool.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <stdexcept>
 
@@ -76,6 +77,22 @@ unsigned superframe_marker(const std::vector<std::byte> &bytes)
     if (bytes.size() < index_bytes || bytes[bytes.size() - index_bytes] != bytes.back())
         throw std::invalid_argument("VP9 packet ends in an unmatched superframe marker");
     return marker;
+}
+
+void read_intra_color(Bits &bits, Vp9Frame &frame)
+{
+    if (bits.read(24) != 0x498342)
+        throw std::invalid_argument("invalid VP9 intra frame sync");
+    if (frame.intra_only && frame.profile == 0) {
+        frame.color_space = 1; // VP9 profile 0 intra-only pictures imply BT.601 and limited range.
+        return;
+    }
+    if (frame.profile == 2)
+        frame.depth = bits.flag() ? 12 : 10;
+    frame.color_space = bits.read(3);
+    if (frame.color_space == 7)
+        throw std::invalid_argument("RGB is invalid for the VP9 4:2:0 profiles");
+    frame.full_range = bits.flag();
 }
 
 void parse_segment(Bits &bits, Vp9Frame &frame)
@@ -181,8 +198,9 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
         const auto &ref = references[index];
         if (!ref.width || !ref.height || ref.profile != frame.profile)
             throw std::invalid_argument("VP9 show-existing frame refers to an unavailable or mismatched picture");
-        if (bits.end_header() != bytes.size())
-            throw std::invalid_argument("VP9 show-existing frame contains extra payload");
+        const auto end = bytes.begin() + bits.end_header();
+        if (std::any_of(end, bytes.end(), [](std::byte byte) { return byte != std::byte{0}; }))
+            throw std::invalid_argument("VP9 show-existing frame contains nonzero padding");
         frame.display_reference = index;
         frame.key = false;
         frame.show_frame = true;
@@ -197,24 +215,21 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
     frame.key = !bits.flag();
     frame.show_frame = bits.flag();
     frame.error_resilient = bits.flag();
-    if (frame.key) {
-        if (bits.read(24) != 0x498342)
-            throw std::invalid_argument("invalid VP9 key frame sync");
-        if (frame.profile == 2)
-            frame.depth = bits.flag() ? 12 : 10;
-        frame.color_space = bits.read(3);
-        if (frame.color_space == 7)
-            throw std::invalid_argument("RGB is invalid for the VP9 4:2:0 profiles");
-        frame.full_range = bits.flag();
+    if (!frame.key) {
+        frame.intra_only = !frame.show_frame && bits.flag();
+        if (!frame.error_resilient)
+            frame.reset_context = bits.read(2);
+    }
+    if (frame.is_intra()) {
+        read_intra_color(bits, frame);
+        if (frame.intra_only)
+            frame.refresh_refs = bits.read(8);
         frame.width = bits.read(16) + 1;
         frame.height = bits.read(16) + 1;
     } else {
-        if (!frame.show_frame && bits.flag())
-            throw std::invalid_argument("VP9 intra-only frame is outside this parser");
         if (!previous)
             throw std::invalid_argument("VP9 inter frame has no prior state");
         if (!frame.error_resilient) {
-            frame.reset_context = bits.read(2);
             frame.ref_filter = previous->ref_filter;
             frame.mode_filter = previous->mode_filter;
             frame.segments = previous->segments;
@@ -227,7 +242,8 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
             frame.references[i] = bits.read(3);
             frame.sign_bias[i] = bits.flag();
             const auto &ref = references[frame.references[i]];
-            if (!ref.width || !ref.height || ref.profile != frame.profile || ref.depth != previous->depth)
+            if (!ref.width || !ref.height || ref.profile != frame.profile || ref.depth != previous->depth ||
+                ref.color_space != previous->color_space)
                 throw std::invalid_argument("VP9 inter frame refers to an unavailable or mismatched picture");
         }
         frame.depth = previous->depth;
@@ -252,7 +268,7 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
         frame.render_width = frame.width;
         frame.render_height = frame.height;
     }
-    if (!frame.key) {
+    if (!frame.is_intra()) {
         frame.high_precision_mv = bits.flag();
         frame.interpolation_filter = bits.flag() ? 4 : bits.read(2);
     }
@@ -261,6 +277,8 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
         frame.frame_parallel = bits.flag();
     }
     frame.context = bits.read(2);
+    if (frame.error_resilient)
+        frame.sign_bias.fill(false);
     frame.filter_level = bits.read(6);
     frame.filter_sharpness = bits.read(3);
     if ((frame.filter_deltas = bits.flag()) && bits.flag()) {
@@ -295,7 +313,10 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
 
 Vp9Frame parse_vp9_keyframe(const std::vector<std::byte> &bytes)
 {
-    return parse_vp9_frame(bytes, {});
+    auto frame = parse_vp9_frame(bytes, {});
+    if (!frame.key)
+        throw std::invalid_argument("expected a VP9 key frame");
+    return frame;
 }
 
 Vp9ReferenceGeometry vp9_reference_geometry(const Vp9Frame &frame)

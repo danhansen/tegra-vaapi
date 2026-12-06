@@ -102,6 +102,34 @@ picture state. VP9 entropy context selection does not select a
 segment map or feature table. Native setup replay and software-pixel
 comparison are separate acceptance checks. [VP9 segmentation process](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf) · [Public Tegra VP9 implementation](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328562.html)
 
+## VP9 for VA clients
+
+Stock FFmpeg sends a single complete coded packet in an
+all-data VP9 slice buffer. This includes the uncompressed header.
+It automatically splits superframes and presents show-existing
+pictures by taking a reference to an already decoded VA surface.
+The VA worker therefore needs a one-coded-picture entry point
+that retains its destination generation even when the picture is
+hidden. The IVF packet interface suppresses hidden presentations
+and can emit several presentations from one packet.
+[FFmpeg packet dispatch](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vp9.c#L1498-L1565) · [FFmpeg VA buffers](https://ffmpeg.org/doxygen/trunk/vaapi__vp9_8c_source.html)
+
+Collect the VA picture parameters, slice parameters and slice data
+with the existing buffer ownership rules. Validate the picture
+against the parsed header before hardware submission. Resolve each
+active reference slot through the VA reference array and retain the
+scheduled surface generation when admitting the job. At execution,
+verify that the generations agree with the decoder's committed
+logical slots. Publish the retained decoded backing to the target
+surface on successful completion. Apply the existing NV12 or P010
+transfer and failure rules to that generation. FFmpeg sends the
+effective intra context number, and its interpolation enumeration
+swaps selectors 0 and 1. Neither value can be copied blindly into
+the raw firmware setup. The public VA slice contract also permits
+omitting the uncompressed header. That path still needs an explicit
+parameter translation and its own acceptance case.
+[libva VP9 decode interface](https://github.com/intel/libva/blob/master/va/va_dec_vp9.h)
+
 ## Implementation order
 
 1. Record the MMAPI traces and map public ABI declarations to observed values. Inventory the local kernel, engine classes and firmware. Establish a minimal direct job on both codec engines using generated inputs.

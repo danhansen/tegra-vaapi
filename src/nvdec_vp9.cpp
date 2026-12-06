@@ -60,7 +60,7 @@ void validate_picture(const Vp9Frame &frame, const Vp9ReferenceMap &references)
     if (frame.display_reference)
         return;
     const Geometry geometry(frame);
-    if (!frame.key)
+    if (!frame.is_intra())
         for (const auto index : frame.references)
             if (references[index].width != geometry.width || references[index].height != geometry.height)
                 throw std::invalid_argument("VP9 scaled inter references are outside the observed transport");
@@ -123,7 +123,7 @@ Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *
     put(data, 0x30, 4, tile_bytes);
     put(data, 0x40, 1, 3U << 2); // Tiled GOB16 selector.
     put(data, 0x44, 4, geometry.aligned_height * 912 / 256); // BSD control region.
-    if (!frame.key)
+    if (!frame.is_intra())
         for (unsigned ref = 0; ref < frame.references.size(); ++ref) {
             const auto offset = 0x48 + ref * 8;
             put(data, offset, 2, frame.width);
@@ -139,7 +139,8 @@ Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *
     const auto prev = frame.key ? nullptr : previous;
     put(data, 0x68, 1, unsigned(frame.key) | (unsigned(prev && prev->key) << 1) |
                        (unsigned(frame.error_resilient) << 3) |
-                       (unsigned(prev && prev->show_frame) << 4));
+                       (unsigned(prev && prev->show_frame) << 4) |
+                       (unsigned(frame.intra_only) << 5));
     put(data, 0x70, 1, frame.filter_level);
     put(data, 0x71, 1, frame.filter_sharpness);
     put(data, 0x72, 1, frame.quantizer);
@@ -307,7 +308,6 @@ std::vector<Vp9Decoded> NvdecVp9::decode(const std::vector<std::byte> &packet)
     std::vector<Member> members;
     members.reserve(slices.size());
     auto slots = state.geometry;
-    const Vp9ForwardContexts syntax;
     const Vp9Frame *preceding = previous;
     for (const auto &slice : slices) {
         const auto start = packet.begin() + slice.offset;
@@ -315,7 +315,7 @@ std::vector<Vp9Decoded> NvdecVp9::decode(const std::vector<std::byte> &packet)
         auto frame = parse_vp9_frame(bytes, slots, preceding);
         validate_picture(frame, slots);
         if (!frame.display_reference)
-            syntax.prepare(bytes, frame);
+            validate_vp9_forward_header(bytes, frame);
         members.push_back({std::move(bytes), std::move(frame)});
         const auto &next = members.back().frame;
         if (!next.display_reference) {
@@ -329,9 +329,9 @@ std::vector<Vp9Decoded> NvdecVp9::decode(const std::vector<std::byte> &packet)
         for (auto &member : members)
             submit_member(member.packet, std::move(member.frame));
     } catch (...) {
-        // A completed prefix may have changed motion scratch. Require a
-        // new key picture after failure. For an unresolved fence, keep the
-        // allocations pinned as in the single-picture error path.
+        // A completed prefix may have changed motion scratch. Require an
+        // independently initialized intra picture after failure.
+        // Keep allocations pinned if the fence is unresolved.
         if (completed_picture && !pending_) {
             state = {};
             work_.reset();
@@ -355,7 +355,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     // slots can refer to the same picture after a single refresh.
     std::array<std::shared_ptr<Output>, 3> references{};
     std::vector<BackingAccess::Reservation> reference_uses;
-    if (!frame.key) {
+    if (!frame.is_intra()) {
         for (unsigned ref = 0; ref < references.size(); ++ref) {
             const auto slot = frame.references[ref];
             const auto earlier = references.begin() + ref;
@@ -368,8 +368,8 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
 
     std::unique_ptr<Workspace> replacement;
     if (!work_ || work_->geometry.width != geometry.width || work_->geometry.height != geometry.height) {
-        if (!frame.key)
-            throw std::invalid_argument("VP9 resolution change needs a key frame");
+        if (!frame.is_intra())
+            throw std::invalid_argument("VP9 resolution change needs an intra picture");
         replacement = std::make_unique<Workspace>(device_, channel_, geometry);
     }
     auto &work = replacement ? *replacement : *work_;
@@ -413,7 +413,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     bind(gather, 0x424, work.status.range());
     bind(gather, 0x5d4, work.motion[work.motion_destination].range());
     bind(gather, 0x5d8, work.motion[work.motion_destination ^ 1U].range());
-    const bool reset_segments = frame.key || frame.error_resilient;
+    const bool reset_segments = frame.resets_past_state();
     const bool has_previous_map = !reset_segments && work.current_segments.has_value();
     if (!has_previous_map && frame.segmented)
         work.empty_segments.clear();
@@ -430,7 +430,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     };
     bind_picture(3, *output);
     for (unsigned ref = 0; ref < references.size(); ++ref)
-        bind_picture(ref, frame.key ? *output : *references[ref]);
+        bind_picture(ref, frame.is_intra() ? *output : *references[ref]);
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync_.id());
@@ -471,7 +471,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
         const auto slice_error = word(status.data(), 52);
         const auto blocks = std::uint64_t(intra) + inter;
         const auto visible_blocks = ((geometry.width + 7) / 8) * ((geometry.height + 7) / 8);
-        if (word(status.data(), 4) || error || slice_error || (frame.key && inter) ||
+        if (word(status.data(), 4) || error || slice_error || (frame.is_intra() && inter) ||
             blocks < visible_blocks || blocks > geometry.sb_count * 64)
             throw std::runtime_error("invalid NVDEC VP9 picture status: error=" + std::to_string(error) +
                                      " slice_error=" + std::to_string(slice_error) +
@@ -486,7 +486,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
         }
     } catch (...) {
         // The fence completed. Drop the broken prediction chain and let a
-        // new key frame allocate clean scratch in this session.
+        // new independent intra picture allocate clean scratch.
         pending_.reset();
         work_.reset();
         state = {};
