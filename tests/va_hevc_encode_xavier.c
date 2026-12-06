@@ -176,7 +176,10 @@ int main(int argc, char **argv)
         VAEntrypoint entries[8];
         int count;
         VA(vaQueryConfigEntrypoints(va, profile, entries, &count));
-        CHECK(count == 1 && entries[0] == VAEntrypointEncSlice);
+        int encode_entrypoint = 0;
+        for (int i = 0; i < count; ++i)
+            encode_entrypoint |= entries[i] == VAEntrypointEncSlice;
+        CHECK(encode_entrypoint);
         VASurfaceAttrib attrs[8];
         unsigned num_attrs = 8, matches = 0;
         VA(vaQuerySurfaceAttributes(va, cfg, attrs, &num_attrs));

@@ -63,7 +63,7 @@ struct Layout {
 
 Layout make_layout(unsigned width, unsigned height, NvencHevcFormat format)
 {
-    if (!NvencHevc::valid_extent(width, height))
+    if (!NvencHevc::valid_extent(width, height, std::holds_alternative<Pixel444>(format)))
         throw std::invalid_argument("unsupported Xavier HEVC encode dimensions");
     const auto w = align(width, 32), h = align(height, 32), samples = align(w, 64);
     const auto *full = std::get_if<Pixel444>(&format);
@@ -392,11 +392,16 @@ struct NvencHevc::Workspace {
             : y(device, channel, layout.y_bytes, rw), uv(device, channel, layout.recon_uv_bytes, rw) {}
 
         bool poisoned() const { return y.backing->poisoned() || uv.backing->poisoned(); }
+        bool available() const { return published.expired() && !poisoned(); }
     };
 
     const Layout layout;
     Buffer setup, status, packet, history, rate, input;
     std::array<std::unique_ptr<Reconstruction>, 2> recon;
+    // A client can retain a reconstruction after it leaves the prediction chain.
+    // Keep a few mapped pairs so subsequent pictures can reuse them after release.
+    std::array<std::unique_ptr<Reconstruction>, 3> retired;
+    unsigned next_retired = 0;
     std::unique_ptr<Reconstruction> pending;
     std::array<std::unique_ptr<Buffer>, 2> me;
     unsigned frame = 0;
@@ -414,9 +419,10 @@ struct NvencHevc::Workspace {
     const Reconstruction &latest() const { return *recon[frame & 1]; }
 };
 
-bool NvencHevc::valid_extent(unsigned width, unsigned height)
+bool NvencHevc::valid_extent(unsigned width, unsigned height, bool full_chroma)
 {
-    return width >= 320 && width <= 1920 && height >= 240 && height <= 1080 && (width | height) % 2 == 0;
+    return width >= min_width && width <= max_width(full_chroma) &&
+           height >= min_height && height <= max_height(full_chroma) && (width | height) % 2 == 0;
 }
 
 bool NvencHevc::valid_level(unsigned level, unsigned width, unsigned height, unsigned frame_rate)
@@ -580,8 +586,14 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     std::unique_ptr<Workspace::Reconstruction> replacement;
     // Weak expiry prevents an old picture from being locked after we decide
     // to reuse its allocation. No caller can acquire the planes separately.
-    if (!slot || !slot->published.expired() || slot->poisoned())
-        replacement = std::make_unique<Workspace::Reconstruction>(device_, channel_, layout);
+    if (!slot || !slot->available()) {
+        const auto candidate = std::find_if(work.retired.begin(), work.retired.end(),
+                                            [](const auto &entry) { return entry && entry->available(); });
+        if (candidate != work.retired.end())
+            replacement = std::move(*candidate);
+        else
+            replacement = std::make_unique<Workspace::Reconstruction>(device_, channel_, layout);
+    }
     auto &recon = replacement ? *replacement : *slot;
     const auto *reference = predicted ? &work.latest() : nullptr;
     if (predicted) {
@@ -714,8 +726,16 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         NvencHevcSurface::Layout{layout.tiled_444(true)} : NvencHevcSurface::Layout{layout.tiled_420(true)},
         width_, height_));
     recon.published = published;
-    if (work.pending)
+    if (work.pending) {
+        if (slot && !slot->poisoned()) {
+            const auto empty = std::find(work.retired.begin(), work.retired.end(), nullptr);
+            if (empty != work.retired.end())
+                *empty = std::move(slot);
+            else
+                work.retired[work.next_retired++ % work.retired.size()] = std::move(slot);
+        }
         slot = std::move(work.pending);
+    }
     ++index_;
     work.frame = frame;
     rate_ = rate;

@@ -565,6 +565,17 @@ to `tools/check-hevc-rate-trace.py --reset` to verify changed settings,
 unchanged settings, and explicit resets within a GOP. HEVC stream HRD
 signaling needs separate qualification.
 
+At 3840×2160, run `tools/check-nvenc-hevc-ip` for both bit depths.
+Require independent software decode of both GOPs and the isolated
+second GOP, with exact matches against hardware reconstruction.
+Run `tools/check-vaapi-hevc-encode` at the same size to check
+VA profile and level negotiation and the visible crop. Run the
+matched bitrate captures and VA gate at 60 fps settings. The 4K
+fixture loops 16 source pictures to reach 96 CBR and 240 VBR
+submissions. The longer VBR run includes the initial settling
+period when checking the average bitrate. This gate checks encoded output and timing, with a separate
+measurement needed for sustained throughput.
+
 Run `tools/check-nvenc-h264-lossless` for direct AVC High 4:4:4
 Predictive. Verify one I and seven P pictures, profile 244, CAVLC,
 QP zero and transform bypass at 320×240 and cropped 854×480. The

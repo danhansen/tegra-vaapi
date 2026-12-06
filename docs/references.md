@@ -2300,12 +2300,53 @@ target at 854×480 and 3.6–10.1 percent above target at 1920×1080.
 All matched firmware rate blocks and retained the previous fenced
 state at every picture, including IDRs.
 
-NVIDIA lists 3840×2160 at 60 fps for Xavier NX HEVC. The driver's
-current HEVC encode ceiling is 1920×1080. Qualification at 3840×2160
-remains open. [NVIDIA Xavier NX encoder specifications](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html)
+NVIDIA lists 3840×2160 at 60 fps for Xavier NX HEVC.
+[NVIDIA Xavier NX encoder specifications](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html)
 
 `hevc-rate-control/va-timing-20261206T115427Z/` repeats the matrix
 with SPS timing enabled. All 3,072 decoded picture hashes match
 the pre-timing output. Both profiles also emit the exact 30,000/1,001
 ratio at 320×240, with 96 pictures decoded per fractional-rate run.
 The 320×240 CQP regressions and all 20 host tests passed.
+
+
+### HEVC Main and Main10 at 3840×2160
+
+`hevc-rate-control/uhd-20261206T120027Z/` contains matching NVIDIA
+4K traces, full decoded frames, and the native and VA test artifacts.
+At a coded extent of 3840×2176 both reference profiles declare
+6,312,960 bytes of history and a 25,067,520-byte bitstream limit.
+Main10 reconstruction uses a 16 MiB luma allocation and a
+33,423,360-byte chroma allocation. All eight reference pictures
+per profile completed and decoded at the visible 3840×2160 extent.
+
+The direct test encoded two six-picture GOPs per profile and the
+software decoder reproduced every reconstructed picture byte for
+byte, including each isolated second GOP. The stock FFmpeg VA
+test negotiated level 5.1 and independently decoded eight 4K
+pictures per profile. The adapter retains the 1920×1080 cap for
+its separate 4:4:4 profiles.
+
+The 96-picture 4K Main CBR capture before reconstruction reuse
+allocated 96 distinct luma and 96 distinct chroma objects. The
+same input with the retirement cache uses five of each and produces
+identical decoded frame hashes. Median NVENC submission-to-fence time
+is 54.4 ms in both traces. The interval from that fence to the next
+NVENC submission falls from 205.3 ms to 194.8 ms. The complete traced
+VA pipeline moves from 3.9 to 4.0 fps while signaling 60 fps in the
+bitstream.
+
+`rate60-final/va/results.tsv` records the 60 fps qualification.
+Both 96-picture CBR clips average 20.21–20.34 Mb/s against a
+20 Mb/s target. Both 240-picture VBR clips average 17.92–17.93 Mb/s
+against a 16 Mb/s target and 32 Mb/s peak. Their first GOPs
+average 28.53–28.97 Mb/s, and the last eight GOPs average
+16.52–16.64 Mb/s. Across the four clips, all 672 pictures decoded
+at 3840×2160 with the expected frame rate and IDR cadence. Fenced
+traces verify the corresponding NVIDIA picture controls and rate
+state reuse. The longer vendor VBR trace includes two standalone
+fence submits, which are excluded from the picture count.
+
+The lifetime gate also confirmed that readbacks retained by the
+client remain valid across reference reuse, a failed preparation,
+and encoder teardown at both bit depths.

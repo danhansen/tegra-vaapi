@@ -27,9 +27,9 @@ def captures(path):
     return [job for job in jobs.values() if "mode" in job]
 
 
-def verify_fixed_rate(jobs, vendor, mode):
-    if len(jobs) != 96 or any(job["mode"] != mode for job in jobs):
-        raise ValueError("expected 96 HEVC encoder gathers with the requested rate mode")
+def verify_fixed_rate(jobs, vendor, mode, frames):
+    if len(jobs) != frames or any(job["mode"] != mode for job in jobs):
+        raise ValueError(f"expected {frames} HEVC encoder gathers with the requested rate mode")
     expected = next(job["config.before"][0x74:0xb8] for job in vendor if "config.before" in job)
     if any(job["config.before"][0x74:0xb8] != expected for job in jobs):
         raise ValueError("HEVC firmware rate setup differs from the matching NVIDIA trace")
@@ -62,10 +62,11 @@ def verify_reset(jobs):
 def main(args):
     if len(args) == 2 and args[0] == "--reset":
         verify_reset(captures(args[1]))
-    elif len(args) == 3 and args[2] in ("cbr", "vbr"):
-        verify_fixed_rate(captures(args[0]), captures(args[1]), 18 if args[2] == "cbr" else 17)
+    elif len(args) in (3, 4) and args[2] in ("cbr", "vbr"):
+        frames = int(args[3]) if len(args) == 4 else 96
+        verify_fixed_rate(captures(args[0]), captures(args[1]), 18 if args[2] == "cbr" else 17, frames)
     else:
-        raise SystemExit("usage: check-hevc-rate-trace.py TRACE VENDOR_TRACE cbr|vbr or --reset TRACE")
+        raise SystemExit("usage: check-hevc-rate-trace.py TRACE VENDOR_TRACE cbr|vbr [FRAMES] or --reset TRACE")
 
 
 if __name__ == "__main__":

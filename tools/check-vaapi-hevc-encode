@@ -88,7 +88,11 @@ for size in "${sizes[@]}"; do
         level=3.1
         level_idc=93
         qp=17
-        if ((width * height > 983040)); then level=4; level_idc=120; fi
+        if ((width * height > 2228224)); then
+            level=5.1; level_idc=153
+        elif ((width * height > 983040)); then
+            level=4; level_idc=120
+        fi
         format=nv12
         profile=main
         if [[ $depth == 10 ]]; then format=p010le; profile=main10; fi

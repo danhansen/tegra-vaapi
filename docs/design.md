@@ -759,6 +759,25 @@ units. Preserve packed buffering-period and picture-timing SEI in
 the corresponding access unit. If supplied, write the packed access
 unit delimiter before the parameter sets. [NVIDIA NVENC rate-control ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
 
+## HEVC encode geometry at 4K
+
+For Main and Main10, keep the visible width and height separate from
+the CTB-aligned extent. A 3840×2160 source encodes as 3840×2176 and
+signals a bottom conformance crop of eight chroma units. The existing
+surface pitch, history and bitstream capacity formulas match the 4K
+NVIDIA reference. Main10 retains its separate reconstruction chroma
+pitch and allocation. VA advertises the coded height separately from
+the maximum visible height and checks the source extent when it
+queues each picture.
+
+The encoder retains two prediction slots and up to three displaced
+reconstruction pairs. A pair can return to a prediction slot only
+after its published surface has expired and neither plane is
+poisoned. A client retaining a surface keeps its GEMs alive even if
+the encoder evicts the pair from the cache. The submit path removes
+a reusable pair from the cache before preparing the picture and
+publishes the new reconstruction only after successful completion.
+
 ## HEVC rate control
 
 Xavier uses RC modes 17 and 18 for HEVC 4:2:0 Main and Main10. The

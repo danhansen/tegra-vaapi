@@ -59,7 +59,11 @@ public:
               unsigned level = 153, std::optional<NvencRateControl> rate = std::nullopt);
     ~NvencHevc();
 
-    static bool valid_extent(unsigned width, unsigned height);
+    static constexpr unsigned min_width = 320, min_height = 240;
+    static constexpr unsigned max_width(bool full_chroma) { return full_chroma ? 1920 : 3840; }
+    static constexpr unsigned max_height(bool full_chroma) { return full_chroma ? 1080 : 2160; }
+    static constexpr unsigned max_coded_height(bool full_chroma) { return (max_height(full_chroma) + 31) & ~31U; }
+    static bool valid_extent(unsigned width, unsigned height, bool full_chroma = false);
     static bool valid_level(unsigned level, unsigned width, unsigned height, unsigned frame_rate = 0);
     Nv12Layout source_layout() const;
     Linear444 source_layout_444() const;

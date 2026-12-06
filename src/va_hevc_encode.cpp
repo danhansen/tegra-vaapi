@@ -82,7 +82,7 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     const auto poc = p.decoded_curr_pic.pic_order_cnt;
     const int qp = static_cast<int>(p.pic_init_qp) + s.slice_qp_delta;
     const auto blocks = [](unsigned size) { return (size + 31) / 32; };
-    if (!NvencHevc::valid_extent(width, height) || seq.general_profile_idc != (full ? 4U : depth ? 2U : 1U) ||
+    if (!NvencHevc::valid_extent(width, height, full != nullptr) || seq.general_profile_idc != (full ? 4U : depth ? 2U : 1U) ||
         !NvencHevc::valid_level(seq.general_level_idc, width, height, frame_rate.value_or(previous_rate)) ||
         seq.general_tier_flag || seq.vui_parameters_present_flag ||
         seq.pic_width_in_luma_samples < width || seq.pic_height_in_luma_samples < height ||

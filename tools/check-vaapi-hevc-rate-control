@@ -33,18 +33,23 @@ for codec in hevc hevc10; do
     if [[ -f $reference/$codec/size.txt ]]; then
         read -r size < "$reference/$codec/size.txt"
     fi
+    loops=0
+    timeout_seconds=30
     case "$size" in
         320x240|854x480) level=3.1 ;;
         1920x1080) level=4 ;;
+        3840x2160) level=5.1; loops=14; timeout_seconds=120 ;;
         *) exit 2 ;;
     esac
     input="$reference/$codec/source.$format"
     sha256sum "$input" "$reference/$codec/cases.txt" >> "$out/manifest.txt"
     while read -r name mode target peak vbv fps; do
         run="$out/$codec-$name"
+        frames=96
+        if [[ $size == 3840x2160 && $mode == vbr ]]; then frames=240; fi
         cmd=("$ffmpeg" -nostdin -v verbose -xerror -init_hw_device "vaapi=tegra:$node"
              -filter_hw_device tegra -f rawvideo -pix_fmt "$format" -video_size "$size" -framerate "$fps"
-             -i "$input" -vf hwupload -an -c:v hevc_vaapi -profile:v "$profile" -level:v "$level"
+             -stream_loop "$loops" -i "$input" -vf hwupload -an -c:v hevc_vaapi -profile:v "$profile" -level:v "$level"
              -rc_mode "${mode^^}" -g 24 -bf 0 -refs 1 -b:v "$target" -maxrate:v "$peak" -bufsize:v "$vbv"
              -rc_init_occupancy "$((vbv / 10))" -async_depth 1)
         if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
@@ -57,9 +62,9 @@ for codec in hevc hevc10; do
         cursor=$(journalctl -k -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
         test -n "$cursor"
         status=0
-        timeout -k 2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm" LIBVA_TRACE="$run.va" \
+        timeout -k 2 "$timeout_seconds" env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm" LIBVA_TRACE="$run.va" \
             TEGRA_DRM_NVENC_SETUP=1 TEGRA_DRM_NVENC_RC=1 TEGRA_DRM_BUFFERS=1 \
-            "${cmd[@]}" -f hevc "$run.hevc" > "$run.log" 2>&1 || status=$?
+            "${cmd[@]}" -frames:v "$frames" -f hevc "$run.hevc" > "$run.log" 2>&1 || status=$?
         journalctl -k --after-cursor "$cursor" --no-pager > "$run.kernel"
         if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run.kernel"; then
             cat "$run.kernel" >&2
@@ -75,19 +80,21 @@ for codec in hevc hevc10; do
         "$ffmpeg" -nostdin -v info -xerror -i "$run.hevc" -c copy -bsf:v trace_headers \
             -f null - > "$run.headers.log" 2>&1
         python3 -I -B "$tools/check-hevc-sps-timing.py" "$run.headers.log" "$fps"
-        test "$(grep -c '^[0-9]' "$run.framemd5")" -eq 96
-        test "$(grep 'iskey:' "$run.decode.log" | grep -c " s:$size ")" -eq 96
-        test "$(grep 'iskey:' "$run.decode.log" | sed -n 's/.* n: *\([0-9]*\).*iskey:1.*/\1/p' | paste -sd,)" = '0,24,48,72'
-        test "$("$tools/count-engine-submits" 0x21 "$run.drm")" -eq 96
-        test "$("$tools/count-engine-submits" 0x5d "$run.drm")" -eq 96
+        test "$(grep -c '^[0-9]' "$run.framemd5")" -eq "$frames"
+        test "$(grep 'iskey:' "$run.decode.log" | grep -c " s:$size ")" -eq "$frames"
+        test "$(grep 'iskey:' "$run.decode.log" | sed -n 's/.* n: *\([0-9]*\).*iskey:1.*/\1/p' | paste -sd,)" = "$(seq 0 24 "$((frames - 1))" | paste -sd,)"
+        test "$("$tools/count-engine-submits" 0x21 "$run.drm")" -eq "$frames"
+        test "$("$tools/count-engine-submits" 0x5d "$run.drm")" -eq "$frames"
         python3 -I -B "$tools/check-hevc-rate-trace.py" \
-            "$run.drm" "$reference/$codec/$name/vendor.drm.log" "$mode"
-        actual=$(($(stat -c '%s' "$run.hevc") * 8 * fps / 96))
+            "$run.drm" "$reference/$codec/$name/vendor.drm.log" "$mode" "$frames"
+        actual=$(($(stat -c '%s' "$run.hevc") * 8 * fps / frames))
         awk -v target="$target" -v actual="$actual" 'BEGIN {
-            if (actual * 100 < target * 85 || actual * 100 > target * 115)
+            if (actual * 100 < target * 85 || actual * 100 > target * 115) {
+                printf "average bitrate %d is outside 15%% of target %d\n", actual, target > "/dev/stderr"
                 exit 1
+            }
         }'
         sha256sum "$run.hevc" "$run.framemd5" "$run.drm" >> "$out/manifest.txt"
-        printf '%s\t%s\t%s\t96\t%s\t%s\t%s\n' "$size" "$profile" "$name" "$target" "$peak" "$actual" | tee -a "$out/results.tsv"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$size" "$profile" "$name" "$frames" "$target" "$peak" "$actual" | tee -a "$out/results.tsv"
     done < "$reference/$codec/cases.txt"
 done

@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# -lt 2 || $# -gt 4 ]]; then
-    printf 'usage: %s DRM_OBSERVER NEW_DISK_OUTPUT_DIR [h264|hevc|hevc10 [320x240|854x480|1920x1080]]\n' "$0" >&2
+    printf 'usage: %s DRM_OBSERVER NEW_DISK_OUTPUT_DIR [h264|hevc|hevc10 [320x240|854x480|1920x1080|3840x2160]]\n' "$0" >&2
     exit 2
 fi
 observer=$(realpath -- "$1")
 out=$(realpath -m -- "$2")
 codec=${3:-h264}
 size=${4:-320x240}
+source_frames=96
+loops=0
 case "$size" in
     320x240|854x480|1920x1080) ;;
+    3840x2160) source_frames=16; loops=14 ;;
     *) exit 2 ;;
 esac
 if [[ $codec == h264 && $size != 320x240 ]]; then exit 2; fi
@@ -37,7 +40,7 @@ if [[ $format == p010le ]]; then
 fi
 ffmpeg -nostdin -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24" \
     -vf "$filter,format=$format" \
-    -an -frames:v 96 -c:v rawvideo -threads:v 1 -f rawvideo "$source"
+    -an -frames:v "$source_frames" -c:v rawvideo -threads:v 1 -f rawvideo "$source"
 sha256sum "$source" >> "$out/manifest.txt"
 case "$size" in
     320x240)
@@ -68,10 +71,22 @@ vbr-low vbr 5000000 10000000 20000000 24
 vbr-target vbr 7500000 10000000 20000000 24
 CASES
         ;;
+    3840x2160)
+cat > "$out/cases.txt" <<'CASES'
+cbr-60 cbr 20000000 20000000 10000000 60
+vbr-60 vbr 16000000 32000000 32000000 60
+CASES
+        ;;
 esac
 while read -r name mode bitrate peak buffer fps; do
     run="$out/$name"
     mkdir -m 700 -- "$run"
+    timeout_seconds=30
+    frames=96
+    if [[ $size == 3840x2160 ]]; then
+        timeout_seconds=120
+        if [[ $mode == vbr ]]; then frames=240; fi
+    fi
     journalctl -k -n 1 --show-cursor --no-pager > "$run/kernel.cursor"
     cursor=$(sed -n 's/^-- cursor: //p' "$run/kernel.cursor")
     test -n "$cursor"
@@ -81,11 +96,11 @@ while read -r name mode bitrate peak buffer fps; do
         --device /dev/dri/renderD128 --device /dev/host1x-fence --device /dev/nvmap --device /dev/nvsciipc \
         --device /dev/nvgpu/igpu0/ctrl --device /dev/nvgpu/igpu0/power --device /dev/null:/dev/v4l2-nvenc \
         -v "$run:/out" -v "$source:/input.raw:ro" -v "$observer:/observer.so:ro" \
-        --entrypoint /usr/bin/timeout "$image" -k 2 30 \
+        --entrypoint /usr/bin/timeout "$image" -k 2 "$timeout_seconds" \
         /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 TEGRA_DRM_NVENC_RC=1 \
         TEGRA_DRM_TRACE=/out/vendor.drm.log /usr/bin/jetson-ffmpeg -nostdin -hide_banner -v verbose -xerror \
-        -f rawvideo -pix_fmt "$format" -video_size "$size" -framerate "$fps" -i /input.raw \
-        -an -c:v "$encoder" "${profile[@]}" -rc "$mode" -g 24 -bf 0 -b:v "$bitrate" \
+        -f rawvideo -pix_fmt "$format" -video_size "$size" -framerate "$fps" -stream_loop "$loops" -i /input.raw \
+        -an -frames:v "$frames" -c:v "$encoder" "${profile[@]}" -rc "$mode" -g 24 -bf 0 -b:v "$bitrate" \
         -maxrate:v "$peak" -bufsize:v "$buffer" -f "$extension" "/out/video.$extension" > "$run/vendor.log" 2>&1 || result=$?
     journalctl -k --after-cursor "$cursor" --no-pager > "$run/kernel.log"
     if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then
@@ -105,11 +120,11 @@ while read -r name mode bitrate peak buffer fps; do
             -select_streams v -show_entries frame=pkt_size,pict_type,key_frame -of csv=p=0 \
             "/out/video.$extension" > "$run/pictures.csv"
     fi
-    test "$(wc -l < "$run/pictures.csv")" -eq 96
-    jobs0=$("$tools/count-engine-submits" 0x21 "$run/vendor.drm.log")
-    jobs1=$("$tools/count-engine-submits" 0x22 "$run/vendor.drm.log")
-    test "$((jobs0 + jobs1))" -eq 96
+    test "$(wc -l < "$run/pictures.csv")" -eq "$frames"
+    jobs0=$("$tools/count-engine-submits" 0x21 "$run/vendor.drm.log" --exclude-fence-only)
+    jobs1=$("$tools/count-engine-submits" 0x22 "$run/vendor.drm.log" --exclude-fence-only)
+    test "$((jobs0 + jobs1))" -eq "$frames"
     grep -q 'nvenc.rc.after' "$run/vendor.drm.log"
     sha256sum "$run/video.$extension" "$run/vendor.drm.log" >> "$out/manifest.txt"
-    printf '%s %s %s: 96 pictures with fenced rate-control capture\n' "$size" "$codec" "$name"
+    printf '%s %s %s: %s pictures with fenced rate-control capture\n' "$size" "$codec" "$name" "$frames"
 done < "$out/cases.txt"
