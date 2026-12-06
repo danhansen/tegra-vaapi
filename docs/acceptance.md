@@ -74,6 +74,13 @@ and a libva client that queues the second image without any table
 buffers. VA and direct NVJPG outputs must agree byte for byte after
 repacking 4:2:0 as NV12.
 
+Use `tools/check-nvdec-hevc-444` with the SDK HEVC encode captures
+to verify 8-bit and 10-bit 4:4:4 native decode of eight-picture
+I/P sequences at 320×240 and 854×480. Require byte-exact NV24
+and P410 readback, active low bits in every P410 component, and
+eight NVDEC and VIC completions per fixture. VA negotiation and
+application compatibility are separate gates.
+
 The VP9 VA gate builds with `-DTEGRA_EXPERIMENTAL_VP9=ON`.
 Run `tools/check-vaapi-vp9-config.py` against both builds, then
 `tools/check-vaapi-vp9` on isolated complete-frame IVF fixtures

@@ -62,7 +62,7 @@ private:
 
 }  // namespace
 
-HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b)
+HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vector<HevcShortRef> &sps_refs)
 {
     constexpr std::array start{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
     constexpr std::array another_nal{std::byte{0}, std::byte{0}, std::byte{1}};
@@ -94,19 +94,23 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b)
 
     const auto start_bit = bits.position();
     slice.poc_lsb = bits.read(8);
-    if (bits.read(1))
-        throw std::invalid_argument("SPS-selected HEVC reference picture sets are unsupported");
-    const auto negative = bits.ue(15);
-    const auto positive = bits.ue(15 - negative);
-    int delta = 0;
-    for (unsigned i = 0; i < negative; ++i) {
-        delta -= 1 + static_cast<int>(bits.ue(127));
-        slice.short_term.push_back({delta, bits.read(1) != 0});
-    }
-    delta = 0;
-    for (unsigned i = 0; i < positive; ++i) {
-        delta += 1 + static_cast<int>(bits.ue(127));
-        slice.short_term.push_back({delta, bits.read(1) != 0});
+    if (bits.read(1)) {
+        if (sps_refs.empty() || sps_refs.size() > 15)
+            throw std::invalid_argument("unavailable HEVC SPS short-term reference set");
+        slice.short_term = sps_refs;
+    } else {
+        const auto negative = bits.ue(15);
+        const auto positive = bits.ue(15 - negative);
+        int delta = 0;
+        for (unsigned i = 0; i < negative; ++i) {
+            delta -= 1 + static_cast<int>(bits.ue(127));
+            slice.short_term.push_back({delta, bits.read(1) != 0});
+        }
+        delta = 0;
+        for (unsigned i = 0; i < positive; ++i) {
+            delta += 1 + static_cast<int>(bits.ue(127));
+            slice.short_term.push_back({delta, bits.read(1) != 0});
+        }
     }
     slice.skip_bits = bits.position() - start_bit;
     if (!bits.has_more_bytes())

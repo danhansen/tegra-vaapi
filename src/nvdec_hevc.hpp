@@ -1,6 +1,7 @@
 #pragma once
 
 #include "h264_slots.hpp"
+#include "hevc_slice.hpp"
 #include "vic.hpp"
 
 #include <mutex>
@@ -18,6 +19,9 @@ struct HevcSequence {
     bool sao = true, temporal_mvp = true, smooth_intra = true;
     bool sign_data_hiding = true, qp_delta = true, weighted_pred = true;
     bool entropy_sync = true, loop_filter_across_slices = true;
+    unsigned chroma_format = 1;
+    bool amp = false, transform_skip = false, deblocking_control = false;
+    std::vector<HevcShortRef> sps_refs;
 };
 
 struct HevcPicture {
@@ -31,12 +35,13 @@ struct HevcDecoded {
     std::shared_ptr<GemBuffer> pixels;
     BlockLinear420 layout;
     unsigned intra_blocks, inter_blocks;
+    std::optional<BlockLinear444> full_chroma;
 };
 
 class NvdecHevc {
 public:
     NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth,
-              unsigned width = 1280, unsigned height = 720);
+              unsigned width = 1280, unsigned height = 720, unsigned chroma_format = 1);
     static constexpr unsigned min_width = 320, max_width = 1920;
     static constexpr unsigned min_height = 240, max_coded_height = 1088;
     static bool valid_extent(unsigned width, unsigned height);
@@ -61,6 +66,7 @@ private:
     Syncpoint sync_;
     const unsigned depth_;
     const BlockLinear420 layout_;
+    const std::optional<BlockLinear444> layout_444_;
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<Output> pending_;
     mutable std::mutex mutex_;

@@ -2,6 +2,7 @@
 #include "nvdec_hevc.hpp"
 
 #include <array>
+#include <charconv>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -53,7 +54,8 @@ struct FixturePicture {
     tegra::HevcSlice slice;
 };
 
-std::vector<FixturePicture> prepare_sequence(const std::vector<std::byte> &stream)
+std::vector<FixturePicture> prepare_sequence(const std::vector<std::byte> &stream,
+                                             const std::vector<tegra::HevcShortRef> &sps_refs = {})
 {
     const auto nals = prefixes(stream);
     std::set<unsigned> pocs;
@@ -67,7 +69,7 @@ std::vector<FixturePicture> prepare_sequence(const std::vector<std::byte> &strea
             continue;
         std::vector<std::byte> annex_b{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
         annex_b.insert(annex_b.end(), stream.begin() + payload, stream.begin() + end);
-        auto slice = tegra::parse_hevc_slice(annex_b);
+        auto slice = tegra::parse_hevc_slice(annex_b, sps_refs);
         if (slice.idr != pictures.empty() || !pocs.insert(slice.poc_lsb).second)
             throw std::runtime_error("the standalone sequence fixture must have one IDR and unwrapped POCs");
         pictures.push_back({std::move(annex_b), std::move(slice)});
@@ -77,9 +79,9 @@ std::vector<FixturePicture> prepare_sequence(const std::vector<std::byte> &strea
     return pictures;
 }
 
+template<class Writer>
 void decode_sequence(tegra::NvdecHevc &decoder, const tegra::HevcSequence &sequence,
-                     const std::vector<FixturePicture> &pictures, tegra::Vic42 &vic,
-                     const std::shared_ptr<tegra::GemBuffer> &image, std::ofstream &output)
+                     const std::vector<FixturePicture> &pictures, Writer write_frame)
 {
     std::map<int, tegra::H264Slots::PictureId> retained;
     tegra::H264Slots::PictureId next_id = 1;
@@ -100,7 +102,7 @@ void decode_sequence(tegra::NvdecHevc &decoder, const tegra::HevcSequence &seque
             next_refs.emplace(poc, existing->second);
         }
         const auto decoded = decoder.decode(sequence, picture, frame.annex_b);
-        write_picture(vic, decoded, image, output, picture.poc);
+        write_frame(decoded, picture.poc);
         if (picture.reference)
             next_refs.emplace(picture.poc, picture.id);
         retained = std::move(next_refs);
@@ -110,30 +112,96 @@ void decode_sequence(tegra::NvdecHevc &decoder, const tegra::HevcSequence &seque
     }
 }
 
+unsigned number(std::string_view text)
+{
+    unsigned value;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (result.ec != std::errc{} || result.ptr != text.data() + text.size())
+        throw std::invalid_argument("invalid HEVC fixture geometry");
+    return value;
+}
+
+void decode_sdk_rext(const std::shared_ptr<const tegra::DrmDevice> &device, const std::vector<std::byte> &stream,
+                  unsigned depth, unsigned width, unsigned height, unsigned visible_width, unsigned visible_height,
+                  const char *path, bool all_pictures)
+{
+    if ((depth != 8 && depth != 10) || !visible_width || !visible_height ||
+        visible_width > width || visible_height > height)
+        throw std::invalid_argument("invalid HEVC 4:4:4 fixture crop");
+    tegra::HevcSequence sequence;
+    sequence.width = width;
+    sequence.height = height;
+    sequence.depth = depth;
+    sequence.chroma_format = 3;
+    sequence.min_cb = 4;
+    sequence.max_cb = 5;
+    sequence.transform_depth_inter = sequence.transform_depth_intra = 3;
+    sequence.temporal_mvp = sequence.smooth_intra = sequence.sign_data_hiding = false;
+    sequence.weighted_pred = sequence.entropy_sync = false;
+    sequence.amp = sequence.transform_skip = sequence.deblocking_control = true;
+    sequence.qp_delta_depth = 0;
+    sequence.sps_refs = {{-1, true}};
+    tegra::NvdecHevc decoder(device, depth, width, height, 3);
+    const auto format = depth == 8 ? tegra::Pixel444::nv24 : tegra::Pixel444::p410;
+    const unsigned row_bytes = visible_width * tegra::sample_bytes(format);
+    const tegra::Linear444 layout{visible_width, visible_height, (row_bytes + 255) & ~255U,
+                                  (2 * row_bytes + 255) & ~255U, format};
+    auto image = std::make_shared<tegra::GemBuffer>(device, layout.size());
+    tegra::Vic42 vic(device);
+    std::ofstream output(path, std::ios::binary);
+    const auto write_frame = [&](const tegra::HevcDecoded &decoded, int poc) {
+        output.seekp(std::streamoff(poc) * 3 * row_bytes * visible_height);
+        vic.detile_444(decoded.pixels, {}, *decoded.full_chroma, image, layout,
+                       tegra::VicRect{0, 0, visible_width - 1, visible_height - 1});
+        const auto map = image->map_cpu();
+        for (unsigned y = 0; y < visible_height; ++y)
+            output.write(reinterpret_cast<const char *>(map.data() + y * layout.stride), row_bytes);
+        const auto uv_offset = layout.luma_size();
+        for (unsigned y = 0; y < visible_height; ++y)
+            output.write(reinterpret_cast<const char *>(map.data() + uv_offset + y * layout.chroma_stride),
+                         2 * row_bytes);
+        if (!output)
+            throw std::runtime_error("could not write HEVC 4:4:4 output");
+    };
+    const auto pictures = prepare_sequence(stream, sequence.sps_refs);
+    if (all_pictures) {
+        decode_sequence(decoder, sequence, pictures, write_frame);
+    } else {
+        const auto first = decoder.decode_idr(sequence, pictures.front().annex_b);
+        write_frame(first, 0);
+        std::cout << "HEVC 4:4:4 " << depth << "-bit IDR " << first.intra_blocks << " intra blocks\n";
+    }
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
-    unsigned depth = 8;
-    bool repeat = false, sequence = false;
-    for (int i = 4; i < argc; ++i) {
-        const std::string_view option = argv[i];
-        if (option == "--main10")
-            depth = 10;
-        else if (option == "--main12")
-            depth = 12;
-        else if (option == "--repeat")
-            repeat = true;
-        else if (option == "--sequence")
-            sequence = true;
-        else
-            return 2;
-    }
-    if (argc < 4 || (repeat && sequence)) {
-        std::cerr << "usage: " << argv[0] << " RENDER_NODE INPUT.annexb OUTPUT [--main10|--main12] [--repeat|--sequence]\n";
-        return 2;
-    }
     try {
+        unsigned depth = 8;
+        bool repeat = false, sequence = false, sdk_rext = false;
+        std::array<unsigned, 4> geometry{};
+        for (int i = 4; i < argc; ++i) {
+            const std::string_view option = argv[i];
+            if (option == "--main10")
+                depth = 10;
+            else if (option == "--main12")
+                depth = 12;
+            else if (option == "--repeat")
+                repeat = true;
+            else if (option == "--sequence")
+                sequence = true;
+            else if (option == "--sdk-rext" && i + 4 < argc) {
+                sdk_rext = true;
+                for (auto &value : geometry)
+                    value = number(argv[++i]);
+            } else
+                return 2;
+        }
+        if (argc < 4 || (repeat && sequence)) {
+            std::cerr << "usage: " << argv[0] << " RENDER_NODE INPUT.annexb OUTPUT [--main10|--main12] [--repeat|--sequence|--sdk-rext WIDTH HEIGHT VISIBLE_WIDTH VISIBLE_HEIGHT]\n";
+            return 2;
+        }
         std::ifstream input(argv[2], std::ios::binary | std::ios::ate);
         const auto size = input.tellg();
         constexpr auto max_input = 32 * 1024 * 1024;
@@ -144,8 +212,12 @@ int main(int argc, char **argv)
         if (!input.read(reinterpret_cast<char *>(stream.data()), size))
             throw std::runtime_error("could not read Main HEVC input");
 
-        const auto pictures = sequence ? prepare_sequence(stream) : std::vector<FixturePicture>{};
+        const auto pictures = sequence && !sdk_rext ? prepare_sequence(stream) : std::vector<FixturePicture>{};
         auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
+        if (sdk_rext) {
+            decode_sdk_rext(device, stream, depth, geometry[0], geometry[1], geometry[2], geometry[3], argv[3], sequence);
+            return 0;
+        }
         tegra::HevcSequence parameters;
         parameters.depth = depth;
         tegra::NvdecHevc decoder(device, parameters.depth);
@@ -154,7 +226,9 @@ int main(int argc, char **argv)
         tegra::Vic42 vic(device);
         std::ofstream output(argv[3], std::ios::binary);
         if (sequence) {
-            decode_sequence(decoder, parameters, pictures, vic, image, output);
+            decode_sequence(decoder, parameters, pictures, [&](const auto &decoded, int poc) {
+                write_picture(vic, decoded, image, output, poc);
+            });
         } else {
             const auto first = decoder.decode_idr(parameters, stream);
             const auto decoded = repeat ? decoder.decode_idr(parameters, stream) : first;

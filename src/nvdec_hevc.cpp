@@ -76,14 +76,15 @@ void address(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0
 void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice &slice)
 {
     if (!NvdecHevc::valid_extent(p.width, p.height) || (p.depth != 8 && p.depth != 10 && p.depth != 12) ||
-        p.min_cb < 3 || p.max_cb != 6 || p.min_cb > p.max_cb ||
+        (p.chroma_format != 1 && (p.chroma_format != 3 || p.depth == 12)) ||
+        p.min_cb < 3 || (p.max_cb != 5 && p.max_cb != 6) || p.min_cb > p.max_cb ||
         p.width % (1U << p.min_cb) || p.height % (1U << p.min_cb) || p.min_tb < 2 || p.max_tb > 5 ||
         p.min_tb > p.max_tb || p.min_tb > p.min_cb ||
         p.transform_depth_inter > p.max_cb - p.min_tb || p.transform_depth_intra > p.max_cb - p.min_tb ||
         p.initial_qp < -6 * (static_cast<int>(p.depth) - 8) || p.initial_qp > 51 ||
         !p.default_l0 || p.default_l0 > 15 || !p.default_l1 || p.default_l1 > 15 ||
         p.qp_delta_depth > p.max_cb - p.min_cb || p.parallel_merge_log2 < 2 || p.parallel_merge_log2 > 4)
-        throw std::invalid_argument("unsupported Xavier Main HEVC sequence settings");
+        throw std::invalid_argument("unsupported Xavier HEVC sequence settings");
     if (picture.idr != slice.idr || picture.reference != slice.reference ||
         (picture.idr ? picture.poc != 0 || !picture.references.empty()
                      : picture.references.size() != slice.short_term.size() ||
@@ -101,21 +102,22 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
     put(out, 0x40, (3U << 2) | (1U << 8) | (unsigned(p.depth > 8) << 16));
     const unsigned pitch = layout.stride / (p.depth > 8 ? 2 : 1);
     put(out, 0x44, pitch);
-    put(out, 0x48, pitch);
+    put(out, 0x48, p.chroma_format == 3 ? 2 * pitch : pitch);
     put(out, 0x4c, scratch.motion_slot / 256);
     put(out, 0x50, scratch.sao / 256);
     put(out, 0x54, scratch.bsd / 256);
     put(out, 0x58, p.width | (p.height << 16));
-    put(out, 0x5c, 1 | (p.depth << 4) | (p.depth << 8) | (p.min_cb << 12) | (p.max_cb << 16) |
+    put(out, 0x5c, p.chroma_format | (p.depth << 4) | (p.depth << 8) | (p.min_cb << 12) | (p.max_cb << 16) |
                    (p.min_tb << 20) | (p.max_tb << 24));
     put(out, 0x60, p.transform_depth_inter | (p.transform_depth_intra << 3) |
-                   (unsigned(p.sao) << 8) | (unsigned(p.temporal_mvp) << 27) |
+                   (unsigned(p.amp) << 7) | (unsigned(p.sao) << 8) | (unsigned(p.temporal_mvp) << 27) |
                    (unsigned(p.smooth_intra) << 28));
     put(out, 0x64, (unsigned(p.sign_data_hiding) << 5) | (p.default_l0 << 7) |
                    (p.default_l1 << 11) | (static_cast<unsigned>(p.initial_qp + (static_cast<int>(p.depth) - 8) * 6) << 15) |
-                   (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
+                   (unsigned(p.transform_skip) << 23) | (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
     put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(p.entropy_sync) << 5) |
-                   (unsigned(p.loop_filter_across_slices) << 17) | (p.parallel_merge_log2 << 22));
+                   (unsigned(p.loop_filter_across_slices) << 17) | (unsigned(p.deblocking_control) << 18) |
+                   (p.parallel_merge_log2 << 22));
     put(out, 0x70, std::count_if(slice.short_term.begin(), slice.short_term.end(),
                                [](const HevcShortRef &ref) { return ref.used; }));
     put(out, 0xb4, (picture.idr ? 0x101U : 0) | (plan.destination() << 16) | (2U << 24));
@@ -141,6 +143,17 @@ BlockLinear420 hevc_layout(unsigned depth, unsigned width, unsigned height)
     return {width, height, pitch, 4, align(pitch * align(height, 128), 128 * 1024), false, format};
 }
 
+std::optional<BlockLinear444> hevc_full_chroma_layout(unsigned chroma, unsigned depth, const BlockLinear420 &luma)
+{
+    if (chroma == 1)
+        return std::nullopt;
+    if (chroma != 3 || depth == 12)
+        throw std::invalid_argument("unsupported Xavier HEVC chroma layout");
+    return BlockLinear444{luma.width, luma.height, luma.stride, 2 * luma.stride,
+                          luma.block_height, luma.uv_offset,
+                          depth == 8 ? Pixel444::nv24 : Pixel444::p410};
+}
+
 }  // namespace
 
 struct NvdecHevc::Workspace {
@@ -161,15 +174,8 @@ struct NvdecHevc::Output {
     std::array<std::unique_ptr<ChannelMapping>, picture_slots> references;
 
     Output(const std::shared_ptr<const DrmDevice> &device,
-           const std::shared_ptr<EngineChannel> &channel, const BlockLinear420 &layout)
-        : buffer(device, channel, allocation_size(layout), rw) {}
-
-    static unsigned allocation_size(const BlockLinear420 &layout)
-    {
-        constexpr unsigned plane_alignment = 128 * 1024;
-        const auto padded = (layout.chroma_size() + plane_alignment - 1) & ~(plane_alignment - 1);
-        return layout.uv_offset + padded;
-    }
+           const std::shared_ptr<EngineChannel> &channel, unsigned size)
+        : buffer(device, channel, size, rw) {}
 };
 
 bool NvdecHevc::valid_extent(unsigned width, unsigned height)
@@ -179,18 +185,16 @@ bool NvdecHevc::valid_extent(unsigned width, unsigned height)
 }
 
 NvdecHevc::NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth,
-                     unsigned width, unsigned height)
+                     unsigned width, unsigned height, unsigned chroma_format)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
-      sync_(device_->ioctl()), depth_(depth), layout_(hevc_layout(depth, width, height))
+      sync_(device_->ioctl()), depth_(depth), layout_(hevc_layout(depth, width, height)),
+      layout_444_(hevc_full_chroma_layout(chroma_format, depth, layout_))
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
         sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVDEC channel does not match the Xavier HEVC ABI");
     workspace_ = std::make_unique<Workspace>(device_, channel_, layout_);
-    const auto memory = workspace_->tiles.pixels->map_cpu();
-    // One tile spans the frame in HEVC coding-tree units.
-    put(memory.data(), 0, ((layout_.width + 63U) / 64) | (((layout_.height + 63U) / 64) << 16));
 }
 
 NvdecHevc::~NvdecHevc() = default;
@@ -209,9 +213,10 @@ HevcDecoded NvdecHevc::decode_idr(const HevcSequence &sequence, const std::vecto
 HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &picture,
                              const std::vector<std::byte> &annex_b)
 {
-    const auto slice = parse_hevc_slice(annex_b);
+    const auto slice = parse_hevc_slice(annex_b, sequence.sps_refs);
     validate(sequence, picture, slice);
-    if (sequence.depth != depth_ || sequence.width != layout_.width || sequence.height != layout_.height)
+    if (sequence.depth != depth_ || sequence.width != layout_.width || sequence.height != layout_.height ||
+        sequence.chroma_format != (layout_444_ ? 3U : 1U))
         throw std::invalid_argument("HEVC output layout changed within the session");
     std::lock_guard lock(mutex_);
     if (pending_)
@@ -257,7 +262,9 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
         work.stream.reset();
         work.stream = std::make_unique<Buffer>(device_, channel_, (required + page - 1) & ~(page - 1), rd);
     }
-    auto output = std::make_unique<Output>(device_, channel_, layout_);
+    const auto chroma_bytes = layout_444_ ? layout_444_->chroma_size() : layout_.chroma_size();
+    const auto allocation = layout_.uv_offset + align(chroma_bytes, 128 * 1024);
+    auto output = std::make_unique<Output>(device_, channel_, allocation);
     std::vector<BackingAccess::Reservation> reference_uses;
     reference_uses.reserve(picture.references.size());
     for (const auto slot : plan.reference_slots()) {
@@ -286,6 +293,12 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
         std::fill_n(memory.data(), page, std::byte{0});
     }
 
+    {
+        const auto memory = work.tiles.pixels->map_cpu();
+        const auto ctb = 1U << sequence.max_cb;
+        put(memory.data(), 0, (align(layout_.width, ctb) / ctb) | ((align(layout_.height, ctb) / ctb) << 16));
+    }
+
     Gather gather(140);
     method(gather, 0x400, 0x2057);
     method(gather, 0x200, 7);
@@ -302,7 +315,7 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
         const auto &map = binding == plan.destination() ? output->buffer.mapping
                                                         : *output->references[binding];
         address(gather, 0x430 + i * 4, map.range(0, layout_.luma_size()), sector);
-        address(gather, 0x474 + i * 4, map.range(layout_.uv_offset, layout_.chroma_size()), sector);
+        address(gather, 0x474 + i * 4, map.range(layout_.uv_offset, chroma_bytes), sector);
     }
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
@@ -354,7 +367,7 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     if (picture.reference)
         next[plan.destination()] = {completed->buffer.pixels, picture.poc};
     references_ = std::move(next);
-    return {completed->buffer.pixels, layout_, intra, inter};
+    return {completed->buffer.pixels, layout_, intra, inter, layout_444_};
 }
 
 }  // namespace tegra

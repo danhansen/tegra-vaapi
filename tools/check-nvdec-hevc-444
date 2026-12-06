@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DIRECT_PROBE NATIVE_FFMPEG DRM_OBSERVER SMALL_SDK_ENCODE_DIR CROPPED_SDK_ENCODE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+native=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+small=$(realpath -- "$4")
+cropped=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+{
+    uname -r
+    "$native" -version
+    sha256sum "$probe" "$observer" "$native"
+} > "$out/manifest.txt"
+
+for extent in '320 256 320 240' '864 480 854 480'; do
+    read -r width height vw vh <<< "$extent"
+    ref=$small
+    if [[ "$vw" == 854 ]]; then ref=$cropped; fi
+    for format in nv24 p410le; do
+        name="$out/${vw}x$vh-$format"
+        opts=()
+        if [[ "$format" == p410le ]]; then opts=(--main10); fi
+        cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        status=0
+        timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
+            "$probe" "$node" "$ref/$format.hevc" "$name.raw" --sdk-rext "$width" "$height" "$vw" "$vh" \
+            --sequence "${opts[@]}" > "$name.log" 2>&1 || status=$?
+        journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+        if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
+            exit 1
+        fi
+        if ((status)); then cat "$name.log" >&2; exit "$status"; fi
+        "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$ref/$format.hevc" \
+            -pix_fmt "$format" -f rawvideo "$name.software"
+        test "$("$tools/count-engine-submits" 0xf0 "$name.drm.log")" -eq 8
+        test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 8
+        cmp "$name.raw" "$name.software"
+        if [[ "$format" == p410le ]]; then
+            python3 - "$name.raw" "$vw" "$vh" <<'PY'
+from pathlib import Path
+import sys
+
+data = Path(sys.argv[1]).read_bytes()
+pixels = int(sys.argv[2]) * int(sys.argv[3])
+for i in range(8):
+    begin = 6 * pixels * i
+    y = data[begin:begin + 2 * pixels:2]
+    u = data[begin + 2 * pixels:begin + 6 * pixels:4]
+    v = data[begin + 2 * pixels + 2:begin + 6 * pixels:4]
+    for component in (y, u, v):
+        if not any(value & 0xc0 for value in component):
+            raise SystemExit(f"frame {i} lost its two lowest bits")
+PY
+        fi
+        sha256sum "$ref/$format.hevc" "$name.raw" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
+        printf '%sx%s %s decoded eight pictures with exact native chroma\n' "$vw" "$vh" "$format"
+    done
+done

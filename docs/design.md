@@ -740,3 +740,31 @@ code value of independent software decode. The libva client
 queues an image with tables and then a second image without
 table buffers. Both complete on NVJPG and remain readable after
 context destruction.
+
+### HEVC native 4:4:4 decode
+
+Matched SDK traces at 320×240 show that the 4:4:4 input uses the
+same scratch layout as 4:2:0, chroma format 3 and twice the
+chroma pitch in the NVDEC setup. NVDEC reconstructs into native
+NV24 or P410. The following vendor VIC job loads the full-height,
+full-width interleaved chroma and converts it to a 4:2:0 display
+surface. Direct readback preserves the native sampling and uses
+the same measured block-linear layout.
+
+The 4:4:4 fixtures use CTB32 and one SPS short-term reference
+set. The tile descriptor uses the sequence CTB size. For an SPS-
+selected set the slice carries the POC and selection flag, which
+accounts for nine bits in the firmware skip field. The caller
+provides the single decoded SPS reference set, and the decoder
+matches its POC to a retained reconstruction before submission.
+
+All 32 native NV24 and P410 pictures at 320×240 and cropped
+854×480 matched FFmpeg byte for byte. Low bits beyond eight-bit
+precision appeared in every P410 component in every frame.
+Main and Main10 IDR regressions passed with the same backend.
+
+The SDK decode traces are under
+`state/vaapi-tegra-review/nvdec-hevc-444-reference` with a timestamp
+in the recognize-backend checkout. The current-reference pointer
+resolves the exact artifact directory.
+[NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
