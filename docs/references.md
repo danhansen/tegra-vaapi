@@ -2419,3 +2419,20 @@ The separate CPU readback and frame-hash checks take 5.19 seconds
 for Main and 10.65 seconds for Main10. These measurements include
 process startup. The 4K and NV12 VPP regressions and all 20 host
 tests passed.
+
+### Cacheable VIC readback
+
+`hevc-decode-8k-20261206T124547Z/cached-readback/` records a
+paired 8K test with identical Main and Main10 decoded pixels.
+The observer records successful cacheable NvMap IOVMM allocations
+with the `0xf010023` flags. With frame hashing enabled, the
+twelve-picture Main and Main10 runs drop from 5.00 and 10.13
+seconds to 2.87 and 5.62 seconds. A separate run with
+`hwdownload` and a null output omits frame hashing and drops
+from 4.750 and 9.969 seconds to 1.208 and 1.754 seconds.
+
+The cropped 8K, mixed NV12/P010 shared display, 4K to 8K to 4K
+and P010 precision regressions pass. The resolution cycle uses
+two readback allocations per display and retains the larger
+allocation when returning to 4K. All 20 host tests pass.
+[FFmpeg Tegra documentation of NvMap ioctl flags](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328552.html)

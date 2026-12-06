@@ -40,6 +40,7 @@ static int vp9_capture;
 static int vp9_segments;
 static int vp8_capture;
 static int block_submit;
+static int nvmap_capture;
 static atomic_int fail_first_gem;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
@@ -74,6 +75,7 @@ static void initialize(void)
     vp9_segments = getenv("TEGRA_DRM_VP9_SEGMENTS") != NULL;
     vp8_capture = getenv("TEGRA_DRM_VP8_SETUP") != NULL;
     block_submit = getenv("TEGRA_DRM_BLOCK_SUBMIT") != NULL;
+    nvmap_capture = getenv("TEGRA_DRM_NVMAP") != NULL;
     atomic_store(&fail_first_gem, getenv("TEGRA_DRM_FAIL_FIRST_GEM") != NULL);
     if (!path)
         return;
@@ -821,6 +823,23 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
 {
     int incoming_errno = errno;
     pthread_once(&initialize_once, initialize);
+    // R36 NvMap ALLOC includes a fifth word for the NUMA node.
+    if (log_file && nvmap_capture && request == _IOW('N', 3, uint32_t[5])) {
+        uint32_t allocation[5];
+        int captured = snapshot(arg, allocation, sizeof(allocation));
+        errno = incoming_errno;
+        int result = forward(fd, request, arg);
+        int result_errno = errno;
+        if (captured) {
+            flockfile(log_file);
+            prefix(atomic_fetch_add(&sequence, 1) + 1, fd, "nvmap.allocate");
+            fprintf(log_file, " heap=%#x flags=%#x rc=%d errno=%d\n",
+                    allocation[1], allocation[2], result, result < 0 ? result_errno : 0);
+            funlockfile(log_file);
+        }
+        errno = result_errno;
+        return result;
+    }
     if (request == DRM_IOCTL_TEGRA_GEM_CREATE && atomic_load(&fail_first_gem) &&
         is_tegra(fd) && atomic_exchange(&fail_first_gem, 0)) {
         if (log_file) {

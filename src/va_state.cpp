@@ -303,7 +303,7 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
         if (readback_ && readback_->size() < surface.layout.size())
             readback_.reset();
         if (!readback_)
-            readback_ = allocate(surface.layout);
+            readback_ = std::make_shared<GemBuffer>(device, surface.layout.size(), GemBuffer::Usage::readback);
         detile(surface, readback_, surface.layout,
                VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
         linear = readback_;

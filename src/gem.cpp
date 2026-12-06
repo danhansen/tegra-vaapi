@@ -45,7 +45,9 @@ constexpr auto nvmap_allocate = _IOW('N', 3, NvmapAllocate);
 constexpr auto nvmap_free = _IO('N', 4);
 constexpr auto nvmap_export = _IOWR('N', 15, NvmapHandle);
 constexpr std::uint32_t nvmap_iovmm = 1U << 30;
-constexpr std::uint32_t nvmap_write_combined_zeroed = (1U << 5) | 1;
+constexpr std::uint32_t nvmap_write_combined = 1;
+constexpr std::uint32_t nvmap_cacheable = 3;
+constexpr std::uint32_t nvmap_zeroed = 1U << 5;
 // Published NvBufSurfaceTag_VIDEO_CONVERT, encoded in the upper flag bits.
 constexpr std::uint32_t nvmap_video_convert_tag = 0x0f01U << 16;
 
@@ -66,7 +68,8 @@ struct NvmapBuffer {
     }
 };
 
-bool import_nvmap(const Ioctl &drm, std::size_t size, std::uint32_t &handle, void *&mapping, int &dma_buf)
+bool import_nvmap(const Ioctl &drm, std::size_t size, std::uint32_t &handle, void *&mapping, int &dma_buf,
+                  std::uint32_t cache_flags = nvmap_write_combined)
 {
     if (size > std::numeric_limits<std::uint32_t>::max())
         return false;
@@ -78,7 +81,7 @@ bool import_nvmap(const Ioctl &drm, std::size_t size, std::uint32_t &handle, voi
         return false;
     buffer.handle = create.handle;
 
-    NvmapAllocate allocate{buffer.handle, nvmap_iovmm, nvmap_write_combined_zeroed | nvmap_video_convert_tag, 0, -1};
+    NvmapAllocate allocate{buffer.handle, nvmap_iovmm, cache_flags | nvmap_zeroed | nvmap_video_convert_tag, 0, -1};
     if (::ioctl(buffer.device, nvmap_allocate, &allocate) < 0)
         return false;
     NvmapHandle exported{0, buffer.handle};
@@ -155,12 +158,17 @@ DrmDevice::~DrmDevice()
     close(fd_);
 }
 
-GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size)
+GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, Usage usage)
     : device_(std::move(device)), size_(size)
 {
     if (size_ == 0)
         throw std::invalid_argument("empty GEM buffer");
     const auto &ioctl = device_->ioctl();
+    // Readback copies are CPU reads after a fenced VIC write. NvMap's
+    // DMA-buf synchronization brackets the cacheable CPU access.
+    if (usage == Usage::readback && device_->allow_nvmap_ &&
+        import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_, nvmap_cacheable))
+        return;
     const bool prefer_nvmap = device_->prefer_nvmap_.load(std::memory_order_relaxed);
     if (prefer_nvmap && import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_))
         return;

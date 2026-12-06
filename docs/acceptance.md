@@ -519,6 +519,13 @@ per bit depth in display order across a 4K to 8K to 4K cycle.
 Require three VA contexts and one NVDEC job and VIC readback
 per output picture.
 
+For the cacheable staging gate, run the same 8K hash-only decode
+with the previous and candidate drivers. Enable `TEGRA_DRM_NVMAP`
+on the observer to verify the IOVMM cacheable allocation succeeds.
+Require identical frame hashes. Recheck cropped 8K, the 4K to 8K
+to 4K cycle and the mixed NV12/P010 readback test on one display.
+The size cycle should allocate once for 4K and once for 8K.
+
 ## Encode inventory
 
 | Family | Coverage required |

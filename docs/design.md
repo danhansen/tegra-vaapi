@@ -759,6 +759,18 @@ units. Preserve packed buffering-period and picture-timing SEI in
 the corresponding access unit. If supplied, write the packed access
 unit delimiter before the parameter sets. [NVIDIA NVENC rate-control ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
 
+## Cacheable CPU readback
+
+VIC writes semiplanar downloads into the display's shared readback
+staging buffer. The driver prefers a cacheable NvMap IOVMM allocation
+for that staging buffer and uses the normal GEM allocation path if
+the cacheable allocation cannot be imported. The readback mutex
+covers buffer growth, VIC completion and the CPU copy. The exported
+DMA-buf remains associated with the mapping. Begin-CPU-access
+invalidates the cache after the VIC fence, and end-CPU-access releases
+the CPU mapping reservation with the existing failure handling.
+The staging allocation is reused across images whose extents fit it.
+
 ## HEVC decode geometry through 8K
 
 Main and Main10 accept a coded extent through 7680×4352.
