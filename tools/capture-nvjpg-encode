@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s OBSERVER SDK_JPEG_ENCODE IMAGE SOFTWARE_FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+observer=$(realpath -- "$1")
+encoder=$(realpath -- "$2")
+image=$3
+decoder=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+{
+    uname -r
+    podman image inspect --format '{{.Id}}' "$image"
+    "$decoder" -version
+    sha256sum "$observer" "$encoder" "$decoder"
+} > "$out/manifest.txt"
+run=(podman run --pull=never --rm --network none --cap-drop ALL --group-add keep-groups
+    --security-opt label=disable --security-opt no-new-privileges
+    --device /dev/dri/renderD128 --device /dev/nvmap --device /dev/host1x-fence --device /dev/nvsciipc
+    --device /dev/nvgpu/igpu0/ctrl --device /dev/nvgpu/igpu0/power
+    -v "$out:/out" -v "$observer:/observer.so:ro" -v "$encoder:/sdk:ro" -e LD_LIBRARY_PATH=/opt/jetson/lib
+    --entrypoint /usr/bin/timeout "$image" -k 2 25)
+capture()
+{
+    local name=$1 size=$2 quality=$3 input=$4 cursor status=0
+    shift 4
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    "${run[@]}" /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVJPG=1 \
+        TEGRA_DRM_TRACE="/out/$name.drm.log" /sdk "/out/$input" "${size%x*}" "${size#*x}" \
+        "/out/$name.jpg" -quality "$quality" "$@" > "$out/$name.sdk.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$out/$name.kernel.log"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' \
+            "$out/$name.kernel.log"; then
+        exit 1
+    fi
+    if ((status)); then
+        tail -20 "$out/$name.sdk.log" >&2
+        exit "$status"
+    fi
+    "$decoder" -nostdin -hide_banner -loglevel info -xerror -threads 1 -c:v mjpeg -i "$out/$name.jpg" \
+        -f framemd5 "$out/$name.framemd5" > "$out/$name.decode.log" 2>&1
+    grep -Eq "Video: mjpeg [(]Baseline[)].*, yuvj420p[(,].* $size," "$out/$name.decode.log"
+    test "$(grep -c '^[0-9]' "$out/$name.framemd5")" -eq 1
+    printf '%s independently decoded a baseline JPEG\n' "$name"
+}
+for size in 320x240 854x480; do
+    ffmpeg -nostdin -hide_banner -v error -f lavfi -i "testsrc2=size=$size:rate=24" \
+        -frames:v 1 -an -vf scale=out_range=full -pix_fmt yuvj420p -f rawvideo "$out/$size.i420"
+    ffmpeg -nostdin -hide_banner -v error -f rawvideo -pixel_format yuv420p -video_size "$size" \
+        -i "$out/$size.i420" -frames:v 1 -pix_fmt nv12 -f rawvideo "$out/$size.nv12"
+    for quality in 50 75 90 100; do
+        # The sample accepts planar input files and populates an NV12 DMA buffer.
+        capture "$size-nv12-$quality" "$size" "$quality" "$size.i420" --encode-fd -f 2
+    done
+    capture "$size-i420-90" "$size" 90 "$size.i420" --encode-fd -f 1
+    capture "$size-buffer-90" "$size" 90 "$size.i420" --encode-buffer
+done
+(cd "$out" && sha256sum -- *.i420 *.nv12 *.jpg *.drm.log *.framemd5 > SHA256SUMS)

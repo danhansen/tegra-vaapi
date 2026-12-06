@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER SOFTWARE_FFMPEG SDK_CAPTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+decoder=$(realpath -- "$3")
+reference=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+{
+    uname -r
+    "$decoder" -version
+    sha256sum "$probe" "$observer" "$decoder"
+} > "$out/manifest.txt"
+for size in 320x240 854x480; do
+    for quality in 50 75 90 100; do
+        name="$out/$size-q$quality"
+        sdk="$reference/$size-nv12-$quality"
+        "$probe" --setup "${size%x*}" "${size#*x}" "$quality" "$name.setup" "$name.header"
+        python3 - "$sdk" "$name" <<'PY'
+from pathlib import Path
+import sys
+
+sdk, run = map(Path, sys.argv[1:])
+trace = sdk.with_suffix(".drm.log").read_text().splitlines()
+channels = {(parts[3], next(item for item in parts if item.startswith("ctx=")))
+            for line in trace if "class=0xc0 " in line for parts in [line.split()]}
+submit = {parts[2] for line in trace if " submit.begin " in line for parts in [line.split()]
+          if (parts[3], next(item for item in parts if item.startswith("ctx="))) in channels}
+setup, = (bytes.fromhex(line.split(" data ")[1]) for line in trace
+          if "config.before" in line and line.split()[2] in submit)
+if setup != run.with_suffix(".setup").read_bytes():
+    raise SystemExit("generated firmware setup differs from NVJPG capture")
+header = run.with_suffix(".header").read_bytes()
+if not sdk.with_suffix(".jpg").read_bytes().startswith(header):
+    raise SystemExit("generated JPEG markers differ from NVJPG capture")
+PY
+        cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        status=0
+        timeout -k 2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" "$probe" "$node" \
+            "${size%x*}" "${size#*x}" "$quality" "$reference/$size.nv12" "$name.jpg" > "$name.log" 2>&1 ||
+            status=$?
+        journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+        if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
+            exit 1
+        fi
+        if ((status)); then cat "$name.log" >&2; exit "$status"; fi
+        test "$("$tools/count-engine-submits" 0xc0 "$name.drm.log")" -eq 1
+        "$decoder" -nostdin -hide_banner -loglevel info -xerror -threads 1 -c:v mjpeg -i "$name.jpg" \
+            -pix_fmt yuvj420p -f rawvideo "$name.yuv" > "$name.decode.log" 2>&1
+        grep -Eq "Video: mjpeg [(]Baseline[)].*, yuvj420p[(,].* $size," "$name.decode.log"
+        if [[ $quality == 90 ]]; then cmp "$name.jpg" "$reference/$size-buffer-90.jpg"; fi
+        python3 - "$reference/$size.i420" "$name.yuv" "$size" "$quality" <<'PY'
+import math
+from pathlib import Path
+import sys
+
+source, result = (Path(path).read_bytes() for path in sys.argv[1:3])
+width, height = map(int, sys.argv[3].split("x"))
+quality = int(sys.argv[4])
+y = width * height
+if len(source) != len(result) or len(result) != 3 * y // 2:
+    raise SystemExit("incorrect JPEG reconstruction dimensions")
+minimum = {50: 28, 75: 32, 90: 38, 100: 60}[quality]
+scores = []
+for start, end in ((0, y), (y, 5 * y // 4), (5 * y // 4, len(result))):
+    mse = sum((a - b)**2 for a, b in zip(source[start:end], result[start:end])) / (end - start)
+    psnr = 10 * math.log10(255**2 / mse) if mse else math.inf
+    if psnr < minimum:
+        raise SystemExit(f"incorrect JPEG source fidelity: {psnr:.2f} dB")
+    scores.append(round(psnr, 2))
+print(sys.argv[3], quality, "Y/U/V PSNR", *scores)
+PY
+        sha256sum "$name.jpg" "$name.yuv" "$name.setup" "$name.header" "$name.drm.log" >> "$out/manifest.txt"
+    done
+done

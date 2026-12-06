@@ -623,3 +623,32 @@ reconstructions and coded data after context destruction. Stock
 FFmpeg exercises the same encode entrypoint and its own buffer
 negotiation. The independently decoded packets show the requested
 visible dimensions and keyframe cadence.
+
+### NVJPG baseline JPEG encode
+
+The running Xavier kernel binds NVJPG to DRM Host1x class 0xc0,
+version 0x19. The encoder uses application 2 and binds setup at
+0x708, status at 0x70c, entropy output at 0x710, and linear Y and UV
+at 0x714 and 0x718. The planar path binds V separately at 0x71c.
+The direct encoder owns these buffers until the completion fence
+and uses the reported entropy length and completed MCU rows to
+validate the output.
+
+The setup contains the visible extent, 16-aligned coded extent and
+byte pitches. Four canonical Huffman tables begin at 0x034, 0x064,
+0x464 and 0x494. Entries combine a 16-bit code and its bit length.
+The quantizers at 0x894 are 16-bit rounded reciprocals of the JPEG
+steps, stored column first. JPEG uses the same tables with the
+standard zig-zag order in the DQT marker. The SDK writes SOI, DQT,
+DHT, SOF0 and SOS in userspace, then appends the hardware scan and
+EOI. The direct path uses the same baseline 4:2:0 stream syntax and
+treats the input as full range.
+
+All eight sets of generated setup and header bytes matched their
+SDK captures at 320×240 and 854×480 at quality 50, 75, 90 and 100.
+Independent software decode verified each direct output. The
+quality-90 NV12 direct packets matched the SDK's planar CPU-input
+packets at both sizes. The reference setup captures are in
+`state/vaapi-tegra-review/nvjpg-encode-reference-20261206T050420Z`
+under recognize-backend.
+[NVIDIA NVJPG device binding](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/ca58a3dde621067333f481547db4afc587d7708a/Documentation/devicetree/bindings/gpu/host1x/nvidia,tegra210-nvjpg.yaml) · [ITU-T T.81 JPEG specification](https://www.w3.org/Graphics/JPEG/itu-t81.pdf)
