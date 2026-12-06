@@ -10,7 +10,20 @@
 
 namespace tegra {
 
-// Progressive H.264 Main constant-QP picture parameters.
+enum class NvencH264RateMode { vbr = 17, cbr = 18 };
+
+struct NvencH264RateControl {
+    NvencH264RateMode mode;
+    unsigned target_bps, peak_bps, buffer_bits, fps_256, intra_period;
+    std::optional<unsigned> initial_fullness{};
+    unsigned initial_qp = 0, min_qp = 0, max_qp = 0;
+
+    void validate() const;
+    bool operator==(const NvencH264RateControl &other) const;
+    bool operator!=(const NvencH264RateControl &other) const { return !(*this == other); }
+};
+
+// Progressive H.264 picture parameters.
 struct NvencIdrParameters {
     H264Headers headers{320, 240, 21, 8, 8, 4, 4};
     unsigned qp = 25;
@@ -18,6 +31,9 @@ struct NvencIdrParameters {
     bool repair_repeated_idr_id = false;
     H264PackedHeaders packed{};
     bool emit_packed_sps = false, emit_packed_pps = false;
+    std::optional<NvencH264RateControl> rate{};
+    bool reset_rate = false;
+    H264PackedPrefix prefix{};
 };
 
 struct NvencH264Result {
@@ -26,13 +42,6 @@ struct NvencH264Result {
 };
 
 using NvencH264Source = std::variant<Nv12Layout, Linear444>;
-
-enum class NvencH264RateMode { vbr = 17, cbr = 18 };
-
-struct NvencH264RateControl {
-    NvencH264RateMode mode;
-    unsigned target_bps, peak_bps, buffer_bits, fps_256, intra_period;
-};
 
 class NvencH264 {
 public:
@@ -78,6 +87,7 @@ private:
     std::optional<unsigned> last_idr_;
     std::shared_ptr<GemBuffer> last_reconstruction_;
     unsigned gop_frame_ = 0;
+    std::optional<NvencH264RateControl> active_rate_;
     std::vector<std::byte> active_headers_;
     bool ip_sequence_ = false;
 };

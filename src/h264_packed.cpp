@@ -44,11 +44,11 @@ public:
         return value;
     }
 
-    unsigned ue()
+    unsigned ue(unsigned limit = 16)
     {
         unsigned count = 0;
         while (!read(1))
-            require(++count <= 16, "packed H.264 Exp-Golomb value out of range");
+            require(++count <= limit, "packed H.264 Exp-Golomb value out of range");
         return (1U << count) - 1 + read(count);
     }
 
@@ -85,6 +85,21 @@ private:
     std::size_t cursor_ = 0;
 };
 
+void read_nal_hrd(RbspReader &bits, const H264Headers &headers)
+{
+    require(headers.packed_nal_hrd && bits.ue() == 0, "unsupported packed H.264 NAL HRD");
+    const auto &expected = *headers.packed_nal_hrd;
+    const auto bitrate_unit = 1ULL << (bits.read(4) + 6);
+    const auto buffer_unit = 1ULL << (bits.read(4) + 4);
+    const auto bitrate = (std::uint64_t(bits.ue(31)) + 1) * bitrate_unit;
+    const auto buffer = (std::uint64_t(bits.ue(31)) + 1) * buffer_unit;
+    require(bitrate <= expected.peak_bps && expected.peak_bps - bitrate < bitrate_unit &&
+            buffer <= expected.buffer_bits && expected.buffer_bits - buffer < buffer_unit,
+            "packed H.264 HRD disagrees with VA rate control");
+    require(!bits.read(1), "packed H.264 HRD filler mode is unsupported");
+    bits.read(20); // Delay and time-offset field lengths.
+}
+
 void read_vui(RbspReader &bits, H264Headers &headers)
 {
     H264Vui parsed;
@@ -118,7 +133,12 @@ void read_vui(RbspReader &bits, H264Headers &headers)
             require(std::uint64_t(parsed.tick) * headers.vui->scale ==
                     std::uint64_t(parsed.scale) * headers.vui->tick, "packed H.264 timing differs from VA parameters");
     }
-    require(!bits.read(1) && !bits.read(1), "packed H.264 HRD is unsupported for CQP");
+    const bool nal_hrd = bits.read(1);
+    if (nal_hrd)
+        read_nal_hrd(bits, headers);
+    require(!bits.read(1), "packed H.264 VCL HRD is unsupported");
+    if (nal_hrd)
+        bits.read(1); // Low-delay HRD flag.
     bits.read(1); // pic_struct_present_flag.
     if (bits.read(1)) {
         bits.read(1); // Motion vectors over picture boundaries.
@@ -202,12 +222,10 @@ void validate_pps(const std::vector<std::byte> &nal, const H264Headers &expected
         require(!expected.transform8x8, "missing packed H.264 8x8 transform flag");
     bits.end();
 }
-}  // namespace
-
-H264PackedHeaders split_h264_packed_headers(const std::vector<std::byte> &bytes, bool escaped)
+template<class Consume>
+void packed_nals(const std::vector<std::byte> &bytes, bool escaped, Consume consume)
 {
     require(bytes.size() <= 8192, "packed H.264 header exceeds limit");
-    H264PackedHeaders result;
     const auto it = std::search(bytes.begin(), bytes.end(), prefix3.begin(), prefix3.end());
     require(it != bytes.end() && std::all_of(bytes.begin(), it, [](std::byte b) { return b == std::byte{0}; }),
             "packed H.264 header lacks an Annex B start code");
@@ -217,14 +235,10 @@ H264PackedHeaders split_h264_packed_headers(const std::vector<std::byte> &bytes,
         auto end = next;
         while (end != start && end[-1] == std::byte{0})
             --end;
-        require(end - start >= 2, "empty packed H.264 parameter set");
+        require(end - start >= 2, "empty packed H.264 NAL");
         const auto header = std::to_integer<unsigned>(*start);
-        const auto kind = header & 31;
-        require((kind == 7 || kind == 8) && !(header & 128) && (header & 96),
-                "expected packed H.264 SPS or PPS");
-        auto &nal = kind == 7 ? result.sps : result.pps;
-        require(nal.empty(), "duplicate packed H.264 parameter set");
-        nal.assign(prefix4.begin(), prefix4.end());
+        require(!(header & 128), "invalid packed H.264 NAL header");
+        std::vector<std::byte> nal(prefix4.begin(), prefix4.end());
         nal.push_back(*start++);
         unsigned zeros = 0;
         for (auto i = start; i != end; ++i) {
@@ -235,10 +249,41 @@ H264PackedHeaders split_h264_packed_headers(const std::vector<std::byte> &bytes,
             nal.push_back(*i);
             zeros = *i == std::byte{0} ? zeros + 1 : 0;
         }
+        consume(header, std::move(nal));
         if (next == bytes.end())
             break;
         start = next + prefix3.size();
     }
+}
+
+}  // namespace
+
+H264PackedHeaders split_h264_packed_headers(const std::vector<std::byte> &bytes, bool escaped)
+{
+    H264PackedHeaders result;
+    packed_nals(bytes, escaped, [&](unsigned header, std::vector<std::byte> nal) {
+        const auto kind = header & 31;
+        require((kind == 7 || kind == 8) && (header & 96), "expected packed H.264 SPS or PPS");
+        auto &target = kind == 7 ? result.sps : result.pps;
+        require(target.empty(), "duplicate packed H.264 parameter set");
+        target = std::move(nal);
+    });
+    return result;
+}
+
+H264PackedPrefix split_h264_packed_prefix(const std::vector<std::byte> &bytes, bool escaped)
+{
+    H264PackedPrefix result;
+    packed_nals(bytes, escaped, [&](unsigned header, std::vector<std::byte> nal) {
+        const auto kind = header & 31;
+        require((kind == 6 || kind == 9) && !(header & 96), "expected packed H.264 SEI or AUD");
+        if (kind == 9) {
+            require(result.aud.empty() && result.sei.empty(), "misordered packed H.264 AUD");
+            result.aud = std::move(nal);
+        } else {
+            result.sei.insert(result.sei.end(), nal.begin(), nal.end());
+        }
+    });
     return result;
 }
 

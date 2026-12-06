@@ -17,8 +17,13 @@ struct geometry {
     unsigned width, height, coded_width, coded_height, level, rate;
 };
 
+struct rate_update {
+    unsigned bitrate, buffer, fullness, reset;
+};
+
 static VAStatus submit(VADisplay display, VAContextID context, VASurfaceID input,
-                       VASurfaceID reconstruction, VABufferID coded, struct geometry g)
+                       VASurfaceID reconstruction, VABufferID coded, struct geometry g,
+                       const struct rate_update *update)
 {
     VAEncSequenceParameterBufferH264 sequence = {
         .level_idc = g.level, .intra_period = 1, .intra_idr_period = 1, .ip_period = 1,
@@ -53,7 +58,7 @@ static VAStatus submit(VADisplay display, VAContextID context, VASurfaceID input
         slice.RefPicList1[i].picture_id = VA_INVALID_SURFACE;
     }
 
-    VABufferID params[4];
+    VABufferID params[6];
     VA(vaCreateBuffer(display, context, VAEncSequenceParameterBufferType,
                       sizeof(sequence), 1, &sequence, &params[0]));
     VA(vaCreateBuffer(display, context, VAEncPictureParameterBufferType,
@@ -68,6 +73,25 @@ static VAStatus submit(VADisplay display, VAContextID context, VASurfaceID input
         } misc = {VAEncMiscParameterTypeFrameRate, {.framerate = g.rate}};
         VA(vaCreateBuffer(display, context, VAEncMiscParameterBufferType,
                           sizeof(misc), 1, &misc, &params[count++]));
+    }
+    if (update) {
+        struct {
+            VAEncMiscParameterType type;
+            VAEncMiscParameterRateControl settings;
+        } rate = {VAEncMiscParameterTypeRateControl, {
+            .bits_per_second = update->bitrate, .target_percentage = 100,
+            .rc_flags.bits.reset = update->reset,
+        }};
+        struct {
+            VAEncMiscParameterType type;
+            VAEncMiscParameterHRD parameters;
+        } hrd = {VAEncMiscParameterTypeHRD, {
+            .initial_buffer_fullness = update->fullness, .buffer_size = update->buffer,
+        }};
+        VA(vaCreateBuffer(display, context, VAEncMiscParameterBufferType,
+                          sizeof(rate), 1, &rate, &params[count++]));
+        VA(vaCreateBuffer(display, context, VAEncMiscParameterBufferType,
+                          sizeof(hrd), 1, &hrd, &params[count++]));
     }
     VA(vaBeginPicture(display, context, input));
     VA(vaRenderPicture(display, context, params, count));
@@ -122,10 +146,10 @@ static void cropped(VADisplay display, VAConfigID config, struct geometry g,
                       3 * g.coded_width * g.coded_height + 65536, 1, NULL, &coded));
     struct geometry invalid_rate = g;
     invalid_rate.rate = 120;
-    CHECK(submit(display, context, source, reconstruction, coded, invalid_rate) ==
+    CHECK(submit(display, context, source, reconstruction, coded, invalid_rate, NULL) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
     CHECK(vaSyncBuffer(display, coded, 0) == VA_STATUS_ERROR_INVALID_BUFFER);
-    VA(submit(display, context, source, reconstruction, coded, g));
+    VA(submit(display, context, source, reconstruction, coded, g, NULL));
     VA(vaDestroyContext(display, context));
     VA(vaSyncBuffer(display, coded, VA_TIMEOUT_INFINITE));
     VA(vaMapBuffer(display, coded, &mapped));
@@ -152,7 +176,8 @@ static void cropped(VADisplay display, VAConfigID config, struct geometry g,
 
 int main(int argc, char **argv)
 {
-    CHECK(argc <= 2 || argc == 5);
+    const int rate_reset = argc == 3 && !strcmp(argv[2], "--rate-reset");
+    CHECK(argc <= 2 || argc == 5 || rate_reset);
     const char *node = argc > 1 ? argv[1] : "/dev/dri/renderD128";
     int fd = open(node, O_RDWR | O_CLOEXEC);
     CHECK(fd >= 0);
@@ -160,9 +185,9 @@ int main(int argc, char **argv)
     CHECK(display);
     int major, minor;
     VA(vaInitialize(display, &major, &minor));
-    VAConfigAttrib cqp = {.type = VAConfigAttribRateControl, .value = VA_RC_CQP};
+    VAConfigAttrib rate = {.type = VAConfigAttribRateControl, .value = rate_reset ? VA_RC_CBR : VA_RC_CQP};
     VAConfigID config;
-    VA(vaCreateConfig(display, VAProfileH264Main, VAEntrypointEncSlice, &cqp, 1, &config));
+    VA(vaCreateConfig(display, VAProfileH264Main, VAEntrypointEncSlice, &rate, 1, &config));
     VAConfigAttrib reported[16];
     VAProfile profile;
     VAEntrypoint entrypoint;
@@ -207,17 +232,46 @@ int main(int argc, char **argv)
     VA(vaUnmapBuffer(display, image.buf));
     VA(vaPutImage(display, surfaces[0], image.image_id, 0, 0, width, height, 0, 0, width, height));
 
+    if (rate_reset) {
+        const struct rate_update cases[] = {
+            {250000, 500000, 100000, 0},
+            {250000, 500000, 100000, 0},
+            {350000, 700000, 175000, 0},
+            {350000, 700000, 175000, 1},
+        };
+        VABufferID coded[sizeof(cases) / sizeof(cases[0])];
+        const struct geometry g = {width, height, width, height, 21, 24};
+        for (unsigned i = 0; i < sizeof(coded) / sizeof(coded[0]); ++i) {
+            VA(vaCreateBuffer(display, context, VAEncCodedBufferType, 3 * luma + 65536, 1, NULL, &coded[i]));
+            VA(submit(display, context, surfaces[0], surfaces[1 + i % 3], coded[i], g, &cases[i]));
+        }
+        for (unsigned i = 0; i < sizeof(coded) / sizeof(coded[0]); ++i) {
+            VA(vaSyncBuffer(display, coded[i], VA_TIMEOUT_INFINITE));
+            VA(vaMapBuffer(display, coded[i], &mapped));
+            const VACodedBufferSegment *segment = mapped;
+            CHECK(segment->size && !segment->next);
+            VA(vaUnmapBuffer(display, coded[i]));
+            VA(vaDestroyBuffer(display, coded[i]));
+        }
+        VA(vaDestroyContext(display, context));
+        VA(vaDestroyImage(display, image.image_id));
+        VA(vaDestroySurfaces(display, surfaces, 4));
+        VA(vaTerminate(display));
+        close(fd);
+        return 0;
+    }
+
     VABufferID coded[3];
     for (unsigned i = 0; i < 3; ++i)
         VA(vaCreateBuffer(display, context, VAEncCodedBufferType, i == 1 ? 4 : 4096, 1, NULL, &coded[i]));
     VASurfaceID wrong_format;
     VA(vaCreateSurfaces(display, VA_RT_FORMAT_YUV420_10, width, height, &wrong_format, 1, NULL, 0));
     CHECK(submit(display, context, surfaces[0], wrong_format, coded[0],
-                 (struct geometry){width, height, width, height, 21, 0}) == VA_STATUS_ERROR_INVALID_SURFACE);
+                 (struct geometry){width, height, width, height, 21, 0}, NULL) == VA_STATUS_ERROR_INVALID_SURFACE);
     VA(vaDestroySurfaces(display, &wrong_format, 1));
     for (unsigned i = 0; i < 3; ++i)
         VA(submit(display, context, surfaces[0], surfaces[i + 1], coded[i],
-                  (struct geometry){width, height, width, height, 21, 0}));
+                  (struct geometry){width, height, width, height, 21, 0}, NULL));
     VA(vaDestroyContext(display, context));
     VAStatus poll = vaSyncBuffer(display, coded[0], 0);
     CHECK(poll == VA_STATUS_SUCCESS || poll == VA_STATUS_ERROR_TIMEDOUT);

@@ -125,6 +125,7 @@ struct Config {
     VAEntrypoint entrypoint;
     unsigned formats;
     unsigned packed_headers;
+    unsigned rate_control;
 };
 
 struct DecodeSession {
@@ -143,8 +144,9 @@ struct DecodeSession {
 };
 
 struct EncodeSession {
-    EncodeSession(unsigned width, unsigned height) : coded_width(width), coded_height(height) {}
-    const unsigned coded_width, coded_height;
+    EncodeSession(unsigned width, unsigned height, unsigned rc = VA_RC_CQP)
+        : coded_width(width), coded_height(height), rc_mode(rc) {}
+    const unsigned coded_width, coded_height, rc_mode;
 
     // These fields are used only by the display worker.
     std::unique_ptr<NvencH264> encoder;
@@ -204,6 +206,8 @@ struct Picture {
     H264PackedHeaders encode_headers;
     std::vector<std::byte> encode_header_bytes;
     std::optional<std::uint32_t> encode_frame_rate;
+    std::optional<VAEncMiscParameterRateControl> h264_rate;
+    std::optional<VAEncMiscParameterHRD> h264_hrd;
     std::vector<DecodeReference> retained;
 
     void reset()

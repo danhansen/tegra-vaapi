@@ -352,10 +352,14 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
             }
         }
         switch (type) {
-        case VAConfigAttribRateControl: return VA_RC_CQP;
+        case VAConfigAttribRateControl:
+            return h264_profile(profile) ? VA_RC_CQP | VA_RC_CBR | VA_RC_VBR : VA_RC_CQP;
         case VAConfigAttribEncMaxRefFrames: return 1;
         case VAConfigAttribEncPackedHeaders:
-            return (h264_profile(profile) || profile == h264_high444_profile)
+            if (h264_profile(profile))
+                return VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_PICTURE |
+                       VA_ENC_PACKED_HEADER_MISC | VA_ENC_PACKED_HEADER_RAW_DATA;
+            return profile == h264_high444_profile
                 ? VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_PICTURE : 0;
         case VAConfigAttribEncMaxSlices: return 1;
         default: break;
@@ -455,6 +459,7 @@ VAStatus create_config(VADriverContextP ctx, VAProfile profile, VAEntrypoint ent
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     auto formats = config_value(profile, entrypoint, VAConfigAttribRTFormat);
     unsigned packed_headers = 0;
+    unsigned rc_mode = entrypoint == VAEntrypointEncPicture ? VA_RC_NONE : VA_RC_CQP;
     for (int index = 0; index < count; ++index) {
         const auto &requested = attrs[index];
         if (requested.type == VAConfigAttribRTFormat) {
@@ -466,16 +471,19 @@ VAStatus create_config(VADriverContextP ctx, VAProfile profile, VAEntrypoint ent
             if (available == VA_ATTRIB_NOT_SUPPORTED || (requested.value & ~available))
                 return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
             packed_headers = requested.value;
-        } else if (profile == VAProfileJPEGBaseline && requested.type == VAConfigAttribRateControl) {
-            if (requested.value != VA_RC_NONE && requested.value != VA_RC_CQP)
+        } else if (requested.type == VAConfigAttribRateControl) {
+            const auto available = config_value(profile, entrypoint, requested.type);
+            if (available == VA_ATTRIB_NOT_SUPPORTED || !requested.value ||
+                (requested.value & (requested.value - 1)) || (requested.value & ~available))
                 return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
+            rc_mode = requested.value;
         } else {
             const auto value = config_value(profile, entrypoint, requested.type);
             if (value == VA_ATTRIB_NOT_SUPPORTED || value != requested.value)
                 return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
         }
     }
-    *id = display(ctx).configs.insert(std::make_shared<Config>(Config{profile, entrypoint, formats, packed_headers}));
+    *id = display(ctx).configs.insert(std::make_shared<Config>(Config{profile, entrypoint, formats, packed_headers, rc_mode}));
     return VA_STATUS_SUCCESS;
 }
 
@@ -499,7 +507,9 @@ VAStatus query_config(VADriverContextP ctx, VAConfigID id, VAProfile *profile,
         const auto value = type == VAConfigAttribRTFormat
             ? config->formats : type == VAConfigAttribEncPackedHeaders &&
                 (*entrypoint == VAEntrypointEncSlice || *entrypoint == VAEntrypointEncPicture)
-                ? config->packed_headers : config_value(*profile, *entrypoint, type);
+                ? config->packed_headers : type == VAConfigAttribRateControl &&
+                    (*entrypoint == VAEntrypointEncSlice || *entrypoint == VAEntrypointEncPicture)
+                    ? config->rate_control : config_value(*profile, *entrypoint, type);
         if (value != VA_ATTRIB_NOT_SUPPORTED)
             attrs[(*count)++] = {type, value};
     }
@@ -706,7 +716,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         if (decode)
             context->decode = std::make_shared<DecodeSession>(width, height);
         if (encode || (jpeg && !decode))
-            context->encode = std::make_shared<EncodeSession>(width, height);
+            context->encode = std::make_shared<EncodeSession>(width, height, selected->rate_control);
         *id = state.contexts.insert(std::move(context));
         return VA_STATUS_SUCCESS;
     });
@@ -990,7 +1000,7 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
                 return picture->jpeg->append(buffer.type, buffer.element_size, buffer.bytes);
             if (picture->h264_encode)
                 return picture->h264_encode->append(buffer.type, buffer.element_size, buffer.bytes,
-                                                    picture->packed_headers);
+                                                    picture->packed_headers, picture->encode->rc_mode);
             if (picture->vp9_encode)
                 return picture->vp9_encode->append(buffer.type, buffer.element_size, buffer.bytes);
             if (picture->jpeg_encode)

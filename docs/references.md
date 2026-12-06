@@ -2260,7 +2260,31 @@ Native average rates range from 8.3 to 11.6 percent above target at
 the tested settings, within the gate's 15 percent tolerance.
 Independent software decoding matches all 768 reconstructed
 pictures byte for byte. The 12-picture CQP regression and all 20
-host tests also pass. These results qualify the native path. VA
-rate-control negotiation remains open.
+host tests also pass. These runs qualified the native path before the VA integration.
 
 [Jetson Xavier NX encode controls](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html) · [NVENC control and persistent state definitions](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
+
+
+### VA-API H.264 CBR, VBR and packed HRD
+
+`h264-rate-control/va-qualified/` contains eight stock FFmpeg
+CBR and VBR runs on Xavier. All 768 output pictures decode
+independently. Every run uses the expected firmware mode and
+rate-control fields, preserves all four requested IDRs and
+matches the requested initial VBV fullness. The process buffer
+continues across ordinary GOP boundaries. The retained packed
+SPS and SEI carry NAL HRD, four buffering periods and timing
+for all 96 pictures per run. Average rates were 8.0 to 12.2
+percent above the requested targets in the four-GOP clips.
+
+`va-extra/` also qualifies Constrained Baseline VBR, cropped
+854×480 High CBR with 30000/1001 SPS timing and QP limits 22–35,
+and Main CQP. In the High case, the firmware average QPs range
+from 32 to 34. The separate `va-rate-reset/` libva test queues
+four pictures before synchronizing the coded buffers. Unchanged
+settings retain the preceding process state. Changed parameters
+and an explicit reset independently reseed it using the new
+fullness. The existing native and VA CQP regressions and all
+20 host tests pass.
+
+[libva rate-control and HRD parameters](https://github.com/intel/libva/blob/master/va/va.h)

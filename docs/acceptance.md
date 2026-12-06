@@ -523,9 +523,20 @@ reference capture. Require 96 output pictures, IDRs at the requested
 state, and rate-control state reuse after each fence. Compare the
 full software decode with the NVENC reconstruction byte for byte.
 Require QP to vary and the four-GOP clip average to fall within
-15 percent of its target at the tested operating points. Separately
-verify the VA configuration switch and rate-control parameters before
-advertising these modes through libva.
+15 percent of its target at the tested operating points.
+
+Run `tools/check-vaapi-h264-rate-control` on the same eight
+captures through stock FFmpeg. Require successful CBR or VBR
+negotiation, 96 NVENC and VIC jobs per clip, an independent software
+decode of all pictures, the requested IDR cadence, and the same
+average bitrate tolerance. Check the expected firmware rate fields,
+initial VBV fullness and persistence of the process buffer across
+unchanged GOPs. Require client-supplied NAL HRD, buffering-period
+SEI and picture timing in the encoded stream. Run
+`va-nvenc-xavier DRM_NODE --rate-reset` under the fenced RC observer
+to check queued reconfiguration and explicit reset. The trace must
+retain the preceding state after an unchanged request and reseed
+with the updated fullness after each change or reset.
 
 Run `tools/check-nvenc-h264-lossless` for direct AVC High 4:4:4
 Predictive. Verify one I and seven P pictures, profile 244, CAVLC,

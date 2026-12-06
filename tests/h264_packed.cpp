@@ -83,6 +83,18 @@ int main()
         const std::vector<B> normalized{B{0}, B{0}, B{0}, B{1}, B{0x67}, B{0x12}, B{0}, B{0}, B{3}, B{1}, B{0x80}};
         require(split_h264_packed_headers(raw, false).sps == normalized);
         rejects([&] { split_h264_packed_headers(raw, true); });
+
+        const std::vector<B> aud{B{0}, B{0}, B{0}, B{1}, B{0x09}, B{0xf0}};
+        const std::vector<B> sei{B{0}, B{0}, B{0}, B{1}, B{0x06}, B{0x80}};
+        auto prefix = aud;
+        prefix.insert(prefix.end(), sei.begin(), sei.end());
+        const auto parsed = split_h264_packed_prefix(prefix, true);
+        require(parsed.aud == aud && parsed.sei == sei);
+        auto wrong_order = sei;
+        wrong_order.insert(wrong_order.end(), aud.begin(), aud.end());
+        rejects([&] { split_h264_packed_prefix(wrong_order, true); });
+        const std::vector<B> slice{B{0}, B{0}, B{1}, B{0x65}, B{0x80}};
+        rejects([&] { split_h264_packed_prefix(slice, true); });
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

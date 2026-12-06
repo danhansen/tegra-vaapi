@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 
 namespace tegra::va {
@@ -15,6 +16,17 @@ VAStatus copy_record(std::optional<T> &value, unsigned element_size,
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     T data;
     std::memcpy(&data, bytes.data(), sizeof(data));
+    value = data;
+    return VA_STATUS_SUCCESS;
+}
+
+template<class T>
+VAStatus copy_misc(std::optional<T> &value, const std::vector<std::byte> &bytes)
+{
+    if (value || bytes.size() != sizeof(VAEncMiscParameterBuffer) + sizeof(T))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    T data{};
+    std::memcpy(&data, bytes.data() + sizeof(VAEncMiscParameterBuffer), sizeof(T));
     value = data;
     return VA_STATUS_SUCCESS;
 }
@@ -38,7 +50,7 @@ bool progressive_picture(const VAPictureH264 &picture, unsigned frame)
 }  // namespace
 
 VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
-                                  const std::vector<std::byte> &bytes, unsigned packed_modes)
+                                  const std::vector<std::byte> &bytes, unsigned packed_modes, unsigned rc_mode)
 {
     if (packed_parameter && type != VAEncPackedHeaderDataBufferType)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -58,7 +70,9 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
                                   (packed_modes & VA_ENC_PACKED_HEADER_SEQUENCE);
             const bool picture = meta.type == VAEncPackedHeaderPicture &&
                                  (packed_modes & VA_ENC_PACKED_HEADER_PICTURE);
-            if ((sequence || picture) && meta.has_emulation_bytes <= 1 && meta.bit_length &&
+            const bool raw = meta.type == VAEncPackedHeaderRawData &&
+                             (packed_modes & (VA_ENC_PACKED_HEADER_RAW_DATA | VA_ENC_PACKED_HEADER_MISC));
+            if ((sequence || picture || raw) && meta.has_emulation_bytes <= 1 && meta.bit_length &&
                 meta.bit_length <= 8192 * 8 && meta.bit_length % 8 == 0)
                 return VA_STATUS_SUCCESS;
         }
@@ -67,6 +81,17 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
     case VAEncPackedHeaderDataBufferType: {
         if (!packed_parameter || element_size != bytes.size() || bytes.size() != packed_parameter->bit_length / 8)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
+        if (packed_parameter->type == VAEncPackedHeaderRawData) {
+            auto incoming = split_h264_packed_prefix(bytes, packed_parameter->has_emulation_bytes);
+            if ((!incoming.aud.empty() && (!prefix.aud.empty() || !prefix.sei.empty())) ||
+                prefix.sei.size() + incoming.sei.size() + prefix.aud.size() + incoming.aud.size() > 8192)
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            if (!incoming.aud.empty())
+                prefix.aud = std::move(incoming.aud);
+            prefix.sei.insert(prefix.sei.end(), incoming.sei.begin(), incoming.sei.end());
+            packed_parameter.reset();
+            return VA_STATUS_SUCCESS;
+        }
         auto incoming = split_h264_packed_headers(bytes, packed_parameter->has_emulation_bytes);
         const bool sequence = packed_parameter->type == VAEncPackedHeaderSequence;
         if ((sequence && incoming.sps.empty()) || (!sequence && !incoming.sps.empty()) ||
@@ -84,16 +109,21 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
         if (bytes.size() < sizeof(misc) || element_size != bytes.size())
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         std::memcpy(&misc, bytes.data(), sizeof(misc));
-        if (misc != VAEncMiscParameterTypeFrameRate)
-            return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
-        if (frame_rate || bytes.size() != sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterFrameRate))
-            return VA_STATUS_ERROR_INVALID_PARAMETER;
-        VAEncMiscParameterFrameRate rate{};
-        std::memcpy(&rate, bytes.data() + sizeof(VAEncMiscParameterBuffer), sizeof(rate));
-        if (!(rate.framerate & 0xffff) || rate.framerate_flags.value)
-            return VA_STATUS_ERROR_INVALID_PARAMETER;
-        frame_rate = rate.framerate;
-        return VA_STATUS_SUCCESS;
+        if (misc == VAEncMiscParameterTypeFrameRate) {
+            std::optional<VAEncMiscParameterFrameRate> rate;
+            if (frame_rate || copy_misc(rate, bytes) != VA_STATUS_SUCCESS ||
+                !(rate->framerate & 0xffff) || rate->framerate_flags.value)
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            frame_rate = rate->framerate;
+            return VA_STATUS_SUCCESS;
+        }
+        if (rc_mode == VA_RC_CBR || rc_mode == VA_RC_VBR) {
+            if (misc == VAEncMiscParameterTypeRateControl)
+                return copy_misc(rate_control, bytes);
+            if (misc == VAEncMiscParameterTypeHRD)
+                return copy_misc(hrd, bytes);
+        }
+        return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
     }
     default:
         return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
@@ -181,8 +211,6 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     };
     if (seq.vui_parameters_present_flag) {
         const auto flags = seq.vui_fields.bits;
-        if (flags.low_delay_hrd_flag)
-            throw std::invalid_argument("HRD is unsupported for H.264 CQP");
         parameters.headers.vui = H264Vui{
             flags.aspect_ratio_info_present_flag != 0, flags.timing_info_present_flag != 0,
             flags.bitstream_restriction_flag != 0, flags.fixed_frame_rate_flag != 0,
@@ -218,7 +246,39 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     parameters.packed.pps = packed.pps.empty() ? previous_headers.pps : packed.pps;
     if ((packed_modes & VA_ENC_PACKED_HEADER_PICTURE) && parameters.packed.pps.empty())
         throw std::invalid_argument("missing packed H.264 picture data");
+    parameters.prefix = prefix;
     return parameters;
+}
+
+NvencH264RateControl h264_rate_control(unsigned rc_mode, const VAEncSequenceParameterBufferH264 &sequence,
+                                      const H264Headers &headers, const VAEncMiscParameterRateControl &rate,
+                                      const std::optional<VAEncMiscParameterHRD> &hrd)
+{
+    const bool cbr = rc_mode == VA_RC_CBR;
+    // FFmpeg explicitly disables per-macroblock control. The native modes
+    // adjust QP per row. The quality factors apply to other VA modes.
+    constexpr unsigned supported_flags = 1U | (2U << 3);
+    if ((!cbr && (!rate.target_percentage || rate.target_percentage > 100)) || rate.basic_unit_size ||
+        (rate.rc_flags.value & ~supported_flags) || rate.target_frame_size)
+        throw std::invalid_argument("unsupported VA H.264 rate-control parameters");
+    const auto target = cbr ? rate.bits_per_second :
+        static_cast<unsigned>(std::uint64_t(rate.bits_per_second) * rate.target_percentage / 100);
+    const auto window = std::uint64_t(target) * rate.window_size / 1000;
+    const auto buffer = hrd && hrd->buffer_size ? hrd->buffer_size :
+        (window ? window : 2ULL * rate.bits_per_second);
+    const auto &vui = headers.vui;
+    const auto fps_256 = vui && vui->timing ? std::uint64_t(vui->scale) * 128 / vui->tick : 24U * 256;
+    if (buffer > std::numeric_limits<unsigned>::max() || fps_256 > std::numeric_limits<unsigned>::max())
+        throw std::invalid_argument("VA H.264 rate-control parameters overflow the firmware record");
+    NvencH264RateControl control{
+        cbr ? NvencH264RateMode::cbr : NvencH264RateMode::vbr,
+        target, rate.bits_per_second, static_cast<unsigned>(buffer), static_cast<unsigned>(fps_256),
+        sequence.intra_period, hrd && hrd->buffer_size ? std::optional<unsigned>{hrd->initial_buffer_fullness}
+                                                       : std::nullopt,
+        rate.initial_qp, rate.min_qp, rate.max_qp,
+    };
+    control.validate();
+    return control;
 }
 
 }  // namespace tegra::va

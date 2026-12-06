@@ -16,6 +16,10 @@ struct H264Vui {
     unsigned mv_horizontal = 0, mv_vertical = 0;
 };
 
+struct H264Hrd {
+    unsigned peak_bps, buffer_bits;
+};
+
 struct H264Headers {
     unsigned width, height;
     unsigned level;
@@ -30,6 +34,7 @@ struct H264Headers {
     unsigned profile_idc = 77;
     bool transform8x8 = false;
     bool constrained_high = false;
+    std::optional<H264Hrd> packed_nal_hrd{};
     bool baseline() const { return profile_idc == 66; }
     bool high() const { return profile_idc == 100; }
     bool lossless_444() const { return profile_idc == 244; }

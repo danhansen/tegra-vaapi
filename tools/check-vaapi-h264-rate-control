@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_H264_FFMPEG OBSERVER REFERENCE_CAPTURE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+decoder=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+reference=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$decoder" "$observer" \
+        "$reference/source.nv12" "$reference/cases.txt"
+} > "$out/manifest.txt"
+
+while read -r name mode avg peak vbv fps; do
+    run="$out/$name"
+    mkdir -m 700 -- "$run"
+    if [[ $mode == cbr ]]; then
+        fullness=$((vbv / 5))
+    elif [[ $mode == vbr ]]; then
+        fullness=$((vbv / 10))
+    else
+        exit 2
+    fi
+    encode=("$ffmpeg" -nostdin -hide_banner -nostats -v verbose -xerror -init_hw_device "vaapi=tegra:$node"
+            -filter_hw_device tegra -f rawvideo -pix_fmt nv12 -video_size 320x240 -framerate "$fps"
+            -i "$reference/source.nv12" -vf hwupload -an -c:v h264_vaapi -profile:v main -rc_mode "${mode^^}"
+            -g 24 -bf 0 -b:v "$avg" -maxrate:v "$peak" -bufsize:v "$vbv" -rc_init_occupancy "$fullness" -async_depth 1)
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "${encode[@]}" -frames:v 1 -f null - > "$run/guard.log" 2>&1; then
+        printf '%s encoded with engine submissions blocked\n' "$name" >&2
+        exit 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$run/guard.drm.log" || { tail -30 "$run/guard.log" >&2; exit 1; }
+    test "$("$tools/count-engine-submits" 0x21 "$run/guard.drm.log")" -eq 0
+
+    journalctl -k -n 1 --show-cursor --no-pager > "$run/kernel.cursor"
+    cursor=$(sed -n 's/^-- cursor: //p' "$run/kernel.cursor")
+    test -n "$cursor"
+    result=0
+    timeout -k 2 40 env LD_PRELOAD="$observer" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 TEGRA_DRM_NVENC_RC=1 \
+        TEGRA_DRM_TRACE="$run/va.drm.log" LIBVA_TRACE="$run/va" \
+        "${encode[@]}" -f h264 "$run/va.h264" > "$run/va.log" 2>&1 || result=$?
+    journalctl -k --after-cursor "$cursor" --no-pager > "$run/kernel.log"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then
+        cat "$run/kernel.log" >&2
+        exit 1
+    fi
+    if (( result != 0 )); then
+        tail -25 "$run/va.log" >&2
+        exit "$result"
+    fi
+    test "$("$tools/count-engine-submits" 0x21 "$run/va.drm.log")" -eq 96
+    test "$("$tools/count-engine-submits" 0x5d "$run/va.drm.log")" -eq 96
+    "$decoder" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$run/va.h264" \
+        -an -fps_mode passthrough -pix_fmt nv12 -c:v rawvideo -threads:v 1 -f rawvideo "$run/software.nv12"
+    test "$(stat -c %s "$run/software.nv12")" -eq "$((96 * 320 * 240 * 3 / 2))"
+    "$ffmpeg" -nostdin -v info -xerror -i "$run/va.h264" -map 0:v:0 -c copy \
+        -bsf:v trace_headers -f null - > "$run/headers.log" 2>&1
+    python3 -I -B - "$run" "$reference/$name" "$mode" "$avg" "$vbv" "$fps" "$fullness" <<'PY'
+from collections import defaultdict
+from pathlib import Path
+import re
+import sys
+
+out, reference = map(Path, sys.argv[1:3])
+mode = sys.argv[3]
+target, buffer_bits, fps, fullness = map(int, sys.argv[4:])
+
+
+def capture(path):
+    jobs = defaultdict(dict)
+    with path.open() as stream:
+        for line in stream:
+            _, _, job, _, kind, detail = line.split(maxsplit=5)
+            if kind == 'config.before' and 'method=0x710 ' not in detail:
+                continue
+            if kind in {'config.before', 'nvenc.rc.before', 'nvenc.rc.after'}:
+                data = detail.split(' data ', 1)[1].strip()
+                if data not in ('no_completion', 'unavailable'):
+                    jobs[job][kind] = bytes.fromhex(data)
+            elif kind == 'gather':
+                match = re.search(r'10100002 000001c0 ([0-9a-f]{8})', detail)
+                if match:
+                    jobs[job]['mode'] = int(match[1], 16) >> 24
+    return [job for job in jobs.values() if 'mode' in job]
+
+
+vendor = capture(reference / 'vendor.drm.log')
+encoded = capture(out / 'va.drm.log')
+if len(encoded) != 96 or any(job['mode'] != (18 if mode == 'cbr' else 17) for job in encoded):
+    raise ValueError('wrong H.264 firmware rate-control mode or picture count')
+setup = next(job['config.before'][0x70:0xb4] for job in vendor if 'config.before' in job)
+if any(job.get('config.before', b'')[0x70:0xb4] != setup for job in encoded):
+    raise ValueError('VA rate-control fields disagree with the NVIDIA reference')
+if encoded[0].get('nvenc.rc.before', b'')[:4] != (fullness << 4).to_bytes(4, 'little'):
+    raise ValueError('VA HRD initial occupancy did not reach the firmware')
+for left, right in zip(encoded, encoded[1:]):
+    if 'nvenc.rc.after' not in left or left['nvenc.rc.after'] != right.get('nvenc.rc.before'):
+        raise ValueError('VA encoder lost rate-control history between pictures')
+
+headers = (out / 'headers.log').read_text()
+nal_hrd = re.findall(r'nal_hrd_parameters_present_flag\s+[01]+\s*=\s*(\d+)', headers)
+if not nal_hrd or set(nal_hrd) != {'1'}:
+    raise ValueError('expected packed NAL HRD in the SPS')
+delay = re.findall(r'initial_cpb_removal_delay\[0\]\s+[01]+\s*=\s*(\d+)', headers)
+if list(map(int, delay)) != [90000 * fullness // buffer_bits] * 4 or headers.count('Picture Timing') != 96:
+    raise ValueError('missing or incorrect packed buffering-period and picture-timing SEI')
+
+stream = (out / 'va.h264').read_bytes()
+types = [match[0] & 31 for match in re.findall(rb'\x00\x00(?:\x00)?\x01(.)', stream, flags=re.S)]
+pictures = [kind for kind in types if kind in (1, 5)]
+if pictures != [5 if index % 24 == 0 else 1 for index in range(96)]:
+    raise ValueError('unexpected VA IDR cadence')
+actual = len(stream) * 8 * fps / len(pictures)
+if abs(actual - target) > target * 0.15:
+    raise ValueError(f'VA average {actual:.0f} bit/s is outside 15% of {target}')
+print(f'{out.name}: 96 decoded pictures, {actual:.0f} bit/s, target {target}, matching firmware controls and HRD')
+PY
+    sha256sum "$run/va.h264" "$run/software.nv12" >> "$out/manifest.txt"
+done < "$reference/cases.txt"

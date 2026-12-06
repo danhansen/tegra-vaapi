@@ -728,7 +728,7 @@ ordinary High profile with a packed Constrained High SPS. The
 packed-header checks preserve those flags and reject incompatible
 slice syntax.
 
-## Native H.264 rate control
+## H.264 rate control
 
 For H.264 I/P, NVENC mode 17 performs VBR and mode 18 performs
 CBR at macroblock-row granularity. Keep target rate, peak rate,
@@ -745,9 +745,19 @@ the encoder workspace. Initialize it once before the first
 submission with the trace-confirmed fullness and complexity
 seeds. The encoder mutex serializes access, and its fence protects
 the firmware-updated state between jobs. An ordinary GOP boundary
-does not reinitialize it. The native mode is selected explicitly
-at construction. VA rate-control negotiation and SPS HRD signalling
-remain separate acceptance items. [NVIDIA NVENC rate-control ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
+does not reinitialize it. Changes to rate-control parameters or an
+explicit reset reseed the process buffer at the next picture, without
+changing the lifetime of prediction references.
+
+VA configs select CQP, CBR or VBR for the progressive 4:2:0 H.264
+profiles. The frontend snapshots the rate, VBV fullness and size,
+frame rate, and QP limits for each accepted picture. VBR derives its
+target from the declared peak and the VA target percentage. For
+client-packed SPS, validate the single NAL HRD entry against the
+configured bitrate and buffer size within the header's quantization
+units. Preserve packed buffering-period and picture-timing SEI in
+the corresponding access unit. If supplied, write the packed access
+unit delimiter before the parameter sets. [NVIDIA NVENC rate-control ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
 
 ## Native GEM diagnostics
 

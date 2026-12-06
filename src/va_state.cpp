@@ -364,6 +364,19 @@ VAStatus Display::enqueue_encode(Picture &picture)
     auto &session = *picture.encode;
     auto parameters = input.finish(*seq, picture.profile, session.coded_width, session.coded_height,
                                    picture.encode_frame_rate, picture.packed_headers, picture.encode_headers);
+    const auto &rate = input.rate_control ? input.rate_control : picture.h264_rate;
+    const auto &hrd = input.hrd ? input.hrd : picture.h264_hrd;
+    if (session.rc_mode == VA_RC_CBR || session.rc_mode == VA_RC_VBR) {
+        VAEncMiscParameterRateControl fallback{};
+        fallback.bits_per_second = seq->bits_per_second;
+        fallback.target_percentage = 100;
+        parameters.rate = h264_rate_control(session.rc_mode, *seq, parameters.headers,
+                                           rate ? *rate : fallback, hrd);
+        parameters.reset_rate = input.rate_control && input.rate_control->rc_flags.bits.reset;
+        parameters.headers.packed_nal_hrd = H264Hrd{parameters.rate->peak_bps, parameters.rate->buffer_bits};
+    } else if (seq->vui_parameters_present_flag && seq->vui_fields.bits.low_delay_hrd_flag) {
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
     const auto &source_layout = picture.destination->layout;
     const auto &source_format = picture.destination->format;
     if (!reconstructed || reconstructed == picture.destination ||
@@ -393,6 +406,8 @@ VAStatus Display::enqueue_encode(Picture &picture)
                                Encode{picture.encode, coded, std::move(parameters), reference}});
     if (result == VA_STATUS_SUCCESS) {
         picture.encode_sequence = seq;
+        picture.h264_rate = rate;
+        picture.h264_hrd = hrd;
         picture.encode_headers = std::move(headers);
         picture.encode_header_bytes = std::move(effective);
         if (input.frame_rate)
