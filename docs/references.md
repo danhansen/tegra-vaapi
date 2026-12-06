@@ -758,3 +758,23 @@ An older observer is rejected before launching FFmpeg. This
 qualifies stock VA buffer ingestion through gather assembly.
 Decoded pixels, hidden and inter pictures through stock VA,
 and actual Xavier firmware execution remain open.
+
+### Native DRM GEM payload capture
+
+In `native-gem-trace-20261206T011656Z/`, the AArch64 syscall trace
+shows successful DMA-BUF mapping and CPU synchronization on the native VP8
+GEM, with `process_vm_readv` returning `EFAULT`. The observer's bounded
+pipe fallback recovered the 192-byte native setup, which matched the offline
+packer byte for byte. It also recovered the expected VP8 stream and entropy
+seed and the zero-initialized history range. For the native VP9 key picture,
+the 256-byte setup, 3,744-byte probability table, and 1,792-byte tile table
+matched the vendor capture byte for byte, and the captured stream matched the
+replay input plus zero padding.
+
+The final AArch64 guarded runs under `final/` reproduce those byte comparisons
+and show denied submits and unavailable post-submit payloads. These runs
+verify the pre-submit bytes through the native GEM mapping. Live firmware
+execution and post-fence capture on the native path remain to be exercised.
+All 15 host tests passed, and the observer capture test passed with ASan and
+UBSan. The logs and the initial failing syscall trace are retained with the
+guarded runs.

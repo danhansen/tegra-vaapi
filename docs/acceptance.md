@@ -34,6 +34,15 @@ a timeout. The dependent decode must inherit the existing backing
 failure without submitting an NVDEC job, and a fresh key picture
 must restore the NVDEC prediction chain.
 
+The host `tegra-drm-capture` test exercises the pipe copy with readable and
+protected pages and checks overlap detection using independent and duplicated
+DMA-BUF identities. For native VP8 setup diagnostics, use
+`TEGRA_DRM_BUFFERS=1 TEGRA_DRM_VP8_SETUP=1` with the DRM observer.
+Capture the setup, bounded stream and history ranges, and entropy seed before
+submission. For live runs, compare the selected writable ranges only after
+verified completion. In dry runs, deny Tegra submission ioctls and require every
+post-submit payload to be unavailable.
+
 ## Decode inventory
 
 | Family | Coverage required |

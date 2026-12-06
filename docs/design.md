@@ -257,6 +257,24 @@ opens the decoder and checks that stock FFmpeg reaches a VP8
 gather. Live acceptance uses the separate pixel and engine-count
 mode.
 
+## Native GEM diagnostics
+
+The DRM observer snapshots an exported DMA-BUF through an observer-owned
+read-only mapping between DMA-BUF CPU synchronization calls. If
+`process_vm_readv` cannot read the mapping, it copies through a private
+nonblocking pipe in chunks bounded by `PIPE_BUF`. Either path must copy the
+entire requested range and complete the CPU synchronization before publishing
+bytes.
+
+For selected writable bindings, the observer holds a DMA-BUF reference and
+tracks byte intervals by backing device and inode. It publishes post-submit
+bytes only after a confirmed wait and suppresses captures affected by known
+overlapping submissions. Uncertain completion or untrackable writes suppress
+further payload capture in that process. Use controlled trace processes with
+stable DRM descriptors. The interval tracker covers selected bindings, and
+descriptor reuse concurrent with observer bookkeeping remains outside this
+validation. Use separate runs with capture disabled for timing acceptance.
+
 ## Implementation order
 
 1. Record the MMAPI traces and map public ABI declarations to observed values. Inventory the local kernel, engine classes and firmware. Establish a minimal direct job on both codec engines using generated inputs.

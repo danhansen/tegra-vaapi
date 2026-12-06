@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <linux/dma-buf.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -30,6 +31,7 @@ static int motion_capture;
 static int enc_setup_capture;
 static int hevc_capture;
 static int vp9_capture;
+static int vp8_capture;
 static int block_submit;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
@@ -44,6 +46,7 @@ static void initialize(void)
     enc_setup_capture = getenv("TEGRA_DRM_NVENC_SETUP") != NULL;
     hevc_capture = getenv("TEGRA_DRM_HEVC_SETUP") != NULL;
     vp9_capture = getenv("TEGRA_DRM_VP9_SETUP") != NULL;
+    vp8_capture = getenv("TEGRA_DRM_VP8_SETUP") != NULL;
     block_submit = getenv("TEGRA_DRM_BLOCK_SUBMIT") != NULL;
     if (!path)
         return;
@@ -118,49 +121,60 @@ struct mapping_record {
 static struct channel_record channels[64];
 static struct mapping_record mappings[512];
 
-struct status_target {
+struct after_target {
     int fd;
     uint64_t offset;
+    size_t length;
     uint32_t mapping, word, method;
     dev_t device;
     ino_t inode;
     int writer_slot, ambiguous;
-    int motion_fd;
-    uint32_t motion_mapping, motion_word;
-    uint64_t motion_offset;
-    int counts_fd;
-    uint32_t counts_mapping, counts_word;
-    uint64_t counts_offset;
 };
 
-static struct status_target *active_status[64];
+struct status_target {
+    struct after_target status, motion, motion_writer, counts;
+    struct after_target vp8_setup, vp8_probabilities, vp8_history;
+};
 
-static void track_status(struct status_target *status)
+static struct after_target *active_targets[128];
+static int capture_unreliable;
+
+static int overlaps(const struct after_target *a, const struct after_target *b)
+{
+    if (a->device != b->device || a->inode != b->inode)
+        return 0;
+    return a->offset <= b->offset ? b->offset - a->offset < a->length
+                                  : a->offset - b->offset < b->length;
+}
+
+static void track_target(struct after_target *target)
 {
     struct stat info;
-    if (status->fd < 0 || fstat(status->fd, &info) < 0) {
-        status->ambiguous = 1;
+    if (fstat(target->fd, &info) < 0 || info.st_size <= 0 ||
+        target->offset > (uint64_t)info.st_size ||
+        target->length > (uint64_t)info.st_size - target->offset) {
+        // Without a valid interval we cannot rule out concurrent writes
+        // into another sample from the same object.
+        target->ambiguous = 1;
+        capture_unreliable = 1;
         return;
     }
-    status->device = info.st_dev;
-    status->inode = info.st_ino;
+    target->device = info.st_dev;
+    target->inode = info.st_ino;
     int free_slot = -1;
-    for (size_t i = 0; i < sizeof(active_status) / sizeof(active_status[0]); ++i) {
-        struct status_target *other = active_status[i];
+    for (size_t i = 0; i < sizeof(active_targets) / sizeof(active_targets[0]); ++i) {
+        struct after_target *other = active_targets[i];
         if (!other && free_slot < 0)
             free_slot = (int)i;
-        if (!other || other->device != status->device || other->inode != status->inode)
-            continue;
-        const uint64_t distance = status->offset > other->offset
-            ? status->offset - other->offset : other->offset - status->offset;
-        if (distance < 64)
-            other->ambiguous = status->ambiguous = 1;
+        if (other && overlaps(target, other))
+            other->ambiguous = target->ambiguous = 1;
     }
     if (free_slot < 0)
-        status->ambiguous = 1;
+        // The untracked target may overlap any subsequent target.
+        capture_unreliable = 1;
     else {
-        status->writer_slot = free_slot;
-        active_status[free_slot] = status;
+        target->writer_slot = free_slot;
+        active_targets[free_slot] = target;
     }
 }
 
@@ -193,6 +207,47 @@ static int mapped_fd(int fd, uint32_t context, uint32_t mapping)
     return -1;
 }
 
+// This is only used for an observer-owned, bounds-checked DMA-BUF mmap.
+// process_vm_readv can reject PFN mappings that ordinary CPU loads can
+// read. A buffered pipe uses copy_from_user and contains a fault without
+// installing signal handlers or dereferencing arbitrary trace pointers.
+static int snapshot_mapped(const unsigned char *source, unsigned char *target, size_t length)
+{
+    int descriptors[2];
+    if (pipe2(descriptors, O_CLOEXEC | O_NONBLOCK) < 0)
+        return 0;
+    int failed = 0;
+    while (length && !failed) {
+        const size_t chunk = length < PIPE_BUF ? length : PIPE_BUF;
+        ssize_t sent;
+        do {
+            sent = write(descriptors[1], source, chunk);
+        } while (sent < 0 && errno == EINTR);
+        if (sent != (ssize_t)chunk) {
+            failed = sent < 0 ? errno : EIO;
+            break;
+        }
+        size_t received = 0;
+        while (received < chunk) {
+            const ssize_t got = read(descriptors[0], target + received, chunk - received);
+            if (got > 0)
+                received += got;
+            else if (!got || errno != EINTR) {
+                failed = got < 0 ? errno : EIO;
+                break;
+            }
+        }
+        source += chunk;
+        target += chunk;
+        length -= chunk;
+    }
+    close(descriptors[0]);
+    close(descriptors[1]);
+    if (failed)
+        errno = failed;
+    return !failed;
+}
+
 static void record_payload(unsigned long id, int drm_fd, const char *label, int dma_fd,
                            uint64_t offset, size_t length, uint32_t method,
                            uint32_t mapping, uint32_t word)
@@ -201,7 +256,8 @@ static void record_payload(unsigned long id, int drm_fd, const char *label, int 
     unsigned char *bytes = length > 0 && length <= max_capture ? malloc(length) : NULL;
     struct stat info = {0};
     const long page = sysconf(_SC_PAGESIZE);
-    int ok = 0;
+    int ok = 0, failure = 0;
+    const char *capture = "bounds";
 
     if (bytes && dma_fd >= 0 && page > 0 &&
         fstat(dma_fd, &info) == 0 && info.st_size > 0 &&
@@ -209,21 +265,38 @@ static void record_payload(unsigned long id, int drm_fd, const char *label, int 
         const size_t delta = offset % (uint64_t)page;
         const size_t map_length = delta + length;
         void *view = mmap(NULL, map_length, PROT_READ, MAP_SHARED, dma_fd, (off_t)(offset - delta));
-        if (view != MAP_FAILED) {
+        if (view == MAP_FAILED) {
+            capture = "mmap";
+            failure = errno;
+        } else {
             struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
-            if (forward(dma_fd, DMA_BUF_IOCTL_SYNC, (uintptr_t)&sync) == 0) {
-                ok = snapshot((uintptr_t)view + delta, bytes, length);
+            if (forward(dma_fd, DMA_BUF_IOCTL_SYNC, (uintptr_t)&sync) < 0) {
+                capture = "sync.start";
+                failure = errno;
+            } else {
+                const unsigned char *source = (const unsigned char *)view + delta;
+                capture = "process_vm_readv";
+                ok = snapshot((uintptr_t)source, bytes, length);
+                if (!ok) {
+                    capture = "copy_from_user";
+                    ok = snapshot_mapped(source, bytes, length);
+                    if (!ok)
+                        failure = errno;
+                }
                 sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
-                if (forward(dma_fd, DMA_BUF_IOCTL_SYNC, (uintptr_t)&sync) < 0)
+                if (forward(dma_fd, DMA_BUF_IOCTL_SYNC, (uintptr_t)&sync) < 0) {
+                    capture = "sync.end";
+                    failure = errno;
                     ok = 0;
+                }
             }
             munmap(view, map_length);
         }
     }
     prefix(id, drm_fd, label);
     fprintf(log_file, " offset=%" PRIu64 " size=%zu method=%#x map=%u word=%u"
-            " dev=%ju inode=%ju data", offset, length, method, mapping, word,
-            (uintmax_t)info.st_dev, (uintmax_t)info.st_ino);
+            " dev=%ju inode=%ju capture=%s capture_errno=%d data", offset, length, method, mapping, word,
+            (uintmax_t)info.st_dev, (uintmax_t)info.st_ino, capture, failure);
     if (ok)
         for (size_t i = 0; i < length; ++i)
             fprintf(log_file, " %02x", (unsigned)bytes[i]);
@@ -231,6 +304,105 @@ static void record_payload(unsigned long id, int drm_fd, const char *label, int 
         fputs(" unavailable", log_file);
     fputc('\n', log_file);
     free(bytes);
+}
+
+static int before_capture_safe(int dma, uint64_t offset, size_t length)
+{
+    if (capture_unreliable)
+        return 0;
+    struct stat info;
+    if (dma >= 0 && fstat(dma, &info) == 0 && info.st_size > 0) {
+        const struct after_target requested = {
+            .device = info.st_dev, .inode = info.st_ino, .offset = offset, .length = length,
+        };
+        for (size_t i = 0; i < sizeof(active_targets) / sizeof(active_targets[0]); ++i)
+            if (active_targets[i] && overlaps(&requested, active_targets[i]))
+                return 0;
+    }
+    return 1;
+}
+
+static void record_before(unsigned long id, int fd, const char *label, int dma,
+                          uint64_t offset, size_t length, uint32_t method, uint32_t mapping, uint32_t word)
+{
+    const int stable = before_capture_safe(dma, offset, length);
+    if (!stable) {
+        prefix(id, fd, capture_unreliable ? "payload.before_unreliable" : "payload.before_overlap");
+        fprintf(log_file, " sample=%s map=%u offset=%" PRIu64 " size=%zu\n",
+                label, mapping, offset, length);
+    }
+    record_payload(id, fd, label, stable ? dma : -1, offset, length, method, mapping, word);
+}
+
+static void record_mapping_payload(unsigned long id, int fd, uint32_t context, uint32_t method,
+                                   const struct drm_tegra_submit_buf *reloc,
+                                   const char *label, size_t length, int clamp)
+{
+    const int dma = mapped_fd(fd, context, reloc->mapping);
+    const uint64_t offset = reloc->reloc.target_offset;
+    struct stat info;
+    if (clamp && dma >= 0 && fstat(dma, &info) == 0 && info.st_size > 0 &&
+        offset < (uint64_t)info.st_size && (uint64_t)info.st_size - offset < length)
+        length = (size_t)((uint64_t)info.st_size - offset);
+    record_before(id, fd, label, dma, offset, length, method, reloc->mapping,
+                  reloc->reloc.gather_offset_words);
+    if (dma >= 0)
+        close(dma);
+}
+
+static void select_after(int fd, uint32_t context, uint32_t method, const struct drm_tegra_submit_buf *reloc,
+                         struct after_target *target, uint64_t relative, size_t length, int clamp)
+{
+    if (target->fd >= 0 || relative > UINT64_MAX - reloc->reloc.target_offset)
+        return;
+    const int dma = mapped_fd(fd, context, reloc->mapping);
+    if (dma < 0)
+        return;
+    const uint64_t offset = reloc->reloc.target_offset + relative;
+    struct stat info;
+    if (clamp && fstat(dma, &info) == 0 && info.st_size > 0 &&
+        offset < (uint64_t)info.st_size && (uint64_t)info.st_size - offset < length)
+        length = (size_t)((uint64_t)info.st_size - offset);
+    *target = (struct after_target){
+        .fd = dma, .offset = offset, .length = length, .mapping = reloc->mapping,
+        .word = reloc->reloc.gather_offset_words, .method = method, .writer_slot = -1,
+    };
+    track_target(target);
+}
+
+static int has_after_targets(const struct status_target *target)
+{
+    return target->status.fd >= 0 || target->motion.fd >= 0 || target->motion_writer.fd >= 0 ||
+           target->counts.fd >= 0 || target->vp8_setup.fd >= 0 ||
+           target->vp8_probabilities.fd >= 0 || target->vp8_history.fd >= 0;
+}
+
+static void release_target(struct after_target *target)
+{
+    if (target->fd < 0)
+        return;
+    if (target->writer_slot >= 0)
+        active_targets[target->writer_slot] = NULL;
+    close(target->fd);
+}
+
+static void record_after(unsigned long id, int fd, const char *label, struct after_target *target,
+                         int finished)
+{
+    if (target->fd < 0)
+        return;
+    if (target->ambiguous) {
+        prefix(id, fd, "payload.overlap");
+        fprintf(log_file, " sample=%s map=%u offset=%" PRIu64 " size=%zu\n",
+                label, target->mapping, target->offset, target->length);
+    }
+    const int safe_fd = finished && !target->ambiguous && !capture_unreliable ? target->fd : -1;
+    for (size_t index = 0; index < target->length; index += 65536) {
+        const size_t left = target->length - index;
+        record_payload(id, fd, label, safe_fd, target->offset + index,
+                       left < 65536 ? left : 65536, target->method, target->mapping, target->word);
+    }
+    release_target(target);
 }
 
 static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t method,
@@ -251,80 +423,71 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
             config_size = 1024;
             full_setup = enc_setup_capture;
         }
-        if (method == 0x718 && status->fd < 0) {
-            status->fd = mapped_fd(fd, context, reloc->mapping);
-            status->offset = reloc->reloc.target_offset;
-            status->method = method;
-            status->mapping = reloc->mapping;
-            status->word = reloc->reloc.gather_offset_words;
-            track_status(status);
-        }
+        if (method == 0x718)
+            select_after(fd, context, method, reloc, &status->status, 0, 64, 0);
         break;
     case 0xf0:
     case 0xf5:
-        if (method == 0x404) {
+        if (method == 0x404 && !(vp8_capture && codec == 5)) {
             config_size = 1024;
             full_setup = hevc_capture && codec == 7;
             if (vp9_capture && codec == 9)
                 config_size = 256;
         }
+        if (vp8_capture && codec == 5) {
+            switch (method) {
+            case 0x404:
+                record_mapping_payload(id, fd, context, method, reloc, "config.before", 0xc0, 0);
+                select_after(fd, context, method, reloc, &status->vp8_setup, 0, 0xc0, 0);
+                break;
+            case 0x408:
+                record_mapping_payload(id, fd, context, method, reloc, "stream.before", 65536, 1);
+                break;
+            case 0x418:
+                record_mapping_payload(id, fd, context, method, reloc, "history.before", 65536, 1);
+                select_after(fd, context, method, reloc, &status->vp8_history, 0, 65536, 1);
+                break;
+            case 0x540:
+                record_mapping_payload(id, fd, context, method, reloc, "probabilities.before", 0x4b00, 0);
+                select_after(fd, context, method, reloc, &status->vp8_probabilities, 0, 0x4b00, 0);
+                break;
+            case 0x544:
+                record_mapping_payload(id, fd, context, method, reloc, "control.before", 65536, 1);
+                break;
+            }
+        }
         if (vp9_capture && codec == 9) {
-            const uint64_t offset = reloc->reloc.target_offset;
-            if (method == 0x5c4 && status->counts_fd < 0) {
-                status->counts_fd = mapped_fd(fd, context, reloc->mapping);
-                status->counts_offset = offset;
-                status->counts_mapping = reloc->mapping;
-                status->counts_word = reloc->reloc.gather_offset_words;
+            if (method == 0x5c4) {
+                select_after(fd, context, method, reloc, &status->counts, 0, 13264, 0);
             } else if (method == 0x408 || method == 0x5c0 || method == 0x5d0) {
-                const int dma = mapped_fd(fd, context, reloc->mapping);
-                size_t length = method == 0x408 ? 65536 : method == 0x5c0 ? 3744 : 1792;
-                struct stat info;
-                if (dma >= 0 && fstat(dma, &info) == 0 && info.st_size > 0 &&
-                    offset < (uint64_t)info.st_size && (uint64_t)info.st_size - offset < length)
-                    length = (size_t)((uint64_t)info.st_size - offset);
+                const size_t length = method == 0x408 ? 65536 : method == 0x5c0 ? 3744 : 1792;
                 const char *label = method == 0x408 ? "stream.before" :
                     method == 0x5c0 ? "probabilities.before" : "tiles.before";
-                record_payload(id, fd, label, dma, offset, length, method, reloc->mapping,
-                               reloc->reloc.gather_offset_words);
-                if (dma >= 0)
-                    close(dma);
+                record_mapping_payload(id, fd, context, method, reloc, label, length, 1);
             }
         }
         // Diagnostic for the second picture of the pinned 1280x720 fixture.
         // Its colocated slot is one and the slot span is 235520 bytes.
-        if (motion_capture && codec == 3 && picture_index == 1 && method == 0x414) {
-            status->motion_fd = mapped_fd(fd, context, reloc->mapping);
-            status->motion_offset = reloc->reloc.target_offset + 235520;
-            status->motion_mapping = reloc->mapping;
-            status->motion_word = reloc->reloc.gather_offset_words;
+        if (motion_capture && codec == 3 && method == 0x414) {
+            if (picture_index == 1)
+                select_after(fd, context, method, reloc, &status->motion, 235520, 235520, 0);
+            else
+                // Other pictures can overwrite the retained sample. Track
+                // their whole colocated mapping without dumping its bytes.
+                select_after(fd, context, method, reloc, &status->motion_writer, 0, SIZE_MAX, 1);
         }
         // For a generated H.264 fixture only, keep the first 64 KiB of
         // the submitted slice region and the first slice-table entries.
         if ((bitstream_capture && codec == 3 && (method == 0x408 || method == 0x410)) ||
             (hevc_capture && codec == 7 &&
              (method == 0x408 || method == 0x580 || method == 0x584 || method == 0x590))) {
-            const int dma = mapped_fd(fd, context, reloc->mapping);
-            size_t bytes = method == 0x408 ? 65536 : method == 0x410 ? 64 : 4096;
-            struct stat info;
-            const uint64_t offset = reloc->reloc.target_offset;
-            if (dma >= 0 && fstat(dma, &info) == 0 && info.st_size > 0 &&
-                offset < (uint64_t)info.st_size && (uint64_t)info.st_size - offset < bytes)
-                bytes = (size_t)((uint64_t)info.st_size - offset);
+            const size_t bytes = method == 0x408 ? 65536 : method == 0x410 ? 64 : 4096;
             const char *label = method == 0x408 ? "stream.before" : method == 0x580 ? "scaling.before"
                 : method == 0x584 ? "tiles.before" : "slices.before";
-            record_payload(id, fd, label, dma, offset, bytes, method, reloc->mapping,
-                           reloc->reloc.gather_offset_words);
-            if (dma >= 0)
-                close(dma);
+            record_mapping_payload(id, fd, context, method, reloc, label, bytes, 1);
         }
-        if (method == 0x424 && status->fd < 0) {
-            status->fd = mapped_fd(fd, context, reloc->mapping);
-            status->offset = reloc->reloc.target_offset;
-            status->method = method;
-            status->mapping = reloc->mapping;
-            status->word = reloc->reloc.gather_offset_words;
-            track_status(status);
-        }
+        if (method == 0x424)
+            select_after(fd, context, method, reloc, &status->status, 0, 64, 0);
         break;
     case 0x5d:
         if (method == 0x708)
@@ -341,8 +504,8 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
             // Includes codec fields beyond the default 1 KiB setup snapshot.
             config_size = available < 65536 ? (size_t)available : 65536;
         }
-        record_payload(id, fd, "config.before", dma, reloc->reloc.target_offset, config_size,
-                       method, reloc->mapping, reloc->reloc.gather_offset_words);
+        record_before(id, fd, "config.before", dma, reloc->reloc.target_offset, config_size,
+                      method, reloc->mapping, reloc->reloc.gather_offset_words);
         if (dma >= 0)
             close(dma);
     }
@@ -562,8 +725,12 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     int trace = arg && log_file && observes(request, fd);
     int submit = request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT ||
                  request == OBSERVED_EXTENDED_SUBMIT;
-    struct status_target status = {.fd = -1, .writer_slot = -1, .motion_fd = -1, .counts_fd = -1};
+    struct status_target status = {
+        .status.fd = -1, .motion.fd = -1, .motion_writer.fd = -1, .counts.fd = -1,
+        .vp8_setup.fd = -1, .vp8_probabilities.fd = -1, .vp8_history.fd = -1,
+    };
     unsigned long number = 0;
+    int diagnose_completion = 0;
     if (trace) {
         number = atomic_fetch_add(&sequence, 1) + 1;
         flockfile(log_file);
@@ -571,6 +738,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         if (read_argument(number, fd, "ioctl.input", arg, _IOC_SIZE(request), &input)
             && submit)
             record_submit(number, fd, &input.job, &status);
+        diagnose_completion = !capture_unreliable && has_after_targets(&status);
         fflush(log_file);
         funlockfile(log_file);
     }
@@ -595,7 +763,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
                 blocked ? " blocked=1" : "");
         funlockfile(log_file);
     }
-    if (submit && status.fd >= 0 && result == 0) {
+    if (diagnose_completion && result == 0) {
         struct drm_tegra_channel_submit completed;
         struct timespec now;
         if (snapshot(arg, &completed, sizeof(completed)) && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
@@ -628,32 +796,18 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
             fprintf(log_file, " request=%#lx rc=%d errno=%d unreadable\n",
                     request, result, result < 0 ? result_errno : 0);
         }
-        if (status.fd >= 0) {
-            if (status.ambiguous) {
-                prefix(number, fd, "status.overlap");
-                fprintf(log_file, " map=%u offset=%" PRIu64 "\n", status.mapping, status.offset);
-            }
-            record_payload(number, fd, "status.after", waited && !status.ambiguous ? status.fd : -1,
-                           status.offset, 64, status.method, status.mapping, status.word);
-            if (status.writer_slot >= 0)
-                active_status[status.writer_slot] = NULL;
-            close(status.fd);
+        if (!blocked && !waited && has_after_targets(&status)) {
+            capture_unreliable = 1;
+            prefix(number, fd, "payload.completion_unknown");
+            fputc('\n', log_file);
         }
-        if (status.motion_fd >= 0) {
-            for (size_t index = 0; index < 235520; index += 65536) {
-                const size_t remaining = 235520 - index;
-                record_payload(number, fd, "motion.after",
-                               waited && !status.ambiguous ? status.motion_fd : -1,
-                               status.motion_offset + index, remaining > 65536 ? 65536 : remaining,
-                               0x414, status.motion_mapping, status.motion_word);
-            }
-            close(status.motion_fd);
-        }
-        if (status.counts_fd >= 0) {
-            record_payload(number, fd, "counts.after", waited && !status.ambiguous ? status.counts_fd : -1,
-                           status.counts_offset, 13264, 0x5c4, status.counts_mapping, status.counts_word);
-            close(status.counts_fd);
-        }
+        record_after(number, fd, "status.after", &status.status, waited);
+        record_after(number, fd, "motion.after", &status.motion, waited);
+        release_target(&status.motion_writer);
+        record_after(number, fd, "counts.after", &status.counts, waited);
+        record_after(number, fd, "config.after", &status.vp8_setup, waited);
+        record_after(number, fd, "probabilities.after", &status.vp8_probabilities, waited);
+        record_after(number, fd, "history.after", &status.vp8_history, waited);
         fflush(log_file);
         funlockfile(log_file);
     }
