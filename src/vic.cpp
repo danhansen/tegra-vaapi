@@ -548,8 +548,9 @@ void Vic42::blit_tiled_420(std::shared_ptr<GemBuffer> source, std::shared_ptr<Ge
         ? nv21 : vic_format(destination_format);
     const auto width = transform.transpose ? destination_layout.height : destination_layout.width;
     const auto height = transform.transpose ? destination_layout.width : destination_layout.height;
-    // Centering both ends keeps the chroma sample grid aligned after rotation.
-    const auto chroma_siting = transform ? centered_chroma : 0;
+    // Use the linear NV12 chroma grid for tiled input as well.
+    // Transformed high-depth input also needs centered chroma.
+    const auto chroma_siting = !high_depth || transform ? centered_chroma : 0;
     write_le(config, 0x20, surface_geometry(output_format | chroma_siting, width, height));
     write_le(config, 0xd0, surface_geometry(format | chroma_siting | block_linear |
              (source_layout.block_height << 15) | cache, source_layout.width, source_layout.height));

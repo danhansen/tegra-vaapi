@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER VP8_FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" \
+    "$fixtures/1280x720.mkv" "$fixtures/640x360.mkv" > "$out/manifest.sha256"
+
+decode=("$ffmpeg" -nostdin -v error -xerror -threads 1 -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra)
+scale=scale_vaapi=w=854:h=480:format=nv12,hwdownload,format=nv12
+for size in 1280x720 640x360; do
+    for mode in tiled linear; do
+        stem="$out/$size-$mode"
+        input=(-hwaccel vaapi -hwaccel_device tegra -hwaccel_output_format vaapi)
+        filters=$scale
+        nvdec=24
+        if [[ $mode == linear ]]; then
+            input=(-hwaccel none)
+            filters="format=nv12,hwupload,$scale"
+            nvdec=0
+        fi
+        cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        status=0
+        timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
+            "${decode[@]}" "${input[@]}" -c:v vp8 -i "$fixtures/$size.mkv" -an -vf "$filters" \
+            -pix_fmt nv12 -c:v rawvideo -threads:v 1 -f framemd5 "$stem.frames" > "$stem.log" 2>&1 || status=$?
+        journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+        if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+            cat "$stem.kernel" >&2
+            exit 1
+        fi
+        if (( status != 0 )); then cat "$stem.log" >&2; exit "$status"; fi
+        test "$(grep -c '^[0-9]' "$stem.frames")" -eq 24
+        grep -Fxq '#dimensions 0: 854x480' "$stem.frames"
+        test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq "$nvdec"
+        test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 24
+    done
+    cmp "$out/$size-tiled.frames" "$out/$size-linear.frames"
+    printf '%s: all 24 scaled NV12 frames match across tiled and linear input\n' "$size"
+done
