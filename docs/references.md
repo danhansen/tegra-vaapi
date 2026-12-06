@@ -2473,3 +2473,12 @@ recounts engine submits and checks representative pixel evidence,
 including the archived JPEG IDCT tolerance and the exact
 VP9 reconstruction. The complete acceptance plan tracks the
 remaining cases separately.
+
+### Host sanitizer refresh
+
+`host-sanitizers-20261206T134155Z/` contains the ASan/UBSan
+and TSan logs at revision `93c9f52`. Each instrumented build
+passes all 20 host tests and 100 additional repetitions of the
+VA worker test. The runs use the native compilers in the pinned
+bunnybox build container without access to Xavier's engines.
+`tools/check-host-sanitizers` reproduces both builds and checks.

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    printf 'usage: %s LIBVA_INCLUDE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+source=$(cd "$(dirname "$(realpath -- "$0")")/.." && pwd)
+headers=$(realpath -- "$1")
+out=$(realpath -m -- "$2")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+
+run_suite() {
+    local mode=$1 instrument=$2 build="$out/$1" log="$out/$1.log"
+    local flags="-O1 -g -fno-omit-frame-pointer -fno-pie -fsanitize=$instrument"
+    if ! {
+        cmake -S "$source" -B "$build" -DBUILD_TESTING=ON -DLIBVA_INCLUDE_DIR="$headers" \
+            -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
+            -DCMAKE_EXE_LINKER_FLAGS="-no-pie -fsanitize=$instrument" \
+            -DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=$instrument" &&
+        cmake --build "$build" -j "${TEGRA_TEST_JOBS:-5}" &&
+        ctest --test-dir "$build" --timeout 45 --output-on-failure &&
+        ctest --test-dir "$build" --timeout 45 --output-on-failure \
+            -R '^tegra-va-worker-vp9$' --repeat until-fail:100
+    } > "$log" 2>&1; then
+        tail -55 "$log" >&2
+        return 1
+    fi
+    printf '%s: host suite and 100 worker repetitions passed\n' "$mode"
+}
+
+export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
+export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+export TSAN_OPTIONS=halt_on_error=1
+result=0
+run_suite asan-ubsan address,undefined || result=1
+run_suite tsan thread || result=1
+exit "$result"
