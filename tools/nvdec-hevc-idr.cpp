@@ -35,7 +35,9 @@ std::vector<Nal> prefixes(const std::vector<std::byte> &stream)
 void write_picture(tegra::Vic42 &vic, const tegra::HevcDecoded &decoded,
                    const std::shared_ptr<tegra::GemBuffer> &image, std::ofstream &output, int poc)
 {
-    if (decoded.layout.format == tegra::Pixel420::p010)
+    if (decoded.layout.format == tegra::Pixel420::p012)
+        vic.detile_p012(decoded.pixels, decoded.layout, image, {1280, 720, 2560});
+    else if (decoded.layout.format == tegra::Pixel420::p010)
         vic.detile_p010(decoded.pixels, decoded.layout, image, {1280, 720, 2560});
     else
         vic.detile_420(decoded.pixels, decoded.layout, image, {1280, 720, 1280});
@@ -112,11 +114,14 @@ void decode_sequence(tegra::NvdecHevc &decoder, const tegra::HevcSequence &seque
 
 int main(int argc, char **argv)
 {
-    bool main10 = false, repeat = false, sequence = false;
+    unsigned depth = 8;
+    bool repeat = false, sequence = false;
     for (int i = 4; i < argc; ++i) {
         const std::string_view option = argv[i];
         if (option == "--main10")
-            main10 = true;
+            depth = 10;
+        else if (option == "--main12")
+            depth = 12;
         else if (option == "--repeat")
             repeat = true;
         else if (option == "--sequence")
@@ -125,7 +130,7 @@ int main(int argc, char **argv)
             return 2;
     }
     if (argc < 4 || (repeat && sequence)) {
-        std::cerr << "usage: " << argv[0] << " RENDER_NODE INPUT.annexb OUTPUT [--main10] [--repeat|--sequence]\n";
+        std::cerr << "usage: " << argv[0] << " RENDER_NODE INPUT.annexb OUTPUT [--main10|--main12] [--repeat|--sequence]\n";
         return 2;
     }
     try {
@@ -142,9 +147,9 @@ int main(int argc, char **argv)
         const auto pictures = sequence ? prepare_sequence(stream) : std::vector<FixturePicture>{};
         auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
         tegra::HevcSequence parameters;
-        parameters.depth = main10 ? 10 : 8;
+        parameters.depth = depth;
         tegra::NvdecHevc decoder(device, parameters.depth);
-        const auto bytes = (main10 ? 2 : 1) * 1280 * 720 * 3 / 2;
+        const auto bytes = (depth == 8 ? 1 : 2) * 1280 * 720 * 3 / 2;
         auto image = std::make_shared<tegra::GemBuffer>(device, bytes);
         tegra::Vic42 vic(device);
         std::ofstream output(argv[3], std::ios::binary);

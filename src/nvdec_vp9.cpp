@@ -36,7 +36,7 @@ struct Geometry {
         const bool measured = (width == 320 && height == 240 && frame.tile_columns_log2 == 0) ||
                               (width == 854 && height == 480 && frame.tile_columns_log2 == 1) ||
                               (width == 1280 && height == 720 && frame.tile_columns_log2 == 2);
-        if (!measured || (frame.depth != 8 && frame.depth != 10) ||
+        if (!measured || (frame.depth != 8 && frame.depth != 10 && frame.depth != 12) ||
             frame.tile_rows_log2 || frame.uv_ac != frame.uv_dc)
             throw std::invalid_argument("VP9 picture outside the observed Xavier transport geometry");
     }
@@ -47,11 +47,11 @@ struct Geometry {
         return align(width * bytes_per_sample, 64) / bytes_per_sample;
     }
 
-    BlockLinear420 layout(bool ten) const
+    BlockLinear420 layout(unsigned depth) const
     {
-        const unsigned pitch = pitch_samples(ten ? 10 : 8) * (ten ? 2 : 1);
-        return {width, height, pitch, 4, align(pitch * align(height, 128), plane_alignment),
-                false, ten ? Pixel420::p010 : Pixel420::nv12};
+        const unsigned pitch = pitch_samples(depth) * (depth == 8 ? 1 : 2);
+        const auto format = depth == 8 ? Pixel420::nv12 : depth == 10 ? Pixel420::p010 : Pixel420::p012;
+        return {width, height, pitch, 4, align(pitch * align(height, 128), plane_alignment), false, format};
     }
 };
 
@@ -176,7 +176,9 @@ Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *
 void Vp9Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
                         std::optional<VicRect> region) const
 {
-    if (layout.format == Pixel420::p010)
+    if (layout.format == Pixel420::p012)
+        vic.detile_p012(pixels_, layout, destination, {target.width, target.height, target.stride}, region);
+    else if (layout.format == Pixel420::p010)
         vic.detile_p010(pixels_, layout, destination, {target.width, target.height, target.stride}, region);
     else
         vic.detile_420(pixels_, layout, destination, target, region);
@@ -371,7 +373,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     auto &state = *state_;
     const auto previous = state.previous ? &*state.previous : nullptr;
     const Geometry geometry(frame);
-    const auto layout = geometry.layout(frame.depth == 10);
+    const auto layout = geometry.layout(frame.depth);
     const auto probabilities = state.contexts.prepare(packet, frame);
     const auto payload = frame.header_bytes + frame.compressed_bytes;
     const auto length = packet.size() - payload;

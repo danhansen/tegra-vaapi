@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 8 ]]; then
+    printf 'usage: %s DRIVER_DIR HEVC_FFMPEG VP9_FFMPEG OBSERVER HEVC_MKV VP9_MKV CAPTURE_DIR OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+hevc_ffmpeg=$(realpath -- "$2")
+vp9_ffmpeg=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+hevc=$(realpath -- "$5")
+vp9=$(realpath -- "$6")
+capture=$(realpath -- "$7")
+out=$(realpath -m -- "$8")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+{
+    uname -r
+    sha256sum "$driver/tegra_direct_drv_video.so" "$hevc_ffmpeg" "$vp9_ffmpeg" "$observer" "$hevc" "$vp9"
+} > "$out/manifest.txt"
+for codec in hevc vp9; do
+    ffmpeg="$hevc_ffmpeg"
+    input="$hevc"
+    if [[ $codec == vp9 ]]; then ffmpeg="$vp9_ffmpeg"; input="$vp9"; fi
+    stem="$out/$codec"
+    timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" \
+        TEGRA_DRM_BUFFERS=1 LIBVA_TRACE="$stem.va" "$ffmpeg" -nostdin -hide_banner -v verbose -xerror \
+        -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -threads 1 -c:v "$codec" -i "$input" \
+        -an -frames:v 12 -vf hwdownload,format=p012le -c:v rawvideo -threads:v 1 -f rawvideo "$stem.raw" > "$stem.log" 2>&1
+    test "$(stat -c %s "$stem.raw")" -eq 33177600
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 12
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
+             awk '{ sum += $1 } END { print sum }')" -eq 12
+    cmp "$stem.raw" "$capture/$codec.hardware"
+    sha256sum "$stem.raw" "$capture/$codec.hardware" "$stem.drm.log" >> "$out/manifest.txt"
+    printf '%s: all 12 VA frames match P012 reference bytes\n' "$codec"
+done

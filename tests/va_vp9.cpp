@@ -137,7 +137,17 @@ int main()
 
     auto twelve = parameters;
     twelve.bit_depth = 12;
-    auto unsupported = load(twelve, slice);
+    auto extended = load(twelve, slice);
+    expect(extended.append(VASliceDataBufferType, bytes.size(), bytes) == VA_STATUS_SUCCESS);
+    auto job12 = extended.finish(VAProfileVP9Profile2, 854, 480);
+    reject([&] { job12.check_header(header); });
+    auto header12 = header;
+    header12.depth = 12;
+    job12.check_header(header12);
+
+    auto fourteen = twelve;
+    fourteen.bit_depth = 14;
+    auto unsupported = load(fourteen, slice);
     expect(unsupported.append(VASliceDataBufferType, bytes.size(), bytes) == VA_STATUS_SUCCESS);
     reject([&] { unsupported.finish(VAProfileVP9Profile2, 854, 480); });
 }

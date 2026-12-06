@@ -24,10 +24,31 @@ VAStatus read_record(std::optional<T> &field, unsigned size, const std::vector<s
 VAStatus HevcInput::append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes)
 {
     switch (type) {
-    case VAPictureParameterBufferType:
-        return read_record(parameters, element_size, bytes);
-    case VASliceParameterBufferType:
-        return read_record(slice, element_size, bytes);
+    case VAPictureParameterBufferType: {
+        if (element_size != sizeof(VAPictureParameterBufferHEVCExtension))
+            return read_record(parameters, element_size, bytes);
+        std::optional<VAPictureParameterBufferHEVCExtension> extension;
+        if (parameters || read_record(extension, element_size, bytes) != VA_STATUS_SUCCESS)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        const auto &rext = extension->rext;
+        if (extension->base.bit_depth_luma_minus8 != 4 || rext.range_extension_pic_fields.value ||
+            rext.log2_sao_offset_scale_luma || rext.log2_sao_offset_scale_chroma ||
+            extension->scc.screen_content_pic_fields.value || extension->scc.predictor_palette_size)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        parameters = extension->base;
+        return VA_STATUS_SUCCESS;
+    }
+    case VASliceParameterBufferType: {
+        if (element_size != sizeof(VASliceParameterBufferHEVCExtension))
+            return read_record(slice, element_size, bytes);
+        std::optional<VASliceParameterBufferHEVCExtension> extension;
+        if (slice || !parameters || parameters->bit_depth_luma_minus8 != 4 ||
+            read_record(extension, element_size, bytes) != VA_STATUS_SUCCESS ||
+            extension->rext.slice_ext_flags.value)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        slice = extension->base;
+        return VA_STATUS_SUCCESS;
+    }
     case VASliceDataBufferType:
         if (!slice || !stream.empty() || slice->slice_data_flag != VA_SLICE_DATA_FLAG_ALL ||
             !slice->slice_data_size || slice->slice_data_offset > bytes.size() ||
@@ -55,7 +76,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
                                                VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE;
     if (p.CurrPic.picture_id != destination || p.CurrPic.flags & unsupported_reference ||
         !NvdecHevc::valid_extent(p.pic_width_in_luma_samples, p.pic_height_in_luma_samples) ||
-        (p.bit_depth_luma_minus8 != 0 && p.bit_depth_luma_minus8 != 2) ||
+        (p.bit_depth_luma_minus8 != 0 && p.bit_depth_luma_minus8 != 2 && p.bit_depth_luma_minus8 != 4) ||
         p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
         f.chroma_format_idc != 1 || f.separate_colour_plane_flag || f.pcm_enabled_flag ||
         f.scaling_list_enabled_flag || f.amp_enabled_flag || f.transform_skip_enabled_flag ||

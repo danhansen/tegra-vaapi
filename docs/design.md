@@ -392,6 +392,25 @@ The frontend rejects data partitioning, sprites, interlaced
 pictures, resync-enabled streams and partial slices outside the
 qualified path.
 
+## Native 12-bit 4:2:0 readback
+
+The fenced Xavier traces identify P012 as VIC format 99. Its planes
+have 16-bit little-endian storage with the twelve coded bits in the
+high bits of each word. Use the same byte pitches and block-linear
+geometry as P010, with the P012 format selector in both VIC input
+and output. Address and allocation lengths remain in bytes while
+VIC plane widths count samples.
+
+`TEGRA_EXPERIMENTAL_P012` exposes HEVC Main12 decode and adds
+the 12-bit render-target format to the experimental VP9 Profile 2
+configuration. Match the picture depth to the actual render
+target and preserve P012 through VA image download. For HEVC Main12,
+stock FFmpeg sends extended VA picture and slice records. Validate
+the supported basic 4:2:0 subset before using their base fields.
+Preserve the depth in the NVDEC picture record and reject unsupported
+range-extension tools. P012 scaling and encoding remain outside
+this measured readback path.
+
 ## Native GEM diagnostics
 
 The DRM observer snapshots an exported DMA-BUF through an observer-owned

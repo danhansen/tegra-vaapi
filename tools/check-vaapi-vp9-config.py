@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check MPEG-2, MPEG-4, VP8 or VP9 profile exposure and render-target formats without decoding."""
+"""Check HEVC Main12, MPEG-2, MPEG-4, VP8 or VP9 profile exposure and render-target formats without decoding."""
 
 import argparse
 from ctypes import CDLL, POINTER, Structure, byref, c_int, c_uint, c_void_p
@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 PROFILES = {
+    "hevc12": {23: 0x1000},  # HEVC Main12/P012.
     "mpeg2": {1: 0x0001},  # MPEG-2 Main/NV12.
     "mpeg4": {2: 0x0001, 3: 0x0001},  # Simple and Advanced Simple/NV12.
     "vp8": {14: 0x0001},
@@ -46,7 +47,7 @@ def check_empty_picture(va, display, config, target):
         va.vaDestroySurfaces(display, byref(surface), 1)
 
 
-def configure(driver, device, enabled, codec):
+def configure(driver, device, enabled, codec, p012):
     os.environ.update(LIBVA_DRIVER_NAME="tegra_direct", LIBVA_DRIVERS_PATH=str(driver.resolve()))
     va = CDLL("libva.so.2")
     drm = CDLL("libva-drm.so.2")
@@ -78,7 +79,9 @@ def configure(driver, device, enabled, codec):
         profiles = (c_int * va.vaMaxNumProfiles(display))()
         if va.vaQueryConfigProfiles(display, profiles, byref(count)):
             raise RuntimeError("VA profile query failed")
-        formats = PROFILES[codec]
+        formats = dict(PROFILES[codec])
+        if codec == "vp9" and p012:
+            formats[21] |= 0x1000
         for profile, target in formats.items():
             if (profile in profiles[:count.value]) != enabled:
                 raise RuntimeError(f"unexpected VA exposure for profile {profile}")
@@ -94,7 +97,9 @@ def configure(driver, device, enabled, codec):
                 if status:
                     raise RuntimeError(f"could not create VA config for profile {profile}")
                 try:
-                    check_empty_picture(va, display, config, target)
+                    for single_format in (0x0001, 0x0100, 0x1000):
+                        if target & single_format:
+                            check_empty_picture(va, display, config, single_format)
                 finally:
                     va.vaDestroyConfig(display, config)
             elif status != UNSUPPORTED_PROFILE:
@@ -103,7 +108,9 @@ def configure(driver, device, enabled, codec):
         if initialized:
             va.vaTerminate(display)
         os.close(fd)
-    active = "enabled with NV12" + ("/P010" if codec == "vp9" else "")
+    labels = (name for bit, name in ((0x0001, "NV12"), (0x0100, "P010"), (0x1000, "P012"))
+              if any(mask & bit for mask in formats.values()))
+    active = "enabled with " + "/".join(labels)
     print(f"VA {codec.upper()} profiles {active if enabled else 'disabled by default'}")
 
 
@@ -113,8 +120,9 @@ def main():
     parser.add_argument("expected", choices=("on", "off"))
     parser.add_argument("--device", default="/dev/dri/renderD128")
     parser.add_argument("--codec", choices=tuple(PROFILES), default="vp9")
+    parser.add_argument("--p012", action="store_true", help="expect P012 in the VP9 Profile 2 format mask")
     args = parser.parse_args()
-    configure(args.driver_directory, args.device, args.expected == "on", args.codec)
+    configure(args.driver_directory, args.device, args.expected == "on", args.codec, args.p012)
 
 
 if __name__ == "__main__":

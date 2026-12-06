@@ -59,6 +59,8 @@ void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &l
         tiled.mpeg2->detile(vic_, linear, layout, region);
     else if (tiled.hevc_reconstruction)
         tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
+    else if (surface.format == Pixel420::p012)
+        vic_.detile_p012(tiled.pixels, tiled.layout, linear, p010_layout(layout), region);
     else if (surface.format == Pixel420::p010)
         vic_.detile_p010(tiled.pixels, tiled.layout, linear, p010_layout(layout), region);
     else
@@ -323,8 +325,9 @@ VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
 
 VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
 {
-    const bool high_depth = picture.profile == VAProfileHEVCMain10;
-    if (data.sequence.depth != (high_depth ? 10U : 8U) ||
+    const auto depth = picture.profile == VAProfileHEVCMain12 ? 12U :
+                       picture.profile == VAProfileHEVCMain10 ? 10U : 8U;
+    if (data.sequence.depth != depth ||
         data.sequence.width != picture.decode->width || data.sequence.height != picture.decode->height)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
@@ -360,6 +363,10 @@ VAStatus Display::enqueue_referenced(Picture &picture, Data data)
 
 VAStatus Display::enqueue_vp9(Picture &picture, Vp9DecodeData data)
 {
+    const auto pixels = picture.destination->format;
+    const auto depth = pixels == Pixel420::p012 ? 12U : pixels == Pixel420::p010 ? 10U : 8U;
+    if (data.parameters.bit_depth != depth)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     return enqueue_referenced(picture, std::move(data));
 }
 

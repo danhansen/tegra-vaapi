@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s OBSERVER IMAGE VENDOR_FFMPEG NVMPI_LIB_DIR HEVC_MKV VP9_MKV NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+observer=$(realpath -- "$1")
+image=$2
+ffmpeg=$(realpath -- "$3")
+lib=$(realpath -- "$4")
+hevc=$(realpath -- "$5")
+vp9=$(realpath -- "$6")
+out=$(realpath -m -- "$7")
+tools=$(dirname "$(realpath -- "$0")")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+{
+    uname -r
+    podman image inspect "$image" --format '{{.Id}}'
+    sha256sum "$observer" "$ffmpeg" "$lib/libnvmpi.so.1" "$hevc" "$vp9"
+} > "$out/manifest.txt"
+run=(podman run --rm --network none --cap-drop ALL --group-add keep-groups
+     --security-opt label=disable --security-opt no-new-privileges
+     --device /dev/dri/renderD128 --device /dev/host1x-fence --device /dev/nvmap --device /dev/nvsciipc
+     --device /dev/nvgpu/igpu0/ctrl --device /dev/nvgpu/igpu0/power --device /dev/null:/dev/v4l2-nvdec
+     -v "$out:/out" -v "$observer:/observer.so:ro" -v "$ffmpeg:/ffmpeg:ro" -v "$lib:/patched:ro"
+     -v "$hevc:/hevc.mkv:ro" -v "$vp9:/vp9.mkv:ro"
+     -e LD_LIBRARY_PATH=/patched:/opt/jetson/lib --entrypoint /usr/bin/timeout "$image" -k 2 40)
+for codec in hevc vp9; do
+    "${run[@]}" /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_BUFFERS=1 \
+        TEGRA_DRM_HEVC_SETUP=1 TEGRA_DRM_VP9_SETUP=1 TEGRA_DRM_TRACE="/out/$codec.drm.log" \
+        /ffmpeg -nostdin -hide_banner -v verbose -xerror -c:v "${codec}_nvmpi" -output_format p012le \
+        -i "/$codec.mkv" -an -frames:v 12 -c:v rawvideo -threads:v 1 -pix_fmt p012le \
+        -f rawvideo "/out/$codec.hardware" > "$out/$codec.log" 2>&1
+    test "$(stat -c %s "$out/$codec.hardware")" -eq 33177600
+    grep -q 'pixfmt:p012le' "$out/$codec.log"
+    first=$("$tools/count-engine-submits" 0xf0 "$out/$codec.drm.log")
+    second=$("$tools/count-engine-submits" 0xf5 "$out/$codec.drm.log")
+    test "$((first + second))" -eq 12
+    sha256sum "$out/$codec.hardware" "$out/$codec.drm.log" >> "$out/manifest.txt"
+    printf 'Captured 12 %s P012 display frames and NVDEC submissions\n' "$codec"
+done

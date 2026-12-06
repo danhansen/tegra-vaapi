@@ -1193,3 +1193,30 @@ with ASan and UBSan. The current experimental frontend
 is qualified for the tested progressive resolution and
 resync-disabled Simple and Advanced Simple paths. Broader
 resolutions and input features remain open.
+
+### Native P012 through NVDEC, VIC and VA-API
+
+`p012-reference-20261206T033817Z/` retains the two vendor captures,
+native guarded traces, live outputs and ARM module hashes. The vendor
+HEVC Main12 and VP9 Profile 2 captures match the independent
+12-bit references in `codec-failure-audit/native12/`. The first
+native guarded submissions match the vendor setup and picture
+bindings, with chroma at 1,966,080 bytes in both native tiled
+backings. Both vendor VIC traces use pixel format 99 on input
+and output.
+
+The direct probes decoded the first key and all twelve pictures of
+each 1280×720 fixture. Stock FFmpeg VA subsequently produced all
+12 frames per fixture with 12 NVDEC jobs, 12 VIC jobs and exact
+P012 output. Of 16,588,800 samples per stream, 5,393,526 HEVC and
+5,728,158 VP9 samples have nonzero bits below P010 precision. Those
+bits match the independent references and the four padding bits
+are zero. The HEVC and VP9 8-bit and 10-bit VA regressions also
+match software exactly. The live gates show no NVDEC or SMMU fault.
+
+The module with P012 disabled rejects the Main12 profile and
+offers only P010 for VP9 Profile 2. The experimental module offers
+P012 for Main12 and both P010 and P012 for VP9 Profile 2. All 20
+host tests pass. The qualification is native 4:2:0 readback on
+the tested fixtures. Separate range-extension tools, chroma
+formats, and P012 processing and encode remain open.

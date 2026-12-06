@@ -145,6 +145,18 @@ native VOP header reconstruction to preserve the macroblock bits
 and the firmware setup to match the direct path. Check B-picture
 output across a whole-second timestamp boundary.
 
+Capture the 1280×720 Main12 and Profile 2 12-bit references with
+`tools/capture-p012-decode` and the pinned P012-capable vendor build.
+Verify native first commands under the submit guard, then compare
+the direct and VA readbacks against the independent P012 bytes.
+Build with `-DTEGRA_EXPERIMENTAL_P012=ON` and
+`-DTEGRA_EXPERIMENTAL_VP9=ON` to test both through
+`tools/check-vaapi-p012`. Verify that the disabled build rejects
+Main12 and that VP9 Profile 2 retains P010 in both builds. Confirm
+that sample bits below P010 precision survive and that the four
+padding bits remain zero. Repeat the existing 8-bit and 10-bit
+fixtures as a functional regression.
+
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
 to test unadvertised profiles without submitting engine work. The gate generates
 small fixtures, verifies the loaded module and the codec rejection, and compares

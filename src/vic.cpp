@@ -16,6 +16,7 @@ constexpr unsigned vic42_version = 0x19;
 constexpr unsigned argb8888 = 32;
 constexpr unsigned nv12 = 67;
 constexpr unsigned p010 = 82;
+constexpr unsigned p012 = 99; // Confirmed by the fenced Xavier vendor P012 copies.
 constexpr unsigned centered_chroma = (1U << 7) | (1U << 9);
 constexpr unsigned block_linear = 1U << 11;
 constexpr unsigned application_id = 0x200;
@@ -56,6 +57,16 @@ void write_address(Gather &gather, unsigned method, BufferRange range, unsigned 
     gather.append(method_write);
     gather.append(method / 4);
     gather.address(0, range, 8, flags);
+}
+
+unsigned vic_format(Pixel420 pixels)
+{
+    switch (pixels) {
+    case Pixel420::nv12: return nv12;
+    case Pixel420::p010: return p010;
+    case Pixel420::p012: return p012;
+    }
+    throw std::invalid_argument("invalid VIC pixel format");
 }
 
 std::uint64_t surface_geometry(unsigned format, unsigned width, unsigned height)
@@ -140,9 +151,9 @@ static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
         crop.right >= source.width || crop.bottom >= source.height ||
         (crop.left | crop.top | (crop.right + 1) | (crop.bottom + 1)) % 2)
         throw std::invalid_argument("invalid VIC 4:2:0 source rectangle");
-    const auto format = pixels == Pixel420::p010 ? p010 : nv12 | centered_chroma;
+    const auto format = pixels == Pixel420::nv12 ? nv12 | centered_chroma : vic_format(pixels);
     // Firmware plane widths count samples, but relocations cover bytes.
-    if (pixels == Pixel420::p010) {
+    if (pixels != Pixel420::nv12) {
         source.stride /= 2;
         destination.stride /= 2;
     }
@@ -176,7 +187,7 @@ Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination)
 
 std::size_t BlockLinear420::luma_size() const
 {
-    const unsigned bytes_per_sample = format == Pixel420::p010 ? 2 : 1;
+    const unsigned bytes_per_sample = format == Pixel420::nv12 ? 1 : 2;
     if (!width || !height || width > stride / bytes_per_sample || height > extent_limit ||
         stride > extent_limit || width % 2 || height % 2 || stride % 64 || block_height > 5)
         throw std::invalid_argument("invalid block-linear VIC source");
@@ -191,7 +202,7 @@ std::size_t BlockLinear420::chroma_size(bool separate) const
         uv_offset % 256 || uv_offset > (1ULL << 32))
         throw std::invalid_argument("invalid block-linear VIC chroma offset");
     const auto pitch = uv_stride();
-    const unsigned bytes_per_sample = format == Pixel420::p010 ? 2 : 1;
+    const unsigned bytes_per_sample = format == Pixel420::nv12 ? 1 : 2;
     if (pitch > extent_limit || pitch % 64 || width > pitch / bytes_per_sample)
         throw std::invalid_argument("invalid block-linear VIC chroma stride");
     const unsigned rows = 8U << block_height;
@@ -306,6 +317,16 @@ void Vic42::detile_p010(std::shared_ptr<GemBuffer> source, BlockLinear420 source
            {destination_layout.width, destination_layout.height, destination_layout.stride}, source_region);
 }
 
+void Vic42::detile_p012(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
+                        std::shared_ptr<GemBuffer> destination, P012Layout destination_layout,
+                        std::optional<VicRect> source_region)
+{
+    if (source_layout.format != Pixel420::p012)
+        throw std::invalid_argument("P012 readback requires a tiled P012 source");
+    detile(std::move(source), {}, source_layout, std::move(destination),
+           {destination_layout.width, destination_layout.height, destination_layout.stride}, source_region);
+}
+
 void Vic42::detile_planes_420(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
                              BlockLinear420 source_layout, std::shared_ptr<GemBuffer> destination,
                              Nv12Layout destination_layout, std::optional<VicRect> source_region)
@@ -320,18 +341,18 @@ void Vic42::detile(std::shared_ptr<GemBuffer> source, std::shared_ptr<GemBuffer>
                    BlockLinear420 source_layout, std::shared_ptr<GemBuffer> destination,
                    Nv12Layout destination_layout, std::optional<VicRect> source_region)
 {
-    const bool high_depth = source_layout.format == Pixel420::p010;
+    const bool high_depth = source_layout.format != Pixel420::nv12;
     if (high_depth && (source_layout.vu_order || destination_layout.width > destination_layout.stride / 2))
-        throw std::invalid_argument("invalid P010 readback layout");
+        throw std::invalid_argument("invalid high-depth 4:2:0 readback layout");
     destination_layout.size();
     const auto luma = source_layout.luma_size();
     const auto chroma = source_layout.chroma_size(bool(separate_chroma));
     auto config = linear_420_config(
         {source_layout.width, source_layout.height, source_layout.stride}, destination_layout,
         source_region, source_layout.format);
-    const unsigned format = high_depth ? p010 : source_layout.vu_order ? 68 : nv12;
+    const unsigned format = source_layout.vu_order ? 68 : vic_format(source_layout.format);
     const unsigned cache = (high_depth ? 2U : 1U) << 19;
-    write_le(config, 0x20, surface_geometry(high_depth ? p010 : nv12,
+    write_le(config, 0x20, surface_geometry(vic_format(source_layout.format),
                                            destination_layout.width, destination_layout.height));
     write_le(config, 0xd0, surface_geometry(format | block_linear |
              (source_layout.block_height << 15) | cache, source_layout.width, source_layout.height));

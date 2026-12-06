@@ -75,7 +75,7 @@ void address(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0
 
 void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice &slice)
 {
-    if (!NvdecHevc::valid_extent(p.width, p.height) || (p.depth != 8 && p.depth != 10) ||
+    if (!NvdecHevc::valid_extent(p.width, p.height) || (p.depth != 8 && p.depth != 10 && p.depth != 12) ||
         p.min_cb < 3 || p.max_cb != 6 || p.min_cb > p.max_cb ||
         p.width % (1U << p.min_cb) || p.height % (1U << p.min_cb) || p.min_tb < 2 || p.max_tb > 5 ||
         p.min_tb > p.max_tb || p.min_tb > p.min_cb ||
@@ -97,9 +97,9 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
 {
     // C5B0 nvdec_hevc_pic_s. Scaling lists and encryption are disabled.
     put(out, 0x30, stream_bytes);
-    // Selector one preserves Main10 samples instead of downconverting.
-    put(out, 0x40, (3U << 2) | (1U << 8) | (unsigned(p.depth == 10) << 16));
-    const unsigned pitch = layout.stride / (p.depth == 10 ? 2 : 1);
+    // Selector one preserves both Main10 and Main12 samples.
+    put(out, 0x40, (3U << 2) | (1U << 8) | (unsigned(p.depth > 8) << 16));
+    const unsigned pitch = layout.stride / (p.depth > 8 ? 2 : 1);
     put(out, 0x44, pitch);
     put(out, 0x48, pitch);
     put(out, 0x4c, scratch.motion_slot / 256);
@@ -134,12 +134,11 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
 
 BlockLinear420 hevc_layout(unsigned depth, unsigned width, unsigned height)
 {
-    if ((depth != 8 && depth != 10) || !NvdecHevc::valid_extent(width, height))
+    if ((depth != 8 && depth != 10 && depth != 12) || !NvdecHevc::valid_extent(width, height))
         throw std::invalid_argument("invalid Xavier HEVC dimensions or bit depth");
-    const bool p010 = depth == 10;
-    const unsigned pitch = align(width * (p010 ? 2 : 1), 64);
-    return {width, height, pitch, 4, align(pitch * align(height, 128), 128 * 1024),
-            false, p010 ? Pixel420::p010 : Pixel420::nv12};
+    const auto format = depth == 8 ? Pixel420::nv12 : depth == 10 ? Pixel420::p010 : Pixel420::p012;
+    const unsigned pitch = align(width * (depth == 8 ? 1 : 2), 64);
+    return {width, height, pitch, 4, align(pitch * align(height, 128), 128 * 1024), false, format};
 }
 
 }  // namespace

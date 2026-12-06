@@ -25,8 +25,7 @@ struct Hardware {
     void write_picture(const tegra::Vp9Decoded &frame)
     {
         const auto &layout = frame.layout;
-        const bool ten = layout.format == tegra::Pixel420::p010;
-        const unsigned row_bytes = layout.width * (ten ? 2 : 1);
+        const unsigned row_bytes = layout.width * (layout.format == tegra::Pixel420::nv12 ? 1 : 2);
         const tegra::Nv12Layout linear{layout.width, layout.height, (row_bytes + 255) & ~255U};
         if (!destination || destination->size() < linear.size())
             destination = std::make_shared<tegra::GemBuffer>(device, linear.size());

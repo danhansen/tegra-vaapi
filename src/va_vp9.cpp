@@ -55,9 +55,10 @@ Vp9DecodeData Vp9Input::finish(VAProfile profile, unsigned width, unsigned heigh
         throw std::invalid_argument("incomplete VA VP9 picture");
     const auto &p = *parameters;
     const auto &f = p.pic_fields.bits;
-    const bool ten = profile == VAProfileVP9Profile2;
-    if ((profile != VAProfileVP9Profile0 && !ten) ||
-        p.profile != (ten ? 2U : 0U) || p.bit_depth != (ten ? 10U : 8U) ||
+    const bool high_depth = profile == VAProfileVP9Profile2;
+    if ((profile != VAProfileVP9Profile0 && !high_depth) ||
+        p.profile != (high_depth ? 2U : 0U) ||
+        (high_depth ? p.bit_depth != 10U && p.bit_depth != 12U : p.bit_depth != 8U) ||
         p.frame_width != width || p.frame_height != height ||
         f.subsampling_x != 1 || f.subsampling_y != 1 ||
         !p.frame_header_length_in_bytes || !p.first_partition_size ||

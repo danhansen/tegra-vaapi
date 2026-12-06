@@ -101,12 +101,13 @@ bool valid_size(unsigned width, unsigned height)
 
 unsigned fourcc(Pixel420 format)
 {
-    return format == Pixel420::p010 ? VA_FOURCC_P010 : VA_FOURCC_NV12;
+    return format == Pixel420::p012 ? VA_FOURCC_P012 :
+           format == Pixel420::p010 ? VA_FOURCC_P010 : VA_FOURCC_NV12;
 }
 
 unsigned sample_bytes(Pixel420 format)
 {
-    return format == Pixel420::p010 ? 2 : 1;
+    return format == Pixel420::nv12 ? 1 : 2;
 }
 
 VAImageFormat image_format(Pixel420 pixels = Pixel420::nv12)
@@ -201,9 +202,20 @@ bool mpeg4_profile(VAProfile profile)
     return profile == VAProfileMPEG4Simple || profile == VAProfileMPEG4AdvancedSimple;
 }
 
+#ifdef TEGRA_EXPERIMENTAL_P012
+constexpr bool p012_exposed = true;
+#else
+constexpr bool p012_exposed = false;
+#endif
+
+bool hevc_decode_profile(VAProfile profile)
+{
+    return hevc_profile(profile) || (p012_exposed && profile == VAProfileHEVCMain12);
+}
+
 bool decode_profile(VAProfile profile)
 {
-    return h264_profile(profile) || hevc_profile(profile) ||
+    return h264_profile(profile) || hevc_decode_profile(profile) ||
            (vp8_exposed && vp8_profile(profile)) || (vp9_exposed && vp9_profile(profile)) ||
            (mpeg2_exposed && mpeg2_profile(profile)) || (mpeg4_exposed && mpeg4_profile(profile));
 }
@@ -215,7 +227,8 @@ bool encode_profile(VAProfile profile)
 
 unsigned rt_format(Pixel420 format)
 {
-    return format == Pixel420::p010 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
+    return format == Pixel420::p012 ? VA_RT_FORMAT_YUV420_12 :
+           format == Pixel420::p010 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
 }
 
 VAStatus supported_config(Display &state, VAProfile profile, VAEntrypoint entrypoint)
@@ -241,8 +254,11 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
     if (type == VAConfigAttribRTFormat) {
         if (entrypoint == VAEntrypointVideoProc)
             return VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10;
-        return profile == VAProfileHEVCMain10 || profile == VAProfileVP9Profile2
-            ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
+        if (profile == VAProfileHEVCMain12)
+            return VA_RT_FORMAT_YUV420_12;
+        if (profile == VAProfileVP9Profile2)
+            return VA_RT_FORMAT_YUV420_10 | (p012_exposed ? VA_RT_FORMAT_YUV420_12 : 0);
+        return profile == VAProfileHEVCMain10 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
     }
     if (entrypoint == VAEntrypointVLD && type == VAConfigAttribDecSliceMode)
         return VA_DEC_SLICE_MODE_NORMAL;
@@ -293,6 +309,8 @@ VAStatus profiles(VADriverContextP ctx, VAProfile *out, int *count)
         out[(*count)++] = VAProfileHEVCMain;
         out[(*count)++] = VAProfileHEVCMain10;
     }
+    if (p012_exposed && state.h264_available)
+        out[(*count)++] = VAProfileHEVCMain12;
     if (mpeg2_exposed && state.h264_available)
         out[(*count)++] = VAProfileMPEG2Main;
     if (mpeg4_exposed && state.h264_available) {
@@ -408,7 +426,7 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     constexpr unsigned set = get | VA_SURFACE_ATTRIB_SETTABLE;
     const bool decode = config->entrypoint == VAEntrypointVLD;
     const bool encode = config->entrypoint == VAEntrypointEncSlice;
-    const bool hevc = hevc_profile(config->profile);
+    const bool hevc = hevc_decode_profile(config->profile);
     const bool vpx = vp8_profile(config->profile) || vp9_profile(config->profile);
     const bool mpeg2 = mpeg2_profile(config->profile);
     const bool mpeg4 = mpeg4_profile(config->profile);
@@ -419,7 +437,7 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
         attribute(VASurfaceAttribMaxWidth, get, encode ? NvencH264::max_width : hevc ? NvdecHevc::max_width : vpx ? 1280 : mpeg4 ? NvdecMpeg2::mpeg4_width : mpeg2 ? NvdecMpeg2::max_width : decode ? h264_max_width : max_extent),
         attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_coded_height : hevc ? NvdecHevc::max_coded_height : vpx ? 720 : mpeg4 ? NvdecMpeg2::mpeg4_height : mpeg2 ? NvdecMpeg2::max_height : decode ? h264_max_height : max_extent),
     };
-    constexpr std::array candidates{Pixel420::nv12, Pixel420::p010};
+    constexpr std::array candidates{Pixel420::nv12, Pixel420::p010, Pixel420::p012};
     const auto allowed = [&](Pixel420 pixels) { return config->formats & rt_format(pixels); };
     const unsigned required = std::size(available) +
         std::count_if(candidates.begin(), candidates.end(), allowed);
@@ -439,9 +457,11 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
 VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, unsigned height,
                          VASurfaceID *ids, unsigned count, VASurfaceAttrib *attrs, unsigned attr_count)
 {
-    if (format != VA_RT_FORMAT_YUV420 && format != VA_RT_FORMAT_YUV420_10)
+    if (format != VA_RT_FORMAT_YUV420 && format != VA_RT_FORMAT_YUV420_10 &&
+        !(p012_exposed && format == VA_RT_FORMAT_YUV420_12))
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
-    const auto pixels = format == VA_RT_FORMAT_YUV420_10 ? Pixel420::p010 : Pixel420::nv12;
+    const auto pixels = format == VA_RT_FORMAT_YUV420_12 ? Pixel420::p012 :
+                        format == VA_RT_FORMAT_YUV420_10 ? Pixel420::p010 : Pixel420::nv12;
     if (!valid_size(width, height) || !count || !ids || (attr_count && !attrs))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     for (unsigned index = 0; index < attr_count; ++index) {
@@ -515,7 +535,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
             return VA_STATUS_ERROR_INVALID_CONFIG;
         const bool decode = selected->entrypoint == VAEntrypointVLD;
         const bool encode = selected->entrypoint == VAEntrypointEncSlice;
-        const bool hevc = hevc_profile(selected->profile);
+        const bool hevc = hevc_decode_profile(selected->profile);
         if (encode && !hevc && (width < static_cast<int>(NvencH264::min_width) ||
                        height < static_cast<int>(NvencH264::min_height) ||
                        width > static_cast<int>(NvencH264::max_width) ||
@@ -732,7 +752,7 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
     picture->destination = destination;
     picture->destination_id = target;
     if (picture->decode) {
-        if (hevc_profile(picture->profile))
+        if (hevc_decode_profile(picture->profile))
             picture->hevc.emplace();
         else if (vp8_profile(picture->profile))
             picture->vp8.emplace();
@@ -941,6 +961,8 @@ VAStatus image_formats(VADriverContextP, VAImageFormat *formats, int *count)
     formats[0] = image_format();
     formats[1] = image_format(Pixel420::p010);
     *count = 2;
+    if (p012_exposed)
+        formats[(*count)++] = image_format(Pixel420::p012);
     return VA_STATUS_SUCCESS;
 }
 
@@ -948,9 +970,12 @@ VAStatus create_image(VADriverContextP ctx, VAImageFormat *format, int width, in
 {
     if (!format || !out)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    if (!valid_size(width, height) || (format->fourcc != VA_FOURCC_NV12 && format->fourcc != VA_FOURCC_P010))
+    if (!valid_size(width, height) ||
+        (format->fourcc != VA_FOURCC_NV12 && format->fourcc != VA_FOURCC_P010 &&
+         !(p012_exposed && format->fourcc == VA_FOURCC_P012)))
         return VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
-    const auto pixels = format->fourcc == VA_FOURCC_P010 ? Pixel420::p010 : Pixel420::nv12;
+    const auto pixels = format->fourcc == VA_FOURCC_P012 ? Pixel420::p012 :
+                        format->fourcc == VA_FOURCC_P010 ? Pixel420::p010 : Pixel420::nv12;
     const unsigned pitch = width * sample_bytes(pixels);
     return protect([&] {
         auto &state = display(ctx);
@@ -1130,10 +1155,10 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         auto state = std::make_unique<Display>(drm->fd);
         ctx->version_major = VA_MAJOR_VERSION;
         ctx->version_minor = VA_MINOR_VERSION;
-        ctx->max_profiles = 3 + h264_profiles.size() + (vp8_exposed ? 1 : 0) + (vp9_exposed ? 2 : 0) + (mpeg2_exposed ? 1 : 0) + (mpeg4_exposed ? 2 : 0);
+        ctx->max_profiles = 3 + h264_profiles.size() + (vp8_exposed ? 1 : 0) + (vp9_exposed ? 2 : 0) + (mpeg2_exposed ? 1 : 0) + (mpeg4_exposed ? 2 : 0) + (p012_exposed ? 1 : 0);
         ctx->max_entrypoints = 2;
         ctx->max_attributes = config_types.size();
-        ctx->max_image_formats = 2;
+        ctx->max_image_formats = 2 + (p012_exposed ? 1 : 0);
         ctx->max_subpic_formats = 1;
         ctx->max_display_attributes = 1;
         ctx->str_vendor = "Tegra194 Direct VIC/NVDEC/NVENC";

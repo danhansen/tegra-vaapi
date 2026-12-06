@@ -23,7 +23,9 @@ struct P010Layout {
     std::size_t size() const;
 };
 
-enum class Pixel420 { nv12, p010 };
+using P012Layout = P010Layout; // Same storage width and pitch as P010.
+
+enum class Pixel420 { nv12, p010, p012 };
 
 // Tegra194 4:2:0 surfaces in pitch-aligned, sector-swizzled GOB storage.
 struct BlockLinear420 {
@@ -77,6 +79,10 @@ public:
 
     void detile_p010(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                      std::shared_ptr<GemBuffer> destination, P010Layout destination_layout,
+                     std::optional<VicRect> source_region = std::nullopt);
+
+    void detile_p012(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
+                     std::shared_ptr<GemBuffer> destination, P012Layout destination_layout,
                      std::optional<VicRect> source_region = std::nullopt);
 
     void detile_planes_420(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
