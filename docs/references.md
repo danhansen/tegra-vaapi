@@ -2011,3 +2011,27 @@ verify inheritance, missing-parent rejection and mismatched NAL
 rejection. The previous tiled and sequence-transition gates
 also pass.
 [Kvazaar wavefront and slice options](https://github.com/ultravideo/kvazaar/blob/v2.3.2/README.md) · [HEVC dependent header syntax](https://hevc.hhi.fraunhofer.de/HM-doc/_t_dec_c_a_v_l_c_8cpp_source.html)
+
+### VP8 and VP9 keyframe resolution changes
+
+`vpx-resize/` retains the libvpx IVF inputs, baseline and corrected
+FFmpeg runs, journal windows, and the hardware/software comparisons.
+Each stream changes from 320×240 to 1280×720 and back, with 12 pictures
+per size. There were 36 NVDEC and 36 VIC jobs at each VP9 depth. All
+108 VP9 pictures from stock FFmpeg matched the software plane checksums
+and presentation timestamps. The generator reproduced every input
+byte for byte on bunnybox with the same FFmpeg/libvpx installation.
+
+Stock FFmpeg 9.0.2 completed 12 VP8 pictures and then reported
+`VA_STATUS_ERROR_INVALID_PARAMETER`. The trace shows a 1280×720
+keyframe submitted to the original 320×240 context. FFmpeg's VP8
+`update_dimensions()` reads the macroblock allocation after
+`vp8_decode_flush_impl(..., 1)` frees it. This skips format
+renegotiation and leaves the original VA frames pool in use.
+The locally patched FFmpeg records the resize before flushing and
+creates a new VA context for each size. With the same Tegra VA-API
+driver, all 36 pictures matched the unmodified software decoder
+with 36 NVDEC and 36 VIC submits. Neither run logged a Tegra fault.
+The verified client patch is in `tools/patches/ffmpeg-vp8-resize.patch`.
+
+[FFmpeg 9.0 VP8 decoder](https://ffmpeg.org/doxygen/9.0/vp8_8c_source.html)

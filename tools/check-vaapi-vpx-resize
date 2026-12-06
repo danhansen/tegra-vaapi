@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s DRIVER_DIR HARDWARE_FFMPEG SOFTWARE_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR vp8|vp9\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+hardware_ffmpeg=$(realpath -- "$2")
+software_ffmpeg=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+fixtures=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+codec=$7
+case $codec in
+    vp8) formats=('yuv420p nv12') ;;
+    vp9) formats=('yuv420p nv12' 'yuv420p10le p010le' 'yuv420p12le p012le') ;;
+    *) exit 2 ;;
+esac
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+{
+    uname -r
+    sha256sum "$driver/tegra_direct_drv_video.so" "$hardware_ffmpeg" "$software_ffmpeg" "$observer" "$fixtures/$codec"-*.ivf
+} > "$out/manifest.txt"
+
+common=(-nostdin -hide_banner -nostats -v verbose -xerror -threads 1)
+hardware=("$hardware_ffmpeg" "${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v "$codec")
+output=(-an -fps_mode passthrough -noautoscale -c:v wrapped_avframe -f null -)
+if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+    env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
+    "${hardware[@]}" -i "$fixtures/$codec-yuv420p-resize.ivf" -frames:v 1 \
+    -vf hwdownload,format=nv12 "${output[@]}" > "$out/guard.log" 2>&1; then
+    printf 'Unexpected successful decode with Tegra submits blocked\n' >&2
+    exit 1
+fi
+grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+
+for row in "${formats[@]}"; do
+    read -r source format <<< "$row"
+    name="$codec-$source"
+    stem="$out/$name"
+    journalctl -k -n 1 --show-cursor --no-pager > "$stem.cursor"
+    cursor=$(sed -n 's/^-- cursor: //p' "$stem.cursor")
+    test -n "$cursor"
+    result=0
+    timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" \
+        "${hardware[@]}" -i "$fixtures/$name-resize.ivf" -vf "hwdownload,format=$format,showinfo" \
+        "${output[@]}" > "$stem.va.log" 2>&1 || result=$?
+    journalctl -k --after-cursor "$cursor" --no-pager > "$stem.kernel.log"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel.log"; then
+        cat "$stem.kernel.log" >&2
+        exit 1
+    fi
+    if (( result != 0 )); then
+        tail -40 "$stem.va.log" >&2
+        exit "$result"
+    fi
+    for engine in 0xf0 0x5d; do
+        test "$("$tools/count-engine-submits" "$engine" "$stem.drm.log")" -eq 36
+    done
+    test "$(grep -ahc 'vaCreateContext ret = VA_STATUS_SUCCESS' "$stem.va".* | awk '{n += $1} END {print n}')" -eq 3
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* | awk '{n += $1} END {print n}')" -eq 36
+
+    for part in 0 1 2; do
+        "$software_ffmpeg" "${common[@]}" -hwaccel none -c:v "$codec" -i "$fixtures/$name-$part.ivf" \
+            -vf "format=$format,showinfo" "${output[@]}" > "$stem.$part.software.log" 2>&1
+    done
+    python3 -I -B - "$stem" "$format" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+stem, pixel_format = sys.argv[1:]
+frame = re.compile(
+    r'pts:\s*(\d+) pts_time:[^\n]+? fmt:(\w+) [^\n]+? s:(\d+x\d+) '
+    r'[^\n]+? type:(\w) checksum:(\w+) plane_checksum:\[([^\]]+)\]'
+)
+
+
+def frames(suffix):
+    return frame.findall(Path(stem + suffix).read_text())
+
+
+expected = []
+for part, size in enumerate(('320x240', '1280x720', '320x240')):
+    segment = frames(f'.{part}.software.log')
+    if [(row[0], *row[1:4]) for row in segment] != [
+        (str(i), pixel_format, size, 'I' if i == 0 else 'P') for i in range(12)
+    ]:
+        raise ValueError(f'{stem}: unexpected software oracle at part {part}')
+    expected.extend((str(int(pts) + 12 * part), *row) for pts, *row in segment)
+if expected != frames('.va.log'):
+    raise ValueError(f'{stem}: VA frame order, extent or plane checksums differ')
+PY
+    printf '%s matched all 36 software pictures through both size changes\n' "$name"
+done

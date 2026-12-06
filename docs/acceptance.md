@@ -269,6 +269,19 @@ in dry mode to verify stock FFmpeg's prefix-free input with
 transmission blocked. Live mode must pass exact pixels and
 engine counts after the direct decoder qualifies.
 
+Generate keyframe-aligned VP8 and VP9 resize fixtures with
+`tools/generate-vpx-resize-fixtures`. Run `tools/check-vaapi-vpx-resize`
+on a clean kernel log with the experimental VP8, VP9 and P012 profiles
+enabled. The gate requires three VA contexts and exactly 36 successful
+VA pictures, NVDEC submits and VIC submits per stream. Compare visible
+luma and chroma checksums, resolution and presentation order with
+software decoding of the three source segments. Stock FFmpeg 9.0.2
+passes VP9 Profile 0 and Profile 2 at 8, 10 and 12 bits. VP8 passes
+with `tools/patches/ffmpeg-vp8-resize.patch` applied to the hardware
+client. Run the software oracle with the unmodified FFmpeg binary.
+VP9 changes that retain active references at another resolution need
+a separate acceptance gate.
+
 For MPEG-2, start with `tools/capture-mpeg2-decode`. Run
 `tegra-mpeg2-setup` on both progressive elementary streams, then use
 `tools/check-mpeg2-reference.py` to require exact setup, logical coded

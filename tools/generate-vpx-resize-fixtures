@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+import argparse
+import os
+from pathlib import Path
+import struct
+import subprocess
+
+SIZES = ("320x240", "1280x720", "320x240")
+FRAMES_PER_PART = 12
+CASES = (
+    ("vp8", "libvpx", "yuv420p", 0),
+    ("vp9", "libvpx-vp9", "yuv420p", 0),
+    ("vp9", "libvpx-vp9", "yuv420p10le", 2),
+    ("vp9", "libvpx-vp9", "yuv420p12le", 2),
+)
+HEADER = struct.Struct("<4sHH4sHHIIII")
+PACKET = struct.Struct("<IQ")
+
+
+def join_ivf(parts, output):
+    stream_header = None
+    frames = []
+    for path in parts:
+        with path.open("rb") as source:
+            fields = HEADER.unpack(source.read(HEADER.size))
+            magic, version, header_size, codec, _, _, rate, scale, _, _ = fields
+            if (magic, version, header_size, rate, scale) != (b"DKIF", 0, 32, 24, 1):
+                raise ValueError(f"{path}: unexpected IVF header")
+            if stream_header is None:
+                stream_header = fields
+            if codec != stream_header[3]:
+                raise ValueError(f"{path}: mismatched codec")
+            for index in range(FRAMES_PER_PART):
+                size, timestamp = PACKET.unpack(source.read(PACKET.size))
+                data = source.read(size)
+                if not size or len(data) != size or timestamp != index:
+                    raise ValueError(f"{path}: missing or misordered packet")
+                frames.append(data)
+            if source.read(1):
+                raise ValueError(f"{path}: excess packets")
+    with output.open("wb") as target:
+        target.write(HEADER.pack(*stream_header[:8], len(frames), stream_header[9]))
+        for timestamp, data in enumerate(frames):
+            target.write(PACKET.pack(len(data), timestamp))
+            target.write(data)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path, help="new disk-backed fixture directory")
+    parser.add_argument("--ffmpeg", default="ffmpeg")
+    args = parser.parse_args()
+    out = args.output.resolve()
+    out.mkdir(mode=0o700)
+    scratch = out / "tmp"
+    scratch.mkdir(mode=0o700)
+    env = dict(os.environ, TMPDIR=str(scratch))
+    with (out / "ffmpeg.version").open("wb") as version:
+        subprocess.run([args.ffmpeg, "-version"], check=True, stdout=version, env=env)
+    for codec, encoder, pixel_format, profile in CASES:
+        name = f"{codec}-{pixel_format}"
+        parts = []
+        for index, size in enumerate(SIZES):
+            path = out / f"{name}-{index}.ivf"
+            cmd = [
+                args.ffmpeg, "-nostdin", "-v", "error", "-xerror", "-f", "lavfi",
+                "-i", f"testsrc2=size={size}:rate=24,format={pixel_format}",
+                "-frames:v", str(FRAMES_PER_PART), "-an", "-c:v", encoder,
+                "-profile:v", str(profile), "-pix_fmt", pixel_format, "-threads:v", "1",
+                "-g", str(FRAMES_PER_PART), "-lag-in-frames", "0", "-auto-alt-ref", "0",
+                "-cpu-used", "6", "-b:v", "0", "-crf", "34",
+            ]
+            if codec == "vp9":
+                cmd += ["-tile-columns", str(2 if index == 1 else 0), "-row-mt", "0"]
+            subprocess.run([*cmd, "-f", "ivf", str(path)], check=True, env=env)
+            parts.append(path)
+        join_ivf(parts, out / f"{name}-resize.ivf")
+
+
+if __name__ == "__main__":
+    main()
