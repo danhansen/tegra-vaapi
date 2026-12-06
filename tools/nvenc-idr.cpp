@@ -255,7 +255,7 @@ int main(int argc, char **argv)
         const bool ip = (remaining == 2 || remaining == 3) && std::string_view(argv[first + 1]) == "--ip";
         const bool reordered = remaining == 3 && std::string_view(argv[first + 1]) == "--b";
         if (remaining < 0 || (remaining > 1 && !ip && !reordered) ||
-            (rate && (!ip || profile == 244)) || (reordered && profile != 77)) {
+            (rate && (!ip || profile == 244)) || (reordered && ((profile != 77 && profile != 100) || constrained_high))) {
             std::cerr << "usage: " << argv[0]
                       << " RENDER_NODE OUTPUT.264 [--geometry WIDTH HEIGHT LEVEL_IDC]"
                       << " [--high|--high-4x4|--baseline|--constrained-high|--lossless-444]"

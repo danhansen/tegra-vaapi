@@ -25,7 +25,7 @@ families** and all four listed encode families.
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Experimental, with P012 separately enabled | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Experimental | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
-| AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings. Lossless 4:4:4 has a separate geometry and codec gate. |
+| AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. The experimental build also verifies Main and High CQP B pictures through cropped and full 4K. Lossless 4:4:4 has a separate geometry and codec gate. |
 | HEVC encode | Default | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P at 320×240 and 854×480. The coded surface bounds extend to 896×512. Wider shapes, other rate modes, and the hardware's published 4K extent need qualification. |
@@ -610,8 +610,17 @@ Run stock `h264_vaapi` on the same 16 pictures with `-profile:v main
 Use `-bf 1` and `-bf 2` and require six and eight B slices.
 Pass `--poc-step 1 --reset-me-at-idr` to the trace checker.
 Compare decoded frames to the source in display order and
-rerun the `-bf 0` control. Wider resolutions and bitrate
-modes remain open for B-picture encoding.
+rerun the `-bf 0` control.
+
+Run `tools/check-nvenc-h264-uhd --b` with the same vendor
+capture directory used for I/P. Add `--guard-only` for the
+blocked run before live qualification. Require the coded-size
+VIC upload and the visible-edge and padding samples to match
+for cropped 3834×2150 Main. Test full 3840×2160 High as the
+second case. For each path require four B slices in eight
+hardware-encoded pictures and eight independently decoded
+pictures. Compare direct hardware reconstructions to the software
+output in display order. Bitrate-controlled B pictures remain open.
 
 For H.264 4K encode, check the full-size High and cropped Main
 NVIDIA traces before running `tools/check-nvenc-h264-uhd`.

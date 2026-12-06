@@ -154,8 +154,8 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     const bool baseline = profile == VAProfileH264ConstrainedBaseline;
     if (seq.seq_parameter_set_id || !seq.intra_period ||
         seq.intra_period > NvencH264::max_ip_frames || seq.intra_idr_period != seq.intra_period ||
-        (reordered && (!ip || seq.ip_period > 3 || profile != VAProfileH264Main ||
-                       seq.seq_fields.bits.pic_order_cnt_type != 0 || width != 320 || height != 240)) ||
+        (reordered && (!ip || seq.ip_period > 3 || (profile != VAProfileH264Main && !high) ||
+                       seq.seq_fields.bits.pic_order_cnt_type != 0)) ||
         (ip && (!seq.ip_period || seq.max_num_ref_frames != (reordered ? 2U : 1U) ||
                 seq.seq_fields.bits.log2_max_frame_num_minus4 != 4 ||
                 (seq.seq_fields.bits.pic_order_cnt_type == 0 &&

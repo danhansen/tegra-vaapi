@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 7 && ( $# != 8 || ${8-} != --guard-only ) ]]; then
-    printf 'usage: %s DIRECT_PROBE DRIVER_DIR STOCK_FFMPEG NATIVE_H264_FFMPEG DRM_OBSERVER VENDOR_CAPTURE_DIR NEW_DISK_OUTPUT_DIR [--guard-only]\n' "$0" >&2
+if (( $# < 7 || $# > 9 )); then
+    printf 'usage: %s DIRECT_PROBE DRIVER_DIR STOCK_FFMPEG NATIVE_H264_FFMPEG DRM_OBSERVER VENDOR_CAPTURE_DIR NEW_DISK_OUTPUT_DIR [--guard-only] [--b]\n' "$0" >&2
     exit 2
 fi
 probe=$(realpath -- "$1")
@@ -11,7 +11,16 @@ native=$(realpath -- "$4")
 observer=$(realpath -- "$5")
 reference=$(realpath -- "$6")
 out=$(realpath -m -- "$7")
-guard_only=${8-}
+shift 7
+guard_only=false
+b_frames=false
+for option; do
+    case "$option" in
+        --guard-only) guard_only=true ;;
+        --b) b_frames=true ;;
+        *) printf 'unknown option: %s\n' "$option" >&2; exit 2 ;;
+    esac
+done
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 mkdir -m 700 -- "$out" "$out/tmp"
@@ -86,7 +95,7 @@ with raw.open('rb') as source:
 print(f'{trace}: guarded luma and chroma edge samples match the source and padding')
 PYINPUT
     fi
-    if [[ $guard_only == --guard-only ]]; then
+    if "$guard_only"; then
         printf '%s: vendor-matched VIC geometry with submits blocked\n' "$stem"
         return
     fi
@@ -109,6 +118,7 @@ for spec in 'baseline constrained_baseline 3840x2160 60 52 66 cavlc high' \
     read -r name profile size fps level profile_idc coder source <<< "$spec"
     width=${size%x*}
     height=${size#*x}
+    if "$b_frames" && [[ $name == baseline ]]; then continue; fi
     input="$reference/$source/input.nv12"
     guard_options=()
     if (( (width | height) % 16 )); then
@@ -116,10 +126,18 @@ for spec in 'baseline constrained_baseline 3840x2160 60 52 66 cavlc high' \
     fi
     direct_opts=()
     if [[ $name != main ]]; then direct_opts=("--$name"); fi
+    direct_mode=--ip
+    va_gop=(-g 4 -bf 0)
+    expected_idr=2
+    if "$b_frames"; then
+        direct_mode=--b
+        va_gop=(-g 8 -bf 2 -b_depth 1)
+        expected_idr=1
+    fi
     direct="$out/$name-direct"
     run_guarded "$direct" "$reference/$source/vendor.drm" "$probe" "$node" "$direct.264" --geometry "$width" "$height" "$level" \
-        "${direct_opts[@]}" "$input" --ip "$direct.reconstruction"
-    if [[ $guard_only != --guard-only ]]; then
+        "${direct_opts[@]}" "$input" "$direct_mode" "$direct.reconstruction"
+    if ! "$guard_only"; then
         test "$("$tools/count-engine-submits" 0x21 "$direct.drm")" -eq 8
         test "$("$tools/count-engine-submits" 0x5d "$direct.drm")" -eq 16
         test "$(stat -c %s "$direct.reconstruction")" -eq "$((width * height * 12))"
@@ -131,6 +149,11 @@ for spec in 'baseline constrained_baseline 3840x2160 60 52 66 cavlc high' \
         test "$(grep -c '^[0-9]' "$direct.software.md5")" -eq 8
         cmp <(awk -F, '/^[0-9]/{print $6}' "$direct.software.md5") \
             <(awk -F, '/^[0-9]/{print $6}' "$direct.reconstruction.md5")
+        if "$b_frames"; then
+            "$ffmpeg" -nostdin -v info -xerror -i "$direct.264" -c copy -bsf:v trace_headers -f null - > "$direct.headers" 2>&1
+            "$tools/check-nvenc-h264-b-capture.py" "$direct.drm" "$direct.headers" \
+                --pictures 8 --b-pictures 4 --reset-me-at-idr
+        fi
     fi
 
     va="$out/$name-va"
@@ -138,8 +161,8 @@ for spec in 'baseline constrained_baseline 3840x2160 60 52 66 cavlc high' \
         -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra \
         -f rawvideo -pix_fmt nv12 -video_size "$size" -framerate "$fps" -i "$input" \
         -an -vf hwupload -c:v h264_vaapi -profile:v "$profile" -level:v "$level" -coder "$coder" \
-        -async_depth 1 -g 4 -bf 0 -refs 1 -qp 25 -rc_mode CQP -f h264 "$va.264"
-    if [[ $guard_only == --guard-only ]]; then continue; fi
+        -async_depth 1 "${va_gop[@]}" -refs 1 -qp 25 -rc_mode CQP -f h264 "$va.264"
+    if "$guard_only"; then continue; fi
     test "$("$tools/count-engine-submits" 0x21 "$va.drm")" -eq 8
     test "$("$tools/count-engine-submits" 0x5d "$va.drm")" -eq 8
     "$native" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$va.264" \
@@ -149,7 +172,7 @@ for spec in 'baseline constrained_baseline 3840x2160 60 52 66 cavlc high' \
     "$ffmpeg" -nostdin -v info -xerror -i "$va.264" -c copy -bsf:v trace_headers -f null - > "$va.headers" 2>&1
     grep -Eq "profile_idc +[01]+ = $profile_idc$" "$va.headers"
     grep -Eq "level_idc +[01]+ = $level$" "$va.headers"
-    python3 -I -B - "$reference/$source/vendor.drm" "$va.drm" "$va.264" <<'PY'
+    python3 -I -B - "$reference/$source/vendor.drm" "$va.drm" "$va.264" "$expected_idr" <<'PY'
 from pathlib import Path
 import re
 import struct
@@ -172,9 +195,14 @@ if geometry(sys.argv[1]) != geometry(sys.argv[2]):
     raise SystemExit('NVENC surface geometry, macroblock count, history or packet limits differ from the vendor trace')
 stream = Path(sys.argv[3]).read_bytes()
 types = [m[0] & 31 for m in re.findall(rb'\x00\x00(?:\x00)?\x01(.)', stream, flags=re.S)]
-if [kind for kind in types if kind in (1, 5)] != [5, 1, 1, 1] * 2:
+idr_count = int(sys.argv[4])
+if [kind for kind in types if kind in (1, 5)] != ([5] + [1] * (8 // idr_count - 1)) * idr_count:
     raise SystemExit('unexpected VA H.264 IDR cadence')
 PY
+    if "$b_frames"; then
+        "$tools/check-nvenc-h264-b-capture.py" "$va.drm" "$va.headers" \
+            --pictures 8 --b-pictures 4 --poc-step 1 --reset-me-at-idr
+    fi
     sha256sum "$direct.264" "$direct.reconstruction" "$va.264" "$va.md5" >> "$out/manifest.txt"
     printf '%s %s: eight exact direct reconstructions and eight software-decoded VA pictures\n' "$name" "$size"
 done

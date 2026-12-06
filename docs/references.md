@@ -2637,3 +2637,19 @@ decoded frame in display order. All 32 gathers passed the reference
 and temporal-control checker. There were no media faults. The
 I/P control decoded byte-identically to the earlier VA run.
 [FFmpeg 9.0.2 H.264 VA-API encoder](https://raw.githubusercontent.com/FFmpeg/FFmpeg/n9.0.2/libavcodec/vaapi_encode_h264.c)
+
+### H.264 B pictures at 4K
+
+The experimental build exposes B pictures for Main and High.
+`h264-b-geometry-20261206/` holds guarded and live runs for
+cropped 3834×2150 Main and full 3840×2160 High. Both upload
+paths match the vendor's VIC geometry. The guard also checks
+the cropped luma and chroma boundaries and padding. For each
+geometry the direct and VA paths submit eight hardware pictures,
+including four disposable B pictures. Software independently
+decodes each stream. All sixteen direct reconstructions match
+the software output byte for byte in display order. The VA High
+test uses 60 fps timing. The trace checker verifies all 32 NVENC
+jobs, and none of the four live tests logs a new media fault.
+Run `tools/check-nvenc-h264-uhd` with the `--b` option to
+reproduce the run. All 21 host tests pass.

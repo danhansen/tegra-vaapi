@@ -528,10 +528,10 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto rate = validate_rate(parameters.rate ? parameters.rate : rate_, headers.lossless_444());
     if ((bidirectional && (!reordered || parameters.b_l0_references < 1 || parameters.b_l0_references > 2)) ||
         (parameters.poc_step != 2 && (!reordered || parameters.poc_step != 1)) ||
-        (reordered && (rate || headers.profile_idc != 77 || headers.poc_type != 0 ||
+        (reordered && (rate || (headers.profile_idc != 77 && !headers.high()) ||
+                       headers.constrained_high || headers.poc_type != 0 ||
                        headers.poc_bits != 8 || headers.frame_number_bits != 8 ||
                        headers.max_references != 2 || headers.default_l0_references != 1 ||
-                       layout.width != 320 || layout.height != 240 ||
                        *parameters.display_order >= max_ip_frames ||
                        (!predicted && *parameters.display_order != 0))))
         throw std::invalid_argument("unsupported reordered H.264 picture configuration");
