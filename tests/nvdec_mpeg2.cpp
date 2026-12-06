@@ -159,6 +159,27 @@ int main()
 
     {
         NvdecMpeg2 decoder(fake.device());
+        Vc1Picture picture;
+        picture.width = 320;
+        picture.height = 240;
+        picture.type = 1;
+        const std::vector packet{std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0x0d}, std::byte{0xc0}};
+        const auto key = decoder.decode(picture, packet);
+        CHECK(fake.method_value(0x200) == 2 && fake.method_value(0x400) == 0x2052);
+        CHECK(fake.binding(0x410).permissions == DRM_TEGRA_CHANNEL_MAP_READ_WRITE);
+        CHECK(fake.backing_size(0x414) == 61440 && fake.backing_size(0x418) == 16384);
+        const auto bytes = fake.read_binding(0x408, 25);
+        CHECK(bytes[6] == std::byte{1} && bytes[7] == std::byte{0x0d} && bytes[12] == std::byte{0x0a});
+        auto field = packet;
+        field[3] = std::byte{0x0c};
+        rejects<std::invalid_argument>([&] { decoder.decode(picture, field); });
+        picture.type = 2;
+        decoder.decode(picture, packet, &key);
+    }
+    CHECK(fake.empty());
+
+    {
+        NvdecMpeg2 decoder(fake.device());
         Mpeg4Picture vop;
         vop.width = 320;
         vop.height = 240;

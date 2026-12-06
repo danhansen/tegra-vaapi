@@ -559,7 +559,7 @@ VAStatus Display::retain_decode_references(Picture &picture)
                 if (std::find(ids.begin(), ids.end(), id) == ids.end())
                     ids.push_back(id);
             }
-    } else if (picture.mpeg2 || picture.mpeg4) {
+    } else if (picture.mpeg2 || picture.mpeg4 || picture.vc1) {
         // In an I/P pair, the second field predicts from the destination's
         // first field. Some clients still supply an unrelated forward ID.
         const auto &first = picture.field;
@@ -567,7 +567,8 @@ VAStatus Display::retain_decode_references(Picture &picture)
         if (picture.mpeg2 && picture.mpeg2->is_second_p_field() && previous &&
             first->destination == picture.destination && previous->picture.type == 1)
             return VA_STATUS_SUCCESS;
-        const auto refs = picture.mpeg2 ? picture.mpeg2->references() : picture.mpeg4->references();
+        const auto refs = picture.mpeg2 ? picture.mpeg2->references() :
+            picture.mpeg4 ? picture.mpeg4->references() : picture.vc1->references();
         for (const auto id : refs)
             if (id != VA_INVALID_SURFACE && std::find(ids.begin(), ids.end(), id) == ids.end())
                 ids.push_back(id);
@@ -742,6 +743,11 @@ VAStatus Display::enqueue_mpeg4(Picture &picture, Mpeg4DecodeData data)
     return enqueue_referenced(picture, std::move(data));
 }
 
+VAStatus Display::enqueue_vc1(Picture &picture, Vc1DecodeData data)
+{
+    return enqueue_referenced(picture, std::move(data));
+}
+
 TiledSurface Display::decode(const Decode &job)
 {
     const auto resident = [&](VASurfaceID id) -> const TiledSurface & {
@@ -753,12 +759,14 @@ TiledSurface Display::decode(const Decode &job)
     };
     const auto *mpeg2 = std::get_if<Mpeg2DecodeData>(&job.data);
     const auto *mpeg4 = std::get_if<Mpeg4DecodeData>(&job.data);
-    if (mpeg2 || mpeg4) {
+    const auto *vc1 = std::get_if<Vc1DecodeData>(&job.data);
+    if (mpeg2 || mpeg4 || vc1) {
         auto &session = *job.session;
-        const bool intra = mpeg2 ? mpeg2->picture.type == 1 : mpeg4->picture.type == 0;
+        const bool intra = mpeg2 ? mpeg2->picture.type == 1 :
+            mpeg4 ? mpeg4->picture.type == 0 : vc1->picture.type == 1;
         if (session.failed && !intra)
             throw std::invalid_argument("VA MPEG session requires an intra picture after failure");
-        const auto &references = mpeg2 ? mpeg2->references : mpeg4->references;
+        const auto &references = mpeg2 ? mpeg2->references : mpeg4 ? mpeg4->references : vc1->references;
         std::array<const Mpeg2Decoded *, 2> anchors{};
         for (unsigned slot = 0; slot < anchors.size(); ++slot) {
             const auto id = references[slot];
@@ -774,6 +782,8 @@ TiledSurface Display::decode(const Decode &job)
             if (mpeg4)
                 return session.mpeg2->decode(mpeg4->picture, mpeg4->vop.data(), mpeg4->vop.size(),
                                              anchors[0], anchors[1]);
+            if (vc1)
+                return session.mpeg2->decode(vc1->picture, vc1->annex_b, anchors[0], anchors[1]);
             if (mpeg2->second_field) {
                 const auto &[second, stream] = *mpeg2->second_field;
                 return session.mpeg2->decode_fields(mpeg2->picture, mpeg2->stream, second, stream,
@@ -1188,7 +1198,8 @@ void Display::process()
             (std::holds_alternative<Vp8DecodeData>(job.decode->data) ||
              std::holds_alternative<Vp9DecodeData>(job.decode->data) ||
              std::holds_alternative<Mpeg2DecodeData>(job.decode->data) ||
-             std::holds_alternative<Mpeg4DecodeData>(job.decode->data)))
+             std::holds_alternative<Mpeg4DecodeData>(job.decode->data) ||
+             std::holds_alternative<Vc1DecodeData>(job.decode->data)))
             job.decode->session->failed = true;
         if (job.encode) {
             auto &coded = *job.encode->coded;

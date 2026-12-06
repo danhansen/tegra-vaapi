@@ -91,6 +91,16 @@ Both elementary stream cases must reach a blocked gather in the
 guarded check. The pinned stock FFmpeg base-only VA result is a
 separate client check.
 
+Use `tools/check-vaapi-vc1` with native FFmpeg VC-1 VLD
+and sequence-header extraction enabled. The four FATE progressive
+Advanced streams cover 176×144, 320×240, 720×480 and 704×480.
+Require a blocked gather and full live decode with every VA
+picture, NVDEC job and VIC readback accounted for. Compare all
+visible NV12 samples against software and verify drain. The
+direct `tegra-vc1-setup` probe independently verifies the first
+twelve SA00040 pictures against the qualified OMX reference.
+Test Main and Simple profiles and Advanced interlaced streams separately.
+
 Use `tools/check-nvjpg-decode` with the SDK decoder captures and
 extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical
 4:2:2, 4:4:4, grayscale, restart markers on a cropped picture, and

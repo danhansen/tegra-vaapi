@@ -28,9 +28,9 @@ std::size_t stream_buffer_size(unsigned width, unsigned height)
     return align(std::max<std::size_t>(3 * chunk, coded_area), chunk) + page;
 }
 
-BlockLinear420 progressive_layout(unsigned width, unsigned height)
+BlockLinear420 progressive_layout(unsigned width, unsigned height, unsigned block_height = 4)
 {
-    BlockLinear420 layout{width, height, static_cast<unsigned>(align(width, 64)), 4, 0, false};
+    BlockLinear420 layout{width, height, static_cast<unsigned>(align(width, 64)), block_height, 0, false};
     layout.uv_offset = align(layout.luma_size(), plane_alignment);
     return layout;
 }
@@ -52,13 +52,14 @@ struct Buffer {
     }
 };
 
-struct Mpeg4Scratch {
+struct MotionScratch {
     Buffer colocated, history, picture;
 
-    Mpeg4Scratch(const std::shared_ptr<const DrmDevice> &device,
-                 const std::shared_ptr<EngineChannel> &channel, unsigned width, unsigned height)
-        : colocated(device, channel, align(align((height + 15) / 16, 2) * ((width + 15) / 16) * 64, page), rw),
-          history(device, channel, align(((width + 15) / 16 + 17) * 256, page), rw),
+    MotionScratch(const std::shared_ptr<const DrmDevice> &device,
+                  const std::shared_ptr<EngineChannel> &channel, unsigned width, unsigned height, bool vc1)
+        : colocated(device, channel, align((vc1 ? 3U : 1U) *
+              align(align((height + 15) / 16, 2) * ((width + 15) / 16) * 64, 256), page), rw),
+          history(device, channel, align(vc1 ? vc1_history_bytes(width) : ((width + 15) / 16 + 17) * 256, page), rw),
           picture(device, channel, page, rw)
     {
         colocated.clear();
@@ -88,7 +89,7 @@ struct NvdecMpeg2::Workspace {
     const MpegVersion version;
     Buffer setup, stream, histogram, status;
     std::optional<Buffer> slices;
-    std::optional<Mpeg4Scratch> mpeg4;
+    std::optional<MotionScratch> motion;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
               const BlockLinear420 &layout, MpegVersion version)
@@ -96,10 +97,13 @@ struct NvdecMpeg2::Workspace {
           stream(device, channel, stream_buffer_size(width, height), read),
           histogram(device, channel, page, rw), status(device, channel, page, rw)
     {
-        if (version == MpegVersion::mpeg4)
-            mpeg4.emplace(device, channel, width, height);
-        else
-            slices.emplace(device, channel, align(sizeof(std::uint32_t) * max_slices(width, height), page), rw);
+        if (version == MpegVersion::mpeg4 || version == MpegVersion::vc1)
+            motion.emplace(device, channel, width, height, version == MpegVersion::vc1);
+        if (version != MpegVersion::mpeg4) {
+            const auto positions = version == MpegVersion::vc1
+                ? ((width + 15) / 16) * ((height + 15) / 16) : max_slices(width, height);
+            slices.emplace(device, channel, align(sizeof(std::uint32_t) * positions, page), rw);
+        }
     }
 };
 
@@ -139,6 +143,11 @@ unsigned NvdecMpeg2::max_slices(unsigned width, unsigned height)
 std::size_t NvdecMpeg2::max_payload_bytes(unsigned width, unsigned height)
 {
     return supports_extent(width, height) ? stream_buffer_size(width, height) - page - mpeg2_eos_bytes : 0;
+}
+
+std::size_t NvdecMpeg2::max_vc1_payload_bytes(unsigned width, unsigned height)
+{
+    return vc1_extent(width, height) ? stream_buffer_size(width, height) - page - 4 - mpeg2_eos_bytes : 0;
 }
 
 NvdecMpeg2::NvdecMpeg2(std::shared_ptr<const DrmDevice> device)
@@ -212,6 +221,20 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg4Picture &picture, const std::byte *vo
     return submit_picture(MpegVersion::mpeg4, picture.type + 1, layout, setup, stream, {}, {forward, backward});
 }
 
+Mpeg2Decoded NvdecMpeg2::decode(const Vc1Picture &picture, const std::vector<std::byte> &annex_b,
+                               const Mpeg2Decoded *forward, const Mpeg2Decoded *backward)
+{
+    if (!vc1_extent(picture.width, picture.height) ||
+        annex_b.size() > max_vc1_payload_bytes(picture.width, picture.height))
+        throw std::invalid_argument("invalid VC-1 frame or stream extent");
+    const auto layout = progressive_layout(picture.width, picture.height, 1);
+    const auto stream = vc1_frame_stream(annex_b);
+    const auto setup = vc1_picture_setup(picture, stream, layout.stride);
+    std::lock_guard lock(mutex_);
+    return submit_picture(MpegVersion::vc1, picture.type, layout, setup, stream.bytes, stream.offsets,
+                          {forward, backward});
+}
+
 Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, const BlockLinear420 &layout,
                                        const Mpeg2FirmwareSetup &setup, const std::vector<std::byte> &stream,
                                        const std::vector<std::uint32_t> &offsets,
@@ -265,22 +288,29 @@ Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, cons
     work.histogram.clear();
     work.status.clear();
 
-    Gather gather(is_mpeg4 ? 53 : 47);
-    const unsigned codec = is_mpeg4 ? 4 : version == MpegVersion::mpeg1 ? 0 : 1;
+    const bool is_vc1 = version == MpegVersion::vc1;
+    const auto codec = static_cast<unsigned>(version);
+    Gather gather(is_vc1 ? 56 : is_mpeg4 ? 53 : 47);
+    if (is_vc1)
+        method(gather, 0x200, codec);
     method(gather, 0x400, 0x2050 | codec);
-    method(gather, 0x40c, picture_index_);
-    method(gather, 0x200, is_mpeg4 ? 4 : 1);
+    if (!is_vc1) {
+        method(gather, 0x40c, picture_index_);
+        method(gather, 0x200, is_mpeg4 ? 4 : 1);
+    }
     bind(gather, 0x404, work.setup.range());
     bind(gather, 0x408, work.stream.range());
-    if (work.mpeg4) {
-        bind(gather, 0x414, work.mpeg4->colocated.range());
-        bind(gather, 0x418, work.mpeg4->history.range());
-    } else {
+    if (is_vc1)
+        method(gather, 0x40c, picture_index_);
+    if (work.slices)
         bind(gather, 0x410, work.slices->range());
+    if (work.motion) {
+        bind(gather, 0x414, work.motion->colocated.range());
+        bind(gather, 0x418, work.motion->history.range());
     }
     bind(gather, 0x420, work.histogram.range());
-    if (work.mpeg4)
-        bind(gather, 0x4b8, work.mpeg4->picture.range());
+    if (work.motion)
+        bind(gather, 0x4b8, work.motion->picture.range());
     bind(gather, 0x424, work.status.range());
     const auto bind_picture = [&](unsigned slot, const Mpeg2Backing &source) {
         const auto &map = source.picture.mapping;

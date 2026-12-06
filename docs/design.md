@@ -439,6 +439,28 @@ both. Reject incomplete pairs, partial slices and separate chroma matrices
 before submitting a job. Trim a trailing MPEG-2 sequence-end code from the
 last slice before adding the firmware end records.
 
+## VC-1 Advanced frame pictures
+
+VC-1 uses the same three surface bindings and anchor lifetime as
+the MPEG transport. Submit codec application 2 with its own
+picture structure, slice offsets, motion data, history, histogram,
+and picture scratch buffers. Use progressive block-linear NV12
+with 64-byte pitch alignment and a two-GOB block height. Program the first
+coded byte after a four-byte alignment word. Slice offsets are
+relative to the coded payload. Send one frame start code, preserve
+slice start codes and append the paired end records.
+
+The VA frontend restores the VC-1 start codes removed by its
+client and retains the compressed headers. The firmware derives
+the picture and bitplanes directly from those bytes. The driver
+accepts VA bitplane buffers for client compatibility while using
+the coded bitplanes in the original payload. Validate the NVDEC
+status and frame macroblock count before an output can become a
+reference. The qualified path covers progressive Advanced frames
+without range remapping. Main, Simple, field coding, and range
+remapping have separate setup requirements.
+[VC-1 VA buffer interface](https://intel.github.io/libva/va_8h_source.html) · [NVIDIA VC-1 picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
 ## MPEG-4 Part 2 picture submission
 
 The firmware takes a complete VOP with its start code and two eight-byte

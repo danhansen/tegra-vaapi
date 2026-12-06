@@ -1551,3 +1551,36 @@ qualifies a vendor reference for direct VC-1 work. The separate
 compressed buffer, and the WMV3 Main fixture remains available
 for profile coverage.
 [FFmpeg VC-1 conformance assets](https://fate-suite.ffmpeg.org/vc1/) · [NVIDIA VC-1 picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+
+### Progressive VC-1 Advanced through VA-API on Xavier
+
+`vc1-reference-tD7Kylgp/qualified/` retains the guarded and live
+captures, software oracles, and FFmpeg configuration. The standalone
+probe consumes the first twelve SA00040 access units and matches
+both the independent software and OMX NV12 references byte for byte.
+Its setup uses a four-byte input offset, two VC-1 end records,
+application 2, control 0x2052, and an independently allocated
+block-linear output. The first picture completed 99 macroblocks.
+
+Stock FFmpeg 9.0.2 source was built with the VC-1 decoder, parser,
+VC-1 VA hardware acceleration, and `extract_extradata` enabled.
+Its VA client sends a standard bitplane buffer and removes the
+frame start code from the slice bytes. The driver restores that
+prefix before submitting the compressed bitplanes and picture
+header. All four FATE fixtures reached the engine and drained
+completely. Every readback matched software byte for byte.
+
+| Fixture | Visible size | NVDEC jobs and exact output frames |
+|---|---|---:|
+| SA00040.vc1 | 176×144 | 15 |
+| SA00050.vc1 | 320×240 | 30 |
+| SA10091.vc1 | 720×480 | 30 |
+| SA20021.vc1 | 704×480 | 60 |
+
+The shared MPEG-2 transport also passed its progressive, matrix,
+interlaced-frame and paired-field regressions. The VC-1 qualification
+covers progressive Advanced I/P and skipped P pictures. B pictures,
+range remapping, Main and Simple, and interlaced VC-1 remain separate
+acceptance work.
+[FFmpeg FATE VC-1 fixtures](https://fate-suite.ffmpeg.org/vc1/) · [FFmpeg VC-1 VA frontend](https://ffmpeg.org/doxygen/trunk/vaapi__vc1_8c_source.html) · [Published Tegra VC-1 decode reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328560.html)

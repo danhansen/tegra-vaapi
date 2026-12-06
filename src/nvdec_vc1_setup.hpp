@@ -1,0 +1,29 @@
+#pragma once
+
+#include "nvdec_mpeg2_setup.hpp"
+
+namespace tegra {
+
+// Progressive VC-1 Advanced sequence and entry-point fields. The firmware
+// parses the remaining picture and slice syntax from the Annex B payload.
+struct Vc1Picture {
+    unsigned width = 0, height = 0;
+    unsigned type = 0; // 1 = I, 2 = P or skipped P, 3 = B.
+    unsigned dquant = 0, quantizer = 0;
+    bool postproc = false, pulldown = false, tfcntr = false, finterp = false, psf = false;
+    bool panscan = false, refdist = false, extended_mv = false, overlap = false, vstransform = false;
+    bool loopfilter = false, fastuvmc = false;
+};
+
+constexpr bool vc1_extent(unsigned width, unsigned height)
+{
+    return width >= 160 && height >= 120 && width <= 1920 && height <= 1088 &&
+           width % 2 == 0 && height % 2 == 0;
+}
+
+constexpr unsigned vc1_history_bytes(unsigned width) { return ((width + 31) / 32) * 2 * 0x300; }
+
+Mpeg2SliceStream vc1_frame_stream(const std::vector<std::byte> &annex_b);
+Mpeg2FirmwareSetup vc1_picture_setup(const Vc1Picture &picture, const Mpeg2SliceStream &stream, unsigned pitch);
+
+} // namespace tegra

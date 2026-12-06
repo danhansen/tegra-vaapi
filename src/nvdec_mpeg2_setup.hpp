@@ -11,7 +11,7 @@ using Mpeg2Matrix = std::array<std::uint8_t, 64>;
 inline constexpr std::size_t mpeg2_eos_bytes = 16;
 using Mpeg2FirmwareSetup = std::array<std::byte, 1024>;
 
-enum class MpegVersion { mpeg1, mpeg2, mpeg4 };
+enum class MpegVersion : unsigned { mpeg1 = 0, mpeg2 = 1, vc1 = 2, mpeg4 = 4 };
 
 enum class Mpeg2Structure : unsigned { top = 1, bottom = 2, frame = 3 };
 

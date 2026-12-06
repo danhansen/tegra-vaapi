@@ -7,6 +7,7 @@
 #include "va_hevc_encode.hpp"
 #include "va_mpeg2.hpp"
 #include "va_mpeg4.hpp"
+#include "va_vc1.hpp"
 #include "va_vp8.hpp"
 #include "va_vp9.hpp"
 #include "va_vp9_encode.hpp"
@@ -182,6 +183,7 @@ struct Picture {
     // Copied parameters survive vaEndPicture and destruction of the first field's VA buffers.
     std::shared_ptr<PendingField> field;
     std::optional<Mpeg4Input> mpeg4;
+    std::optional<Vc1Input> vc1;
     std::shared_ptr<EncodeSession> encode;
     std::optional<H264EncodeInput> h264_encode;
     std::optional<HevcEncodeInput> hevc_encode;
@@ -209,6 +211,7 @@ struct Picture {
         vp8.reset();
         mpeg2.reset();
         mpeg4.reset();
+        vc1.reset();
         h264_encode.reset();
         hevc_encode.reset();
         vp9_encode.reset();
@@ -272,6 +275,7 @@ public:
     VAStatus enqueue_vp8(Picture &picture, Vp8DecodeData data);
     VAStatus enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data);
     VAStatus enqueue_mpeg4(Picture &picture, Mpeg4DecodeData data);
+    VAStatus enqueue_vc1(Picture &picture, Vc1DecodeData data);
     std::shared_ptr<GemBuffer> transfer_444(const Surface &surface, Image &image, bool upload);
     void download_jpeg(const Surface &surface, Image &image);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
@@ -282,7 +286,7 @@ public:
 private:
     struct Decode {
         std::shared_ptr<DecodeSession> session;
-        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData, Mpeg2DecodeData, Mpeg4DecodeData, JpegDecodeData> data;
+        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData, Mpeg2DecodeData, Mpeg4DecodeData, Vc1DecodeData, JpegDecodeData> data;
         std::vector<DecodeReference> refs;
         H264Slots::PictureId id() const
         {
@@ -296,6 +300,8 @@ private:
                 return mpeg2->id;
             if (const auto *mpeg4 = std::get_if<Mpeg4DecodeData>(&data))
                 return mpeg4->id;
+            if (const auto *vc1 = std::get_if<Vc1DecodeData>(&data))
+                return vc1->id;
             if (const auto *hevc = std::get_if<HevcDecodeData>(&data))
                 return hevc->picture.id;
             return std::get<H264DecodeData>(data).picture.id;

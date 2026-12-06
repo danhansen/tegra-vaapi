@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nvdec_mpeg2_setup.hpp"
+#include "nvdec_vc1_setup.hpp"
 #include "nvdec_mpeg4_setup.hpp"
 #include "vic.hpp"
 
@@ -39,12 +40,16 @@ public:
     }
     static unsigned max_slices(unsigned width, unsigned height);
     static std::size_t max_payload_bytes(unsigned width, unsigned height);
+    static std::size_t max_vc1_payload_bytes(unsigned width, unsigned height);
 
     // Decode one frame picture. A P picture uses its forward anchor.
     // A B picture needs both anchors, in display order.
     Mpeg2Decoded decode(const Mpeg2Picture &picture, const Mpeg2SliceStream &stream,
                         const Mpeg2Decoded *forward = nullptr, const Mpeg2Decoded *backward = nullptr);
     Mpeg2Decoded decode(const Mpeg4Picture &picture, const std::byte *vop, std::size_t vop_size,
+                        const Mpeg2Decoded *forward = nullptr, const Mpeg2Decoded *backward = nullptr);
+
+    Mpeg2Decoded decode(const Vc1Picture &picture, const std::vector<std::byte> &annex_b,
                         const Mpeg2Decoded *forward = nullptr, const Mpeg2Decoded *backward = nullptr);
 
     // Both fields are validated before submission and share the same output backing.

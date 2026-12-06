@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_VC1_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVERS_PATH="$driver" LIBVA_DRIVER_NAME=tegra_direct
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+native=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+decode=("${native[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -f vc1 -c:v vc1)
+if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+    env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+    "${decode[@]}" -i "$fixtures/SA00040.vc1" -an -frames:v 1 -vf hwdownload,format=nv12 \
+    -f null - > "$out/guard.log" 2>&1; then
+    printf 'VC-1 unexpectedly completed a guarded VA decode\n' >&2
+    exit 1
+fi
+grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+
+for row in 'SA00040 15' 'SA00050 30' 'SA10091 30' 'SA20021 60'; do
+    read -r name count <<< "$row"
+    stem="$out/$name"
+    input="$fixtures/$name.vc1"
+    "${native[@]}" -f vc1 -c:v vc1 -i "$input" -an -pix_fmt nv12 -fps_mode passthrough \
+        -c:v rawvideo -threads:v 1 -f rawvideo "$stem.software.nv12" > "$stem.software.log" 2>&1
+    grep -q 'vc1 (native)' "$stem.software.log"
+    timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" \
+        "${decode[@]}" -i "$input" -an -vf hwdownload,format=nv12 -fps_mode passthrough \
+        -c:v rawvideo -threads:v 1 -f rawvideo "$stem.nv12" > "$stem.log" 2>&1
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$count"
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$count"
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
+             awk '{sum += $1} END {print sum}')" -eq "$count"
+    cmp "$stem.nv12" "$stem.software.nv12"
+    sha256sum "$input" "$stem.software.nv12" "$stem.nv12" "$stem.drm.log" >> "$out/manifest.txt"
+    printf '%s: %s VC-1 Advanced pictures matched native software\n' "$name" "$count"
+done
