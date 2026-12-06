@@ -144,6 +144,18 @@ gate allows a peak error of six samples and a worst per-frame plane
 mean absolute error of 0.05. Confirm an intra-started size transition
 reallocates scratch and preserves display order.
 
+For separately coded fields, generate both field orders with
+`tools/make-mpeg2-field-fixtures` and the MPEG Software Simulation Group
+reference encoder. Require alternating picture structures 1 and 2 in
+the correct order. Run `tegra-mpeg2-setup --decode DRM_NODE INPUT.m2v`
+and `tools/check-mpeg2-pixels.py --field-pictures` for independent NV12
+comparisons. Each 12-frame fixture requires 24 fenced NVDEC jobs and 12
+VIC readbacks in display order. Exercise I/P, P/P and B/B pairs, and
+reject an incomplete pair or a duplicate parity. The direct gate bounds
+peak error at six code values and per-frame mean at 0.075 per plane for
+separate fields. VA acceptance additionally requires paired buffer and
+surface generations, including failure and cleanup between fields.
+
 Use `tools/capture-mpeg2-decode --mpeg1` with the capture script's
 required paths for the vendor MPEG-1 fixture. The direct probe uses
 `tegra-mpeg2-setup --mpeg1 --decode DRM_NODE INPUT.m1v`. Check the

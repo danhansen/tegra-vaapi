@@ -1326,3 +1326,32 @@ This qualification covers interlaced frame pictures. Individual top and
 bottom field pictures have a separate pairing and reference lifetime
 requirement. The frontend rejects either field structure before submission.
 [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+
+### Separately coded MPEG-2 field pictures on Xavier
+
+`mpeg2-fields-gyjb7R7G/` retains both 320×256 fixtures with input hashes,
+encoder parameters, independent software output, reference traces and
+direct readback. Build the MPEG Software Simulation Group reference
+encoder from `mobinsheng/mpeg2codec` revision `ec1d695` using
+`make -C src/mpeg2enc CFLAGS="-O2 -std=gnu89 -fcommon"`. Run
+`tools/make-mpeg2-field-fixtures` with that encoder and its `par/PAL.par`.
+Debian mjpegtools 2.2.1's field mode crashed in `MacroBlock::FieldME()`
+on its second field. The reference encoder produced both field orders,
+24 actual field pictures and 12 software frames per stream.
+[Reference MPEG-2 encoder source](https://github.com/mobinsheng/mpeg2codec/tree/ec1d695)
+
+NVIDIA's field submission uses a 384-byte pitch, field offsets of 192 and
+96 in 256-byte units for luma and chroma, and firmware layout value 1.
+The second field has its own fenced submission and the second-field bit.
+An initial I field is paired with a P field. The vendor produced all 12
+output frames per stream, with 24 captured setups for the top-first
+fixture and 23 for the bottom-first fixture.
+
+The direct driver uses one woven TBL backing per pair, with a 320-byte
+pitch and zero field offsets. Each stream produced 24 NVDEC and 12 VIC
+jobs with 12 output frames in display order. Maximum luma/chroma errors
+against software were 4/2 code values for both field orders. The worst
+per-frame mean was below 0.042 for luma and 0.065 for chroma. VA frontend
+pairing and shared surface publication remain separate acceptance work.
+[NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)

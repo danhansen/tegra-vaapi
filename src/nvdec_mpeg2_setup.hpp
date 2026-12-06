@@ -13,10 +13,13 @@ using Mpeg2FirmwareSetup = std::array<std::byte, 1024>;
 
 enum class MpegVersion { mpeg1, mpeg2, mpeg4 };
 
+enum class Mpeg2Structure : unsigned { top = 1, bottom = 2, frame = 3 };
+
 struct Mpeg2Picture {
     MpegVersion version = MpegVersion::mpeg2;
     unsigned width = 0;
     unsigned height = 0;
+    Mpeg2Structure structure = Mpeg2Structure::frame;
     unsigned type = 0; // 1 = I, 2 = P, 3 = B.
     unsigned intra_dc_precision = 0;
     bool frame_pred_frame_dct = true;
@@ -46,7 +49,7 @@ Mpeg2SliceStream mpeg2_slice_stream(const std::vector<Mpeg2SliceView> &slices);
 // Interlaced sequences can code a final slice in the padded macroblock row.
 constexpr unsigned mpeg2_frame_slice_rows(unsigned height) { return ((height + 31) / 32) * 2; }
 
-Mpeg2FirmwareSetup mpeg2_frame_setup(const Mpeg2Picture &picture,
-                                          const Mpeg2SliceStream &stream, unsigned pitch);
+Mpeg2FirmwareSetup mpeg2_picture_setup(const Mpeg2Picture &picture,
+                                      const Mpeg2SliceStream &stream, unsigned pitch, bool second_field = false);
 
 } // namespace tegra

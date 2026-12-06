@@ -156,14 +156,47 @@ NvdecMpeg2::~NvdecMpeg2() = default;
 Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStream &stream,
                                const Mpeg2Decoded *forward, const Mpeg2Decoded *backward)
 {
-    if (!supports_extent(picture.width, picture.height) ||
+    if (picture.structure != Mpeg2Structure::frame || !supports_extent(picture.width, picture.height) ||
         stream.bytes.size() > max_payload_bytes(picture.width, picture.height) + mpeg2_eos_bytes ||
         stream.offsets.size() > max_slices(picture.width, picture.height))
-        throw std::invalid_argument("MPEG-2 picture exceeds the qualified frame transport layout");
+        throw std::invalid_argument("invalid MPEG frame and stream extent");
     const auto layout = progressive_layout(picture.width, picture.height);
-    const auto setup = mpeg2_frame_setup(picture, stream, layout.stride);
+    const auto setup = mpeg2_picture_setup(picture, stream, layout.stride);
+    std::lock_guard lock(mutex_);
     return submit_picture(picture.version, picture.type, layout, setup, stream.bytes, stream.offsets,
                           {forward, backward});
+}
+
+Mpeg2Decoded NvdecMpeg2::decode_fields(const Mpeg2Picture &first, const Mpeg2SliceStream &first_stream,
+                                      const Mpeg2Picture &second, const Mpeg2SliceStream &second_stream,
+                                      const Mpeg2Decoded *forward, const Mpeg2Decoded *backward)
+{
+    if (first.structure == Mpeg2Structure::frame || second.structure == Mpeg2Structure::frame ||
+        first.structure == second.structure || first.version != MpegVersion::mpeg2 || second.version != first.version ||
+        first.width != second.width || first.height != second.height || !supports_extent(first.width, first.height) ||
+        (first.type != second.type && !(first.type == 1 && second.type == 2)))
+        throw std::invalid_argument("incompatible MPEG-2 field pair");
+    const auto capacity = max_payload_bytes(first.width, first.height) + mpeg2_eos_bytes;
+    const auto max_field_slices = max_slices(first.width, first.height) / 2;
+    if (first_stream.bytes.size() > capacity || second_stream.bytes.size() > capacity ||
+        first_stream.offsets.size() > max_field_slices || second_stream.offsets.size() > max_field_slices)
+        throw std::invalid_argument("invalid MPEG-2 field stream extent");
+    const auto layout = progressive_layout(first.width, first.height);
+    const auto first_config = mpeg2_picture_setup(first, first_stream, layout.stride);
+    const auto second_config = mpeg2_picture_setup(second, second_stream, layout.stride, true);
+    const std::array<const Mpeg2Decoded *, 2> refs{forward, backward};
+    std::lock_guard lock(mutex_);
+    auto half = submit_picture(first.version, first.type, layout, first_config, first_stream.bytes,
+                               first_stream.offsets, refs);
+    // An initial I/P pair can predict the second field from the first field
+    // in the destination. It has the dependency requirements of the pair.
+    try {
+        return submit_picture(first.version, first.type, layout, second_config, second_stream.bytes,
+                              second_stream.offsets, refs, std::move(half.backing_));
+    } catch (...) {
+        needs_intra_ = true;
+        throw;
+    }
 }
 
 Mpeg2Decoded NvdecMpeg2::decode(const Mpeg4Picture &picture, const std::byte *vop, std::size_t vop_size,
@@ -175,15 +208,16 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg4Picture &picture, const std::byte *vo
     const auto layout = progressive_layout(picture.width, picture.height);
     const auto stream = mpeg4_vop_stream(vop, vop_size);
     const auto setup = mpeg4_progressive_setup(picture, stream.size(), layout.stride);
+    std::lock_guard lock(mutex_);
     return submit_picture(MpegVersion::mpeg4, picture.type + 1, layout, setup, stream, {}, {forward, backward});
 }
 
 Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, const BlockLinear420 &layout,
                                        const Mpeg2FirmwareSetup &setup, const std::vector<std::byte> &stream,
                                        const std::vector<std::uint32_t> &offsets,
-                                       const std::array<const Mpeg2Decoded *, 2> &references)
+                                       const std::array<const Mpeg2Decoded *, 2> &references,
+                                       std::shared_ptr<const Mpeg2Backing> output)
 {
-    std::lock_guard lock(mutex_);
     if (pending_)
         throw std::logic_error("MPEG decoder has an unresolved submission");
 
@@ -211,7 +245,8 @@ Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, cons
 
     auto replacement = changes_sequence ? std::make_unique<Workspace>(device_, channel_, layout, version) : nullptr;
     auto &work = replacement ? *replacement : *work_;
-    auto output = std::make_shared<Mpeg2Backing>(device_, channel_, layout, version);
+    if (!output)
+        output = std::make_shared<Mpeg2Backing>(device_, channel_, layout, version);
     {
         const auto config = work.setup.pixels->map_cpu();
         std::copy(setup.begin(), setup.end(), config.data());

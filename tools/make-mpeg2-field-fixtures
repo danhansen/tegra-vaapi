@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    printf 'usage: %s MPEG2ENCODE PAL_TEMPLATE FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+encoder=$(realpath -- "$1")
+template=$(realpath -- "$2")
+ffmpeg=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+ulimit -c 0
+sha256sum "$encoder" "$template" "$ffmpeg" > "$out/inputs.sha256"
+
+for field in top bottom; do
+    mkdir -- "$out/$field"
+    cd -- "$out/$field"
+    "$ffmpeg" -nostdin -hide_banner -loglevel error -filter_threads 1 \
+        -f lavfi -i testsrc2=size=320x256:rate=50 -vf "tinterlace=mode=interleave_$field" \
+        -frames:v 12 -pix_fmt yuv420p -c:v rawvideo -threads:v 1 -f image2 frame%02d.yuv
+    top=1
+    expected='1 2'
+    if [[ $field == bottom ]]; then
+        top=0
+        expected='2 1'
+    fi
+    # PAL.par follows the MPEG Software Simulation Group reference encoder's
+    # fixed positional parameter format.
+    awk -v top="$top" '
+        NR == 2 { $0="frame%02d" }
+        NR == 3 { $0="-" }
+        NR == 6 { $0="stats.txt" }
+        NR == 7 { $0="1" }
+        NR == 8 { $0="12" }
+        NR == 9 { $0="1" }
+        NR == 14 { $0="1" }
+        NR == 15 || NR == 31 { $0="320" }
+        NR == 16 || NR == 32 { $0="256" }
+        NR == 34 { $0=top }
+        { print }
+    ' "$template" > field.par
+    "$encoder" field.par field.m2v > encode.log 2>&1
+    "$ffmpeg" -nostdin -hide_banner -loglevel error -xerror -threads 1 -i field.m2v \
+        -vf format=nv12 -c:v rawvideo -threads:v 1 -f rawvideo field.software
+    "$ffmpeg" -nostdin -hide_banner -i field.m2v -c:v copy -bsf:v trace_headers -f null - > headers.log 2>&1
+    mapfile -t structures < <(sed -n '/ picture_structure  /s/.* = //p' headers.log)
+    test "${#structures[@]}" -eq 24
+    for ((i=0; i<24; i+=2)); do
+        test "${structures[i]} ${structures[i+1]}" = "$expected"
+    done
+    test "$(stat -c %s field.software)" -eq "$(( 12 * 320 * 256 * 3 / 2 ))"
+    sha256sum field.par field.m2v field.software headers.log >> "$out/inputs.sha256"
+    printf '%s first: 24 coded fields and 12 software-decoded frames\n' "$field"
+done

@@ -103,10 +103,14 @@ Mpeg2SliceStream mpeg2_slice_stream(const std::vector<Mpeg2SliceView> &slices)
     return stream;
 }
 
-Mpeg2FirmwareSetup mpeg2_frame_setup(const Mpeg2Picture &picture,
-                                          const Mpeg2SliceStream &stream, unsigned pitch)
+Mpeg2FirmwareSetup mpeg2_picture_setup(const Mpeg2Picture &picture,
+                                      const Mpeg2SliceStream &stream, unsigned pitch, bool second_field)
 {
+    const bool field = picture.structure != Mpeg2Structure::frame;
     if (!picture.width || !picture.height || picture.width > 4095 || picture.height > 4095 ||
+        (field && (picture.version != MpegVersion::mpeg2 || picture.frame_pred_frame_dct ||
+                   (picture.structure != Mpeg2Structure::top && picture.structure != Mpeg2Structure::bottom))) ||
+        (!field && second_field) ||
         picture.type < 1 || picture.type > 3 || picture.intra_dc_precision > 3 ||
         pitch < picture.width || pitch % 64 ||
         stream.bytes.size() <= eos.size() || stream.bytes.size() > std::numeric_limits<std::uint32_t>::max() ||
@@ -120,7 +124,7 @@ Mpeg2FirmwareSetup mpeg2_frame_setup(const Mpeg2Picture &picture,
         throw std::invalid_argument("invalid MPEG-2 stream framing");
     const auto slice_rows = picture.version == MpegVersion::mpeg1
         ? (picture.height + 15) / 16 : mpeg2_frame_slice_rows(picture.height);
-    const auto max_row = std::min(0xafU, slice_rows);
+    const auto max_row = std::min(0xafU, field ? slice_rows / 2 : slice_rows);
     for (size_t i = 0; i < stream.offsets.size(); ++i) {
         const auto start = stream.offsets[i];
         const size_t end = i + 1 < stream.offsets.size() ? stream.offsets[i + 1] : payload_size;
@@ -136,7 +140,7 @@ Mpeg2FirmwareSetup mpeg2_frame_setup(const Mpeg2Picture &picture,
     // decoded surface retains the visible rectangle for VIC readback.
     write(setup, 0x54, 2, (picture.width + 15) & ~15U);
     write(setup, 0x56, 2, (picture.height + 15) & ~15U);
-    write(setup, 0x58, 1, 3); // Frame picture.
+    write(setup, 0x58, 1, static_cast<unsigned>(picture.structure));
     write(setup, 0x59, 1, picture.type);
     write(setup, 0x5a, 1, picture.intra_dc_precision);
     write(setup, 0x5b, 1, picture.frame_pred_frame_dct);
@@ -150,6 +154,7 @@ Mpeg2FirmwareSetup mpeg2_frame_setup(const Mpeg2Picture &picture,
     write(setup, 0x68, 4, pitch);
     write(setup, 0x6c, 4, pitch);
     write(setup, 0x8e, 2, picture.alternate_scan);
+    write(setup, 0x90, 2, second_field);
     write(setup, 0x98, 4, picture.q_scale_type);
     write(setup, 0x9c, 4, picture.top_field_first);
     write(setup, 0xa0, 4, picture.full_pel[0]);

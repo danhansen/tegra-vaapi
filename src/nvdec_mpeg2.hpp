@@ -47,17 +47,23 @@ public:
     Mpeg2Decoded decode(const Mpeg4Picture &picture, const std::byte *vop, std::size_t vop_size,
                         const Mpeg2Decoded *forward = nullptr, const Mpeg2Decoded *backward = nullptr);
 
+    // Both fields are validated before submission and share the same output backing.
+    Mpeg2Decoded decode_fields(const Mpeg2Picture &first, const Mpeg2SliceStream &first_stream,
+                               const Mpeg2Picture &second, const Mpeg2SliceStream &second_stream,
+                               const Mpeg2Decoded *forward = nullptr, const Mpeg2Decoded *backward = nullptr);
+
 private:
     Mpeg2Decoded submit_picture(MpegVersion version, unsigned type, const BlockLinear420 &layout,
                                 const Mpeg2FirmwareSetup &setup, const std::vector<std::byte> &stream,
                                 const std::vector<std::uint32_t> &offsets,
-                                const std::array<const Mpeg2Decoded *, 2> &references);
+                                const std::array<const Mpeg2Decoded *, 2> &references,
+                                std::shared_ptr<const Mpeg2Backing> output = {});
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint sync_;
     std::unique_ptr<Workspace> work_;
-    std::shared_ptr<Mpeg2Backing> pending_;
+    std::shared_ptr<const Mpeg2Backing> pending_;
     std::array<std::shared_ptr<const Mpeg2Backing>, 2> pending_anchors_;
     std::uint32_t picture_index_ = 0;
     bool needs_intra_ = true;

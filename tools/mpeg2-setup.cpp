@@ -76,14 +76,19 @@ void replay(const std::vector<std::byte> &data, tegra::MpegVersion version, std:
     std::vector<tegra::Mpeg2SliceView> slices;
     bool sequence_header = false, sequence_extension = false;
     bool picture_open = false, picture_header_ready = false;
-    size_t index = 0;
+    size_t index = 0, frames = 0;
+    bool first_field = false;
+    unsigned temporal_reference = 0;
     const auto finish = [&] {
         if (!picture_open)
             return;
         if (!picture_header_ready || slices.empty())
             throw std::invalid_argument("incomplete MPEG-2 picture");
         const auto stream = tegra::mpeg2_slice_stream(slices);
-        deliver(index++, picture, stream);
+        deliver(index++, picture, stream, temporal_reference);
+        if (picture.structure == tegra::Mpeg2Structure::frame || first_field)
+            ++frames;
+        first_field = picture.structure != tegra::Mpeg2Structure::frame && !first_field;
         slices.clear();
         picture_open = false;
     };
@@ -99,7 +104,7 @@ void replay(const std::vector<std::byte> &data, tegra::MpegVersion version, std:
         Bits bits(bytes + 4, length - 4);
         if (code == 0 || code == 0xb3 || code == 0xb7) {
             finish();
-            if (index == limit)
+            if (frames == limit)
                 return;
         }
         if (code == 0xb3) {
@@ -120,7 +125,7 @@ void replay(const std::vector<std::byte> &data, tegra::MpegVersion version, std:
                 throw std::invalid_argument("expected a sequence header before an MPEG picture");
             picture_open = true;
             picture_header_ready = false;
-            bits.read(10); // Temporal reference.
+            temporal_reference = bits.read(10);
             picture.type = bits.read(3);
             if (mpeg1) {
                 bits.read(16); // VBV delay.
@@ -154,8 +159,10 @@ void replay(const std::vector<std::byte> &data, tegra::MpegVersion version, std:
                 for (auto &code : picture.f_code)
                     code = bits.read(4);
                 picture.intra_dc_precision = bits.read(2);
-                if (bits.read(2) != 3)
-                    throw std::invalid_argument("expected MPEG-2 frame picture");
+                const auto structure = bits.read(2);
+                if (!structure)
+                    throw std::invalid_argument("invalid MPEG-2 picture structure");
+                picture.structure = static_cast<tegra::Mpeg2Structure>(structure);
                 picture.top_field_first = bits.read(1);
                 picture.frame_pred_frame_dct = bits.read(1);
                 picture.concealment_motion_vectors = bits.read(1);
@@ -210,19 +217,39 @@ int main(int argc, char **argv)
             if (!(soc >> id) || id != 25)
                 throw std::runtime_error("this probe requires Tegra194");
             tegra::tools::MpegPlayback playback(argv[2]);
-            replay(data, version, limit, [&](auto, const auto &picture, const auto &stream) {
-                playback.picture(picture.width, picture.height, picture.type,
-                    [&](auto &decoder, auto forward, auto backward) {
-                        return decoder.decode(picture, stream, forward, backward);
-                    });
+            std::optional<std::pair<tegra::Mpeg2Picture, tegra::Mpeg2SliceStream>> pending;
+            unsigned pending_reference = 0;
+            replay(data, version, limit, [&](auto, const auto &picture, const auto &stream, unsigned temporal_reference) {
+                if (pending) {
+                    if (pending_reference != temporal_reference)
+                        throw std::invalid_argument("MPEG-2 field pair has different temporal references");
+                    const auto &[first_picture, first_stream] = *pending;
+                    playback.picture(picture.width, picture.height, first_picture.type,
+                        [&](auto &decoder, auto forward, auto backward) {
+                            return decoder.decode_fields(first_picture, first_stream, picture, stream, forward, backward);
+                        });
+                    pending.reset();
+                } else if (picture.structure != tegra::Mpeg2Structure::frame) {
+                    pending.emplace(picture, stream);
+                    pending_reference = temporal_reference;
+                } else {
+                    playback.picture(picture.width, picture.height, picture.type,
+                        [&](auto &decoder, auto forward, auto backward) {
+                            return decoder.decode(picture, stream, forward, backward);
+                        });
+                }
             });
+            if (pending)
+                throw std::invalid_argument("missing second MPEG-2 field");
             playback.drain(version == tegra::MpegVersion::mpeg1 ? "MPEG-1" : "MPEG-2");
         } else {
             const std::filesystem::path output(argv[2]);
             if (!std::filesystem::create_directory(output))
                 throw std::invalid_argument("MPEG-2 output directory already exists");
-            replay(data, version, limit, [&](auto index, const auto &picture, const auto &stream) {
-                const auto setup = tegra::mpeg2_frame_setup(picture, stream, (picture.width + 63) & ~63U);
+            replay(data, version, limit, [&](auto index, const auto &picture, const auto &stream, unsigned) {
+                if (picture.structure != tegra::Mpeg2Structure::frame)
+                    throw std::invalid_argument("use --decode to replay paired field pictures");
+                const auto setup = tegra::mpeg2_picture_setup(picture, stream, (picture.width + 63) & ~63U);
                 const auto name = std::to_string(index);
                 write(output / (name + ".setup"), setup.data(), setup.size());
                 write(output / (name + ".stream"), stream.bytes.data(), stream.bytes.size());

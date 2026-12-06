@@ -306,8 +306,19 @@ Frame-coded interlace uses the same allocation, references and VIC readback
 as progressive frames. Pass picture coding flags through to NVDEC and request
 its woven output with zero field offsets. The vendor chose separate field
 offsets and a different GOB selector on the same fixture. An independent
-software oracle qualifies the samples from the woven layout. Separate field
-pictures require pairing and shared reference publication.
+software oracle qualifies the samples from the woven layout.
+
+For separately coded fields the direct decoder validates both inputs before
+submitting either. A pair has the same MPEG-2 geometry and opposite parity.
+I/P pairs are valid and use the first I field's frame dependencies. Permit
+I/I, P/P and B/B pairs with the corresponding anchor rules. The two jobs
+use one output backing and one session lock. Firmware receives field
+structure, plus the second-field bit on the second job, and writes each
+field into its rows of the woven backing. Validate both fences and status
+reports before publishing the assembled surface or allowing it to become
+an anchor. A second-field failure requires a new intra picture. VA intake
+still requires a pair-aware surface and buffer lifetime, including
+generation checks across the client's two picture submissions.
 
 ### MPEG-1 direct decode
 

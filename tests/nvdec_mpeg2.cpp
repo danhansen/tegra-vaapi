@@ -128,6 +128,37 @@ int main()
 
     {
         NvdecMpeg2 decoder(fake.device());
+        auto first = picture;
+        first.height = 256;
+        first.structure = Mpeg2Structure::top;
+        first.frame_pred_frame_dct = false;
+        auto second = first;
+        second.structure = Mpeg2Structure::bottom;
+        second.type = 2;
+        const auto before = fake.nvdec_submits.load();
+        rejects<std::invalid_argument>([&] { decoder.decode(first, stream); });
+        rejects<std::invalid_argument>([&] { decoder.decode_fields(first, stream, first, stream); });
+        auto bad_row = stream;
+        bad_row.bytes[3] = std::byte{9};
+        rejects<std::invalid_argument>([&] { decoder.decode_fields(first, stream, second, bad_row); });
+        CHECK(fake.nvdec_submits == before);
+
+        const auto pair = decoder.decode_fields(first, stream, second, stream);
+        CHECK(fake.nvdec_submits == before + 2 && pair.layout.height == 256);
+        const auto setup = fake.read_binding(0x404, 0x92);
+        CHECK(setup[0x58] == std::byte{2} && setup[0x59] == std::byte{2});
+        CHECK(setup[0x90] == std::byte{1});
+        CHECK(fake.binding(current).mapping == fake.binding(forward).mapping);
+        auto p = picture;
+        p.height = 256;
+        p.type = 2;
+        decoder.decode(p, stream, &pair);
+        CHECK(fake.nvdec_submits == before + 3);
+    }
+    CHECK(fake.empty());
+
+    {
+        NvdecMpeg2 decoder(fake.device());
         Mpeg4Picture vop;
         vop.width = 320;
         vop.height = 240;

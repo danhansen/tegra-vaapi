@@ -121,7 +121,7 @@ int main()
           VA_STATUS_SUCCESS);
     CHECK(interlaced.append(VASliceDataBufferType, 1, padded_row) == VA_STATUS_SUCCESS);
     const auto frame = interlaced.finish(320, 240);
-    const auto config = tegra::mpeg2_frame_setup(frame.picture, frame.stream, 320);
+    const auto config = tegra::mpeg2_picture_setup(frame.picture, frame.stream, 320);
     CHECK(config[0x58] == byte{3} && config[0x5b] == byte{0});
     CHECK(config[0x74] == byte{0} && config[0x8c] == byte{0});
 
