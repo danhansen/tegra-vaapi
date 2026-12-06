@@ -86,4 +86,31 @@ int main()
         CHECK(fake.nvdec_submits == 7);
     }
     CHECK(fake.empty());
+    fake.outcome = Outcome::success;
+
+    {
+        NvdecMpeg2 decoder(fake.device());
+        const auto small = decoder.decode(picture, stream);
+        auto cropped = picture;
+        cropped.width = 854;
+        cropped.height = 480;
+        const auto wide = decoder.decode(cropped, stream);
+        CHECK(wide.layout.width == 854 && wide.layout.stride == 896 && wide.layout.uv_offset == 524288);
+        CHECK(fake.backing_size(current) == 786432 && fake.backing_size(0x410) == 8192);
+        const auto setup = fake.read_binding(0x404, 0x58);
+        CHECK(setup[0x54] == std::byte{0x60} && setup[0x55] == std::byte{3});
+        auto p = picture;
+        p.type = 2;
+        const auto submitted = fake.nvdec_submits.load();
+        rejects<std::invalid_argument>([&] { decoder.decode(p, stream, &small); });
+        CHECK(fake.nvdec_submits == submitted);
+        auto hd = picture;
+        hd.width = 1920;
+        hd.height = 1080;
+        const auto full = decoder.decode(hd, stream);
+        CHECK(full.layout.height == 1080 && full.layout.uv_offset == 2228224);
+        CHECK(fake.backing_size(current) == 3538944 && fake.backing_size(0x410) == 32768);
+        CHECK(fake.backing_size(0x408) == 2101248);
+    }
+    CHECK(fake.empty());
 }

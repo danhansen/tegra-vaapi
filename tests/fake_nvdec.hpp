@@ -43,6 +43,12 @@ public:
         return binding_locked(method);
     }
 
+    std::size_t backing_size(unsigned method) const
+    {
+        std::lock_guard lock(mutex_);
+        return mappings_.at(binding_locked(method).mapping).buffer.bytes;
+    }
+
     unsigned method_value(unsigned method) const
     {
         std::lock_guard lock(mutex_);
@@ -255,8 +261,18 @@ private:
             if (mode == Outcome::statistics_only) {
                 report[24] = 1;
             } else {
-                report[0] = 300 & 255;
-                report[1] = 300 >> 8;
+                unsigned macroblocks = 300;
+                for (std::size_t i = 0; i + 2 < submitted_words_.size(); ++i)
+                    if (submitted_words_[i] == 0x10100002 && submitted_words_[i + 1] == 0x80 &&
+                        submitted_words_[i + 2] == 1) {
+                        const auto offset = checked_offset(binding_locked(0x404), 0x64, 4);
+                        std::array<unsigned char, 4> geometry{};
+                        CHECK(pread(fd_, geometry.data(), geometry.size(), offset) == 4);
+                        macroblocks = (geometry[0] + 256 * geometry[1]) * (geometry[2] + 256 * geometry[3]);
+                        break;
+                    }
+                report[0] = macroblocks & 255;
+                report[1] = macroblocks >> 8;
                 report[4] = mode == Outcome::macroblock_error ? 1 : 0;
                 report[8] = 1;
                 report[16] = 1200 & 255;

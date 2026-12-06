@@ -111,6 +111,12 @@ and no interlaced submissions. Live mode requires twelve VA callbacks,
 NVDEC jobs and VIC readbacks per fixture, with vendor-identical pixels
 in display order. A later interlaced implementation must replace the
 guarded rejection with separate field and interlaced frame acceptance.
+Use the optional visible size argument on the four additional geometry
+captures. Compare encoded bytes and mapping extents with the vendor
+trace and validate pixels against independent software. The geometry
+gate allows a peak error of six samples and a worst per-frame plane
+mean absolute error of 0.05. Confirm an intra-started size transition
+reallocates scratch and preserves display order.
 
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
 to test unadvertised profiles without submitting engine work. The gate generates

@@ -70,7 +70,8 @@ VAStatus Mpeg2Input::append(VABufferType type, unsigned element_size, const std:
     case VASliceParameterBufferType: {
         if (!parameters_ || bytes.empty() || element_size != sizeof(VASliceParameterBufferMPEG2) ||
             bytes.size() % element_size ||
-            bytes.size() / element_size > NvdecMpeg2::max_slices - slices_.size() - pending_.size())
+            bytes.size() / element_size > NvdecMpeg2::max_slices(parameters_->horizontal_size, parameters_->vertical_size) -
+                slices_.size() - pending_.size())
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         for (std::size_t offset = 0; offset < bytes.size(); offset += element_size) {
             pending_.emplace_back();
@@ -91,6 +92,7 @@ VAStatus Mpeg2Input::append_slice_data(const std::vector<std::byte> &bytes)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     const auto &p = *parameters_;
     const auto columns = (p.horizontal_size + 15U) / 16;
+    const auto limit = NvdecMpeg2::max_payload_bytes(p.horizontal_size, p.vertical_size);
     auto last_position = last_slice_position_;
     std::size_t batch_size = payload_size_, previous_end = 0;
     for (const auto &slice : pending_) {
@@ -98,7 +100,7 @@ VAStatus Mpeg2Input::append_slice_data(const std::vector<std::byte> &bytes)
         const auto size = static_cast<std::size_t>(slice.slice_data_size);
         if (slice.slice_data_flag != VA_SLICE_DATA_FLAG_ALL || size < 5 ||
             offset < previous_end || offset > bytes.size() || size > bytes.size() - offset ||
-            size > NvdecMpeg2::max_payload_bytes - batch_size ||
+            size > limit - batch_size ||
             slice.macroblock_offset < 38 || slice.macroblock_offset >= std::uint64_t(size) * 8 ||
             slice.slice_horizontal_position >= columns ||
             slice.slice_vertical_position >= (p.vertical_size + 15U) / 16)

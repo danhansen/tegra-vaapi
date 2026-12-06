@@ -75,14 +75,17 @@ public:
     void picture(const tegra::Mpeg2Picture &picture, const tegra::Mpeg2SliceStream &stream)
     {
         const bool b_picture = picture.type == 3;
-        auto decoded = decoder_.decode(picture, stream, b_picture ? past_.get() : future_.get(),
+        const auto *forward = b_picture ? past_.get() : future_.get();
+        const bool changes_extent = picture.type == 1 && forward &&
+            (forward->layout.width != picture.width || forward->layout.height != picture.height);
+        auto decoded = decoder_.decode(picture, stream, changes_extent ? nullptr : forward,
                                        b_picture ? future_.get() : nullptr);
         if (b_picture) {
             write_frame(decoded);
         } else {
             if (future_)
                 write_frame(*future_);
-            past_ = std::move(future_);
+            past_ = changes_extent ? nullptr : std::move(future_);
             future_ = std::make_unique<tegra::Mpeg2Decoded>(std::move(decoded));
         }
     }

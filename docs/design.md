@@ -274,11 +274,19 @@ TBL GOB_16 output. Bind setup at 0x404, the guarded coded stream at 0x408,
 the slice offsets at 0x410, histogram scratch at 0x420 and status at 0x424.
 The observed setup and stream mappings are read-only. Offsets, scratch,
 status and picture mappings are read-write. The luma and chroma planes
-of each progressive reference share one backing, with chroma at 128 KiB.
+of each progressive reference share one backing. Align frame width and
+height to macroblocks for the firmware record, while keeping the visible
+dimensions in the surface. Use a 64-byte pitch alignment, 16-GOB plane
+height alignment and 128 KiB plane allocation alignment. The slice table
+holds one word per macroblock, rounded to a page. The stream buffer
+covers the macroblock-rounded area in 512 KiB chunks with a 1.5 MiB
+minimum, plus one page of read-ahead space. These rules reproduce the
+captured backing sizes through 1080p.
 The distinct firmware picture slots are current, forward and backward,
 using the luma/chroma method pairs 0x430/0x474, 0x434/0x478 and
-0x438/0x47c. Establish fence and allocation behavior on the direct path
-before broadening geometry.
+0x438/0x47c. An extent change requires an I picture and newly sized
+scratch. A retained same-channel anchor from a previous geometry
+cannot restart prediction at that geometry.
 
 Pin both referenced surface generations through decode completion.
 An available reference can stand in for unused bindings, as observed on
@@ -299,8 +307,9 @@ software fallback for unadvertised layouts.
 
 ### MPEG-2 for VA clients
 
-`TEGRA_EXPERIMENTAL_MPEG2` exposes MPEG-2 Main decode at 320×240
-with NV12 surfaces. The current frontend accepts progressive frame
+`TEGRA_EXPERIMENTAL_MPEG2` exposes progressive MPEG-2 Main decode
+with NV12 surfaces and even visible dimensions from 320×240 through
+1920×1080. The functional gate exercises five representative sizes. The current frontend accepts progressive frame
 pictures, explicit luma intra and non-intra matrices, and identical
 chroma weights when the client supplies them. The sequence-level
 progressive flag is outside the VA picture interface. Validate the

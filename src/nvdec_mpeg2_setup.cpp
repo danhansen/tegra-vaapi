@@ -113,8 +113,10 @@ Mpeg2FirmwareSetup mpeg2_progressive_setup(const Mpeg2Picture &picture,
     Mpeg2FirmwareSetup setup{};
     write(setup, 0x48, 4, static_cast<std::uint32_t>(stream.bytes.size()));
     write(setup, 0x4c, 4, static_cast<std::uint32_t>(stream.offsets.size()));
-    write(setup, 0x54, 2, picture.width);
-    write(setup, 0x56, 2, picture.height);
+    // The firmware receives the macroblock-rounded dimensions. The
+    // decoded surface retains the visible rectangle for VIC readback.
+    write(setup, 0x54, 2, (picture.width + 15) & ~15U);
+    write(setup, 0x56, 2, (picture.height + 15) & ~15U);
     write(setup, 0x58, 1, 3); // Frame picture.
     write(setup, 0x59, 1, picture.type);
     write(setup, 0x5a, 1, picture.intra_dc_precision);

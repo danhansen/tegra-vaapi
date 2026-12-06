@@ -1056,3 +1056,31 @@ under ASan and UBSan. The measured scope is progressive Main frame
 pictures at the qualified resolution. Broader resolutions, field
 and interlaced decoding, MPEG-1, and alternate client matrix and
 fragment submission modes remain open.
+
+### Progressive MPEG-2 SD and HD geometry
+
+`mpeg2-geometry-20261206T025711Z/` retains the vendor and guarded
+VA captures for 720×480, 854×480, 1280×720 and 1920×1080. The first
+VA job at each size matches the vendor's methods, all 11 binding
+permissions and extents, setup bytes, coded stream and slice table.
+The vendor gives 864×480 and 1920×1088 to firmware for the cropped
+cases. The UV offsets for the four sizes are 393,216, 524,288,
+1,048,576 and 2,228,224 bytes respectively. Their slice-table
+allocations are 8, 8, 16 and 32 KiB.
+
+Stock FFmpeg produced 12 NVDEC jobs and 12 VIC readbacks at each
+size. The output matched vendor pixels exactly at 720×480 and
+1280×720. The 854×480 and 1920×1080 vendor readbacks differed, so
+the geometry gate uses the visible-size software output as its
+pixel oracle. The worst native difference was three sample values
+across the four fixtures, with a maximum per-frame plane mean
+under 0.011. The kernel logs contained no NVDEC or SMMU faults.
+
+The direct 320×240 → 854×480 → 320×240 sequence exercised both
+direction changes with 36 decoded and displayed frames. Its pixels
+match the independently checked fixture outputs in order. A host
+test rejects switching sizes with a P picture even when the caller
+retains an older anchor of the requested size. Both original
+320×240 matrix cases still match the vendor exactly through VA.
+All 18 host tests passed. The MPEG-2 profile remains experimental
+and the interlaced and field-picture paths remain open.

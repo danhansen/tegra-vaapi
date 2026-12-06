@@ -398,10 +398,10 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     const bool mpeg2 = mpeg2_profile(config->profile);
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
-        attribute(VASurfaceAttribMinWidth, get, encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : (vpx || mpeg2) ? 320 : decode ? h264_min_width : 16),
-        attribute(VASurfaceAttribMinHeight, get, encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : (vpx || mpeg2) ? 240 : decode ? h264_min_height : 16),
-        attribute(VASurfaceAttribMaxWidth, get, encode ? NvencH264::max_width : hevc ? NvdecHevc::max_width : vpx ? 1280 : mpeg2 ? 320 : decode ? h264_max_width : max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_coded_height : hevc ? NvdecHevc::max_coded_height : vpx ? 720 : mpeg2 ? 240 : decode ? h264_max_height : max_extent),
+        attribute(VASurfaceAttribMinWidth, get, encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg2 ? NvdecMpeg2::min_width : vpx ? 320 : decode ? h264_min_width : 16),
+        attribute(VASurfaceAttribMinHeight, get, encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg2 ? NvdecMpeg2::min_height : vpx ? 240 : decode ? h264_min_height : 16),
+        attribute(VASurfaceAttribMaxWidth, get, encode ? NvencH264::max_width : hevc ? NvdecHevc::max_width : vpx ? 1280 : mpeg2 ? NvdecMpeg2::max_width : decode ? h264_max_width : max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, encode ? NvencH264::max_coded_height : hevc ? NvdecHevc::max_coded_height : vpx ? 720 : mpeg2 ? NvdecMpeg2::max_height : decode ? h264_max_height : max_extent),
     };
     constexpr std::array candidates{Pixel420::nv12, Pixel420::p010};
     const auto allowed = [&](Pixel420 pixels) { return config->formats & rt_format(pixels); };

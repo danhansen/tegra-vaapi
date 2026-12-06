@@ -32,7 +32,10 @@ def read_jobs(path):
     return {job: values for job, values in jobs.items() if "config.before" in values}
 
 
-def compare(trace, replay):
+def compare(trace, replay, size):
+    visible_width, visible_height = size
+    columns = (visible_width + 15) // 16
+    rows = (visible_height + 15) // 16
     jobs = read_jobs(trace)
     if len(jobs) != 12 or len(list(replay.glob("*.setup"))) != len(jobs):
         raise ValueError("expected all 12 progressive MPEG-2 pictures")
@@ -42,7 +45,7 @@ def compare(trace, replay):
         length, slices = struct.unpack_from("<II", setup, 0x48)
         width, height = struct.unpack_from("<HH", setup, 0x54)
         blocks, error = struct.unpack_from("<II", entry["status.after"])
-        if (width, height, slices, blocks, error) != (320, 240, 15, 300, 0):
+        if (width, height, slices, blocks, error) != (columns * 16, rows * 16, rows, columns * rows, 0):
             raise ValueError(f"{job}: unexpected geometry, slice count or completed block status")
         if not entry.get("submitted") or not entry.get("completed"):
             raise ValueError(f"{job}: missing hardware completion")
@@ -72,9 +75,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     parser.add_argument("replay", type=Path)
+    parser.add_argument("--size", default="320x240", help="visible fixture dimensions")
     args = parser.parse_args()
     try:
-        print(json.dumps(compare(args.trace, args.replay), indent=2))
+        size = tuple(int(value) for value in args.size.split("x"))
+        print(json.dumps(compare(args.trace, args.replay, size), indent=2))
     except (OSError, KeyError, ValueError, struct.error) as error:
         parser.exit(1, f"MPEG-2 replay failed: {error}\n")
 

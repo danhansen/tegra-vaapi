@@ -11,10 +11,29 @@ namespace tegra {
 namespace {
 
 constexpr unsigned page = 4096;
-constexpr unsigned plane_bytes = 128 * 1024;
+constexpr unsigned plane_alignment = 128 * 1024;
 constexpr unsigned read = DRM_TEGRA_CHANNEL_MAP_READ;
 constexpr unsigned rw = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 constexpr unsigned sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
+
+std::size_t align(std::size_t value, unsigned alignment)
+{
+    return (value + alignment - 1) & ~std::size_t(alignment - 1);
+}
+
+std::size_t stream_buffer_size(unsigned width, unsigned height)
+{
+    constexpr unsigned chunk = 512 * 1024;
+    const auto coded_area = align(width, 16) * align(height, 16);
+    return align(std::max<std::size_t>(3 * chunk, coded_area), chunk) + page;
+}
+
+BlockLinear420 progressive_layout(unsigned width, unsigned height)
+{
+    BlockLinear420 layout{width, height, static_cast<unsigned>(align(width, 64)), 4, 0, false};
+    layout.uv_offset = align(layout.luma_size(), plane_alignment);
+    return layout;
+}
 
 struct Buffer {
     std::shared_ptr<GemBuffer> pixels;
@@ -50,20 +69,25 @@ void bind(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
 } // namespace
 
 struct NvdecMpeg2::Workspace {
+    const unsigned width, height;
     Buffer setup, stream, slices, histogram, status;
 
-    Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel)
-        : setup(device, channel, page, read), stream(device, channel, stream_buffer_bytes, read),
-          slices(device, channel, page, rw), histogram(device, channel, page, rw),
-          status(device, channel, page, rw) {}
+    Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
+              const BlockLinear420 &layout)
+        : width(layout.width), height(layout.height), setup(device, channel, page, read),
+          stream(device, channel, stream_buffer_size(width, height), read),
+          slices(device, channel, align(sizeof(std::uint32_t) * max_slices(width, height), page), rw),
+          histogram(device, channel, page, rw), status(device, channel, page, rw) {}
 };
 
 struct Mpeg2Backing {
     const EngineChannel *const owner;
     Buffer picture;
 
-    Mpeg2Backing(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel)
-        : owner(channel.get()), picture(device, channel, 2 * plane_bytes, rw) {}
+    Mpeg2Backing(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
+                 const BlockLinear420 &layout)
+        : owner(channel.get()),
+          picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw) {}
 };
 
 bool Mpeg2Decoded::poisoned() const
@@ -79,7 +103,18 @@ void Mpeg2Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destinat
 
 bool NvdecMpeg2::supports_extent(unsigned width, unsigned height)
 {
-    return width == 320 && height == 240;
+    return width >= min_width && width <= max_width && height >= min_height && height <= max_height &&
+           width % 2 == 0 && height % 2 == 0;
+}
+
+unsigned NvdecMpeg2::max_slices(unsigned width, unsigned height)
+{
+    return supports_extent(width, height) ? ((width + 15) / 16) * ((height + 15) / 16) : 0;
+}
+
+std::size_t NvdecMpeg2::max_payload_bytes(unsigned width, unsigned height)
+{
+    return supports_extent(width, height) ? stream_buffer_size(width, height) - page - mpeg2_eos_bytes : 0;
 }
 
 NvdecMpeg2::NvdecMpeg2(std::shared_ptr<const DrmDevice> device)
@@ -98,10 +133,10 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
                                const Mpeg2Decoded *forward, const Mpeg2Decoded *backward)
 {
     if (!supports_extent(picture.width, picture.height) || !picture.frame_pred_frame_dct ||
-        stream.bytes.size() > max_payload_bytes + mpeg2_eos_bytes ||
-        stream.offsets.size() > max_slices)
+        stream.bytes.size() > max_payload_bytes(picture.width, picture.height) + mpeg2_eos_bytes ||
+        stream.offsets.size() > max_slices(picture.width, picture.height))
         throw std::invalid_argument("MPEG-2 picture exceeds the qualified progressive transport layout");
-    const BlockLinear420 layout{picture.width, picture.height, 320, 4, plane_bytes, false};
+    const auto layout = progressive_layout(picture.width, picture.height);
     const auto setup = mpeg2_progressive_setup(picture, stream, layout.stride);
 
     std::lock_guard lock(mutex_);
@@ -109,7 +144,8 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
         throw std::logic_error("MPEG-2 decoder has an unresolved submission");
 
     const bool intra = picture.type == 1, bidirectional = picture.type == 3;
-    if ((needs_intra_ && !intra) || (!intra && !forward) || (bidirectional != (backward != nullptr)))
+    const bool changes_extent = !work_ || work_->width != layout.width || work_->height != layout.height;
+    if ((!intra && (needs_intra_ || changes_extent || !forward)) || (bidirectional != (backward != nullptr)))
         throw std::invalid_argument("MPEG-2 picture does not have the required anchors");
     const std::array<const Mpeg2Decoded *, 2> references{forward, backward};
     std::array<std::shared_ptr<const Mpeg2Backing>, 2> anchors;
@@ -119,16 +155,16 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
         if (!references[i])
             continue;
         anchors[i] = references[i]->backing_;
-        if (anchors[i]->owner != channel_.get() || !references[i]->anchor_ || references[i]->poisoned())
+        if (anchors[i]->owner != channel_.get() || !references[i]->anchor_ || references[i]->poisoned() ||
+            references[i]->layout.width != layout.width || references[i]->layout.height != layout.height)
             throw std::invalid_argument("MPEG-2 anchor is not usable on this channel");
         if (i == 0 || anchors[i] != anchors[0])
             uses.push_back(anchors[i]->picture.pixels->access_.reserve());
     }
 
-    if (!work_)
-        work_ = std::make_unique<Workspace>(device_, channel_);
-    auto &work = *work_;
-    auto output = std::make_shared<Mpeg2Backing>(device_, channel_);
+    auto replacement = changes_extent ? std::make_unique<Workspace>(device_, channel_, layout) : nullptr;
+    auto &work = replacement ? *replacement : *work_;
+    auto output = std::make_shared<Mpeg2Backing>(device_, channel_, layout);
     {
         const auto config = work.setup.pixels->map_cpu();
         std::copy(setup.begin(), setup.end(), config.data());
@@ -137,7 +173,7 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
         std::copy(stream.bytes.begin(), stream.bytes.end(), coded.data());
         std::fill_n(coded.data() + stream.bytes.size(), page, std::byte{0});
         const auto offsets = work.slices.pixels->map_cpu();
-        std::fill_n(offsets.data(), page, std::byte{0});
+        std::fill_n(offsets.data(), work.slices.pixels->size(), std::byte{0});
         for (std::size_t i = 0; i < stream.offsets.size(); ++i)
             for (unsigned byte = 0; byte < 4; ++byte)
                 offsets.data()[4 * i + byte] = static_cast<std::byte>(stream.offsets[i] >> (8 * byte));
@@ -157,7 +193,7 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
     const auto bind_picture = [&](unsigned slot, const Mpeg2Backing &source) {
         const auto &map = source.picture.mapping;
         bind(gather, 0x430 + 4 * slot, map.range(0, layout.luma_size()), sector);
-        bind(gather, 0x474 + 4 * slot, map.range(plane_bytes, layout.chroma_size()), sector);
+        bind(gather, 0x474 + 4 * slot, map.range(layout.uv_offset, layout.chroma_size()), sector);
     };
     bind_picture(0, *output);
     bind_picture(1, anchors[0] ? *anchors[0] : *output);
@@ -180,6 +216,8 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
     submit.syncpt.id = sync_.id();
     submit.syncpt.increments = 1;
 
+    if (replacement)
+        work_ = std::move(replacement);
     pending_ = std::move(output);
     pending_anchors_ = std::move(anchors);
     NvdecStatus report{};
@@ -199,7 +237,7 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
 
     ++picture_index_;
     pending_anchors_.fill(nullptr);
-    const auto blocks = ((layout.width + 15) / 16) * ((layout.height + 15) / 16);
+    const auto blocks = max_slices(layout.width, layout.height);
     if (report.failed() || report.macroblocks != blocks) {
         needs_intra_ = true;
         pending_.reset();
