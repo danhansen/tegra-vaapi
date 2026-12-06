@@ -50,12 +50,14 @@ int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr
     tegra::tools::IvfInput stream(path, "VP90");
     tegra::Vp9ForwardContexts contexts;
     tegra::Vp9ReferenceMap references{};
+    tegra::Vp9ReferenceGeometry storage{};
     std::optional<tegra::Vp9Frame> previous;
     unsigned frames = 0, adapted_frames = 0;
     const auto replay = [&](const std::vector<std::byte> &bytes) {
         auto frame = tegra::parse_vp9_frame(bytes, references, previous ? &*previous : nullptr);
         if (frame.display_reference)
             return;
+        storage = tegra::vp9_xavier_storage(frame, storage);
         if (output == Dump::check_keyframes) {
             if (frame.key) {
                 const auto offset = frame.header_bytes + frame.compressed_bytes;
@@ -84,7 +86,7 @@ int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr
             if (output == Dump::setup) {
                 const auto length = bytes.size() - frame.header_bytes - frame.compressed_bytes;
                 const auto setup = tegra::vp9_xavier_picture_setup(frame, previous ? &*previous : nullptr,
-                                                                   probabilities, length);
+                                                                   probabilities, length, references, storage);
                 write_bytes(setup.data(), setup.size());
             } else {
                 write_bytes(probabilities.table.data(), probabilities.table.size());

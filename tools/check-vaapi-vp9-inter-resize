@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER IVF NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+input=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$input"
+} > "$out/manifest.txt"
+
+common=("$ffmpeg" -nostdin -hide_banner -nostats -v info -xerror -threads 1)
+hw=("${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v vp9 -i "$input"
+    -vf hwdownload,format=nv12,showinfo)
+output=(-an -fps_mode passthrough -noautoscale -c:v rawvideo -threads:v 1 -f rawvideo)
+if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+    env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
+    "${hw[@]}" -frames:v 1 -f null - > "$out/guard.log" 2>&1; then
+    printf 'Unexpected successful decode with Tegra submits blocked\n' >&2
+    exit 1
+fi
+grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+
+journalctl -k -n 1 --show-cursor --no-pager > "$out/kernel.cursor"
+cursor=$(sed -n 's/^-- cursor: //p' "$out/kernel.cursor")
+test -n "$cursor"
+result=0
+timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/va.drm.log" LIBVA_TRACE="$out/va" \
+    "${hw[@]}" "${output[@]}" "$out/va.nv12" > "$out/va.log" 2>&1 || result=$?
+journalctl -k --after-cursor "$cursor" --no-pager > "$out/kernel.log"
+if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then
+    cat "$out/kernel.log" >&2
+    exit 1
+fi
+if (( result != 0 )); then
+    tail -40 "$out/va.log" >&2
+    exit "$result"
+fi
+for engine in 0xf0 0x5d; do
+    test "$("$tools/count-engine-submits" "$engine" "$out/va.drm.log")" -eq 24
+done
+test "$(grep -ahc 'vaCreateContext ret = VA_STATUS_SUCCESS' "$out"/va.*.thd-* | awk '{n += $1} END {print n}')" -eq 3
+test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out"/va.*.thd-* | awk '{n += $1} END {print n}')" -eq 24
+
+"${common[@]}" -hwaccel none -c:v vp9 -i "$input" -vf format=nv12,showinfo \
+    "${output[@]}" "$out/software.nv12" > "$out/software.log" 2>&1
+python3 -I -B - "$out" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+out = Path(sys.argv[1])
+frame = re.compile(r'pts:\s*(\d+) pts_time:[^\n]+? fmt:nv12 [^\n]+? s:(\d+x\d+) [^\n]+? type:(\w)')
+expected = [(str(index), '854x480' if 8 <= index < 16 else '1280x720', 'P' if index else 'I')
+            for index in range(24)]
+for name in ('software', 'va'):
+    if frame.findall((out / f'{name}.log').read_text()) != expected:
+        raise ValueError(f'{name}: expected 24 pictures, one keyframe and two inter-picture size changes')
+PY
+cmp "$out/va.nv12" "$out/software.nv12"
+sha256sum "$out"/{va,software}.nv12 >> "$out/manifest.txt"
+printf 'VP9 inter resize passed all 24 pictures with exact samples and presentation timestamps\n'

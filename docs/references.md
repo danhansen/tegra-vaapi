@@ -2056,14 +2056,17 @@ are 854×480 and the third is 1280×720. Bit 2 at 0x68 is set only
 at the two coded size changes.
 
 Stock FFmpeg retains the old reference surface IDs when it destroys
-its old VA context and creates one at 854×480. At picture 8,
-`vaRenderPicture` rejects those IDs under the current context
-ownership check. `vaEndPicture` then reports invalid parameters
-because the picture was discarded. Eight NVDEC jobs submit and the
-kernel log stays free of engine faults. The change also needs to
-preserve the firmware backing and VP9 parser, probability and
-reference slot state across the new context. Simply accepting the
-old surface IDs would leave these state and layout requirements
-unmet.
+its old VA context and creates one at 854×480. The baseline rejected
+them in `vaRenderPicture` at picture 8. `vaEndPicture` then reported
+invalid parameters because the picture was discarded. Eight NVDEC
+jobs submitted and the kernel log stayed free of engine faults.
+
+The native candidate reproduced each of the 24 firmware geometry
+records and matched the software samples byte for byte. The VA
+candidate let FFmpeg continue across all three contexts. It decoded
+and presented 24 frames with exact software samples and presentation
+timestamps, 24 NVDEC submits and 24 VIC submits. No engine faults
+appeared in either run. See the `direct-candidate/` and `final-va/`
+logs.
 
 [libvpx resize tests](https://github.com/webmproject/libvpx/blob/v1.17.0/test/resize_test.cc)

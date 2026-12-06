@@ -133,6 +133,46 @@ void check_generations()
     CHECK(fake.empty());
 }
 
+void check_context_replacement()
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        auto first = std::make_shared<DecodeSession>(width, height);
+        const auto replacement = std::make_shared<DecodeSession>(width, height);
+        const auto independent = std::make_shared<DecodeSession>(width, height);
+        const auto key = target(display), before = target(display), after = target(display);
+        const auto other = target(display), rejected = target(display);
+        fake.hold_wait(1);
+        queue(display, picture(first, key, true));
+        fake.await_held_wait();
+        queue(display, picture(first, before, false, key.id));
+        {
+            std::lock_guard lock(display.mutex);
+            auto inter = picture(replacement, rejected, false, before.id);
+            CHECK(display.retain_decode_references(inter) == VA_STATUS_SUCCESS);
+            CHECK(enqueue(display, inter) == VA_STATUS_ERROR_INVALID_SURFACE);
+            first->vp9->context.reset();
+            first.reset();
+        }
+        queue(display, picture(replacement, after, false, before.id));
+        queue(display, picture(independent, other, true));
+        {
+            std::lock_guard lock(display.mutex);
+            auto inter = picture(replacement, rejected, false, after.id);
+            inter.vp9->parameters->reference_frames[1] = other.id;
+            inter.vp9->parameters->pic_fields.bits.golden_ref_frame = 1;
+            CHECK(display.retain_decode_references(inter) == VA_STATUS_SUCCESS);
+            CHECK(enqueue(display, inter) == VA_STATUS_ERROR_INVALID_SURFACE);
+        }
+        fake.release_wait();
+        CHECK(wait(display, after) == VA_STATUS_SUCCESS);
+        CHECK(wait(display, other) == VA_STATUS_SUCCESS);
+        CHECK(fake.nvdec_submits == 4);
+    }
+    CHECK(fake.empty());
+}
+
 void check_failed_dependency()
 {
     FakeDrm fake;
@@ -338,6 +378,7 @@ void check_mpeg2_field_lifetime()
 int main()
 {
     check_generations();
+    check_context_replacement();
     check_failed_dependency();
     check_poisoned_readback();
     check_mpeg2_field_lifetime();

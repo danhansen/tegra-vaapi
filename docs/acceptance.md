@@ -279,8 +279,14 @@ software decoding of the three source segments. Stock FFmpeg 9.0.2
 passes VP9 Profile 0 and Profile 2 at 8, 10 and 12 bits. VP8 passes
 with `tools/patches/ffmpeg-vp8-resize.patch` applied to the hardware
 client. Run the software oracle with the unmodified FFmpeg binary.
-VP9 changes that retain active references at another resolution need
-a separate acceptance gate.
+For VP9 changes that retain active references at another resolution,
+build `tools/generate-vp9-inter-resize.c` with libvpx and feed its IVF
+output to `tools/check-vaapi-vp9-inter-resize`. It requires an initial
+keyframe followed by 23 inter pictures, two size changes, three VA
+contexts, 24 NVDEC submits, 24 VIC submits and exact software bytes
+and timestamps. The current transport qualifies the 8-bit 1280×720 to
+854×480 and back case. High-depth and segmented inter-picture size
+changes need separate captures and acceptance.
 
 For MPEG-2, start with `tools/capture-mpeg2-decode`. Run
 `tegra-mpeg2-setup` on both progressive elementary streams, then use

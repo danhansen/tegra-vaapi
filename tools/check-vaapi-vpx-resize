@@ -26,7 +26,7 @@ unset TEGRA_DRM_BLOCK_SUBMIT
     sha256sum "$driver/tegra_direct_drv_video.so" "$hardware_ffmpeg" "$software_ffmpeg" "$observer" "$fixtures/$codec"-*.ivf
 } > "$out/manifest.txt"
 
-common=(-nostdin -hide_banner -nostats -v verbose -xerror -threads 1)
+common=(-nostdin -hide_banner -nostats -v info -xerror -threads 1)
 hardware=("$hardware_ffmpeg" "${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v "$codec")
 output=(-an -fps_mode passthrough -noautoscale -c:v wrapped_avframe -f null -)
 if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \

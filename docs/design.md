@@ -263,7 +263,28 @@ decoded picture, including hidden ones. The read-only facade supports
 NV12/P010 downloads, VPP regions and encoder input. A failed picture,
 including one skipped after a failed dependency, invalidates the VA
 prediction chain until a key picture. An ambiguous submission stays
-quarantined for the life of its VA context.
+quarantined for the life of its decode stream.
+
+For an inter-frame size change, FFmpeg can destroy the old context and
+retain decoded surfaces in its reference slots. The VA context owns
+its target extent and can attach to one prediction stream. The stream
+holds the decoder, bitstream reference slots, entropy contexts and
+scratch. Queued jobs and the scheduled generations of their VP9
+surfaces retain the stream. A new context may attach through its
+inter-picture references after the previous context detaches. All
+active references must belong to the same stream and pass the existing
+generation and committed-slot checks. The metadata mutex serializes
+attachment and generation changes. The worker processes the queued
+pictures in order, including jobs admitted before detachment.
+
+For the measured Profile 0 transition between 1280×720 and 854×480,
+the firmware keeps the 1280×720 strides, chroma offsets and scratch
+capacity throughout the inter sequence. Program the coded width and
+height independently for every reference and the output. The native
+decoder binds the whole allocation but gives VIC the picture's visible
+extent. The firmware receives a size-change flag on each transition.
+The decoder discards a previous-size segment map. Active segmentation
+on a resize picture remains unqualified.
 
 The experimental profiles require a complete packet and a target
 surface with the coded dimensions. The all-data buffer supports

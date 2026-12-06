@@ -715,7 +715,13 @@ VAStatus destroy_context(VADriverContextP ctx, VAContextID id)
 {
     auto &state = display(ctx);
     std::lock_guard lock(state.mutex);
-    return state.contexts.remove(id) ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_CONTEXT;
+    const auto picture = state.contexts.lookup(id);
+    if (!picture)
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
+    if (picture->decode && picture->decode->vp9)
+        picture->decode->vp9->context.reset();
+    state.contexts.remove(id);
+    return VA_STATUS_SUCCESS;
 }
 
 VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, unsigned size,
@@ -1244,11 +1250,13 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
         image->buffer->copying = true;
         const auto old_id = surface->scheduled;
         const auto old_owner = surface->scheduled_owner;
+        const auto old_stream = surface->scheduled_vp9;
         auto upload_epoch = surface->write_epoch;
         if (upload) {
             upload_epoch = ++surface->write_epoch;
             surface->scheduled = 0;
             surface->scheduled_owner.reset();
+            surface->scheduled_vp9.reset();
         }
         lock.unlock();
 
@@ -1276,6 +1284,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
             if (upload && surface->write_epoch == upload_epoch) {
                 surface->scheduled = old_id;
                 surface->scheduled_owner = old_owner;
+                surface->scheduled_vp9 = old_stream;
                 --surface->write_epoch;
             }
             surface->cpu_busy = false;

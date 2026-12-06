@@ -27,6 +27,14 @@ namespace tegra::va {
 struct DecodeSession;
 struct PendingField;
 
+struct Vp9DecodeStream {
+    // The metadata mutex protects attachment, and the display worker owns
+    // the decoder and error state.
+    std::weak_ptr<DecodeSession> context;
+    std::unique_ptr<NvdecVp9> decoder;
+    bool failed = false;
+};
+
 enum class PixelJpeg { gray, yuv422h, yuv422v };
 using SurfaceFormat = std::variant<Pixel420, Pixel444, PixelJpeg>;
 
@@ -77,6 +85,7 @@ struct Surface {
     std::optional<TiledSurface> tiled;
     H264Slots::PictureId scheduled = 0, resident = 0;
     std::weak_ptr<DecodeSession> scheduled_owner;
+    std::shared_ptr<Vp9DecodeStream> scheduled_vp9;
     std::uint64_t write_epoch = 0;
     unsigned pending = 0;
     bool cpu_busy = false;
@@ -121,10 +130,10 @@ struct Config {
 struct DecodeSession {
     DecodeSession(unsigned width, unsigned height) : width(width), height(height) {}
     const unsigned width, height;
+    std::shared_ptr<Vp9DecodeStream> vp9;
     // Access restricted to the display worker.
     std::unique_ptr<NvdecH264> decoder;
     std::unique_ptr<NvdecHevc> hevc;
-    std::unique_ptr<NvdecVp9> vp9;
     std::unique_ptr<NvdecVp8> vp8;
     std::unique_ptr<NvdecMpeg2> mpeg2;
     std::optional<JpegDecodeTables> jpeg_tables;
@@ -288,6 +297,7 @@ private:
         std::shared_ptr<DecodeSession> session;
         std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData, Mpeg2DecodeData, Mpeg4DecodeData, Vc1DecodeData, JpegDecodeData> data;
         std::vector<DecodeReference> refs;
+        std::shared_ptr<Vp9DecodeStream> vp9{};
         H264Slots::PictureId id() const
         {
             if (std::holds_alternative<JpegDecodeData>(data))

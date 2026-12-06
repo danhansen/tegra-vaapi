@@ -324,9 +324,11 @@ VAStatus Display::queue(Job job)
             ++ref.surface->pending;
         queued.destination->scheduled = queued.decode->id();
         queued.destination->scheduled_owner = queued.decode->session;
+        queued.destination->scheduled_vp9 = queued.decode->vp9;
     } else if (queued.destination) {
         queued.destination->scheduled = 0;
         queued.destination->scheduled_owner.reset();
+        queued.destination->scheduled_vp9.reset();
     }
     if (queued.destination)
         ++queued.destination->pending;
@@ -593,8 +595,9 @@ VAStatus Display::retain_decode_references(Picture &picture)
     for (const auto id : ids) {
         auto surface = surfaces.lookup(id);
         if (!surface || surface == picture.destination || !surface->scheduled ||
-            surface->scheduled_owner.lock() != picture.decode ||
             (!surface->pending && surface->completed_status() != VA_STATUS_SUCCESS))
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        if (picture.vp9 ? !surface->scheduled_vp9 : surface->scheduled_owner.lock() != picture.decode)
             return VA_STATUS_ERROR_INVALID_SURFACE;
         const auto identity = surface->scheduled;
         picture.retained.push_back({std::move(surface), identity, id});
@@ -612,6 +615,7 @@ VAStatus Display::reserve_field(Picture &picture, decltype(PendingField::data) d
         PendingField{std::move(data), destination, std::move(picture.retained)});
     destination->scheduled = 0;
     destination->scheduled_owner.reset();
+    destination->scheduled_vp9.reset();
     ++destination->write_epoch;
     destination->field_incomplete = true;
     destination->pending_field = picture.field;
@@ -704,7 +708,30 @@ VAStatus Display::enqueue_vp9(Picture &picture, Vp9DecodeData data)
     const auto depth = pixels == SurfaceFormat{Pixel420::p012} ? 12U : pixels == SurfaceFormat{Pixel420::p010} ? 10U : 8U;
     if (data.parameters.bit_depth != depth)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    return enqueue_referenced(picture, std::move(data));
+    if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
+        return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+    auto stream = picture.decode->vp9;
+    for (const auto &ref : picture.retained) {
+        const auto &reference_stream = ref.surface->scheduled_vp9;
+        if (ref.surface->scheduled != ref.identity || !reference_stream ||
+            (stream && stream != reference_stream))
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        // A replacement VA context may continue a stream only after its
+        // previous context has detached. Queued pictures retain the stream.
+        if (const auto owner = reference_stream->context.lock(); owner && owner != picture.decode)
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        stream = reference_stream;
+    }
+    if (!stream)
+        stream = std::make_shared<Vp9DecodeStream>();
+    data.id = ++next_picture_id_;
+    Decode job{picture.decode, std::move(data), std::move(picture.retained), stream};
+    const auto result = queue({nullptr, picture.destination, std::move(job), std::nullopt, std::nullopt});
+    if (result == VA_STATUS_SUCCESS) {
+        stream->context = picture.decode;
+        picture.decode->vp9 = std::move(stream);
+    }
+    return result;
 }
 
 VAStatus Display::enqueue_vp8(Picture &picture, Vp8DecodeData data)
@@ -880,11 +907,11 @@ TiledSurface Display::decode(const Decode &job)
         return {nullptr, output->layout, nullptr, nullptr, std::move(output)};
     }
     if (const auto *vp9 = std::get_if<Vp9DecodeData>(&job.data)) {
-        auto &session = *job.session;
+        auto &stream = *job.vp9;
         // A completed failure or an omitted dependency can recover on a
         // key picture. A decoder with unresolved DMA rejects every picture
-        // and retains its mappings until the VA context is destroyed.
-        if (session.failed && vp9->parameters.pic_fields.bits.frame_type)
+        // and retains its mappings until the stream is released.
+        if (stream.failed && vp9->parameters.pic_fields.bits.frame_type)
             throw std::invalid_argument("VA VP9 session requires a key picture after failure");
         std::array<const Vp9Decoded *, 3> references{};
         for (unsigned slot = 0; slot < references.size(); ++slot) {
@@ -895,11 +922,11 @@ TiledSurface Display::decode(const Decode &job)
             if (!references[slot])
                 throw std::invalid_argument("VA VP9 input is not a VP9 reference backing");
         }
-        if (!session.vp9)
-            session.vp9 = std::make_unique<NvdecVp9>(device);
+        if (!stream.decoder)
+            stream.decoder = std::make_unique<NvdecVp9>(device);
         const auto check_header = [&](const Vp9Frame &frame) { vp9->check_header(frame); };
-        auto output = std::make_shared<Vp9Decoded>(session.vp9->decode_coded(vp9->packet, references, check_header));
-        session.failed = false;
+        auto output = std::make_shared<Vp9Decoded>(stream.decoder->decode_coded(vp9->packet, references, check_header));
+        stream.failed = false;
         return {nullptr, output->layout, nullptr, std::move(output)};
     }
     if (const auto *hevc = std::get_if<HevcDecodeData>(&job.data)) {
@@ -1261,13 +1288,15 @@ void Display::process()
             // through completed_status().
             job.destination->failure = result;
         }
-        if (result != VA_STATUS_SUCCESS && job.decode &&
-            (std::holds_alternative<Vp8DecodeData>(job.decode->data) ||
-             std::holds_alternative<Vp9DecodeData>(job.decode->data) ||
-             std::holds_alternative<Mpeg2DecodeData>(job.decode->data) ||
-             std::holds_alternative<Mpeg4DecodeData>(job.decode->data) ||
-             std::holds_alternative<Vc1DecodeData>(job.decode->data)))
-            job.decode->session->failed = true;
+        if (result != VA_STATUS_SUCCESS && job.decode) {
+            if (job.decode->vp9)
+                job.decode->vp9->failed = true;
+            else if (std::holds_alternative<Vp8DecodeData>(job.decode->data) ||
+                     std::holds_alternative<Mpeg2DecodeData>(job.decode->data) ||
+                     std::holds_alternative<Mpeg4DecodeData>(job.decode->data) ||
+                     std::holds_alternative<Vc1DecodeData>(job.decode->data))
+                job.decode->session->failed = true;
+        }
         if (job.encode) {
             auto &coded = *job.encode->coded;
             job.encode->session->needs_idr = result != VA_STATUS_SUCCESS;
