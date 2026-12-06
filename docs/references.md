@@ -2487,3 +2487,32 @@ All 23,040 sampled bytes per path match the raw source and limited-range
 padding. Guarded captures use a zero-offset DMA-buf mapping so row
 addresses remain relative to the complete object. The six geometry
 checks and all 20 host tests also pass.
+
+### Guarded capability and board-evidence audit
+
+`capability-audit-20261206T133204Z/` retains the baseline and
+corrected capability tables, CMake caches and guarded traces for
+a default build and one with all five experimental flags enabled.
+The stock libva probe verifies both context-size endpoints for
+every advertised pair and checks rejection just above the
+maximum dimensions. The original default build fails at the
+VC-1 Advanced maximum of 3840×2176. The corrected metadata reports
+1920×1088 for each VC-1 profile, and supplies JPEG VLD's 16×16
+minimum context size. Both corrected builds pass every context
+bound check with zero engine submits.
+
+`family-witnesses.tsv` indexes one archived live trace per
+family in NVIDIA's Xavier NX decode and encode table. The audit
+recounts engine submits and checks representative pixel evidence,
+including the archived JPEG IDCT tolerance and the exact
+VP9 reconstruction. The complete acceptance plan tracks the
+remaining cases separately.
+
+### Host sanitizer refresh
+
+`host-sanitizers-20261206T134155Z/` contains the ASan/UBSan
+and TSan logs at revision `93c9f52`. Each instrumented build
+passes all 20 host tests and 100 additional repetitions of the
+VA worker test. The runs use the native compilers in the pinned
+bunnybox build container without access to Xavier's engines.
+`tools/check-host-sanitizers` reproduces both builds and checks.

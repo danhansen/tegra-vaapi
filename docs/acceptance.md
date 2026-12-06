@@ -6,6 +6,51 @@ Pin the kernel, firmware/package identity, FFmpeg and libva builds, module revis
 
 Run against Tegra194 on the target kernel. Use stock libva and an FFmpeg build with VA-API. Record a hardware job/fence for positive cases so an FFmpeg software fallback cannot qualify as hardware. Cross-check a known input with software and the currently qualified production MMAPI build. Absolute byte equality is expected where lossless decoding is deterministic under the same semantics. For codecs with permitted arithmetic differences, publish thresholds and prove any deviations are small and localized before qualifying. For lossy encode compare decoded frames and bitstream properties rather than encoded bytes.
 
+## Xavier NX capability audit
+
+This snapshot counts one archived live VA-API witness per codec family
+in NVIDIA's Xavier NX multimedia table. Profile, bit depth, geometry,
+rate control and resilience have separate acceptance requirements in
+the sections below. The driver has a live witness for **6 of 6 listed
+decode families** across its build options and **4 of 4 listed encode
+families**. The default build exposes **3 of the 6 listed decode
+families** and all four listed encode families.
+[NVIDIA Xavier NX multimedia specifications](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html#multimedia)
+
+| Direction and family | Build exposure | Representative board evidence and scope |
+|---|---|---|
+| AVC decode | Default | Constrained Baseline, Main and High through 4K. MBAFF, PAFF and MVC have separate tests within their narrower limits. |
+| HEVC decode | Default Main, Main10 and Main 4:4:4. Experimental Main12 | Main and Main10 match software through 8K. The 4:4:4 and Main12 cases have separate lower-resolution evidence. |
+| JPEG decode | Default | NVJPG baseline and mixed-header MJPEG. Tests include grayscale, 4:2:0, 4:2:2 and 4:4:4 and account for IDCT rounding. |
+| VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
+| VP9 decode | Experimental, with P012 separately enabled | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
+| MPEG-4 Part 2 decode | Experimental | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
+| AVC encode | Default | Main I/P at 1080p and separate profile, lossless 4:4:4 and bitrate gates. The cropped and bitrate 4K candidate needs live verification after reboot. |
+| HEVC encode | Default | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
+| JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
+| VP9 encode | Default | Profile 0 NV12 I/P at 320×240 and 854×480. The coded surface bounds extend to 896×512. Wider shapes, other rate modes, and the hardware's published 4K extent need qualification. |
+
+MPEG-1, MPEG-2 and VC-1 have additional evidence outside the six
+decode families in this count. MPEG-2 Main uses the experimental
+build option, and VC-1 Simple, Main and Advanced are available in
+the default build. The HEVC 4:2:2, HEVC 12-bit 4:4:4, VP9 Profile
+1/3 and AV1 fallback cases have their own records in
+[the profile fallback results](references.md#validation-of-unadvertised-profiles-and-real-playback-fallback).
+
+Use the `tegra-va-capabilities` tool with `--check-bounds` under
+`tools/block-tegra-submits.py`. For each exposed pair it queries
+the formats and context bounds through stock libva, creates
+contexts at both reported endpoints, and checks rejection above
+each maximum. Require zero engine submits. The snapshot records
+23 profile/entrypoint pairs by default and 30 with all five
+experimental flags enabled. Both builds expose ten encode pairs
+and one VPP pair.
+
+The family witnesses establish functional coverage at the cited
+test points. Full acceptance still requires the remaining profile
+and mode checks below, including B-picture encoding, hardware
+limit cases and the integrated, concurrency and failure tests.
+
 ## Direct capture and unit tests
 
 | Area | Required cases and assertions |

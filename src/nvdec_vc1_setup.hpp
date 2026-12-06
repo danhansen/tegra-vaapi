@@ -24,9 +24,13 @@ struct Vc1Picture {
     bool transforms_display() const { return reduced_range || luma_range.has_value() || chroma_range.has_value(); }
 };
 
+inline constexpr unsigned vc1_min_width = 160, vc1_min_height = 120;
+inline constexpr unsigned vc1_max_width = 1920, vc1_max_height = 1088;
+
 constexpr bool vc1_extent(unsigned width, unsigned height)
 {
-    return width >= 160 && height >= 120 && width <= 1920 && height <= 1088 &&
+    return width >= vc1_min_width && height >= vc1_min_height &&
+           width <= vc1_max_width && height <= vc1_max_height &&
            width % 2 == 0 && height % 2 == 0;
 }
 
