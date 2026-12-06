@@ -25,7 +25,7 @@ families** and all four listed encode families.
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Experimental, with P012 separately enabled | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Experimental | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
-| AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. The experimental build also verifies Main and High CQP B pictures through cropped and full 4K. Lossless 4:4:4 has a separate geometry and codec gate. |
+| AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. The experimental build verifies Main and High CQP B pictures through cropped and full 4K, and High B pictures at 4K60 in CBR and VBR. Lossless 4:4:4 has a separate geometry and codec gate. |
 | HEVC encode | Default | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P at 320×240 and 854×480. The coded surface bounds extend to 896×512. Wider shapes, other rate modes, and the hardware's published 4K extent need qualification. |
@@ -632,8 +632,13 @@ at 24 fps. Pass the matching NVIDIA DRM capture as
 firmware setup and initial rate state to match, maintain state
 between submissions, and verify NAL HRD, the timing messages,
 the independently decoded frame count and an average within 15%
-of target. Bitrate-controlled B pictures at larger resolutions
-and in High profile still need board qualification.
+of target. For 4K60 High with B pictures, run
+`tools/capture-nvenc-rate-control OBSERVER OUT h264 3840x2160 --b`
+and feed its output directory to `tools/check-vaapi-h264-rate-control`.
+The reference and test both use 24-picture GOPs. The gate checks
+60 B pictures in 96 CBR pictures and 150 B pictures in 240 VBR
+pictures. It checks the configured VBR initial fullness and the
+computed minimum buffer level separately from NVIDIA's defaults.
 
 For H.264 4K encode, check the full-size High and cropped Main
 NVIDIA traces before running `tools/check-nvenc-h264-uhd`.

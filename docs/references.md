@@ -2680,3 +2680,20 @@ The rate buffers persist through successive pictures and
 IDRs. None of these runs logged a new media fault.
 All 21 host tests and the eight existing VA H.264 I/P rate
 cases also pass with this build.
+
+At 3840×2160 and 60 fps the High-profile VA-API B-picture gate
+passed in both rate modes. The vendor captures are in
+`h264-b-rate-4k-20261206-vendor/` and the VA runs in
+`h264-b-rate-4k-20261206-qualified/`. CBR averaged
+20,669,440 bit/s against the 20,000,000 target over 96 pictures.
+VBR averaged 17,612,212 bit/s against 16,000,000 over 240 pictures.
+The trace checker confirmed both anchor bindings and picture
+order for all submissions, including 60 CBR B pictures and 150
+VBR B pictures. Every picture independently decoded in software.
+Both runs preserved firmware history and carried NAL HRD and
+picture-timing SEI. The VBR driver was configured for 3,200,000
+bits initial fullness and a Q8 minimum buffer level of 98.
+The captured NVIDIA VBR defaults put zero in both state fields.
+CBR initial state and setup matched byte for byte. The VA VBR
+setup matched the other vendor rate fields. No media fault
+appeared in the kernel log.

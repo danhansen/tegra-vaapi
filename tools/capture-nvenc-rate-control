@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# -lt 2 || $# -gt 4 ]]; then
-    printf 'usage: %s DRM_OBSERVER NEW_DISK_OUTPUT_DIR [h264|hevc|hevc10 [320x240|854x480|1920x1080|3840x2160]]\n' "$0" >&2
+if [[ $# -lt 2 || $# -gt 5 ]]; then
+    printf 'usage: %s DRM_OBSERVER NEW_DISK_OUTPUT_DIR [h264|hevc|hevc10 [320x240|854x480|1920x1080|3840x2160]] [--b]\n' "$0" >&2
     exit 2
 fi
 observer=$(realpath -- "$1")
 out=$(realpath -m -- "$2")
 codec=${3:-h264}
 size=${4:-320x240}
+b_frames=0
+if [[ $# == 5 ]]; then
+    [[ $5 == --b && $codec == h264 && $size == 3840x2160 ]] || exit 2
+    b_frames=2
+fi
 source_frames=96
 loops=0
 case "$size" in
@@ -24,11 +29,13 @@ case "$codec" in
     hevc10) encoder=hevc_nvmpi; format=p010le; extension=hevc; profile=(-profile main10) ;;
     *) exit 2 ;;
 esac
+if (( b_frames )); then profile=(-profile:v high); fi
 tools=$(dirname "$(realpath -- "$0")")
 image=ghcr.io/danhansen/go-vod-jetson@sha256:69e8600ccff3c4a0a60eb4296000b522db29f987f672a2913c8b263137051ee7
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 printf '%s\n' "$size" > "$out/size.txt"
+if (( b_frames )); then printf '%s\n' "$b_frames" > "$out/b-frames.txt"; fi
 {
     uname -r
     podman image inspect "$image" --format '{{.Id}}'
@@ -102,7 +109,7 @@ while read -r name mode bitrate peak buffer fps; do
         /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 TEGRA_DRM_NVENC_RC=1 \
         TEGRA_DRM_TRACE=/out/vendor.drm.log /usr/bin/jetson-ffmpeg -nostdin -hide_banner -v verbose -xerror \
         -f rawvideo -pix_fmt "$format" -video_size "$size" -framerate "$fps" -stream_loop "$loops" -i /input.raw \
-        -an -frames:v "$frames" -c:v "$encoder" "${profile[@]}" "${level[@]}" -rc "$mode" -g 24 -bf 0 -b:v "$bitrate" \
+        -an -frames:v "$frames" -c:v "$encoder" "${profile[@]}" "${level[@]}" -rc "$mode" -g 24 -bf "$b_frames" -b:v "$bitrate" \
         -maxrate:v "$peak" -bufsize:v "$buffer" -f "$extension" "/out/video.$extension" > "$run/vendor.log" 2>&1 || result=$?
     journalctl -k --after-cursor "$cursor" --no-pager > "$run/kernel.log"
     if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then
@@ -123,6 +130,9 @@ while read -r name mode bitrate peak buffer fps; do
             "/out/video.$extension" > "$run/pictures.csv"
     fi
     test "$(wc -l < "$run/pictures.csv")" -eq "$frames"
+    if (( b_frames )); then
+        test "$(awk -F, '$3 == "B" { ++n } END { print n+0 }' "$run/pictures.csv")" -eq "$((frames / 24 * 15))"
+    fi
     jobs0=$("$tools/count-engine-submits" 0x21 "$run/vendor.drm.log" --exclude-fence-only)
     jobs1=$("$tools/count-engine-submits" 0x22 "$run/vendor.drm.log" --exclude-fence-only)
     test "$((jobs0 + jobs1))" -eq "$frames"

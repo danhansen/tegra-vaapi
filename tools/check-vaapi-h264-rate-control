@@ -32,6 +32,17 @@ case "$size" in
     3840x2160) loops=14; timeout_seconds=120; level=(-level:v 5.2) ;;
     *) exit 2 ;;
 esac
+profile=main
+b_frames=0
+prediction=(-bf 0)
+if [[ -f $reference/b-frames.txt ]]; then
+    read -r b_frames < "$reference/b-frames.txt"
+    [[ $size == 3840x2160 && $b_frames == 2 ]] || exit 2
+    profile=high
+    prediction=(-bf "$b_frames" -refs 1 -b_depth 1)
+    # Supply extra input so FFmpeg can schedule the final requested B pictures.
+    loops=15
+fi
 
 while read -r name mode avg peak vbv fps; do
     frames=96
@@ -47,8 +58,8 @@ while read -r name mode avg peak vbv fps; do
     fi
     encode=("$ffmpeg" -nostdin -hide_banner -nostats -v verbose -xerror -init_hw_device "vaapi=tegra:$node"
             -filter_hw_device tegra -f rawvideo -pix_fmt nv12 -video_size "$size" -framerate "$fps"
-            -stream_loop "$loops" -i "$reference/source.nv12" -vf hwupload -an -c:v h264_vaapi -profile:v main "${level[@]}" -rc_mode "${mode^^}"
-            -g 24 -bf 0 -b:v "$avg" -maxrate:v "$peak" -bufsize:v "$vbv" -rc_init_occupancy "$fullness" -async_depth 1)
+            -stream_loop "$loops" -i "$reference/source.nv12" -vf hwupload -an -c:v h264_vaapi -profile:v "$profile" "${level[@]}" -rc_mode "${mode^^}"
+            -g 24 "${prediction[@]}" -b:v "$avg" -maxrate:v "$peak" -bufsize:v "$vbv" -rc_init_occupancy "$fullness" -async_depth 1)
     if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
         env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
         "${encode[@]}" -frames:v 1 -f null - > "$run/guard.log" 2>&1; then
@@ -162,5 +173,10 @@ if abs(actual - target) > target * 0.15:
     raise ValueError(f'VA average {actual:.0f} bit/s is outside 15% of {target}')
 print(f'{out.name}: {frames} decoded pictures, {actual:.0f} bit/s, target {target}, verified firmware controls and HRD')
 PY
+    if (( b_frames )); then
+        "$tools/check-nvenc-h264-b-capture.py" "$run/va.drm.log" "$run/headers.log" \
+            --pictures "$frames" --b-pictures "$(( frames / 24 * 15 ))" --poc-step 1 --reset-me-at-idr
+        grep -Eq 'profile_idc +[01]+ = 100$' "$run/headers.log"
+    fi
     sha256sum "$run/va.h264" "$software" >> "$out/manifest.txt"
 done < "$reference/cases.txt"
