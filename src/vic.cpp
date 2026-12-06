@@ -160,7 +160,8 @@ static Vic42Config copy_config(VicRect crop, unsigned width, unsigned height)
 
 static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
                                      std::optional<VicRect> source_region = std::nullopt,
-                                     Pixel420 pixels = Pixel420::nv12)
+                                     Pixel420 pixels = Pixel420::nv12,
+                                     std::optional<VicRect> destination_region = std::nullopt)
 {
     const auto crop = source_region.value_or(VicRect{0, 0, source.width - 1, source.height - 1});
     if (crop.left > crop.right || crop.top > crop.bottom ||
@@ -174,6 +175,16 @@ static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
         destination.stride /= 2;
     }
     auto config = copy_config(crop, destination.width, destination.height);
+    if (destination_region) {
+        const auto &rect = *destination_region;
+        if (rect.left > rect.right || rect.top > rect.bottom ||
+            rect.right >= destination.width || rect.bottom >= destination.height ||
+            (rect.left | rect.top | (rect.right + 1) | (rect.bottom + 1)) % 2)
+            throw std::invalid_argument("invalid VIC 4:2:0 destination rectangle");
+        const auto bounds = rectangle(rect);
+        write_le(config, 0x18, bounds);
+        write_le(config, 0xc0, bounds);
+    }
     write_le(config, 0x20, surface_geometry(format, destination.width, destination.height));
     write_le(config, 0x28, plane_geometry(destination.stride, destination.height,
              destination.stride / 2, destination.height / 2));
@@ -283,11 +294,12 @@ void Vic42::fill(std::shared_ptr<GemBuffer> destination, ArgbLayout layout, VicR
 
 void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                        std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
-                       std::optional<VicRect> source_region)
+                       std::optional<VicRect> source_region, std::optional<VicRect> destination_region)
 {
     source_layout.size();
     destination_layout.size();
-    const auto config = linear_420_config(source_layout, destination_layout, source_region);
+    const auto config = linear_420_config(source_layout, destination_layout, source_region,
+                                          Pixel420::nv12, destination_region);
     const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
     const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
     submit(config, {std::move(destination), destination_luma, destination_luma / 2},
@@ -296,14 +308,14 @@ void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layou
 
 void Vic42::blit_p010(std::shared_ptr<GemBuffer> source, P010Layout source_layout,
                      std::shared_ptr<GemBuffer> destination, P010Layout destination_layout,
-                     std::optional<VicRect> source_region)
+                     std::optional<VicRect> source_region, std::optional<VicRect> destination_region)
 {
     source_layout.size();
     destination_layout.size();
     const auto config = linear_420_config(
         {source_layout.width, source_layout.height, source_layout.stride},
         {destination_layout.width, destination_layout.height, destination_layout.stride},
-        source_region, Pixel420::p010);
+        source_region, Pixel420::p010, destination_region);
     const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
     const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
     submit(config, {std::move(destination), destination_luma, destination_luma / 2},

@@ -2350,3 +2350,24 @@ fence submits, which are excluded from the picture count.
 The lifetime gate also confirmed that readbacks retained by the
 client remain valid across reference reuse, a failed preparation,
 and encoder teardown at both bit depths.
+
+### VIC copy for HEVC input padding
+
+`padding-20261206T122150Z/` compares 4K Main10 inputs at heights
+2144 and 2160 with the same encoder configuration. Width and
+surface pitch are the same. The CTB-aligned input reaches 8.9 fps
+with tracing, and the input requiring bottom padding reaches
+2.0 fps. Moving the visible copy to VIC raises the latter to
+9.0 fps and produces an identical bitstream.
+
+The four 4K rate-control runs in `rate-4k/` reproduce all 672
+encoded pictures byte for byte. `throughput.tsv` compares the
+same traced workloads. Main CBR rises from 4.0 to 12.6 fps and
+Main10 CBR from 2.3 to 12.0 fps. The respective median gaps
+between NVENC submissions fall from 194.8 to 23.0 ms and from
+384.1 to 25.3 ms. NVENC execution still takes about 55 ms.
+
+The eight 854×480 and eight 1920×1080 rate-control runs also
+match the CPU-padding bitstreams byte for byte. The 320×240
+and 854×480 VA constant-QP gates, retained reconstruction
+checks, NV12 and P010 VPP regressions, and 20 host tests pass.

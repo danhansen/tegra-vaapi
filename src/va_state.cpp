@@ -133,19 +133,33 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
         return linear;
     if (!staging)
         staging = allocate(coded);
+    const VicRect content{0, 0, visible.width - 1, visible.height - 1};
+    const bool high_depth = source.format == SurfaceFormat{Pixel420::p010};
+    if (high_depth)
+        vic_.blit_p010(linear, p010_layout(visible), staging, p010_layout(coded), content, content);
+    else
+        vic_.blit_nv12(linear, visible, staging, coded, content, content);
+    if (visible.width == coded.width && visible.height == coded.height)
+        return staging;
+
+    // VIC copies the visible pixels without scaling. Only read the samples
+    // needed to extend the right and bottom edges from the source mapping.
     const auto input = linear->map_cpu();
     const auto output = staging->map_cpu();
-    const unsigned sample = source.format == SurfaceFormat{Pixel420::p010} ? 2 : 1;
+    const unsigned sample = high_depth ? 2 : 1;
     const unsigned visible_bytes = visible.width * sample;
+    const unsigned coded_bytes = coded.width * sample;
     for (unsigned plane = 0; plane < 2; ++plane) {
         const auto src_height = visible.height >> plane;
         const auto dst_height = coded.height >> plane;
         const auto unit = sample << plane;
-        for (unsigned y = 0; y < dst_height; ++y) {
+        const unsigned first_row = visible_bytes == coded_bytes ? src_height : 0;
+        for (unsigned y = first_row; y < dst_height; ++y) {
             const auto *from = input.data() + (plane * visible.height + std::min(y, src_height - 1)) * visible.stride;
             auto *to = output.data() + (plane * coded.height + y) * coded.stride;
-            std::memcpy(to, from, visible_bytes);
-            for (unsigned x = visible_bytes; x < coded.width * sample; x += unit)
+            if (y >= src_height)
+                std::memcpy(to, from, visible_bytes);
+            for (unsigned x = visible_bytes; x < coded_bytes; x += unit)
                 std::memcpy(to + x, from + visible_bytes - unit, unit);
         }
     }

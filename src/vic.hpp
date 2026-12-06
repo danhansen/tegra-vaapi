@@ -79,11 +79,13 @@ public:
 
     void blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                    std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
-                   std::optional<VicRect> source_region = std::nullopt);
+                   std::optional<VicRect> source_region = std::nullopt,
+                   std::optional<VicRect> destination_region = std::nullopt);
 
     void blit_p010(std::shared_ptr<GemBuffer> source, P010Layout source_layout,
                    std::shared_ptr<GemBuffer> destination, P010Layout destination_layout,
-                   std::optional<VicRect> source_region = std::nullopt);
+                   std::optional<VicRect> source_region = std::nullopt,
+                   std::optional<VicRect> destination_region = std::nullopt);
 
     void tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                   std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,

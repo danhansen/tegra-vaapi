@@ -113,7 +113,9 @@ for size in "${sizes[@]}"; do
             -g 4 -bf 0 -refs 1 -i_qfactor 1 -i_qoffset 0 -qp "$qp" -rc_mode CQP -async_depth 1 \
             -frames:v 8 -f hevc "$name.hevc" > "$name.ffmpeg.log" 2>&1 || { tail -40 "$name.ffmpeg.log" >&2; exit 1; }
         test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 8
-        test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 8
+        vic_jobs=8
+        if ((width % 32 || height % 32)); then vic_jobs=16; fi
+        test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$vic_jobs"
         grep -aq 'VAEntrypointEncSlice' "$name.va".*
         "$native" -nostdin -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
             -pix_fmt "$format" -f rawvideo "$name.software"
@@ -191,7 +193,7 @@ for depth in 8 10; do
     cmp "$name.reconstruction" "$name.software"
     test "$(wc -c < "$name.reconstruction")" -eq "$bytes"
     test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 4
-    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 8
+    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 12
     sha256sum "$name.hevc" "$name.reconstruction" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
     printf 'VA SDK %s-bit reconstructions match all coded rows after context teardown\n' "$depth"
 done

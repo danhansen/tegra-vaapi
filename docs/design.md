@@ -770,6 +770,15 @@ pitch and allocation. VA advertises the coded height separately from
 the maximum visible height and checks the source extent when it
 queues each picture.
 
+For a pitch-linear Main or Main10 source that needs padding, VIC
+copies the visible rectangle into the coded staging surface. The
+target and slot rectangles match the source crop, so VIC does not
+scale the pixels. The CPU then extends the last luma sample and
+chroma pair to the right and repeats the last row of each plane
+at the bottom. This keeps the existing padding bytes without a
+CPU read of the entire input. The full coded surface then goes
+through the normal VIC block-linear upload.
+
 The encoder retains two prediction slots and up to three displaced
 reconstruction pairs. A pair can return to a prediction slot only
 after its published surface has expired and neither plane is

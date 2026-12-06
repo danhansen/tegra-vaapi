@@ -550,8 +550,10 @@ Run `tools/check-vaapi-hevc-rate-control` on the same inputs with
 stock FFmpeg, and repeat with reference captures at 854×480 and
 1920×1080. At both wider sizes test CBR at 24 and 30 fps and VBR at
 two targets with a common peak. Require CBR and VBR negotiation,
-96 successful VIC and NVENC submissions, software decode at the
-requested visible resolution, and the same IDR cadence. Verify the
+96 successful NVENC submissions, software decode at the requested
+visible resolution, and the same IDR cadence. Expect one VIC upload
+per aligned source picture and an additional VIC copy for each
+picture that needs CTB padding. Verify the
 SPS timing in FFmpeg's `trace_headers` output for every rate. For a
 fractional-rate check, run the 320×240 fixtures at `-framerate
 30000/1001` and pass the stream's header trace and `30000/1001` to
