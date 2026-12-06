@@ -6,9 +6,9 @@
 namespace tegra {
 
 H264Slots::Plan H264Slots::plan(PictureId destination, const std::vector<PictureId> &refs,
-                                 bool idr, bool reference) const
+                                 bool idr, bool reference, unsigned paired_slot) const
 {
-    if (!destination || refs.size() >= slot_count || (idr && !refs.empty()))
+    if (!destination || refs.size() >= slot_count || (idr && !refs.empty()) || paired_slot > slot_count)
         throw std::invalid_argument("invalid H.264 reference picture set");
     Plan next;
     next.owner_ = this;
@@ -18,7 +18,7 @@ H264Slots::Plan H264Slots::plan(PictureId destination, const std::vector<Picture
     // Retain previous hardware slot numbers for references the client still
     // needs. A surface absent from the last committed set cannot return.
     for (const auto id : refs) {
-        if (!id || id == destination)
+        if (!id || (id == destination && paired_slot == slot_count))
             throw std::invalid_argument("invalid H.264 reference picture ID");
         const auto old = std::find(pictures_.begin(), pictures_.end(), id);
         if (old == pictures_.end())
@@ -48,7 +48,12 @@ H264Slots::Plan H264Slots::plan(PictureId destination, const std::vector<Picture
         next.ref_entries_.push_back(static_cast<unsigned>(entry - next.entries_.begin()));
     }
 
-    const auto slot = std::find(next.pictures_.begin(), next.pictures_.end(), 0);
+    auto slot = std::find(next.pictures_.begin(), next.pictures_.end(), 0);
+    if (paired_slot != slot_count) {
+        slot = next.pictures_.begin() + paired_slot;
+        if (*slot && *slot != destination)
+            throw std::invalid_argument("H.264 field would overwrite a retained reference");
+    }
     if (slot == next.pictures_.end())
         throw std::logic_error("no unused H.264 reconstruction slot");
     // A non-reference picture uses the spare slot for this job only.

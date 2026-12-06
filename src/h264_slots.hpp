@@ -31,7 +31,7 @@ public:
     };
 
     Plan plan(PictureId destination, const std::vector<PictureId> &refs, bool idr,
-              bool reference = true) const;
+              bool reference = true, unsigned paired_slot = slot_count) const;
     void commit(const Plan &plan);
 
 private:

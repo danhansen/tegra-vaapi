@@ -73,6 +73,33 @@ void check_h264()
         CHECK(fake.submits == 2 && fake.waits == 2);
     }
     CHECK(fake.empty());
+    fake.outcome = Outcome::success;
+    {
+        tegra::NvdecH264 decoder(fake.device(), 0, 320, 240, false);
+        tegra::H264Picture top;
+        top.controls.frame_mbs_only = false;
+        top.field = 1;
+        auto bottom = top;
+        bottom.field = 2;
+        bottom.idr = false;
+        bottom.refs.push_back({1, nullptr, 0, 0, 0, false, 1, true});
+        const auto first_stream = stream(std::byte{0x65});
+        const auto second_stream = stream(std::byte{0x41});
+        const auto before = fake.nvdec_submits.load();
+        reject<std::invalid_argument>([&] { decoder.decode(first_stream, top); });
+        auto wrong_parity = bottom;
+        wrong_parity.field = 1;
+        reject<std::invalid_argument>([&] {
+            decoder.decode_fields(first_stream, top, second_stream, wrong_parity);
+        });
+        CHECK(fake.nvdec_submits == before);
+        const auto result = decoder.decode_fields(first_stream, top, second_stream, bottom);
+        CHECK(fake.nvdec_submits == before + 2 && result.macroblocks == 320);
+        const auto second_config = fake.read_binding(0x404, 196);
+        CHECK((std::to_integer<unsigned>(second_config[176]) & 0xe0) == 0xe0);
+        CHECK((std::to_integer<unsigned>(second_config[193]) & 0x30) == 0x10);
+    }
+    CHECK(fake.empty());
 }
 
 void check_hevc(Outcome failure)

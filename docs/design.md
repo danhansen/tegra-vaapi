@@ -114,7 +114,27 @@ depends on that stable assignment. Assign newly retained references
 to unused entries while preserving their original reconstruction and
 co-located motion slots. Publish the entry plan only after the same
 completion and status checks that publish the reconstruction slots.
-Individual field pictures still require their own submission path.
+
+
+## H.264 PAFF field pairs
+
+Reuse the VA field reservation used by MPEG-2. H.264 derives pairing from
+the same context and surface, opposite parity, and identical frame number.
+Copy each field's slice stream and retain its own reference generations.
+The two VA EndPicture calls enqueue one output generation. A client can
+release its input buffers after each call. Any reference to the destination
+in the second field must name the first field's parity and requires the
+first field to be a reference.
+
+The first field selects a reconstruction and co-located slot. Complete it
+before issuing the second job with the same buffer and slot, the opposite
+field selector and the second-field bit. Use a half-frame macroblock status
+count for each submission. The output GEM uses woven NV12, with VIC readback
+as a single frame. Keep each DPB entry stable across both fields and across
+frame/field switches. Preserve each reference's field parity and coding
+structure. The completed pair can be published as a reference after both
+jobs succeed. If the second submission fails, retire the pair, withhold the
+surface and require a new IDR before prediction resumes.
 
 ## HEVC state required for inter pictures
 

@@ -1412,3 +1412,40 @@ decode jobs, but its exported pictures differed substantially from
 software. The VA qualification uses the native decoder as the
 pixel oracle. Separate single-field H.264 pictures remain outside
 this gate. [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h) · [FFmpeg H.264 VA glue](https://ffmpeg.org/doxygen/trunk/vaapi__h264_8c_source.html)
+
+
+### H.264 PAFF field pictures through VA-API
+
+`h264-paff-TX2B7xAA/` retains the JM source identity, streams, software
+oracles, libva and firmware traces, and the complete qualification runs.
+Build `linzhenan/JM` revision `fab245b` with `bash unixprep.sh` and
+`make -C lencod CFLAGS="-O2 -std=gnu99 -fcommon -fno-strict-aliasing
+-fsigned-char -ffloat-store"`. Use 320×256 `testsrc2` at 48 Hz with
+`tinterlace=mode=interleave_top`. The encoder source is twelve planar
+4:2:0 frames. Override `bin/encoder.cfg` with `SourceWidth=320`,
+`SourceHeight=256`, `FrameRate=24`, `FramesToBeEncoded=12`,
+`ProfileIDC=100`, `PicInterlace=1`, `MbInterlace=0`,
+`NumberBFrames=2`, `HierarchicalCoding=0`, `NumberReferenceFrames=2`
+and `SearchRange=16`. Set the input, bitstream and reconstruction
+paths with `InputFile`, `OutputFile` and `ReconFile`.
+[JM 19.0 source](https://github.com/linzhenan/JM/tree/fab245b) · [JM interlace parameters](https://iphome.hhi.de/suehring/tml/JM%20Reference%20Software%20Manual%20%28JVT-AE010%29.pdf#page=53)
+
+The hardware qualification compared all 182 frames byte for byte
+against native FFmpeg. VA and NVDEC counts include each separately
+coded field. VIC counts equal the complete output frame counts.
+
+| Stream | VA/NVDEC pictures | Exact output frames |
+|---|---:|---:|
+| JM top-first field fixture | 24 | 12 |
+| CVPA1_TOSHIBA_B.264 | 138 | 90 |
+| camp_mot_picaff0_full.26l | 45 | 30 |
+| CAPAMA3_Sand_F.264 | 79 | 50 |
+
+The direct driver also reproduced all twelve JM frames with its own
+firmware submissions and a typed reference plan. The NVIDIA MMAPI
+reference exported nonmatching pixels on the JM, Camp and mixed
+clips, and its Toshiba run terminated after 21 captured setups.
+The FFmpeg native software output supplies the pixel oracle.
+The fixtures exercised top-first complementary field pairs;
+bottom-first PAFF still needs a separate fixture.
+[FFmpeg H.264 conformance assets](https://fate-suite.ffmpeg.org/h264-conformance/) · [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)

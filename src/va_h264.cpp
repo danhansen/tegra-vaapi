@@ -81,6 +81,12 @@ VAStatus H264Input::append(VABufferType type, unsigned element_size,
     }
 }
 
+unsigned h264_fields(unsigned flags)
+{
+    return (flags & VA_PICTURE_H264_TOP_FIELD ? 1U : 0U) |
+           (flags & VA_PICTURE_H264_BOTTOM_FIELD ? 2U : 0U);
+}
+
 std::vector<VAPictureH264> H264Input::references() const
 {
     if (!parameters_)
@@ -89,8 +95,7 @@ std::vector<VAPictureH264> H264Input::references() const
     for (const auto &ref : parameters_->ReferenceFrames) {
         if (ref.picture_id == VA_INVALID_SURFACE || ref.flags & VA_PICTURE_H264_INVALID)
             continue;
-        if (ref.flags & (VA_PICTURE_H264_TOP_FIELD | VA_PICTURE_H264_BOTTOM_FIELD |
-                         VA_PICTURE_H264_NON_EXISTING) || ref.frame_idx > UINT16_MAX)
+        if (ref.flags & VA_PICTURE_H264_NON_EXISTING || ref.frame_idx > UINT16_MAX)
             throw std::invalid_argument("unsupported H.264 reference picture");
         result.push_back(ref);
     }
@@ -104,18 +109,19 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
     const auto &p = *parameters_;
     const auto &first = *first_slice_;
     const auto &sequence = p.seq_fields.bits;
+    const auto field = h264_fields(p.CurrPic.flags);
     if (p.CurrPic.picture_id != target ||
         p.picture_width_in_mbs_minus1 + 1U != h264_macroblocks(layout.width) ||
         p.picture_height_in_mbs_minus1 + 1U != h264_frame_rows(layout.height, sequence.frame_mbs_only_flag) ||
         p.bit_depth_luma_minus8 ||
         p.bit_depth_chroma_minus8 || p.seq_fields.bits.chroma_format_idc != 1 ||
         (sequence.frame_mbs_only_flag && sequence.mb_adaptive_frame_field_flag) ||
-        p.seq_fields.bits.residual_colour_transform_flag || p.pic_fields.bits.field_pic_flag ||
+        p.seq_fields.bits.residual_colour_transform_flag ||
+        (p.pic_fields.bits.field_pic_flag ? (field != 1 && field != 2) : field == 1 || field == 2) ||
         (p.pic_fields.bits.entropy_coding_mode_flag && profile_ == VAProfileH264ConstrainedBaseline) ||
         (p.pic_fields.bits.transform_8x8_mode_flag && profile_ != VAProfileH264High) ||
         p.seq_fields.bits.pic_order_cnt_type == 1 ||
-        (p.CurrPic.flags & (VA_PICTURE_H264_INVALID | VA_PICTURE_H264_TOP_FIELD |
-                           VA_PICTURE_H264_BOTTOM_FIELD | VA_PICTURE_H264_NON_EXISTING)) ||
+        (p.CurrPic.flags & (VA_PICTURE_H264_INVALID | VA_PICTURE_H264_NON_EXISTING)) ||
         p.num_ref_frames > 16)
         throw std::invalid_argument("picture is outside the supported 8-bit H.264 frame path");
 
@@ -129,6 +135,10 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
     data.picture.idr = *idr_;
     data.picture.reference = p.pic_fields.bits.reference_pic_flag;
     data.picture.frame_number = p.frame_num;
+    if (p.pic_fields.bits.field_pic_flag) {
+        data.picture.field = field;
+        data.field_surface = target;
+    }
     data.picture.top_order = p.CurrPic.TopFieldOrderCnt;
     data.picture.bottom_order = p.CurrPic.BottomFieldOrderCnt;
     auto &c = data.picture.controls;
@@ -148,7 +158,7 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
     c.constrained_intra = p.pic_fields.bits.constrained_intra_pred_flag;
     c.direct8x8 = sequence.direct_8x8_inference_flag;
     c.frame_mbs_only = sequence.frame_mbs_only_flag;
-    c.mbaff = sequence.mb_adaptive_frame_field_flag;
+    c.mbaff = sequence.mb_adaptive_frame_field_flag && !data.picture.field;
     c.weighted_pred = p.pic_fields.bits.weighted_pred_flag;
     c.weighted_bipred = p.pic_fields.bits.weighted_bipred_idc;
     if (weights_) {
@@ -158,7 +168,7 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
                     sizeof(weights_->ScalingList8x8));
     }
     data.references = references();
-    if (data.references.size() > p.num_ref_frames)
+    if (data.references.size() > p.num_ref_frames + (data.picture.field ? 1U : 0U))
         throw std::invalid_argument("too many H.264 picture references");
     data.stream = stream_.finish();
     return data;

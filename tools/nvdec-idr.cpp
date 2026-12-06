@@ -79,12 +79,13 @@ tegra::H264Controls fixture_parameters(std::string_view profile, const tegra::H2
 constexpr tegra::Nv12Layout fixture_layout{1280, 720, 1280};
 
 std::vector<unsigned char> detile(tegra::Vic42 &vic, const tegra::NvdecH264Result &decoded,
-                                  const std::shared_ptr<tegra::GemBuffer> &linear)
+                                  const std::shared_ptr<tegra::GemBuffer> &linear,
+                                  tegra::Nv12Layout layout = fixture_layout)
 {
-    vic.detile_420(decoded.pixels, decoded.layout, linear, fixture_layout);
+    vic.detile_420(decoded.pixels, decoded.layout, linear, layout);
     const auto map = linear->map_cpu();
     const auto *begin = reinterpret_cast<const unsigned char *>(map.data());
-    return {begin, begin + fixture_layout.size()};
+    return {begin, begin + layout.size()};
 }
 
 tegra::H264Picture next_picture(std::istream &metadata, tegra::H264Controls parameters,
@@ -176,6 +177,70 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
     return frames;
 }
 
+constexpr tegra::Nv12Layout paff_layout{320, 256, 512};
+
+std::vector<unsigned char> decode_paff(const std::shared_ptr<tegra::DrmDevice> &device,
+                                      const std::vector<tegra::H264SliceStream> &streams,
+                                      std::istream &plan)
+{
+    tegra::NvdecH264 decoder(device, 2, paff_layout.width, paff_layout.height, false);
+    tegra::Vic42 vic(device);
+    const auto linear = std::make_shared<tegra::GemBuffer>(device, paff_layout.size());
+    std::map<unsigned, std::shared_ptr<tegra::GemBuffer>> surfaces;
+    std::map<int, std::vector<unsigned char>> presentation;
+    const auto read_field = [&] {
+        tegra::H264Picture picture;
+        picture.controls.frame_mbs_only = false;
+        picture.controls.cabac = true;
+        picture.controls.poc_type = 0;
+        picture.controls.log2_poc_minus4 = 1;
+        picture.controls.ref_l0_minus1 = picture.controls.ref_l1_minus1 = 3;
+        picture.controls.deblock_control = false;
+        picture.controls.bottom_field_order_in_frame = true;
+        picture.controls.transform8x8 = true;
+        unsigned idr = 0, reference = 0, count = 0;
+        if (!(plan >> picture.id >> picture.field >> idr >> reference >> picture.frame_number
+                   >> picture.top_order >> picture.bottom_order >> count) ||
+            idr > 1 || reference > 1 || count > 16)
+            throw std::invalid_argument("invalid PAFF field plan");
+        picture.idr = idr;
+        picture.reference = reference;
+        for (unsigned index = 0; index < count; ++index) {
+            tegra::H264Reference ref{};
+            unsigned long_term = 0, field_coded = 0;
+            if (!(plan >> ref.id >> ref.frame_index >> ref.top_order >> ref.bottom_order >>
+                          long_term >> ref.fields >> field_coded) || long_term > 1 || field_coded > 1)
+                throw std::invalid_argument("invalid PAFF reference plan");
+            ref.long_term = long_term;
+            ref.field_coded = field_coded;
+            if (ref.id != picture.id)
+                ref.pixels = surfaces.at(ref.id);
+            picture.refs.push_back(std::move(ref));
+        }
+        return picture;
+    };
+    for (unsigned index = 0; index < streams.size(); index += 2) {
+        const auto first = read_field();
+        const auto second = read_field();
+        const auto decoded = decoder.decode_fields(streams[index], first, streams[index + 1], second);
+        if (first.reference || second.reference)
+            surfaces.emplace(first.id, decoded.pixels);
+        const auto pixels = detile(vic, decoded, linear, paff_layout);
+        std::vector<unsigned char> compact;
+        compact.reserve(paff_layout.width * paff_layout.height * 3 / 2);
+        for (unsigned row = 0; row < paff_layout.height * 3 / 2; ++row) {
+            const auto begin = pixels.begin() + row * paff_layout.stride;
+            compact.insert(compact.end(), begin, begin + paff_layout.width);
+        }
+        if (!presentation.emplace(std::min(second.top_order, second.bottom_order), std::move(compact)).second)
+            throw std::invalid_argument("duplicate PAFF presentation order");
+    }
+    std::vector<unsigned char> output;
+    for (const auto &frame : presentation)
+        output.insert(output.end(), frame.second.begin(), frame.second.end());
+    return output;
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -192,6 +257,20 @@ int main(int argc, char **argv)
 
         const auto streams = fixture_pictures(read_file(argv[2]));
         const auto expected = read_file(argv[3]);
+        if (std::string_view(argv[1]) == "paff") {
+            if (argc < 6 || streams.size() != 24 ||
+                expected.size() != paff_layout.width * paff_layout.height * 3 / 2 * 12)
+                throw std::invalid_argument("expected the 24-field PAFF fixture and its picture plan");
+            std::ifstream plan(argv[5]);
+            auto device = std::make_shared<tegra::DrmDevice>(argc == 7 ? argv[6] : "/dev/dri/renderD128");
+            const auto actual = decode_paff(device, streams, plan);
+            std::ofstream out(argv[4], std::ios::binary);
+            if (!out.write(reinterpret_cast<const char *>(actual.data()), actual.size()))
+                throw std::runtime_error("could not save PAFF output");
+            std::printf("PAFF readback: %zu bytes, software match=%s\n", actual.size(),
+                        actual == expected ? "yes" : "no");
+            return actual == expected ? 0 : 1;
+        }
         if (streams.empty() || expected.size() != fixture_layout.size() * streams.size() ||
             (argc == 5 && streams.size() != 1) || streams.size() > 12)
             throw std::runtime_error("unexpected fixture frame count or NV12 reference size");

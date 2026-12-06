@@ -306,9 +306,9 @@ VAStatus Display::queue(Job job)
 {
     if (stopping_ || jobs_.size() >= 64)
         return VA_STATUS_ERROR_HW_BUSY;
-    if (job.destination && job.destination->awaiting_mpeg2_field())
+    if (job.destination && job.destination->awaiting_field())
         return VA_STATUS_ERROR_SURFACE_BUSY;
-    if (job.source && (job.source->mpeg2_field_incomplete ||
+    if (job.source && (job.source->field_incomplete ||
                        (!job.source->pending && job.source->completed_status() != VA_STATUS_SUCCESS)))
         return VA_STATUS_ERROR_OPERATION_FAILED;
     jobs_.push_back(std::move(job));
@@ -317,7 +317,7 @@ VAStatus Display::queue(Job job)
         ++queued.source->pending;
     if (queued.destination) {
         ++queued.destination->write_epoch;
-        queued.destination->mpeg2_field_incomplete = false;
+        queued.destination->field_incomplete = false;
     }
     if (queued.decode) {
         for (auto &ref : queued.decode->refs)
@@ -536,8 +536,18 @@ VAStatus Display::retain_decode_references(Picture &picture)
         return VA_STATUS_SUCCESS;
     std::vector<VASurfaceID> ids;
     if (picture.h264) {
-        for (const auto &ref : picture.h264->references())
+        for (const auto &ref : picture.h264->references()) {
+            if (ref.picture_id == picture.destination_id) {
+                const auto &pending = picture.field;
+                if (!pending || pending->destination != picture.destination ||
+                    !std::holds_alternative<H264DecodeData>(pending->data))
+                    return VA_STATUS_ERROR_INVALID_SURFACE;
+                continue;
+            }
+            if (std::find(ids.begin(), ids.end(), ref.picture_id) != ids.end())
+                return VA_STATUS_ERROR_INVALID_SURFACE;
             ids.push_back(ref.picture_id);
+        }
     } else if (picture.vp8 || picture.vp9) {
         const bool inter = picture.vp8 ? picture.vp8->parameters->pic_fields.bits.key_frame
             : picture.vp9->parameters->pic_fields.bits.frame_type &&
@@ -552,9 +562,10 @@ VAStatus Display::retain_decode_references(Picture &picture)
     } else if (picture.mpeg2 || picture.mpeg4) {
         // In an I/P pair, the second field predicts from the destination's
         // first field. Some clients still supply an unrelated forward ID.
-        const auto &first = picture.mpeg2_field;
-        if (picture.mpeg2 && picture.mpeg2->is_second_p_field() && first &&
-            first->destination == picture.destination && first->data.picture.type == 1)
+        const auto &first = picture.field;
+        const auto *previous = first ? std::get_if<Mpeg2DecodeData>(&first->data) : nullptr;
+        if (picture.mpeg2 && picture.mpeg2->is_second_p_field() && previous &&
+            first->destination == picture.destination && previous->picture.type == 1)
             return VA_STATUS_SUCCESS;
         const auto refs = picture.mpeg2 ? picture.mpeg2->references() : picture.mpeg4->references();
         for (const auto id : refs)
@@ -577,12 +588,52 @@ VAStatus Display::retain_decode_references(Picture &picture)
     return VA_STATUS_SUCCESS;
 }
 
+VAStatus Display::reserve_field(Picture &picture, std::variant<H264DecodeData, Mpeg2DecodeData> data)
+{
+    const auto &destination = picture.destination;
+    if (destination->cpu_busy ||
+        (destination->awaiting_field() && destination->pending_field.lock() != picture.field))
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    picture.field = std::make_shared<PendingField>(
+        PendingField{std::move(data), destination, std::move(picture.retained)});
+    destination->scheduled = 0;
+    destination->scheduled_owner.reset();
+    ++destination->write_epoch;
+    destination->field_incomplete = true;
+    destination->pending_field = picture.field;
+    ready_.notify_all();
+    return VA_STATUS_SUCCESS;
+}
+
 VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
 {
+    const auto &destination = picture.destination;
+    if (surfaces.lookup(picture.destination_id) != destination)
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    const auto &pending = picture.field;
+    if (destination->awaiting_field() && destination->pending_field.lock() != pending)
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    if (data.picture.field && !pending)
+        return reserve_field(picture, std::move(data));
+    if (data.picture.field) {
+        auto *first = std::get_if<H264DecodeData>(&pending->data);
+        if (!first || pending->destination != destination || first->max_references != data.max_references ||
+            first->picture.field == data.picture.field || first->picture.frame_number != data.picture.frame_number)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        for (const auto &old : pending->references) {
+            const auto match = std::find_if(picture.retained.begin(), picture.retained.end(),
+                [&](const auto &ref) { return ref.surface_id == old.surface_id; });
+            if (match == picture.retained.end())
+                picture.retained.push_back(old);
+            else if (match->surface != old.surface || match->identity != old.identity)
+                return VA_STATUS_ERROR_INVALID_SURFACE;
+        }
+        first->second_field.emplace(std::move(static_cast<H264FieldData &>(data)));
+        data = std::move(*first);
+    }
+    picture.field.reset();
     if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
         return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
-    if (data.references.size() != picture.retained.size())
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
     for (const auto &ref : picture.retained)
         if (ref.surface->scheduled != ref.identity)
             return VA_STATUS_ERROR_INVALID_SURFACE;
@@ -648,35 +699,25 @@ VAStatus Display::enqueue_vp8(Picture &picture, Vp8DecodeData data)
 VAStatus Display::enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data)
 {
     const auto &destination = picture.destination;
-    const auto &first = picture.mpeg2_field;
+    const auto &first = picture.field;
     if (surfaces.lookup(picture.destination_id) != destination)
         return VA_STATUS_ERROR_INVALID_SURFACE;
-    if (destination->awaiting_mpeg2_field() && destination->pending_mpeg2_field.lock() != first)
+    if (destination->awaiting_field() && destination->pending_field.lock() != first)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     if (data.picture.structure == Mpeg2Structure::frame) {
-        picture.mpeg2_field.reset();
+        picture.field.reset();
         return enqueue_referenced(picture, std::move(data));
     }
 
-    if (data.first_field) {
-        if (destination->cpu_busy)
-            return VA_STATUS_ERROR_SURFACE_BUSY;
-        picture.mpeg2_field = std::make_shared<PendingMpeg2Field>(
-            PendingMpeg2Field{std::move(data), destination, std::move(picture.retained)});
-        destination->scheduled = 0;
-        destination->scheduled_owner.reset();
-        ++destination->write_epoch;
-        destination->mpeg2_field_incomplete = true;
-        destination->pending_mpeg2_field = picture.mpeg2_field;
-        ready_.notify_all();
-        return VA_STATUS_SUCCESS;
-    }
+    if (data.first_field)
+        return reserve_field(picture, std::move(data));
 
-    if (!first || first->destination != destination || first->data.picture.structure == data.picture.structure)
+    auto *previous = first ? std::get_if<Mpeg2DecodeData>(&first->data) : nullptr;
+    if (!previous || first->destination != destination || previous->picture.structure == data.picture.structure)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    const auto first_type = first->data.picture.type;
+    const auto first_type = previous->picture.type;
     const bool intra_pair = first_type == 1 && data.picture.type == 2;
-    if (!intra_pair && (first_type != data.picture.type || first->data.references != data.references))
+    if (!intra_pair && (first_type != data.picture.type || previous->references != data.references))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (!intra_pair) {
         if (picture.retained.size() != first->references.size())
@@ -689,10 +730,10 @@ VAStatus Display::enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data)
         }
     }
 
-    auto pair = std::move(first->data);
+    auto pair = std::move(*previous);
     pair.second_field.emplace(data.picture, std::move(data.stream));
     picture.retained = std::move(first->references);
-    picture.mpeg2_field.reset();
+    picture.field.reset();
     return enqueue_referenced(picture, std::move(pair));
 }
 
@@ -809,17 +850,33 @@ TiledSurface Display::decode(const Decode &job)
         }
     }
     const auto &data = std::get<H264DecodeData>(job.data);
-    H264Picture picture = data.picture;
-    for (std::size_t i = 0; i < job.refs.size(); ++i) {
-        const auto &ref = job.refs[i];
-        const auto &record = data.references[i];
-        if (!ref.surface->tiled || ref.surface->resident != ref.identity)
-            throw std::invalid_argument("VA H.264 reference backing has not decoded");
-        picture.refs.push_back({ref.identity, ref.surface->tiled->pixels,
-                                static_cast<std::uint16_t>(record.frame_idx),
-                                record.TopFieldOrderCnt, record.BottomFieldOrderCnt,
-                                (record.flags & VA_PICTURE_H264_LONG_TERM_REFERENCE) != 0});
-    }
+    const auto prepare_h264 = [&](const H264FieldData &field) {
+        H264Picture picture = field.picture;
+        picture.id = data.picture.id;
+        for (const auto &record : field.references) {
+            const auto fields = h264_fields(record.flags);
+            H264Reference reference{};
+            reference.frame_index = static_cast<std::uint16_t>(record.frame_idx);
+            reference.top_order = record.TopFieldOrderCnt;
+            reference.bottom_order = record.BottomFieldOrderCnt;
+            reference.long_term = (record.flags & VA_PICTURE_H264_LONG_TERM_REFERENCE) != 0;
+            reference.fields = fields ? fields : 3;
+            if (record.picture_id == data.field_surface) {
+                reference.id = picture.id;
+                reference.field_coded = true;
+            } else {
+                const auto &tiled = resident(record.picture_id);
+                const auto ref = std::find_if(job.refs.begin(), job.refs.end(),
+                    [&](const auto &value) { return value.surface_id == record.picture_id; });
+                reference.id = ref->identity;
+                reference.pixels = tiled.pixels;
+                reference.field_coded = tiled.h264_field_pair || reference.fields != 3;
+            }
+            picture.refs.push_back(std::move(reference));
+        }
+        return picture;
+    };
+    const auto picture = prepare_h264(data);
     auto &session = *job.session;
     try {
         if (picture.idr && (session.failed || !session.decoder ||
@@ -835,8 +892,13 @@ TiledSurface Display::decode(const Decode &job)
         }
         if (session.failed || !session.decoder)
             throw std::invalid_argument("VA H.264 session requires an IDR");
-        auto output = session.decoder->decode(data.stream, picture);
-        return {std::move(output.pixels), output.layout};
+        auto output = data.second_field
+            ? session.decoder->decode_fields(data.stream, picture, data.second_field->stream,
+                                             prepare_h264(*data.second_field))
+            : session.decoder->decode(data.stream, picture);
+        TiledSurface tiled{std::move(output.pixels), output.layout};
+        tiled.h264_field_pair = data.second_field.has_value();
+        return tiled;
     } catch (...) {
         // Pre-submit failures leave the decoder's committed references intact.
         // An unresolved submission may have written its destination scratch slot.
@@ -879,7 +941,7 @@ VAStatus Display::wait(Surface &surface, std::unique_lock<std::mutex> &lock,
                        std::uint64_t timeout_ns)
 {
     if (!wait_until(ready_, lock, timeout_ns, [&] {
-        return surface.awaiting_mpeg2_field() || (surface.pending == 0 && !surface.cpu_busy);
+        return surface.awaiting_field() || (surface.pending == 0 && !surface.cpu_busy);
     }))
         return VA_STATUS_ERROR_TIMEDOUT;
     return surface.completed_status();

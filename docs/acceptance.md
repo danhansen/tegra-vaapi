@@ -69,7 +69,17 @@ the MBAFF flag in the VA trace, blocked setup in dry runs, twelve
 completed NVDEC and VIC jobs per live fixture, and byte-exact output
 against native software in display order. The host slot test covers
 reference reordering, dropped entries and all sixteen retained
-references. Test single field pictures and MVC independently.
+references. Test MVC independently.
+
+Use `tools/check-vaapi-h264-paff` for separately coded H.264 fields.
+The complementary I/P pair and all later I/P/B fields from the synthetic
+JM stream must match native software in display order. The three full
+conformance streams also exercise output across frame/field transitions.
+Require a blocked dry submission, equal successful VA and NVDEC picture
+counts, one VIC job per output frame, and exact NV12 pixels. The direct
+probe uses the typed plan from `tools/h264-fixture-plan.py --paff`; the
+VA test reads the bitstreams directly. Keep separate qualification rows
+for field parity and any additional reference modes.
 
 Use `tools/check-nvjpg-decode` with the SDK decoder captures and
 extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical

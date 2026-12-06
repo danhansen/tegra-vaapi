@@ -7,12 +7,19 @@
 
 namespace tegra::va {
 
-struct H264DecodeData {
+struct H264FieldData {
     H264Picture picture;
     H264SliceStream stream;
     std::vector<VAPictureH264> references;
-    unsigned max_references = 0;
 };
+
+struct H264DecodeData : H264FieldData {
+    unsigned max_references = 0;
+    VASurfaceID field_surface = VA_INVALID_SURFACE;
+    std::optional<H264FieldData> second_field;
+};
+
+unsigned h264_fields(unsigned flags);
 
 class H264Input {
 public:

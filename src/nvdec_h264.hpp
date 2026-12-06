@@ -51,6 +51,8 @@ struct H264Reference {
     std::uint16_t frame_index;
     std::int32_t top_order, bottom_order;
     bool long_term;
+    unsigned fields = 3; // Bit 0 is top, bit 1 is bottom.
+    bool field_coded = false;
 };
 
 struct H264Picture {
@@ -59,6 +61,7 @@ struct H264Picture {
     std::uint16_t frame_number = 0;
     std::int32_t top_order = 0, bottom_order = 0;
     bool idr = true, reference = true;
+    unsigned field = 0; // Zero is a frame, one is top, two is bottom.
     std::vector<H264Reference> refs;
     // From the codec's scaling lists, in the firmware's raster order.
     std::array<std::uint8_t, 224> scaling = [] {
@@ -91,7 +94,18 @@ public:
                            const H264SetupObserver &observer = {},
                            const H264MotionObserver &motion = {});
 
+    NvdecH264Result decode_fields(const H264SliceStream &first_stream, const H264Picture &first,
+                                  const H264SliceStream &second_stream, const H264Picture &second,
+                                  const H264SetupObserver &observer = {});
+
 private:
+    void validate_picture(const H264SliceStream &stream, const H264Picture &picture, bool second_field = false) const;
+    std::pair<NvdecH264Result, unsigned> submit_picture(
+        const H264SliceStream &stream, const H264Picture &picture,
+        const H264SetupObserver &observer, const H264MotionObserver &motion,
+        std::shared_ptr<GemBuffer> paired_pixels = {}, unsigned paired_slot = H264Slots::slot_count,
+        bool first_reference = false);
+
     struct Job;
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
@@ -102,6 +116,7 @@ private:
     const bool frame_mbs_only_;
     BlockLinear420 layout_;
     std::uint32_t picture_index_ = 0;
+    bool failed_pair_ = false;
     std::array<std::weak_ptr<GemBuffer>, H264Slots::slot_count> slot_pixels_;
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<Job> pending_;

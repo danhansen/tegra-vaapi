@@ -620,11 +620,11 @@ VAStatus destroy_surfaces(VADriverContextP ctx, VASurfaceID *ids, int count)
     }
     for (int index = 0; index < count; ++index) {
         const auto surface = state.surfaces.remove(ids[index]);
-        if (auto field = surface->pending_mpeg2_field.lock()) {
+        if (auto field = surface->pending_field.lock()) {
             field->destination.reset();
-            field->data.stream = {};
+            std::visit([](auto &data) { data.stream = {}; }, field->data);
             field->references = {};
-            surface->pending_mpeg2_field.reset();
+            surface->pending_field.reset();
         }
     }
     return VA_STATUS_SUCCESS;
@@ -862,10 +862,10 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
         (destination->layout.width != picture->decode->width ||
          destination->layout.height != picture->decode->height)))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    if (destination->awaiting_mpeg2_field() && destination->pending_mpeg2_field.lock() != picture->mpeg2_field)
+    if (destination->awaiting_field() && destination->pending_field.lock() != picture->field)
         return VA_STATUS_ERROR_SURFACE_BUSY;
-    if (picture->mpeg2_field && picture->mpeg2_field->destination != destination)
-        picture->mpeg2_field.reset();
+    if (picture->field && picture->field->destination != destination)
+        picture->field.reset();
     if (picture->encode) {
         const auto &encoding = *picture->encode;
         if (destination->layout.width > encoding.coded_width ||
@@ -974,7 +974,7 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
             for (int index = 0; index < count; ++index) {
                 const auto buffer = state.buffers.lookup(ids[index]);
                 if (!buffer || buffer->owner.lock() != picture || buffer->maps) {
-                    picture->mpeg2_field.reset();
+                    picture->field.reset();
                     picture->reset();
                     return VA_STATUS_ERROR_INVALID_BUFFER;
                 }
@@ -982,13 +982,13 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
                 if (result == VA_STATUS_SUCCESS && picture->decode && buffer->type == VAPictureParameterBufferType)
                     result = state.retain_decode_references(*picture);
                 if (result != VA_STATUS_SUCCESS) {
-                    picture->mpeg2_field.reset();
+                    picture->field.reset();
                     picture->reset();
                     return result;
                 }
             }
         } catch (...) {
-            picture->mpeg2_field.reset();
+            picture->field.reset();
             picture->reset();
             throw;
         }
@@ -1069,12 +1069,12 @@ VAStatus end_picture(VADriverContextP ctx, VAContextID id)
             else if (picture->active && picture->source)
                 result = state.enqueue(*picture);
         } catch (...) {
-            picture->mpeg2_field.reset();
+            picture->field.reset();
             picture->reset();
             throw;
         }
         if (result != VA_STATUS_SUCCESS)
-            picture->mpeg2_field.reset();
+            picture->field.reset();
         picture->reset();
         return result;
     });
@@ -1213,7 +1213,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
         if (upload && std::holds_alternative<PixelJpeg>(surface->format))
             return VA_STATUS_ERROR_UNIMPLEMENTED;
         const auto result = state.wait(*surface, lock, VA_TIMEOUT_INFINITE);
-        if (result != VA_STATUS_SUCCESS && (!upload || surface->awaiting_mpeg2_field()))
+        if (result != VA_STATUS_SUCCESS && (!upload || surface->awaiting_field()))
             return result;
         if (image->buffer->maps || image->buffer->copying)
             return VA_STATUS_ERROR_SURFACE_BUSY;
@@ -1266,7 +1266,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
             surface->tiled.reset();
             surface->resident = 0;
             surface->failure = VA_STATUS_SUCCESS;
-            surface->mpeg2_field_incomplete = false;
+            surface->field_incomplete = false;
         }
         surface->cpu_busy = false;
         image->buffer->copying = false;

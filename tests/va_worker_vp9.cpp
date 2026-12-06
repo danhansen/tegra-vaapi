@@ -271,7 +271,7 @@ void check_mpeg2_field_lifetime()
             context->destination_id = dest.id;
             const auto result = display.enqueue_mpeg2(*context, std::move(data));
             if (result != VA_STATUS_SUCCESS)
-                context->mpeg2_field.reset();
+                context->field.reset();
             context->reset();
             return result;
         };

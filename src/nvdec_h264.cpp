@@ -91,7 +91,7 @@ void validate(const H264SliceStream &stream, const H264Picture &picture)
 }
 
 void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &picture,
-          const H264Slots::Plan &plan, const BlockLinear420 &layout)
+          const H264Slots::Plan &plan, const BlockLinear420 &layout, bool second_field)
 {
     const auto &p = picture.controls;
     std::fill_n(config, config_size, std::byte{0});
@@ -117,7 +117,8 @@ void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &p
     store(config, 176,
           std::uint32_t(p.mbaff) | (std::uint32_t(p.direct8x8) << 1) | (std::uint32_t(p.weighted_pred) << 2) |
           (std::uint32_t(p.constrained_intra) << 3) | (std::uint32_t(picture.reference) << 4) |
-          (p.log2_frame_number_minus4 << 8) | (1U << 12) | (p.poc_type << 14) |
+          (std::uint32_t(picture.field != 0) << 5) | (std::uint32_t(picture.field == 2) << 6) |
+          (std::uint32_t(second_field) << 7) | (p.log2_frame_number_minus4 << 8) | (1U << 12) | (p.poc_type << 14) |
           ((std::uint32_t(p.initial_qp_minus26) & 63) << 16) |
           ((std::uint32_t(p.chroma_qp_offset) & 31) << 22) |
           ((std::uint32_t(p.second_chroma_qp_offset) & 31) << 27));
@@ -129,11 +130,12 @@ void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &p
     for (unsigned index = 0; index < picture.refs.size(); ++index) {
         const auto &ref = picture.refs[index];
         const auto slot = plan.reference_slots()[index];
-        const auto entry = p.mbaff ? plan.reference_entries()[index] : index;
+        const auto entry = !p.frame_mbs_only ? plan.reference_entries()[index] : index;
         const unsigned dpb = 192 + 16 * entry;
         const unsigned marking = ref.long_term ? 2 : 1;
-        store(config, dpb, slot | (slot << 7) | (3U << 12) |
-              (static_cast<unsigned>(ref.long_term) << 14) | (marking << 17) | (marking << 21));
+        store(config, dpb, slot | (slot << 7) | (ref.fields << 12) |
+              (static_cast<unsigned>(ref.long_term) << 14) | (static_cast<unsigned>(ref.field_coded) << 16) |
+              ((ref.fields & 1 ? marking : 0) << 17) | ((ref.fields & 2 ? marking : 0) << 21));
         store(config, dpb + 4, static_cast<std::uint32_t>(ref.top_order));
         store(config, dpb + 8, static_cast<std::uint32_t>(ref.bottom_order));
         store(config, dpb + 12, ref.frame_index);
@@ -163,8 +165,9 @@ struct JobBuffer {
 
     JobBuffer(const std::shared_ptr<const EngineChannel> &channel,
               const std::shared_ptr<const DrmDevice> &device, std::size_t size,
-              std::uint32_t permissions)
-        : buffer(std::make_shared<GemBuffer>(device, size)), mapping(channel, buffer, permissions) {}
+              std::uint32_t permissions, std::shared_ptr<GemBuffer> reuse = {})
+        : buffer(reuse ? std::move(reuse) : std::make_shared<GemBuffer>(device, size)),
+          mapping(channel, buffer, permissions) {}
 
     BufferRange whole() const { return mapping.range(0, buffer->size()); }
 };
@@ -195,8 +198,9 @@ struct NvdecH264::Job {
     std::array<std::unique_ptr<ChannelMapping>, H264Slots::slot_count> refs;
 
     Job(const std::shared_ptr<const EngineChannel> &channel,
-        const std::shared_ptr<const DrmDevice> &device, const BlockLinear420 &layout)
-        : pixels(channel, device, layout.uv_offset + layout.chroma_size(), scratch) {}
+        const std::shared_ptr<const DrmDevice> &device, const BlockLinear420 &layout,
+        std::shared_ptr<GemBuffer> reuse)
+        : pixels(channel, device, layout.uv_offset + layout.chroma_size(), scratch, std::move(reuse)) {}
 };
 
 NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
@@ -219,27 +223,79 @@ NvdecH264::~NvdecH264() = default;
 bool NvdecH264::requires_reset() const
 {
     std::lock_guard lock(mutex_);
-    return pending_ != nullptr;
+    return pending_ != nullptr || failed_pair_;
+}
+
+void NvdecH264::validate_picture(const H264SliceStream &stream, const H264Picture &picture,
+                                 bool second_field) const
+{
+    validate(stream, picture);
+    const auto &controls = picture.controls;
+    if (controls.frame_mbs_only != frame_mbs_only_ || picture.field > 2 ||
+        (picture.field && controls.frame_mbs_only) ||
+        (controls.mbaff && (controls.frame_mbs_only || !controls.direct8x8 || picture.field)))
+        throw std::invalid_argument("H.264 picture does not match the session frame geometry");
+    const auto external_references = std::count_if(picture.refs.begin(), picture.refs.end(), [&](const auto &ref) {
+        return !second_field || ref.id != picture.id;
+    });
+    if (static_cast<unsigned>(external_references) > max_references_ ||
+        picture.refs.size() > H264Slots::reference_count ||
+        std::any_of(picture.refs.begin(), picture.refs.end(), [](const auto &ref) {
+            return ref.fields == 0 || ref.fields > 3 || (ref.fields != 3 && !ref.field_coded);
+        }))
+        throw std::invalid_argument("invalid H.264 session reference set");
 }
 
 NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Picture &picture,
                                   const H264SetupObserver &observer, const H264MotionObserver &motion)
 {
-    validate(stream, picture);
-    const auto &controls = picture.controls;
-    if (controls.frame_mbs_only != frame_mbs_only_ ||
-        (controls.mbaff && (controls.frame_mbs_only || !controls.direct8x8)))
-        throw std::invalid_argument("H.264 picture does not match the session frame geometry");
-    if (picture.refs.size() > max_references_)
-        throw std::invalid_argument("H.264 picture exceeds the session reference limit");
+    validate_picture(stream, picture);
+    if (picture.field)
+        throw std::invalid_argument("H.264 field pictures must be submitted as a pair");
     std::lock_guard lock(mutex_);
-    if (pending_)
-        throw std::logic_error("NVDEC session has an unresolved job");
+    return submit_picture(stream, picture, observer, motion).first;
+}
+
+NvdecH264Result NvdecH264::decode_fields(const H264SliceStream &first_stream, const H264Picture &first,
+                                         const H264SliceStream &second_stream, const H264Picture &second,
+                                         const H264SetupObserver &observer)
+{
+    validate_picture(first_stream, first);
+    validate_picture(second_stream, second, true);
+    if (!first.field || !second.field || first.field == second.field || first.id != second.id ||
+        first.frame_number != second.frame_number || (second.idr && !first.idr))
+        throw std::invalid_argument("invalid H.264 complementary field pair");
+    for (const auto &ref : second.refs)
+        if (ref.id == first.id && (!first.reference || ref.fields != first.field || ref.pixels))
+            throw std::invalid_argument("invalid H.264 first-field reference");
+
+    std::lock_guard lock(mutex_);
+    auto [half, slot] = submit_picture(first_stream, first, observer, {});
+    try {
+        auto result = submit_picture(second_stream, second, observer, {}, std::move(half.pixels),
+                                     slot, first.reference).first;
+        result.macroblocks += half.macroblocks;
+        return result;
+    } catch (...) {
+        failed_pair_ = true;
+        throw;
+    }
+}
+
+std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
+    const H264SliceStream &stream, const H264Picture &picture, const H264SetupObserver &observer,
+    const H264MotionObserver &motion, std::shared_ptr<GemBuffer> paired_pixels, unsigned paired_slot,
+    bool first_reference)
+{
+    if (pending_ || failed_pair_)
+        throw std::logic_error("NVDEC session requires reset");
+    const bool second_field = bool(paired_pixels);
+    const bool retain = picture.reference || first_reference;
     std::vector<H264Slots::PictureId> reference_ids;
     reference_ids.reserve(picture.refs.size());
     for (const auto &ref : picture.refs)
         reference_ids.push_back(ref.id);
-    const auto plan = slots_.plan(picture.id, reference_ids, picture.idr, picture.reference);
+    const auto plan = slots_.plan(picture.id, reference_ids, picture.idr, retain, paired_slot);
 
     // The previous OP_DONE was verified before pending_ was cleared. Reuse
     // these mappings only while this session has no unresolved submission.
@@ -251,12 +307,15 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         workspace.bitstream = std::make_unique<JobBuffer>(channel_, device_, capacity, input);
     }
 
-    auto job = std::make_unique<Job>(channel_, device_, layout_);
+    auto job = std::make_unique<Job>(channel_, device_, layout_, std::move(paired_pixels));
     std::vector<BackingAccess::Reservation> reference_uses;
     reference_uses.reserve(picture.refs.size());
     for (std::size_t index = 0; index < picture.refs.size(); ++index) {
         const auto slot = plan.reference_slots().at(index);
-        const auto &pixels = picture.refs[index].pixels;
+        const auto &ref = picture.refs[index];
+        if (second_field && ref.id == picture.id)
+            continue; // The destination mapping also binds the decoded first field.
+        const auto &pixels = ref.pixels;
         if (!pixels || slot_pixels_[slot].lock() != pixels)
             throw std::invalid_argument("H.264 reference backing does not match the decoded slot");
         reference_uses.push_back(pixels->access_.reserve());
@@ -264,7 +323,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     }
     {
         H264Setup setup;
-        pack(setup.data(), stream, picture, plan, layout_);
+        pack(setup.data(), stream, picture, plan, layout_, second_field);
         if (observer)
             observer(setup);
         auto map = workspace.config.buffer->map_cpu();
@@ -352,7 +411,8 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     // Do not clear pending until status is accepted. A failed picture may
     // have changed the destination COLOC slot, so this session cannot
     // continue with the previous reference state.
-    const auto expected = h264_macroblocks(layout_.width) * h264_macroblocks(layout_.height);
+    const auto expected = h264_macroblocks(layout_.width) * h264_macroblocks(layout_.height) /
+        (picture.field ? 2 : 1);
     if (report.macroblocks != expected || report.failed())
         throw std::runtime_error("NVDEC H.264 status: macroblocks=" + std::to_string(report.macroblocks) +
                                  " mb_errors=" + std::to_string(report.macroblock_errors) +
@@ -362,7 +422,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     auto done = std::move(pending_);
     slots_.commit(plan);
     auto &slot_pixels = slot_pixels_[plan.destination()];
-    if (picture.reference)
+    if (retain)
         slot_pixels = done->pixels.buffer;
     else
         slot_pixels.reset();
@@ -371,7 +431,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         const auto bytes = colocated_slot_bytes(layout_);
         motion(map.data() + plan.destination() * bytes, bytes);
     }
-    return {done->pixels.buffer, layout_, report.macroblocks};
+    return {{done->pixels.buffer, layout_, report.macroblocks}, plan.destination()};
 }
 
 }  // namespace tegra
