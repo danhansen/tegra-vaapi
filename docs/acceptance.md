@@ -26,7 +26,7 @@ families** and all four listed encode families.
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Default | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. Main and High CQP B pictures pass at cropped and full 4K. High also passes 4K60 CBR and VBR with B pictures. Lossless 4:4:4 has a separate geometry and codec gate. |
-| HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles pass CQP and CBR with I/P pictures. |
+| HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles pass CQP, CBR and VBR with I/P pictures. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. CBR and VBR through 4K30 pass in builds linked with libvpx RTC. |
 
@@ -932,6 +932,15 @@ and compare the reconstruction with native software decode. Also encode
 average rate within 15% of target. On the matched eight-picture 4 Mbit/s
 traces, verify the CBR mode, previous fenced state inheritance and the
 vendor rate fields, with the driver's established HEVC I/P QP seeds.
+
+For VBR, capture the 4:4:4 SDK I/P runs at 320×240 and 24 fps with
+`-rc vbr -br 1000000 -pbr 2000000 -vbs 4000000 -ifi 8 -idri 8 -nbf 0`.
+For stock FFmpeg use `-rc_mode VBR -b:v 1000000 -maxrate:v 2000000
+-bufsize:v 4000000 -rc_init_occupancy 400000 -g 8 -bf 0` and the same
+two input formats. Check the eight-picture run using
+`tools/check-hevc-rate-trace.py TRACE VENDOR_TRACE vbr-444-ip 8`.
+Then encode 240 pictures with a 24-picture GOP. Require native software
+decode of every picture and the average bitrate within 15% of target.
 
 Run `tools/capture-nvenc-vp9` with the instrumented SDK sample,
 the matching Xavier userspace libraries, and the observer. Run

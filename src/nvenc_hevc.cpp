@@ -528,11 +528,8 @@ NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, un
         throw std::invalid_argument("NVENC channel does not match the qualified Xavier ABI");
     if (!valid_level(level, width, height))
         throw std::invalid_argument("unsupported HEVC Main tier level");
-    if (rate_) {
+    if (rate_)
         rate_->validate(256);
-        if (std::holds_alternative<Pixel444>(format) && rate_->mode != NvencRateMode::cbr)
-            throw std::invalid_argument("HEVC 4:4:4 rate control supports CBR");
-    }
     work_ = std::make_unique<Workspace>(device_, channel_, make_layout(width, height, format));
     if (rate_)
         initialize_rate(work_->rate, *rate_, 1);
@@ -668,11 +665,8 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (predicted && !bidirectional && (poc <= work.anchor_poc || poc - work.anchor_poc > ip_period))
         throw std::invalid_argument("HEVC P picture must advance display order");
     const auto &layout = work.layout;
-    if (update) {
+    if (update)
         update->validate(256);
-        if (layout.full_chroma() && update->mode != NvencRateMode::cbr)
-            throw std::invalid_argument("HEVC 4:4:4 rate control supports CBR");
-    }
     const auto &rate = update ? update : rate_;
     auto &slot = work.recon[target];
     std::unique_ptr<Workspace::Reconstruction> replacement;

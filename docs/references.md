@@ -2358,8 +2358,30 @@ byte for byte. The trace verifies unchanged state, an updated
 bitrate and fullness, and a separate explicit reset. The CQP
 controls also match software reconstruction. The board logs contain
 no new media faults, and all 22 host tests pass. The driver
-advertises CQP and CBR for these two profiles. VBR and B pictures
-have separate qualification pending.
+advertises CQP, CBR and VBR for these two profiles.
+
+`hevc444-vbr-20261206/` covers I/P VBR at 320×240 and 24 fps.
+The SDK produced decodable 4:4:4 VBR samples at both bit depths.
+The 8-bit input yielded eight decoded pictures. The SDK emitted
+sixteen on the archived 10-bit input, so that stream is a
+firmware-settings reference. The stock FFmpeg VA runs each produced
+eight pictures with the expected chroma and depth. Both match the
+SDK rate fields with the established I/P seed for the unused B QP
+and the zero-centered Bavg seed. Rate state carries over between
+all eight fenced submissions. Over 240 frames, the 8- and 10-bit
+encodes average 1,058,636 and 1,042,624 bit/s against a 1 Mbit/s
+target and 2 Mbit/s configured peak. All frames decoded in
+software. The earlier 96-picture trials averaged 1,183,532 and
+1,147,838 bit/s, respectively.
+
+The SDK emitted eight 8-bit 4:4:4 CBR pictures, including four B
+pictures, with `-nbf 2`. The initial 10-bit SDK run with an
+explicit end-frame limit failed while queuing an input buffer. A
+natural-EOF retry emitted a decodable 10-bit 4:4:4 stream with nine
+pictures, including four B pictures. The SDK reported encode success
+before Podman cleanup encountered a full filesystem. The vendor traces
+and decoded counts are retained alongside the I/P VBR evidence. The
+VA-API B-picture path still needs its own qualification.
 
 ### HEVC Main and Main10 at 3840×2160
 

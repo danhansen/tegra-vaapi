@@ -2,6 +2,7 @@
 """Check HEVC NVENC rate settings and persistent state in fenced DRM traces."""
 
 from collections import defaultdict
+import gzip
 from pathlib import Path
 import re
 import struct
@@ -10,7 +11,9 @@ import sys
 
 def captures(path):
     jobs = defaultdict(dict)
-    with Path(path).open() as stream:
+    trace = Path(path)
+    open_trace = gzip.open if trace.suffix == ".gz" else open
+    with open_trace(trace, "rt") as stream:
         for line in stream:
             if " data " not in line and " gather " not in line:
                 continue
@@ -27,10 +30,19 @@ def captures(path):
     return [job for job in jobs.values() if "mode" in job]
 
 
-def verify_fixed_rate(jobs, vendor, mode, frames):
+def verify_fixed_rate(jobs, vendor, mode, frames, full_chroma_ip=False):
     if len(jobs) != frames or any(job["mode"] != mode for job in jobs):
         raise ValueError(f"expected {frames} HEVC encoder gathers with the requested rate mode")
-    expected = next(job["config.before"][0x74:0xb8] for job in vendor if "config.before" in job)
+    reference = next(job["config.before"] for job in vendor if "config.before" in job)
+    expected = bytearray(reference[0x74:0xb8])
+    if full_chroma_ip:
+        for setup in [reference, *(job["config.before"] for job in jobs)]:
+            intra, predicted = struct.unpack_from("<II", setup, 0xa4)
+            if setup[0x64] & 3 != 3 or predicted != intra - 1:
+                raise ValueError("expected a 4:4:4 I/P rate record")
+        if expected[2] != 31:
+            raise ValueError("unexpected NVIDIA seed for the unused B quantizer")
+        expected[2] = 23  # The driver's I/P setup uses this seed for the unused B quantizer.
     if any(job["config.before"][0x74:0xb8] != expected for job in jobs):
         raise ValueError("HEVC firmware rate setup differs from the matching NVIDIA trace")
     observed = jobs[0]["nvenc.rc.before"]
@@ -62,11 +74,12 @@ def verify_reset(jobs):
 def main(args):
     if len(args) == 2 and args[0] == "--reset":
         verify_reset(captures(args[1]))
-    elif len(args) in (3, 4) and args[2] in ("cbr", "vbr"):
+    elif len(args) in (3, 4) and args[2] in ("cbr", "vbr", "vbr-444-ip"):
         frames = int(args[3]) if len(args) == 4 else 96
-        verify_fixed_rate(captures(args[0]), captures(args[1]), 18 if args[2] == "cbr" else 17, frames)
+        verify_fixed_rate(captures(args[0]), captures(args[1]), 18 if args[2] == "cbr" else 17,
+                          frames, full_chroma_ip=args[2] == "vbr-444-ip")
     else:
-        raise SystemExit("usage: check-hevc-rate-trace.py TRACE VENDOR_TRACE cbr|vbr [FRAMES] or --reset TRACE")
+        raise SystemExit("usage: check-hevc-rate-trace.py TRACE VENDOR_TRACE cbr|vbr|vbr-444-ip [FRAMES] or --reset TRACE")
 
 
 if __name__ == "__main__":
