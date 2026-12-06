@@ -729,6 +729,29 @@ submissions blocked. The live pass requires 24 NVDEC jobs and
 24 VIC readbacks per fixture, exact frame hashes and timestamps in
 display order against native software, and no new media faults.
 
+## HEVC reference-list modification
+
+Generate a 24-picture Main fixture with libx265 using the parameters
+below. Repeat with `wpp=1:slices=2` for the two-slice case.
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=320x256:rate=24 -frames:v 24 \
+  -c:v libx265 -pix_fmt yuv420p -preset medium \
+  -x265-params 'pools=2:frame-threads=1:ctu=32:wpp=0:weightp=0:weightb=0:temporal-mvp=0:ref=3:open-gop=0:keyint=24:min-keyint=24:scenecut=0:bframes=2:b-adapt=0:b-pyramid=0:repeat-headers=1' \
+  -f hevc original.hevc
+ffmpeg -v info -i original.hevc -c copy -bsf:v trace_headers -f null - > original.headers 2>&1
+tools/reorder-hevc-fixture.py original.hevc original.headers reordered.hevc
+```
+
+Run `tools/check-vaapi-hevc-reference-lists` for each input pair.
+Require explicit L0 entries in P and B slices and L1 entries in B
+slices. In the two-slice case the first slice changes ordering
+and the second uses the default lists. Verify the fixture changes
+software-decoded pixels and that each stream still matches the
+hardware path exactly across all 24 frames. Count NVDEC and VIC
+jobs independently. The broader H.265.1 RPLM_A fixture also needs
+support for multiple SPS short-term reference picture sets.
+
 ## Encode inventory
 
 | Family | Coverage required |

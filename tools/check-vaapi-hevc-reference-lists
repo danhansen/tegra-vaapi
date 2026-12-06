@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG TRACE_HEADERS_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+headers=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+fixtures=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$headers" "$observer" \
+    "$fixtures/original.hevc" "$fixtures/reordered.hevc" > "$out/manifest.sha256"
+common=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5)
+cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+test -n "$cursor"
+
+for case in original reordered; do
+    input="$fixtures/$case.hevc"
+    stem="$out/$case"
+    "$headers" -nostdin -hide_banner -v info -xerror -f hevc -i "$input" -c copy \
+        -bsf:v trace_headers -f null - > "$stem.headers" 2>&1
+    if [[ $case == reordered ]]; then
+        awk '
+            /Slice Segment Header/ { type = -1 }
+            / slice_type +[01]+ = [012]$/ { type = $NF }
+            /ref_pic_list_modification_flag_l0 +1 = 1$/ { l0[type]++ }
+            /ref_pic_list_modification_flag_l1 +1 = 1$/ { l1[type]++ }
+            END { exit !(l0[1] && l0[0] && l1[0]) }
+        ' "$stem.headers"
+    fi
+    status=0
+    timeout -k 2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
+        "${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
+        -f hevc -c:v hevc -i "$input" -vf hwdownload,format=nv12 "${output[@]}" "$stem.va.frames" \
+        > "$stem.va.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$out/kernel.log"
+    if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then exit 1; fi
+    if (( status != 0 )); then tail -30 "$stem.va.log" >&2; exit "$status"; fi
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 24
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 24
+    "${common[@]}" -hwaccel none -f hevc -c:v hevc -i "$input" -pix_fmt nv12 "${output[@]}" \
+        "$stem.software.frames" > "$stem.software.log" 2>&1
+    test "$(grep -c '^[0-9]' "$stem.va.frames")" -eq 24
+    cmp "$stem.software.frames" "$stem.va.frames"
+    printf '%s: all 24 hardware frames match software in display order\n' "$case"
+done
+if cmp -s "$out/original.software.frames" "$out/reordered.software.frames"; then
+    printf 'The reference-list changes did not affect the decoded pixels\n' >&2
+    exit 1
+fi

@@ -65,9 +65,52 @@ private:
 constexpr std::array start{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
 constexpr std::array another_nal{std::byte{0}, std::byte{0}, std::byte{1}};
 
+unsigned bit_width(unsigned value)
+{
+    unsigned width = 0;
+    for (; value; value >>= 1)
+        ++width;
+    return width;
+}
+
+// Only progressive 4:2:0 and 4:4:4 without separate colour planes reach
+// this parser. Neither path carries long-term references.
+void parse_lists(Rbsp &bits, HevcSlice &slice, const HevcListSyntax &syntax)
+{
+    if (syntax.temporal_mvp)
+        bits.read(1); // slice_temporal_mvp_enabled_flag
+    if (syntax.sao)
+        bits.read(2); // slice_sao_luma_flag and slice_sao_chroma_flag
+    const bool bipredictive = slice.type == HevcSliceType::b;
+    slice.active = syntax.default_active;
+    if (bits.read(1)) {
+        slice.active[0] = 1 + bits.ue(14);
+        if (bipredictive)
+            slice.active[1] = 1 + bits.ue(14);
+    }
+
+    const auto total = static_cast<unsigned>(std::count_if(slice.short_term.begin(), slice.short_term.end(),
+        [](const auto &ref) { return ref.used; }));
+    if (!total)
+        throw std::invalid_argument("HEVC predictive slice has no active reference pictures");
+    const auto width = bit_width(total - 1);
+    for (unsigned list = 0; list < (bipredictive ? 2U : 1U); ++list) {
+        if (!slice.active[list] || slice.active[list] > 15)
+            throw std::invalid_argument("invalid HEVC active reference list extent");
+        if (total == 1 || !bits.read(1))
+            continue;
+        for (unsigned n = 0; n < slice.active[list]; ++n) {
+            const auto index = bits.read(width);
+            if (index >= total)
+                throw std::invalid_argument("HEVC reference list index exceeds NumPicTotalCurr");
+            slice.list_entries[list].push_back(index);
+        }
+    }
+}
+
 HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::vector<HevcShortRef> &sps_refs,
                       unsigned sps_count, unsigned extra_header_bits, unsigned ctb_count, unsigned poc_bits,
-                      bool dependent_segments, const HevcSlice *parent)
+                      bool dependent_segments, const HevcSlice *parent, const HevcListSyntax *list_syntax)
 {
     if (end - begin < 8 || !std::equal(start.begin(), start.end(), begin) || begin[5] != std::byte{1} ||
         std::search(begin + 6, end, another_nal.begin(), another_nal.end()) != end)
@@ -91,10 +134,7 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::v
             throw std::invalid_argument("unexpected additional HEVC slice");
         if (dependent_segments)
             dependent = bits.read(1);
-        unsigned address_bits = 0;
-        for (unsigned count = ctb_count - 1; count; count >>= 1)
-            ++address_bits;
-        address = bits.read(address_bits);
+        address = bits.read(bit_width(ctb_count - 1));
         if (!address || address >= ctb_count)
             throw std::invalid_argument("invalid HEVC slice segment address");
     }
@@ -114,7 +154,7 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::v
     if ((type == HevcSliceType::i) != (idr || cra))
         throw std::invalid_argument("HEVC slice type contradicts the NAL type");
 
-    HevcSlice slice{type, idr, cra, idr || cra || bool(nal & 1), false, 0, 0, address, nal, {}};
+    HevcSlice slice{type, idr, cra, idr || cra || bool(nal & 1), false, 0, 0, address, nal, {}, {}, {}};
     if (idr) {
         if (!bits.has_more_bytes())
             throw std::invalid_argument("HEVC IDR has no slice data");
@@ -148,6 +188,8 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::v
     slice.skip_bits = bits.position() - start_bit;
     if (cra && std::any_of(slice.short_term.begin(), slice.short_term.end(), [](const auto &ref) { return ref.used; }))
         throw std::invalid_argument("HEVC CRA lists an active reference");
+    if (list_syntax && type != HevcSliceType::i)
+        parse_lists(bits, slice, *list_syntax);
     if (!bits.has_more_bytes())
         throw std::invalid_argument("HEVC predictive picture has no slice data");
     return slice;
@@ -161,7 +203,7 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vec
     if (annex_b.size() < 8 || annex_b.size() > hevc_max_access_unit_bytes)
         throw std::invalid_argument("invalid HEVC slice extent");
     return parse_slice(annex_b.data(), annex_b.data() + annex_b.size(), sps_refs, sps_count,
-                       extra_header_bits, 1, 8, false, nullptr);
+                       extra_header_bits, 1, 8, false, nullptr, nullptr);
 }
 
 std::vector<unsigned> HevcTileGrid::scan_order(unsigned columns, unsigned rows) const
@@ -193,7 +235,8 @@ std::vector<unsigned> HevcTileGrid::scan_order(unsigned columns, unsigned rows) 
 std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &annex_b, unsigned ctb_count,
                                             const std::vector<HevcShortRef> &sps_refs, unsigned sps_count,
                                             unsigned extra_header_bits, unsigned poc_bits,
-                                            const std::vector<unsigned> &tile_scan, bool dependent_segments)
+                                            const std::vector<unsigned> &tile_scan, bool dependent_segments,
+                                            const HevcListSyntax *list_syntax)
 {
     if (annex_b.size() < 8 || annex_b.size() > hevc_max_access_unit_bytes || !ctb_count ||
         poc_bits < 4 || poc_bits > 16 || (!tile_scan.empty() && tile_scan.size() != ctb_count))
@@ -207,7 +250,7 @@ std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &anne
         const auto *next = std::search(begin + 6, end, start.begin(), start.end());
         const auto *parent = slices.empty() ? nullptr : &slices.back();
         auto slice = parse_slice(begin, next, sps_refs, sps_count, extra_header_bits, ctb_count, poc_bits,
-                                 dependent_segments, parent);
+                                 dependent_segments, parent, list_syntax);
         if (slices.empty()) {
             if (slice.segment_address)
                 throw std::invalid_argument("HEVC access unit does not start at the first CTB");

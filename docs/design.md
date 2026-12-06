@@ -907,9 +907,13 @@ Both layouts preserve the writeback and fence checks.
 The HEVC decode setup carries the PPS disable-deblocking flag
 and the reference-list syntax flag for Main and Main10. The
 picture-level Cb and Cr quantizer offsets use separate signed
-bytes with a range of −12 to +12. Slice
-reference ordering is still checked against the default short-term
-lists. The NVENC-produced streams exercise the AMP, transform-skip,
+bytes with a range of −12 to +12. For
+each independent slice, compare the client reference lists with
+the short-term order derived from the RPS and apply any list
+modification indices read from the slice header. The firmware
+receives the default lists in its setup and uses the original
+slice data to apply modifications independently for each slice.
+The NVENC-produced streams exercise the AMP, transform-skip,
 CABAC-init, and PPS fields together. The PPS flags for weighted P
 and B prediction occupy bits 1 and 2 of the setup word at
 `0x6c`. NVDEC reads the weighting tables from the submitted

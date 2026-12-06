@@ -3893,3 +3893,26 @@ the observer's view remains unresolved. The decimal dimension
 parser keeps the rebuilt observer loadable with the pinned
 container's glibc and still passes all six submit-blocked H.264
 geometry checks, including the cropped source and padding samples.
+
+
+### Per-slice HEVC reference lists
+
+The archived `hevc-reference-lists-20261206/` fixtures start from
+24 x265 pictures with explicit short-term sets and add list
+modification to P-slice L0 and both B-slice lists. They preserve the
+coded slice payload and recompute header alignment. Software frame
+hashes change as expected. The previous driver decodes two pictures
+before rejecting the first modified picture at EndPicture.
+
+The staged candidate matches native FFmpeg on all 96 pictures across
+four streams, with 24 NVDEC jobs and 24 VIC readbacks per stream.
+The second pair has two independent slices per picture. Its first
+slice can change the list while its second keeps the default order.
+Per-slice header traces show 22 L0 and 15 L1 modifications in that
+stream and the corresponding default flags in the second slices.
+All 22 host tests passed and no new media faults were recorded.
+[HEVC list construction](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.265-202601-I%21%21PDF-E&lang=e&type=items#page=143) · [NVIDIA NVDEC picture layout](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvdec_drv.h)
+
+The H.265.1 RPLM_A fixture uses an SPS containing 11 short-term
+sets and remains an open conformance case.
+[FFmpeg conformance fixture directory](https://fate-suite.ffmpeg.org/hevc-conformance/)

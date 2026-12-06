@@ -234,9 +234,12 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     const auto columns = align(layout_.width, ctb) / ctb;
     const auto rows = align(layout_.height, ctb) / ctb;
     const auto tile_scan = sequence.tiles.scan_order(columns, rows);
+    const HevcListSyntax list_syntax{{sequence.default_l0, sequence.default_l1},
+                                    sequence.temporal_mvp, sequence.sao};
     const auto slices = parse_hevc_access_unit(annex_b, columns * rows, sequence.sps_refs, sequence.sps_rps_count,
                                               sequence.extra_header_bits, sequence.poc_bits, tile_scan,
-                                              sequence.dependent_segments);
+                                              sequence.dependent_segments,
+                                              sequence.list_modification ? &list_syntax : nullptr);
     const auto &slice = slices.front();
     validate(sequence, picture, slice);
     if (sequence.depth != depth_ || sequence.width != layout_.width || sequence.height != layout_.height ||

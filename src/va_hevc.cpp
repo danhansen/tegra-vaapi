@@ -143,9 +143,13 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     }
     const auto tile_scan = tiles.scan_order(columns, rows);
     const auto poc_bits = 4U + p.log2_max_pic_order_cnt_lsb_minus4;
+    const HevcListSyntax list_syntax{{1U + p.num_ref_idx_l0_default_active_minus1,
+                                     1U + p.num_ref_idx_l1_default_active_minus1},
+                                    h.sps_temporal_mvp_enabled_flag != 0,
+                                    h.sample_adaptive_offset_enabled_flag != 0};
     const auto coded_slices = parse_hevc_access_unit(stream, columns * rows, sps_refs,
         p.num_short_term_ref_pic_sets, p.num_extra_slice_header_bits, poc_bits, tile_scan,
-        h.dependent_slice_segments_enabled_flag);
+        h.dependent_slice_segments_enabled_flag, h.lists_modification_present_flag ? &list_syntax : nullptr);
     if (coded_slices.size() != slices.size())
         throw std::invalid_argument("HEVC slice data contains unexpected extra NAL units");
     const auto &nal = coded_slices.front();
@@ -214,8 +218,6 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     seq.cabac_init = h.cabac_init_present_flag;
     seq.dependent_segments = h.dependent_slice_segments_enabled_flag;
     seq.deblocking_disabled = h.pps_disable_deblocking_filter_flag;
-    // Carry the PPS syntax flag. The reference checks below still require
-    // the default short-term ordering for every independent slice.
     seq.list_modification = h.lists_modification_present_flag;
     seq.sps_rps_count = p.num_short_term_ref_pic_sets;
     seq.extra_header_bits = p.num_extra_slice_header_bits;
@@ -258,19 +260,25 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         auto l1 = after;
         l0.insert(l0.end(), after.begin(), after.end());
         l1.insert(l1.end(), before.begin(), before.end());
-        const auto check_list = [&](const auto &slice, unsigned list, unsigned active, const std::vector<unsigned> &expected) {
-            if (active > 15 || expected.empty())
+        const auto check_list = [](const auto &slice, const HevcSlice &coded, unsigned list,
+                                   unsigned active, const std::vector<unsigned> &expected) {
+            if (active > 15 || expected.empty() || (coded.active[list] && coded.active[list] != active))
                 throw std::invalid_argument("invalid HEVC active reference list extent");
-            for (unsigned n = 0; n < active; ++n)
-                if (slice.RefPicList[list][n] != expected[n % expected.size()])
-                    throw std::invalid_argument("HEVC VA reference ordering differs from the bitstream RPS");
+            const auto &entries = coded.list_entries[list];
+            for (unsigned n = 0; n < active; ++n) {
+                const auto index = entries.empty() ? n % expected.size() : entries[n];
+                if (slice.RefPicList[list][n] != expected[index])
+                    throw std::invalid_argument("HEVC VA reference ordering differs from the coded slice");
+            }
         };
-        for (const auto &slice : slices) {
-            if (slice.LongSliceFlags.fields.dependent_slice_segment_flag)
+        for (std::size_t i = 0; i < slices.size(); ++i) {
+            const auto &slice = slices[i];
+            const auto &coded = coded_slices[i];
+            if (coded.dependent)
                 continue;
-            check_list(slice, 0, 1U + slice.num_ref_idx_l0_active_minus1, l0);
+            check_list(slice, coded, 0, 1U + slice.num_ref_idx_l0_active_minus1, l0);
             if (nal.type == HevcSliceType::b)
-                check_list(slice, 1, 1U + slice.num_ref_idx_l1_active_minus1, l1);
+                check_list(slice, coded, 1, 1U + slice.num_ref_idx_l1_active_minus1, l1);
         }
     }
     result.stream = stream;
