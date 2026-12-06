@@ -26,7 +26,7 @@ families** and all four listed encode families.
 | VP9 decode | Experimental, with P012 separately enabled | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Experimental | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. The experimental build verifies Main and High CQP B pictures through cropped and full 4K, and High B pictures at 4K60 in CBR and VBR. Lossless 4:4:4 has a separate geometry and codec gate. |
-| HEVC encode | Default | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
+| HEVC encode | Default I/P, experimental B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 CQP B pictures pass at 320×240. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P at 320×240 and 854×480. The coded surface bounds extend to 896×512. Wider shapes, other rate modes, and the hardware's published 4K extent need qualification. |
 
@@ -647,6 +647,15 @@ The gate blocks submission first. It then verifies both
 explicit negative and positive references, disposable B NAL
 units, the moving input marker, byte-exact display-order
 reconstruction, and independent playback from the second IDR.
+
+For HEVC B pictures through VA-API, build with
+`-DTEGRA_EXPERIMENTAL_HEVC_B=ON` and run the existing
+`tools/check-vaapi-hevc-encode` with `--b1` and `--b2`.
+Require both Main and Main10 to encode and decode 16 pictures
+in display order, including six and eight disposable B slices.
+Compare to the source pixels and verify both reference directions
+in the emitted slices. Rerun the ordinary I/P and SDK lifetime
+gate with the same driver build.
 
 For H.264 4K encode, check the full-size High and cropped Main
 NVIDIA traces before running `tools/check-nvenc-h264-uhd`.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 6 && $# != 7 ]]; then
-    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_SDK_PROBE NEW_DISK_OUTPUT_DIR [SIZE|--444]\n' "$0" >&2
+    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_SDK_PROBE NEW_DISK_OUTPUT_DIR [SIZE|--444|--b1|--b2]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -13,7 +13,15 @@ out=$(realpath -m -- "$6")
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 sizes=(320x240 854x480)
-if [[ $# == 7 && $7 != --444 ]]; then
+b_frames=0
+frames=8
+prediction=(-g 4 -bf 0)
+if [[ ${7:-} == --b1 || ${7:-} == --b2 ]]; then
+    sizes=(320x240)
+    b_frames=${7#--b}
+    frames=16
+    prediction=(-g 8 -bf "$b_frames" -b_depth 1 -b_qfactor 1 -b_qoffset 0)
+elif [[ $# == 7 && $7 != --444 ]]; then
     if [[ ! $7 =~ ^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$ ]]; then
         printf 'invalid test size: %s\n' "$7" >&2
         exit 2
@@ -96,54 +104,85 @@ for size in "${sizes[@]}"; do
         format=nv12
         profile=main
         if [[ $depth == 10 ]]; then format=p010le; profile=main10; fi
-        if [[ $size == 320x240 && $depth == 10 ]]; then
+        if [[ $size == 320x240 && $depth == 10 && $b_frames == 0 ]]; then
             qp=4
             python3 "$tools/p010-vpp-steps.py" generate "$name.planar"
             "$ffmpeg" -nostdin -v error -xerror -f rawvideo -pixel_format yuv420p10le -video_size "$size" \
-                -i "$name.planar" -an -frames:v 8 -pix_fmt "$format" -f rawvideo "$name.input"
+                -i "$name.planar" -an -frames:v "$frames" -pix_fmt "$format" -f rawvideo "$name.input"
         else
             "$ffmpeg" -nostdin -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24" \
-                -an -frames:v 8 -pix_fmt "$format" -f rawvideo "$name.input"
+                -an -frames:v "$frames" -pix_fmt "$format" -f rawvideo "$name.input"
         fi
 
+        encode=("$ffmpeg" -nostdin -hide_banner -xerror -v verbose -init_hw_device "vaapi=tegra:$node"
+            -filter_hw_device tegra -f rawvideo -pixel_format "$format" -video_size "$size" -framerate 24
+            -i "$name.input" -an -vf hwupload -c:v hevc_vaapi -profile:v "$profile" -level:v "$level"
+            "${prediction[@]}" -refs 1 -i_qfactor 1 -i_qoffset 0 -qp "$qp" -rc_mode CQP -async_depth 1)
+        if (( b_frames )); then
+            if timeout -k 2 20 python3 -I -B "$tools/block-tegra-submits.py" env LD_PRELOAD="$observer" \
+                TEGRA_DRM_TRACE="$name.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+                "${encode[@]}" -frames:v 1 -f null - > "$name.guard.log" 2>&1; then exit 1; fi
+            grep -q 'submit.return .*blocked=1' "$name.guard.drm"
+            test "$("$tools/count-engine-submits" 0x21 "$name.guard.drm")" -eq 0
+        fi
+        cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        rc=0
         timeout -k 2 25 env LD_PRELOAD="$observer" LIBVA_TRACE="$name.va" TEGRA_DRM_TRACE="$name.drm.log" \
-            "$ffmpeg" -nostdin -hide_banner -xerror -v verbose -init_hw_device "vaapi=tegra:$node" \
-            -filter_hw_device tegra -f rawvideo -pixel_format "$format" -video_size "$size" -framerate 24 \
-            -i "$name.input" -an -vf hwupload -c:v hevc_vaapi -profile:v "$profile" -level:v "$level" \
-            -g 4 -bf 0 -refs 1 -i_qfactor 1 -i_qoffset 0 -qp "$qp" -rc_mode CQP -async_depth 1 \
-            -frames:v 8 -f hevc "$name.hevc" > "$name.ffmpeg.log" 2>&1 || { tail -40 "$name.ffmpeg.log" >&2; exit 1; }
-        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 8
-        vic_jobs=8
-        if ((width % 32 || height % 32)); then vic_jobs=16; fi
+            "${encode[@]}" -frames:v "$frames" -f hevc "$name.hevc" > "$name.ffmpeg.log" 2>&1 || rc=$?
+        journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+        if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' \
+            "$name.kernel.log"; then exit 1; fi
+        if (( rc )); then tail -40 "$name.ffmpeg.log" >&2; exit "$rc"; fi
+
+        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
+        vic_jobs=$frames
+        if ((width % 32 || height % 32)); then vic_jobs=$((frames * 2)); fi
         test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$vic_jobs"
         grep -aq 'VAEntrypointEncSlice' "$name.va".*
         "$native" -nostdin -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
             -pix_fmt "$format" -f rawvideo "$name.software"
         "$ffmpeg" -nostdin -hide_banner -v info -xerror -i "$name.hevc" -c copy -bsf:v trace_headers \
             -f null - > "$name.headers.log" 2>&1
-        python3 - "$name" "$width" "$height" "$depth" "$qp" "$level_idc" <<'PY'
+        python3 - "$name" "$width" "$height" "$depth" "$qp" "$level_idc" "$frames" "$b_frames" <<'PY'
 from pathlib import Path
 from struct import unpack_from
 import re
 import sys
 
 prefix = Path(sys.argv[1])
-width, height, depth, qp, level = map(int, sys.argv[2:])
+width, height, depth, qp, level, frames, b_frames = map(int, sys.argv[2:])
 headers = prefix.with_suffix(".headers.log").read_text()
 fields = {name: [int(value) for value in re.findall(rf" {name} +[01]+ = (-?\d+)", headers)]
           for name in ("general_level_idc", "general_profile_idc", "slice_type", "slice_qp_delta")}
+gops = {
+    0: [2, 1, 1, 1],
+    1: [2, 1, 0, 1, 0, 1, 0, 1],
+    2: [2, 1, 0, 0, 1, 0, 0, 1],
+}
 if (set(fields["general_level_idc"]) != {level} or
         set(fields["general_profile_idc"]) != {1 if depth == 8 else 2} or
-        fields["slice_type"] != [2, 1, 1, 1] * 2 or fields["slice_qp_delta"] != [qp - 26] * 8):
+        fields["slice_type"] != gops[b_frames] * 2 or fields["slice_qp_delta"] != [qp - 26] * frames):
     raise SystemExit(f"{prefix}: unexpected HEVC headers {fields}")
+if b_frames:
+    slices = [chunk.split("Slice Segment Header", 1)[1] for chunk in headers.split("Packet: ")
+              if "Slice Segment Header" in chunk]
+    pocs = {1: [2, 1, 4, 3, 6, 5, 7], 2: [3, 1, 2, 6, 4, 5, 7]}
+    def values(field):
+        return [int(value) for header in slices
+                for value in re.findall(rf" {re.escape(field)} +[01]+ = (\d+)", header)]
+    if (values("slice_pic_order_cnt_lsb") != pocs[b_frames] * 2 or
+            values("nal_unit_type") != ([19] + gops[b_frames][1:]) * 2 or
+            values("num_positive_pics") != [int(kind == 0) for kind in gops[b_frames][1:]] * 2):
+        raise SystemExit(f"{prefix}: unexpected display order or reference syntax")
 source = prefix.with_suffix(".input").read_bytes()
 output = prefix.with_suffix(".software").read_bytes()
 stride = width if depth == 8 else 2 * width
 frame_bytes = stride * height * 3 // 2
-if len(source) != frame_bytes * 8 or len(output) != len(source):
+if len(source) != frame_bytes * frames or len(output) != len(source):
     raise SystemExit(f"{prefix}: wrong visible frame dimensions or count")
 if depth == 10 and qp == 4:
-    for frame in range(8):
+    for frame in range(frames):
         for step in range(4):
             x = width * (1 + 2 * (step % 2)) // 4
             y = height * (1 + 2 * (step // 2)) // 4
@@ -157,7 +196,7 @@ else:
     for plane in range(2):
         errors = []
         rows = height >> plane
-        for frame in range(8):
+        for frame in range(frames):
             start = frame * frame_bytes + plane * height * stride
             for y in (*range(0, rows, 11), rows - 1):
                 for x in (*range(0, width, 13), width - 1):
@@ -177,10 +216,11 @@ else:
 
 PY
         sha256sum "$name.input" "$name.hevc" "$name.software" "$name.drm.log" "$name.headers.log" >> "$out/manifest.txt"
-        printf '%s %s via stock VA-API encoded and decoded eight pictures at level %s\n' "$size" "$profile" "$level"
+        printf '%s %s via stock VA-API encoded and decoded %s pictures at level %s\n' "$size" "$profile" "$frames" "$level"
     done
 done
 
+if (( b_frames )); then exit 0; fi
 for depth in 8 10; do
     name="$out/sdk-$depth"
     format=nv12

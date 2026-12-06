@@ -155,15 +155,15 @@ struct EncodeSession {
     std::weak_ptr<GemBuffer> vp9_encode_reference;
     std::shared_ptr<GemBuffer> encode_upload;
     unsigned hevc_level = 0;
-    std::weak_ptr<const NvencHevcSurface> hevc_reference;
+    std::weak_ptr<const NvencHevcSurface> hevc_reference, hevc_past_reference;
     bool needs_idr = false;
     unsigned encoder_width = 0, encoder_height = 0;
     std::weak_ptr<Surface> scheduled_reference;
     std::uint64_t reference_epoch = 0;
     unsigned frame_num = 0;
-    std::weak_ptr<Surface> previous_h264_anchor;
-    std::uint64_t previous_h264_epoch = 0;
-    unsigned h264_poc = 0, previous_h264_poc = 0, last_h264_b_poc = 0;
+    std::weak_ptr<Surface> scheduled_past_anchor;
+    std::uint64_t past_anchor_epoch = 0;
+    unsigned anchor_poc = 0, past_anchor_poc = 0, last_b_poc = 0;
 };
 
 struct DecodeReference {

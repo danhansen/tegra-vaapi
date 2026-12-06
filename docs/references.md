@@ -2754,5 +2754,24 @@ playback from the second IDR. Both depths pass with the
 kernel submit guard before live execution and report no new
 media faults. All 22 host tests pass. The six I/P controls
 through 1920×1080 match the previous bitstreams byte for byte.
-VA-API B-picture inputs and HEVC B-picture
-bitrate control still need implementation and qualification.
+HEVC B-picture bitrate control still needs implementation
+and qualification.
+
+The VA-API path is available in builds with
+`TEGRA_EXPERIMENTAL_HEVC_B=ON`. Stock FFmpeg 9.0.2 ran
+320×240 Main and Main10 at CQP with one and two B pictures
+between anchors and two eight-picture GOPs. The four runs
+decoded 16 pictures each in software. Each decoded frame
+matches its corresponding source frame most closely. All 28
+B-picture traces in `hevc-b-va-20261206/verified-b-pictures.tsv`
+verify the past and future reconstruction bindings and their
+short-term RPS deltas. The VA job pins both scheduled
+anchors and verifies their reconstructed generations in the
+worker. Disposable output does not replace an anchor.
+
+The repeatable `--b1` and `--b2` modes in
+`tools/check-vaapi-hevc-encode` also pass for both profiles.
+They check the guarded submission, decoded pixels, picture order,
+short-term reference syntax and absence of kernel media faults.
+The existing I/P tests, two SDK reconstruction readbacks after
+context teardown, and all 22 host tests pass.

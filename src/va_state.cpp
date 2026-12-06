@@ -425,16 +425,16 @@ VAStatus Display::enqueue_encode(Picture &picture)
         if (bidirectional) {
             const auto &past = input.picture->ReferenceFrames[0];
             past_anchor = surfaces.lookup(past.picture_id);
-            if (past_anchor == reference || !valid_anchor(past_anchor, session.previous_h264_anchor,
-                                                           session.previous_h264_epoch))
+            if (past_anchor == reference || !valid_anchor(past_anchor, session.scheduled_past_anchor,
+                                                           session.past_anchor_epoch))
                 return VA_STATUS_ERROR_INVALID_SURFACE;
-            if (past.TopFieldOrderCnt != int(session.previous_h264_poc) ||
-                poc <= session.last_h264_b_poc)
+            if (past.TopFieldOrderCnt != int(session.past_anchor_poc) ||
+                poc <= session.last_b_poc)
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
         }
         if (input.picture->frame_num != session.frame_num + 1 ||
-            latest.TopFieldOrderCnt != int(session.h264_poc) ||
-            (reordered && !bidirectional && (poc <= session.h264_poc || poc - session.h264_poc > seq->ip_period)))
+            latest.TopFieldOrderCnt != int(session.anchor_poc) ||
+            (reordered && !bidirectional && (poc <= session.anchor_poc || poc - session.anchor_poc > seq->ip_period)))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
     auto effective = h264_headers(parameters.headers, parameters.packed);
@@ -452,16 +452,16 @@ VAStatus Display::enqueue_encode(Picture &picture)
         if (input.frame_rate)
             picture.encode_frame_rate = input.frame_rate;
         if (bidirectional) {
-            session.last_h264_b_poc = poc;
+            session.last_b_poc = poc;
         } else {
-            session.previous_h264_anchor = reordered ? reference : nullptr;
-            session.previous_h264_epoch = session.reference_epoch;
-            session.previous_h264_poc = session.h264_poc;
+            session.scheduled_past_anchor = reordered ? reference : nullptr;
+            session.past_anchor_epoch = session.reference_epoch;
+            session.past_anchor_poc = session.anchor_poc;
             session.scheduled_reference = reconstructed;
             session.reference_epoch = reconstructed->write_epoch;
             session.frame_num = input.picture->frame_num;
-            session.h264_poc = poc;
-            session.last_h264_b_poc = 0;
+            session.anchor_poc = poc;
+            session.last_b_poc = 0;
         }
     }
     return result;
@@ -485,6 +485,13 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     const auto frame_rate = input.frame_rate.value_or(picture.encode_frame_rate.value_or(0));
     auto parameters = input.finish(*sequence, source.hevc_format(), source.layout.width,
                                    source.layout.height, frame_rate);
+#ifndef TEGRA_EXPERIMENTAL_HEVC_B
+    if (parameters.reordered)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+#endif
+    if (parameters.reordered && session.rc_mode != VA_RC_CQP)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const bool bidirectional = input.slice->slice_type == 0;
     const auto &rate = input.rate_control ? input.rate_control : picture.encode_rate;
     const auto &hrd = input.hrd ? input.hrd : picture.encode_hrd;
     if (session.rc_mode == VA_RC_CBR || session.rc_mode == VA_RC_VBR) {
@@ -503,27 +510,51 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
         reconstructed->layout.width > align32(source.layout.width) ||
         reconstructed->layout.height > align32(source.layout.height))
         return VA_STATUS_ERROR_INVALID_SURFACE;
-    std::shared_ptr<Surface> reference;
+    std::shared_ptr<Surface> reference, past_anchor;
     if (parameters.poc) {
-        reference = surfaces.lookup(input.picture->reference_frames[0].picture_id);
-        if (!reference || reference == reconstructed || reference == picture.destination ||
-            reference != session.scheduled_reference.lock() || reference->write_epoch != session.reference_epoch ||
-            (!reference->pending && reference->completed_status() != VA_STATUS_SUCCESS))
+        const auto &latest = input.picture->reference_frames[unsigned(bidirectional)];
+        reference = surfaces.lookup(latest.picture_id);
+        const auto valid_anchor = [&](const auto &surface, const auto &scheduled, std::uint64_t epoch) {
+            return surface && surface != reconstructed && surface != picture.destination &&
+                surface->format == source.format && surface == scheduled.lock() &&
+                surface->write_epoch == epoch &&
+                (surface->pending || surface->completed_status() == VA_STATUS_SUCCESS);
+        };
+        if (!valid_anchor(reference, session.scheduled_reference, session.reference_epoch))
             return VA_STATUS_ERROR_INVALID_SURFACE;
-        if (parameters.poc != session.frame_num + 1)
+        if (bidirectional) {
+            const auto &past = input.picture->reference_frames[0];
+            past_anchor = surfaces.lookup(past.picture_id);
+            if (!valid_anchor(past_anchor, session.scheduled_past_anchor, session.past_anchor_epoch))
+                return VA_STATUS_ERROR_INVALID_SURFACE;
+            if (past.pic_order_cnt != int(session.past_anchor_poc) || parameters.poc <= session.last_b_poc)
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+        } else if (parameters.poc <= session.anchor_poc ||
+                   parameters.poc - session.anchor_poc > std::max(1U, sequence->ip_period)) {
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
+        if (latest.pic_order_cnt != int(session.anchor_poc))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
     const auto result = queue({picture.destination, reconstructed, std::nullopt, std::nullopt,
-                               Encode{picture.encode, coded, parameters, reference}});
+                               Encode{picture.encode, coded, parameters, reference, past_anchor}});
     if (result == VA_STATUS_SUCCESS) {
         picture.hevc_encode_sequence = sequence;
         picture.encode_rate = rate;
         picture.encode_hrd = hrd;
         if (input.frame_rate)
             picture.encode_frame_rate = input.frame_rate;
-        session.scheduled_reference = reconstructed;
-        session.reference_epoch = reconstructed->write_epoch;
-        session.frame_num = parameters.poc;
+        if (bidirectional) {
+            session.last_b_poc = parameters.poc;
+        } else {
+            session.scheduled_past_anchor = parameters.reordered ? reference : nullptr;
+            session.past_anchor_epoch = session.reference_epoch;
+            session.past_anchor_poc = session.anchor_poc;
+            session.scheduled_reference = reconstructed;
+            session.reference_epoch = reconstructed->write_epoch;
+            session.anchor_poc = parameters.poc;
+            session.last_b_poc = 0;
+        }
     }
     return result;
 }
@@ -1263,20 +1294,31 @@ void Display::process()
                         session.encoder_height = params.height;
                         session.hevc_level = params.level;
                     }
-                    if (encoded.reference &&
-                        (!encoded.reference->tiled || !encoded.reference->tiled->hevc_reconstruction ||
-                         encoded.reference->tiled->hevc_reconstruction != session.hevc_reference.lock()))
-                        throw std::invalid_argument("HEVC encode reference is not the preceding reconstruction");
+                    const auto matches = [](const auto &surface, const auto &anchor) {
+                        return surface->tiled && surface->tiled->hevc_reconstruction &&
+                            surface->tiled->hevc_reconstruction == anchor.lock();
+                    };
+                    if ((encoded.reference && !matches(encoded.reference, session.hevc_reference)) ||
+                        (encoded.past_anchor && !matches(encoded.past_anchor, session.hevc_past_reference)))
+                        throw std::invalid_argument("HEVC encode reference does not match the retained anchor");
                     auto &encoder = *session.hevc_encoder;
                     auto linear = source.full_chroma()
                         ? pad_444_source(source, encoder.source_layout_444(), session.encode_upload)
                         : pad_hevc_source(source, encoder.source_layout(), session.encode_upload);
-                    auto picture = encoded.reference
-                        ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate)
-                        : encoder.encode_idr(vic_, linear, params.qp, params.rate, params.reset_rate, params.frame_rate);
+                    const auto display_order = params.reordered ? std::optional{params.poc} : std::nullopt;
+                    auto picture = encoded.past_anchor
+                        ? encoder.encode_b(vic_, linear, params.qp, params.poc)
+                        : encoded.reference
+                            ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate, display_order)
+                            : encoder.encode_idr(vic_, linear, params.qp, params.rate, params.reset_rate,
+                                                 params.frame_rate, display_order);
                     packet = std::move(picture.packet);
                     average_qp = picture.average_qp;
-                    session.hevc_reference = picture.reconstruction;
+                    if (!encoded.past_anchor) {
+                        session.hevc_past_reference = params.reordered && encoded.reference
+                            ? session.hevc_reference : std::weak_ptr<const NvencHevcSurface>{};
+                        session.hevc_reference = picture.reconstruction;
+                    }
                     const auto layout = source.full_chroma() ? BlockLinear420{} : picture.reconstruction->layout();
                     tiled = TiledSurface{nullptr, layout, std::move(picture.reconstruction)};
                 } else if (job.encode) {

@@ -79,6 +79,8 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     const auto depth = full ? (sample_bytes(*full) - 1) * 2 :
         format == NvencHevcFormat{Pixel420::p010} ? 2U : 0U;
     const bool idr = p.pic_fields.bits.idr_pic_flag;
+    const bool b = s.slice_type == 0;
+    const bool reordered = seq.ip_period > 1;
     const auto poc = p.decoded_curr_pic.pic_order_cnt;
     const int qp = static_cast<int>(p.pic_init_qp) + s.slice_qp_delta;
     const auto blocks = [](unsigned size) { return (size + 31) / 32; };
@@ -96,21 +98,21 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
         seq.log2_min_transform_block_size_minus2 || seq.log2_diff_max_min_transform_block_size != 3 ||
         seq.max_transform_hierarchy_depth_inter != 3 || seq.max_transform_hierarchy_depth_intra != 3 ||
         !seq.intra_period || seq.intra_period > 256 || seq.intra_idr_period != seq.intra_period ||
-        seq.ip_period > 1)
+        (reordered && (seq.ip_period > 3 || full || width != 320 || height != 240)))
         throw std::invalid_argument("unsupported HEVC encode sequence");
     if (poc < 0 || static_cast<unsigned>(poc) >= seq.intra_period || ((poc == 0) != idr) ||
-        !p.pic_fields.bits.reference_pic_flag || p.decoded_curr_pic.flags & forbidden_picture ||
-        p.pic_fields.bits.coding_type != (idr ? 1U : 2U) ||
-        p.nal_unit_type != (idr ? 19U : 1U) || p.slice_pic_parameter_set_id ||
+        (b && (!reordered || idr)) || bool(p.pic_fields.bits.reference_pic_flag) == b ||
+        p.decoded_curr_pic.flags & forbidden_picture || p.pic_fields.bits.coding_type != (idr ? 1U : b ? 3U : 2U) ||
+        p.nal_unit_type != (idr ? 19U : b ? 0U : 1U) || p.slice_pic_parameter_set_id ||
         !p.pic_fields.bits.transform_skip_enabled_flag ||
         p.pic_fields.bits.tiles_enabled_flag || p.pic_fields.bits.entropy_coding_sync_enabled_flag ||
         p.pic_fields.bits.weighted_pred_flag || p.pic_fields.bits.weighted_bipred_flag ||
         p.pic_fields.bits.transquant_bypass_enabled_flag || p.pic_fields.bits.scaling_list_data_present_flag ||
         p.pps_cb_qp_offset || p.pps_cr_qp_offset ||
-        !std::all_of(std::begin(p.reference_frames) + (idr ? 0 : 1),
+        !std::all_of(std::begin(p.reference_frames) + (idr ? 0 : b ? 2 : 1),
                      std::end(p.reference_frames), invalid_ref))
         throw std::invalid_argument("unsupported HEVC encode picture fields");
-    if (s.slice_type != (idr ? 2U : 1U) || s.slice_segment_address ||
+    if (s.slice_type != (idr ? 2U : b ? 0U : 1U) || s.slice_segment_address ||
         s.num_ctu_in_slice != blocks(width) * blocks(height) || s.slice_pic_parameter_set_id ||
         !s.slice_fields.bits.last_slice_of_pic_flag || s.slice_fields.bits.dependent_slice_segment_flag ||
         !s.slice_fields.bits.slice_sao_luma_flag || !s.slice_fields.bits.slice_sao_chroma_flag ||
@@ -118,16 +120,25 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
         s.slice_cb_qp_offset || s.slice_cr_qp_offset || qp < 0 || qp > 51)
         throw std::invalid_argument("unsupported HEVC encode slice");
     if (!idr) {
-        const auto &ref = p.reference_frames[0];
-        const auto &l0 = s.ref_pic_list0[0];
-        if (invalid_ref(ref) || ref.flags & forbidden_picture || ref.pic_order_cnt != poc - 1 ||
-            l0.picture_id != ref.picture_id || l0.pic_order_cnt != ref.pic_order_cnt ||
-            l0.flags & forbidden_picture || s.num_ref_idx_l0_active_minus1 ||
+        const auto &past = p.reference_frames[0];
+        const auto &future = p.reference_frames[1];
+        const auto matches = [&](const VAPictureHEVC &ref, const VAPictureHEVC &entry) {
+            return !invalid_ref(ref) && !invalid_ref(entry) &&
+                !((ref.flags | entry.flags) & forbidden_picture) &&
+                ref.picture_id == entry.picture_id && ref.pic_order_cnt == entry.pic_order_cnt;
+        };
+        if (!matches(past, s.ref_pic_list0[0]) || past.pic_order_cnt < 0 || past.pic_order_cnt >= poc ||
+            (!reordered && past.pic_order_cnt != poc - 1) ||
+            (b && (!matches(future, s.ref_pic_list1[0]) || future.picture_id == past.picture_id ||
+                   future.pic_order_cnt <= poc || unsigned(future.pic_order_cnt) >= seq.intra_period)) ||
+            s.num_ref_idx_l0_active_minus1 || s.num_ref_idx_l1_active_minus1 ||
             !std::all_of(std::begin(s.ref_pic_list0) + 1, std::end(s.ref_pic_list0), invalid_ref) ||
-            !std::all_of(std::begin(s.ref_pic_list1), std::end(s.ref_pic_list1), invalid_ref))
-            throw std::invalid_argument("HEVC encoder accepts only the immediately preceding reference");
+            !std::all_of(std::begin(s.ref_pic_list1) + unsigned(b), std::end(s.ref_pic_list1), invalid_ref))
+            throw std::invalid_argument("unsupported HEVC reference picture lists");
     }
-    return {width, height, seq.general_level_idc, unsigned(qp), unsigned(poc)};
+    HevcEncodeParameters result{width, height, seq.general_level_idc, unsigned(qp), unsigned(poc)};
+    result.reordered = reordered;
+    return result;
 }
 
 NvencRateControl hevc_rate_control(unsigned mode, const VAEncSequenceParameterBufferHEVC &sequence,

@@ -12,6 +12,7 @@ struct HevcEncodeParameters {
     unsigned frame_rate = 0;
     std::optional<NvencRateControl> rate{};
     bool reset_rate = false;
+    bool reordered = false;
 };
 
 struct HevcEncodeInput {
