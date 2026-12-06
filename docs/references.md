@@ -1988,3 +1988,26 @@ The tiled fixtures disable filtering across tile edges and
 wavefront entropy synchronization. All 20 host tests and the
 untiled multi-slice transition and CRA/seek regressions passed.
 [Kvazaar tile and slice options](https://github.com/ultravideo/kvazaar/blob/v2.3.2/README.md) · [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+
+### HEVC dependent slice segments with wavefront synchronization
+
+`hevc-dependent/` retains the Main and Main10 Kvazaar inputs,
+NVIDIA trace, direct VA traces and frame hashes. The dependent
+fixtures use one independent header and seven dependent WPP
+row segments per picture. NVIDIA's submissions carry all
+eight NAL units in a single Annex B buffer and set the
+dependency bit at 0x64 plus entropy sync at 0x6c. The software
+controls use one independent slice and in-band wavefront entry
+points. Neither fixture layout adds a separate slice table.
+
+All 48 pictures in the four fixtures matched native software
+byte for byte. The twelve traced Main dependent pictures also
+match NVIDIA's wrapper output. NVDEC completed one picture
+job per frame in every fixture. The parser inherits the prior
+slice state for a dependent segment, preserves its own address,
+and rejects a segment with no compatible parent. Host tests
+verify inheritance, missing-parent rejection and mismatched NAL
+rejection. The previous tiled and sequence-transition gates
+also pass.
+[Kvazaar wavefront and slice options](https://github.com/ultravideo/kvazaar/blob/v2.3.2/README.md) · [HEVC dependent header syntax](https://hevc.hhi.fraunhofer.de/HM-doc/_t_dec_c_a_v_l_c_8cpp_source.html)

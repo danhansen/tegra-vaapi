@@ -194,6 +194,16 @@ Repeat Main10 nonuniform with `--period 0` and 36 pictures as
 field, and VA POC reaching 32. Verify exact software frame
 hashes, coded slice counts, and every firmware tile-table entry.
 
+Run `tools/check-vaapi-hevc-tiles --wavefront` with the
+same 832×512 Kvazaar input format and encoder settings. Enable
+`--wpp` with no tiles. For each bit depth, generate the ordinary
+single-slice control and a fixture using `--slices wpp`.
+Name them `DEPTH-independent.hevc` and `DEPTH-dependent.hevc`.
+Require twelve exact frame hashes, seven dependent segments
+per picture in the dependent fixtures, and one NVDEC and
+VIC submission per picture. Check the firmware wavefront and
+dependent-segment settings.
+
 Use `tools/check-vaapi-hevc-base-view` with the two-layer 1280×720
 MV-HEVC Annex B fixture. Keep the views distinct in the native
 software oracle. Require the base view to reach a blocked gather,

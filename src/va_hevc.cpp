@@ -143,18 +143,20 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     const auto tile_scan = tiles.scan_order(columns, rows);
     const auto poc_bits = 4U + p.log2_max_pic_order_cnt_lsb_minus4;
     const auto coded_slices = parse_hevc_access_unit(stream, columns * rows, sps_refs,
-        p.num_short_term_ref_pic_sets, p.num_extra_slice_header_bits, poc_bits, tile_scan);
+        p.num_short_term_ref_pic_sets, p.num_extra_slice_header_bits, poc_bits, tile_scan,
+        h.dependent_slice_segments_enabled_flag);
     if (coded_slices.size() != slices.size())
         throw std::invalid_argument("HEVC slice data contains unexpected extra NAL units");
     const auto &nal = coded_slices.front();
     for (std::size_t i = 0; i < slices.size(); ++i) {
         const auto &slice = slices[i];
         const auto &flags = slice.LongSliceFlags.fields;
-        if (bool(flags.LastSliceOfPic) != (i + 1 == slices.size()) || flags.dependent_slice_segment_flag ||
+        if (bool(flags.LastSliceOfPic) != (i + 1 == slices.size()) ||
+            bool(flags.dependent_slice_segment_flag) != coded_slices[i].dependent ||
             slice.slice_segment_address != coded_slices[i].segment_address || slice.slice_data_byte_offset < 2 ||
             slice.slice_data_byte_offset >= slice.slice_data_size ||
             slice.slice_data_num_emu_prevn_bytes >= slice.slice_data_size - slice.slice_data_byte_offset ||
-            flags.slice_type != static_cast<unsigned>(nal.type))
+            (!coded_slices[i].dependent && flags.slice_type != static_cast<unsigned>(nal.type)))
             throw std::invalid_argument("HEVC VA slice metadata disagrees with the coded picture");
     }
     constexpr unsigned unsupported_reference = VA_PICTURE_HEVC_INVALID | VA_PICTURE_HEVC_FIELD_PIC |
@@ -168,7 +170,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         f.constrained_intra_pred_flag || f.weighted_bipred_flag || f.transquant_bypass_enabled_flag ||
         f.pcm_loop_filter_disabled_flag ||
         h.long_term_ref_pics_present_flag || h.output_flag_present_flag ||
-        (!full_chroma && h.cabac_init_present_flag) || h.dependent_slice_segments_enabled_flag ||
+        (!full_chroma && h.cabac_init_present_flag) ||
         h.pps_slice_chroma_qp_offsets_present_flag || h.deblocking_filter_override_enabled_flag ||
         (!full_chroma && (h.pps_disable_deblocking_filter_flag || h.lists_modification_present_flag)) ||
         h.slice_segment_header_extension_present_flag ||
@@ -209,6 +211,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     // enabling the control preserves the baseline filter settings.
     seq.deblocking_control = full_chroma || f.tiles_enabled_flag;
     seq.cabac_init = h.cabac_init_present_flag;
+    seq.dependent_segments = h.dependent_slice_segments_enabled_flag;
     seq.deblocking_disabled = h.pps_disable_deblocking_filter_flag;
     seq.list_modification = h.lists_modification_present_flag;
     seq.sps_rps_count = p.num_short_term_ref_pic_sets;
@@ -260,6 +263,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
                     throw std::invalid_argument("HEVC VA reference ordering differs from the bitstream RPS");
         };
         for (const auto &slice : slices) {
+            if (slice.LongSliceFlags.fields.dependent_slice_segment_flag)
+                continue;
             check_list(slice, 0, 1U + slice.num_ref_idx_l0_active_minus1, l0);
             if (nal.type == HevcSliceType::b)
                 check_list(slice, 1, 1U + slice.num_ref_idx_l1_active_minus1, l1);

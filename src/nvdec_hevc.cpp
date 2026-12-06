@@ -112,7 +112,7 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
     put(out, 0x60, p.transform_depth_inter | (p.transform_depth_intra << 3) |
                    (unsigned(p.amp) << 7) | (unsigned(p.sao) << 8) | (unsigned(p.temporal_mvp) << 27) |
                    (unsigned(p.smooth_intra) << 28));
-    put(out, 0x64, (p.extra_header_bits << 2) | (unsigned(p.sign_data_hiding) << 5) | (unsigned(p.cabac_init) << 6) |
+    put(out, 0x64, unsigned(p.dependent_segments) | (p.extra_header_bits << 2) | (unsigned(p.sign_data_hiding) << 5) | (unsigned(p.cabac_init) << 6) |
                    (p.default_l0 << 7) |
                    (p.default_l1 << 11) | (static_cast<unsigned>(p.initial_qp + (static_cast<int>(p.depth) - 8) * 6) << 15) |
                    (unsigned(p.transform_skip) << 23) | (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
@@ -224,7 +224,8 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     const auto rows = align(layout_.height, ctb) / ctb;
     const auto tile_scan = sequence.tiles.scan_order(columns, rows);
     const auto slices = parse_hevc_access_unit(annex_b, columns * rows, sequence.sps_refs, sequence.sps_rps_count,
-                                              sequence.extra_header_bits, sequence.poc_bits, tile_scan);
+                                              sequence.extra_header_bits, sequence.poc_bits, tile_scan,
+                                              sequence.dependent_segments);
     const auto &slice = slices.front();
     validate(sequence, picture, slice);
     if (sequence.depth != depth_ || sequence.width != layout_.width || sequence.height != layout_.height ||

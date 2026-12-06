@@ -117,4 +117,21 @@ int main()
                                 byte{0xe2}, byte{0x5f}, byte{0xe8}, byte{0x67}};
     const auto short_slices = tegra::parse_hevc_access_unit(short_poc, 104, {}, 0, 0, 4);
     CHECK(short_slices.size() == 1 && short_slices[0].poc_lsb == 1);
+
+    auto dependent_picture = first_idr;
+    const std::vector continuation{byte{0}, byte{0}, byte{0}, byte{1}, byte{0x28}, byte{1},
+                                    byte{0x36}, byte{0x80}};
+    dependent_picture.insert(dependent_picture.end(), continuation.begin(), continuation.end());
+    const auto segments = tegra::parse_hevc_access_unit(dependent_picture, 4, {}, 0, 0, 8, {}, true);
+    CHECK(segments.size() == 2 && !segments[0].dependent && segments[1].dependent &&
+          segments[1].segment_address == 1 && segments[1].type == segments[0].type);
+    const auto reject_dependent = [](const auto &unit) {
+        try {
+            tegra::parse_hevc_access_unit(unit, 4, {}, 0, 0, 8, {}, true);
+            std::abort();
+        } catch (const std::invalid_argument &) {}
+    };
+    reject_dependent(continuation);
+    dependent_picture[first_idr.size() + 4] = byte{0x26};
+    reject_dependent(dependent_picture);
 }

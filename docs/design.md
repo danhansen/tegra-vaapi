@@ -182,8 +182,13 @@ slice flag, a common NAL type and identical reference-picture
 sets across the independent slices. The firmware parses the
 Annex B boundaries itself. Submit one contiguous access unit
 and one decode job per picture, with no separate slice-offset
-buffer. FFmpeg replaces its VA context when a new sequence needs
-different geometry or color properties. Keep each context's
+buffer. A dependent segment must follow an earlier segment of the
+same picture and inherit its slice type and reference set. The VA
+metadata verifies the dependency bit and address. Only independent
+headers supply reference-list fields. The firmware receives the PPS
+dependency setting and performs wavefront and entropy continuation
+in the same picture job. FFmpeg replaces its VA context when a new
+sequence needs different geometry or color properties. Keep each context's
 reference generations separate and return visible samples with
 the frame's original range metadata.
 

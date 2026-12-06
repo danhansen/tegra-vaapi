@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 5 ]]; then
-    printf 'usage: %s DRIVER_DIR HEVC_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 5 ]] && [[ $# != 6 || ${6-} != --wavefront ]]; then
+    printf 'usage: %s DRIVER_DIR HEVC_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR [--wavefront]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -24,9 +24,15 @@ native=("$ffmpeg" -nostdin -hide_banner -nostats -v verbose -xerror -threads 1 -
 hw=(-hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi)
 observe=(env LD_PRELOAD="$observer" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_HEVC_SETUP=1)
 output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5)
+fixtures_to_check=(8-single 8-tile-slices 8-nonuniform 10-single 10-tile-slices 10-nonuniform 10-wrap)
+guard=8-nonuniform
+if [[ ${6-} == --wavefront ]]; then
+    fixtures_to_check=(8-dependent 8-independent 10-dependent 10-independent)
+    guard=8-dependent
+fi
 if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
     "${observe[@]}" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
-    "${native[@]}" "${hw[@]}" -f hevc -c:v hevc -i "$fixtures/8-nonuniform.hevc" -frames:v 1 \
+    "${native[@]}" "${hw[@]}" -f hevc -c:v hevc -i "$fixtures/$guard.hevc" -frames:v 1 \
     -vf hwdownload,format=nv12 "${output[@]}" "$out/guard.framemd5" > "$out/guard.log" 2>&1; then
     printf 'Tiled HEVC unexpectedly completed a guarded decode\n' >&2
     exit 1
@@ -34,7 +40,7 @@ fi
 grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
 test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
 
-for fixture in 8-single 8-tile-slices 8-nonuniform 10-single 10-tile-slices 10-nonuniform 10-wrap; do
+for fixture in "${fixtures_to_check[@]}"; do
     stem="$out/$fixture"
     mode=${fixture#*-}
     format=nv12
@@ -45,6 +51,7 @@ for fixture in 8-single 8-tile-slices 8-nonuniform 10-single 10-tile-slices 10-n
         tile-slices) slices=6 ;;
         nonuniform) slices=9 ;;
         wrap) frames=36; slices=9 ;;
+        dependent) slices=8 ;;
     esac
     timeout -k 2 35 "${observe[@]}" TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" \
         "${native[@]}" "${hw[@]}" -f hevc -c:v hevc -i "$fixtures/$fixture.hevc" \
@@ -56,6 +63,12 @@ for fixture in 8-single 8-tile-slices 8-nonuniform 10-single 10-tile-slices 10-n
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$frames"
     test "$(grep -ahc 'slice_segment_address = ' "$stem.va".* |
         awk '{sum += $1} END {print sum}')" -eq "$((frames * slices))"
+    if [[ $mode == dependent || $mode == independent ]]; then
+        dependent_count=0
+        if [[ $mode == dependent ]]; then dependent_count=$((frames * (slices - 1))); fi
+        actual_count=$(awk '/dependent_slice_segment_flag = 1/ {n++} END { print n+0 }' "$stem.va".*)
+        test "$actual_count" -eq "$dependent_count"
+    fi
     if [[ $mode == wrap ]]; then
         grep -aq 'CurrPic.frame_idx = 32' "$stem.va".*
         test "$(grep -ahc 'IdrPicFlag = 1' "$stem.va".* | awk '{sum += $1} END {print sum}')" -eq 1
@@ -70,16 +83,25 @@ import struct
 import sys
 
 trace, mode, frames = sys.argv[1:]
-widths, heights = ((4, 5, 4), (2, 3, 3)) if mode in ('nonuniform', 'wrap') else ((4, 4, 5), (4, 4))
+wavefront = mode in ('dependent', 'independent')
+if wavefront:
+    widths, heights = (13,), (8,)
+elif mode in ('nonuniform', 'wrap'):
+    widths, heights = (4, 5, 4), (2, 3, 3)
+else:
+    widths, heights = (4, 4, 5), (4, 4)
 expected = [(width, height) for height in heights for width in widths]
+expected_flags = (0, 0, 0) if wavefront else (1, len(widths), len(heights))
 setups = tables = 0
 with Path(trace).open() as log:
     for line in log:
         if ' config.before ' in line and 'method=0x404 ' in line:
             setup = bytes.fromhex(line.split(' data ', 1)[1])
             flags = struct.unpack_from('<I', setup, 0x6c)[0]
-            if (flags >> 4 & 1, flags >> 6 & 31, flags >> 11 & 31) != (1, len(widths), len(heights)):
+            if (flags >> 4 & 1, flags >> 6 & 31, flags >> 11 & 31) != expected_flags:
                 raise ValueError('firmware tile counts differ from the fixture')
+            if bool(flags & (1 << 5)) != wavefront or bool(setup[0x64] & 1) != (mode == 'dependent'):
+                raise ValueError('firmware wavefront or dependent segment flag differs')
             setups += 1
         elif ' tiles.before ' in line and 'method=0x584 ' in line:
             data = bytes.fromhex(line.split(' data ', 1)[1])
@@ -91,5 +113,5 @@ if setups != int(frames) or tables != int(frames):
     raise ValueError('missing HEVC tile setup captures')
 PY
     sha256sum "$stem.va.framemd5" "$stem.software.framemd5" "$stem.drm.log" >> "$out/manifest.txt"
-    printf '%s: %s exact tiled HEVC pictures\n' "$fixture" "$frames"
+    printf '%s: %s exact HEVC pictures\n' "$fixture" "$frames"
 done
