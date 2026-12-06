@@ -51,7 +51,7 @@ struct Hardware {
 };
 
 int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr,
-         const std::vector<std::byte> *rejected_packet = nullptr)
+         const std::vector<std::byte> *rejected_packet = nullptr, bool dump_setup = false)
 {
     std::ifstream stream(path, std::ios::binary);
     std::array<char, 32> container{};
@@ -77,8 +77,15 @@ int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr
         for (unsigned index = 0; index < references.size(); ++index)
             if (frame.refresh_refs & (1U << index))
                 references[index] = tegra::vp9_reference_geometry(frame);
+        if (dump_setup) {
+            const auto length = bytes.size() - frame.header_bytes - frame.compressed_bytes;
+            const auto setup = tegra::vp9_xavier_picture_setup(frame, previous ? &*previous : nullptr,
+                                                               probabilities, length);
+            write_bytes(setup.data(), setup.size());
+        } else {
+            write_bytes(probabilities.table.data(), probabilities.table.size());
+        }
         previous = std::move(frame);
-        write_bytes(probabilities.table.data(), probabilities.table.size());
     };
     while (stream.peek() != std::char_traits<char>::eof()) {
         std::array<unsigned char, 12> header{};
@@ -131,11 +138,11 @@ int main(int argc, char **argv)
     try {
         if (argc == 2)
             return dump(argv[1], nullptr);
-        if (argc == 4 && std::string_view(argv[1]) == "--counters") {
+        if (argc == 4 && (std::string_view(argv[1]) == "--counters" || std::string_view(argv[1]) == "--setup")) {
             std::ifstream counters(argv[2], std::ios::binary);
             if (!counters)
                 throw std::invalid_argument("could not open the VP9 counter file");
-            return dump(argv[3], nullptr, &counters);
+            return dump(argv[3], nullptr, &counters, nullptr, std::string_view(argv[1]) == "--setup");
         }
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--decode") {
             std::ifstream soc("/sys/devices/soc0/soc_id");
@@ -156,7 +163,7 @@ int main(int argc, char **argv)
             Hardware hardware(argv[2]);
             return dump(argv[3], &hardware, nullptr, argc == 5 ? &rejected : nullptr);
         }
-        std::cerr << "usage: tegra-vp9-forward-contexts [--decode DRM_NODE | --counters COUNTER_FILE] input.ivf [REJECT_AFTER_FIRST] > output.bin\n";
+        std::cerr << "usage: tegra-vp9-forward-contexts [--decode DRM_NODE | --counters COUNTER_FILE | --setup COUNTER_FILE] input.ivf [REJECT_AFTER_FIRST] > output.bin\n";
         return 2;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

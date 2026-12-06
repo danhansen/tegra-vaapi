@@ -2,9 +2,18 @@
 
 #include "vic.hpp"
 
+#include <array>
+
 namespace tegra {
 
 struct Vp9Frame;
+struct Vp9ForwardProbabilities;
+
+using Vp9PictureSetup = std::array<std::byte, 256>;
+
+Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *previous,
+                                         const Vp9ForwardProbabilities &probabilities,
+                                         std::size_t tile_bytes);
 
 class Vp9Decoded {
 public:

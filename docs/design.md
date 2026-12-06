@@ -80,6 +80,28 @@ The first HEVC transport uses one dedicated decode context and retains a common 
 
 For inter pictures, assign stable hardware slots to retained decoded pictures and their matching colocated-motion data. Resolve each VA reference list through its `ReferenceFrames` record and the committed hardware slot. Do not use a VA list index as a hardware slot. Preserve per-picture POC and snapshot all referenced backing generations while queueing. Resolve valid fallback bindings for unused firmware slots from measured behavior. Track the RPS bit span in the escaped input separately from the VA slice-data byte offset and emulation-prevention count. The Main/Main10 capture shows that the driver-parsed HEVC skip field is zero on the first IDR and nonzero on inter pictures. The validation gate for VA capability advertisement must include regular P/B playback, coded/reference order, and native Main10 readback. [Tegra HEVC parser and RPS submission reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328564.html)
 
+## VP9 segmentation map ownership
+
+The session keeps two writable map buffers and a dedicated buffer for
+zero IDs. For a normal segmented picture, use the committed map as
+the input and the other writable map as the destination. A picture
+that updates the map promotes its destination after its fence,
+firmware status and entropy commit pass. A picture without a map
+update leaves the previous map selected. A key or error-resilient
+picture uses the separately cleared zero map. Preserve the previous
+map until that picture succeeds. This permits an allocation or
+validation failure to leave the preceding decode chain intact.
+Each map has 32 bytes per coded superblock, rounded to a page.
+
+The read and write bindings at methods `0x5c8` and `0x5cc` use the
+vendor-observed read-write channel permissions. The zero buffer
+never holds the committed map and can be cleared after the preceding
+fence before presenting it as reset input. Persist the segment
+feature table and tree and prediction probabilities with the coded
+picture state. VP9 entropy context selection does not select a
+segment map or feature table. Native setup replay and software-pixel
+comparison are separate acceptance checks. [VP9 segmentation process](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf) · [Public Tegra VP9 implementation](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328562.html)
+
 ## Implementation order
 
 1. Record the MMAPI traces and map public ABI declarations to observed values. Inventory the local kernel, engine classes and firmware. Establish a minimal direct job on both codec engines using generated inputs.

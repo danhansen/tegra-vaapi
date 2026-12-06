@@ -85,6 +85,7 @@ void parse_segment(Bits &bits, Vp9Frame &frame)
     if ((frame.segment_map = bits.flag())) {
         for (auto &p : frame.segment_tree)
             p = bits.probability();
+        frame.segment_pred.fill(255);
         if ((frame.segment_temporal = bits.flag()))
             for (auto &p : frame.segment_pred)
                 p = bits.probability();
@@ -218,6 +219,8 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
             frame.mode_filter = previous->mode_filter;
             frame.segments = previous->segments;
             frame.segment_absolute = previous->segment_absolute;
+            frame.segment_tree = previous->segment_tree;
+            frame.segment_pred = previous->segment_pred;
         }
         frame.refresh_refs = bits.read(8);
         for (unsigned i = 0; i < frame.references.size(); ++i) {

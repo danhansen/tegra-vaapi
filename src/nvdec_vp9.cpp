@@ -37,7 +37,7 @@ struct Geometry {
                               (width == 854 && height == 480 && frame.tile_columns_log2 == 1) ||
                               (width == 1280 && height == 720 && frame.tile_columns_log2 == 2);
         if (!measured || (frame.depth != 8 && frame.depth != 10) ||
-            frame.tile_rows_log2 || frame.segmented || frame.uv_ac != frame.uv_dc)
+            frame.tile_rows_log2 || frame.uv_ac != frame.uv_dc)
             throw std::invalid_argument("VP9 picture outside the observed Xavier transport geometry");
     }
 
@@ -97,14 +97,30 @@ unsigned word(const std::byte *data, unsigned offset)
     return value;
 }
 
-void picture_setup(Buffer &setup, const Vp9Frame &frame, const Geometry &geometry,
-                   const Vp9Frame *previous, const Vp9ForwardProbabilities &probabilities,
-                   std::size_t length)
+void method(Gather &gather, unsigned reg, unsigned value)
 {
-    const auto mapped = setup.pixels->map_cpu();
-    auto *data = mapped.data();
-    std::fill_n(data, setup.pixels->size(), std::byte{0});
-    put(data, 0x30, 4, length);
+    gather.append(0x10100002);
+    gather.append(reg / 4);
+    gather.append(value);
+}
+
+void bind(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
+{
+    gather.append(0x10100002);
+    gather.append(reg / 4);
+    gather.address(0, range, 8, flags);
+}
+
+}  // namespace
+
+Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *previous,
+                                         const Vp9ForwardProbabilities &probabilities,
+                                         std::size_t tile_bytes)
+{
+    const Geometry geometry(frame);
+    Vp9PictureSetup setup{};
+    auto *data = setup.data();
+    put(data, 0x30, 4, tile_bytes);
     put(data, 0x40, 1, 3U << 2); // Tiled GOB16 selector.
     put(data, 0x44, 4, geometry.aligned_height * 912 / 256); // BSD control region.
     if (!frame.key)
@@ -140,6 +156,20 @@ void picture_setup(Buffer &setup, const Vp9Frame &frame, const Geometry &geometr
     put(data, 0x7d, 1, probabilities.variable_references[1]);
     put(data, 0x7e, 1, frame.tile_columns_log2);
     put(data, 0x7f, 1, frame.tile_rows_log2);
+    if (frame.segmented) {
+        put(data, 0x80, 1, 1);
+        put(data, 0x81, 1, frame.segment_map);
+        put(data, 0x82, 1, frame.segment_temporal);
+        put(data, 0x83, 1, frame.segment_absolute);
+        for (unsigned segment = 0; segment < frame.segments.size(); ++segment) {
+            const auto &features = frame.segments[segment];
+            for (unsigned feature = 0; feature < features.enabled.size(); ++feature) {
+                const auto index = 4 * segment + feature;
+                put(data, 0x84 + index, 1, features.enabled[feature]);
+                put(data, 0xa4 + 2 * index, 2, features.value[feature]);
+            }
+        }
+    }
     put(data, 0xe4, 1, frame.filter_deltas);
     for (unsigned i = 0; i < frame.ref_filter.size(); ++i)
         put(data, 0xe5 + i, 1, frame.ref_filter[i]);
@@ -147,23 +177,8 @@ void picture_setup(Buffer &setup, const Vp9Frame &frame, const Geometry &geometr
         put(data, 0xe9 + i, 1, frame.mode_filter[i]);
     put(data, 0xec, 4, geometry.aligned_height * 988 / 256); // Above-filter region.
     put(data, 0xf0, 4, frame.depth << 1);
+    return setup;
 }
-
-void method(Gather &gather, unsigned reg, unsigned value)
-{
-    gather.append(0x10100002);
-    gather.append(reg / 4);
-    gather.append(value);
-}
-
-void bind(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
-{
-    gather.append(0x10100002);
-    gather.append(reg / 4);
-    gather.address(0, range, 8, flags);
-}
-
-}  // namespace
 
 void Vp9Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, unsigned stride) const
 {
@@ -178,24 +193,29 @@ struct NvdecVp9::Workspace {
     Buffer setup, probabilities, counters, tiles, status;
     std::array<Buffer, 2> motion;
     unsigned motion_destination = 0;
-    Buffer segment_read, segment_write, filter;
+    Buffer empty_segments;
+    std::array<Buffer, 2> segment_maps;
+    std::optional<unsigned> current_segments;
+    Buffer filter;
     std::unique_ptr<Buffer> stream;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
               Geometry config)
-        : geometry(config), setup(device, channel, page, read), probabilities(device, channel, page, read),
-          counters(device, channel, count_bytes, rw), tiles(device, channel, page, read),
+        : geometry(config), setup(device, channel, page, read), probabilities(device, channel, page, rw),
+          counters(device, channel, count_bytes, rw), tiles(device, channel, page, rw),
           status(device, channel, page, rw),
           motion{{{device, channel, geometry.sb_count * 1024, rw},
                   {device, channel, geometry.sb_count * 1024, rw}}},
-          segment_read(device, channel, align(geometry.sb_count * 32, page), rw),
-          segment_write(device, channel, align(geometry.sb_count * 32, page), rw),
+          empty_segments(device, channel, align(geometry.sb_count * 32, page), rw),
+          segment_maps{{{device, channel, empty_segments.pixels->size(), rw},
+                        {device, channel, empty_segments.pixels->size(), rw}}},
           filter(device, channel, geometry.filter_bytes, rw)
     {
         for (auto &buffer : motion)
             buffer.clear();
-        segment_read.clear();
-        segment_write.clear();
+        empty_segments.clear();
+        for (auto &map : segment_maps)
+            map.clear();
     }
 };
 
@@ -360,6 +380,10 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     }
     auto output = std::make_shared<Output>(device_, channel_, layout);
     {
+        const auto setup = vp9_xavier_picture_setup(frame, previous, probabilities, length);
+        const auto mapped_setup = work.setup.pixels->map_cpu();
+        std::fill_n(mapped_setup.data(), work.setup.pixels->size(), std::byte{0});
+        std::copy(setup.begin(), setup.end(), mapped_setup.data());
         const auto stream = work.stream->pixels->map_cpu();
         std::copy(packet.begin() + payload, packet.end(), stream.data());
         std::fill_n(stream.data() + length, page, std::byte{0});
@@ -377,7 +401,6 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     }
     work.counters.clear();
     work.status.clear();
-    picture_setup(work.setup, frame, geometry, previous, probabilities, length);
 
     Gather gather(68);
     method(gather, 0x200, 9); // VP9 application.
@@ -390,8 +413,15 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     bind(gather, 0x424, work.status.range());
     bind(gather, 0x5d4, work.motion[work.motion_destination].range());
     bind(gather, 0x5d8, work.motion[work.motion_destination ^ 1U].range());
-    bind(gather, 0x5c8, work.segment_read.range());
-    bind(gather, 0x5cc, work.segment_write.range());
+    const bool reset_segments = frame.key || frame.error_resilient;
+    const bool has_previous_map = !reset_segments && work.current_segments.has_value();
+    if (!has_previous_map && frame.segmented)
+        work.empty_segments.clear();
+    const auto &read_segments = has_previous_map
+        ? work.segment_maps[*work.current_segments] : work.empty_segments;
+    const auto segment_destination = work.current_segments ? *work.current_segments ^ 1U : 0U;
+    bind(gather, 0x5c8, read_segments.range());
+    bind(gather, 0x5cc, work.segment_maps[segment_destination].range());
     bind(gather, 0x5dc, work.filter.range());
     const auto bind_picture = [&](unsigned slot, const Output &source) {
         const auto &mapping = source.picture.map;
@@ -463,6 +493,10 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
         throw;
     }
     work.motion_destination ^= 1U;
+    if (frame.segmented && frame.segment_map)
+        work.current_segments = segment_destination;
+    else if (reset_segments)
+        work.current_segments.reset();
     for (unsigned slot = 0; slot < state.pictures.size(); ++slot)
         if (frame.refresh_refs & (1U << slot)) {
             state.geometry[slot] = vp9_reference_geometry(frame);

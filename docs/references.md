@@ -520,3 +520,38 @@ pixels diverge from native FFmpeg and libvpx, which agree exactly.
 The setup and traces remain usable to investigate the segmentation
 transport. Direct segmentation, intra-only frames and the VA-API
 entry point remain open.
+
+### Segmented VP9 setup replay and hardware fault
+
+The segmented fixtures exercise an initial map update, five pictures
+that reuse it, a temporal update, then five more reuses at each depth.
+The reference uses two NVDEC channels. Correlating shared buffer
+inodes shows that each channel retains its own read/write selector.
+The first dependent picture reads the opposite backing from the key
+picture's destination, and its visible output is the first mismatch
+against software. This establishes an observed association rather
+than the vendor bug's root cause. Native FFmpeg and libvpx match at
+both depths. The single-channel candidate commits a map only when
+the bitstream updates it and the picture succeeds.
+
+The initial direct segmented key submission returned firmware status
+3 with zero decoded blocks. The kernel logged VPR and EMEM faults and
+disabled the NVIDIA SMMU global-fault IRQ. A fresh process running a
+previously qualified nonsegmented clip then returned zero decoded
+blocks. The first fault journal, failing DRM trace, and known-good
+control output are retained under
+`vp9-segmented-reference-20261205T235955Z/`. The initial trace
+matched the vendor's 19 methods, relocations, shifts and layout flags.
+Its segment input, probability and tile mappings were read-only
+where the vendor used read-write. The corrected candidate matches
+the vendor permissions. The faulting device address was not resolved
+to a backing, so the permissions have not been established as the
+cause.
+
+All 24 full 256-byte setup records and all 24 full entropy records
+reproduce exactly with `tools/check-vp9-segment-setup.py` in
+`verified-candidate/offline-gate/`. The eight host tests and ARM
+cross-build pass. The 320×240 standalone key inputs in
+`recovery-inputs/` and concatenated segmented, unsegmented and
+segmented sequences in `reset-inputs/` are ready for isolated
+hardware qualification after a known-good NVDEC control passes.

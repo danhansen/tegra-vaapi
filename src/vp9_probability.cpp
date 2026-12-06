@@ -402,12 +402,12 @@ Vp9ForwardProbabilities Vp9ForwardContexts::prepare(const std::vector<std::byte>
     // error-resilient. Intra-only pictures use separate header handling.
     Vp9ForwardProbabilities result{base_context(frame)};
     auto &table = result.table;
-    if (frame.segment_map) {
-        for (unsigned i = 0; i < frame.segment_tree.size(); ++i)
-            table[903 + i] = static_cast<std::byte>(frame.segment_tree[i]);
-        for (unsigned i = 0; i < frame.segment_pred.size(); ++i)
-            table[910 + i] = static_cast<std::byte>(frame.segment_pred[i]);
-    }
+    // Segment syntax persists across pictures independently of the selected
+    // entropy context. Disabled segmentation does not use these fields.
+    for (unsigned i = 0; i < frame.segment_tree.size(); ++i)
+        table[903 + i] = static_cast<std::byte>(frame.segmented ? frame.segment_tree[i] : 0);
+    for (unsigned i = 0; i < frame.segment_pred.size(); ++i)
+        table[910 + i] = static_cast<std::byte>(frame.segmented ? frame.segment_pred[i] : 0);
     Vp9BoolDecoder bits(packet, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
     bits.read(); // The parser validated the Boolean marker and transform mode.
     if (frame.quantizer || frame.y_dc || frame.uv_dc || frame.uv_ac) {
