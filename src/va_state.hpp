@@ -11,6 +11,7 @@
 #include "va_vp9.hpp"
 #include "va_vp9_encode.hpp"
 #include "va_jpeg_encode.hpp"
+#include "va_jpeg_decode.hpp"
 
 #include <va/va_backend.h>
 
@@ -24,6 +25,9 @@ namespace tegra::va {
 
 struct DecodeSession;
 
+enum class PixelJpeg { gray, yuv422h, yuv422v };
+using SurfaceFormat = std::variant<Pixel420, Pixel444, PixelJpeg>;
+
 struct TiledSurface {
     std::shared_ptr<GemBuffer> pixels;
     BlockLinear420 layout;
@@ -33,9 +37,12 @@ struct TiledSurface {
     std::shared_ptr<const Mpeg2Decoded> mpeg2{};
     std::optional<BlockLinear444> avc_444{};
     std::shared_ptr<GemBuffer> vp9_encode_chroma{};
+    std::shared_ptr<const NvjpgDecoded> jpeg{};
 
     bool poisoned() const
     {
+        if (jpeg)
+            return jpeg->y->poisoned() || (jpeg->u && (jpeg->u->poisoned() || jpeg->v->poisoned()));
         if (vp9)
             return vp9->poisoned();
         if (vp8)
@@ -49,7 +56,13 @@ struct TiledSurface {
 
 struct Surface {
     Nv12Layout layout;
-    NvencHevcFormat format = Pixel420::nv12;
+    SurfaceFormat format = Pixel420::nv12;
+    NvencHevcFormat hevc_format() const
+    {
+        if (const auto *full = std::get_if<Pixel444>(&format))
+            return *full;
+        return std::get<Pixel420>(format);
+    }
 
     bool full_chroma() const { return std::holds_alternative<Pixel444>(format); }
     Linear444 linear_444() const
@@ -105,6 +118,7 @@ struct DecodeSession {
     std::unique_ptr<NvdecVp9> vp9;
     std::unique_ptr<NvdecVp8> vp8;
     std::unique_ptr<NvdecMpeg2> mpeg2;
+    std::optional<JpegDecodeTables> jpeg_tables;
     unsigned max_references = 0;
     bool failed = false;
 };
@@ -147,6 +161,7 @@ struct Picture {
     std::optional<H264Input> h264;
     std::optional<HevcInput> hevc;
     std::optional<Vp9Input> vp9;
+    std::optional<JpegDecodeInput> jpeg;
     std::optional<Vp8Input> vp8;
     std::optional<Mpeg2Input> mpeg2;
     std::optional<Mpeg4Input> mpeg4;
@@ -173,6 +188,7 @@ struct Picture {
         h264.reset();
         hevc.reset();
         vp9.reset();
+        jpeg.reset();
         vp8.reset();
         mpeg2.reset();
         mpeg4.reset();
@@ -230,6 +246,7 @@ public:
     VAStatus enqueue_hevc_encode(Picture &picture);
     VAStatus enqueue_vp9_encode(Picture &picture);
     VAStatus enqueue_jpeg_encode(Picture &picture);
+    VAStatus enqueue_jpeg_decode(Picture &picture);
     VAStatus wait_coded(Buffer &buffer, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
     VAStatus retain_decode_references(Picture &picture);
     VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
@@ -239,6 +256,7 @@ public:
     VAStatus enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data);
     VAStatus enqueue_mpeg4(Picture &picture, Mpeg4DecodeData data);
     std::shared_ptr<GemBuffer> transfer_444(const Surface &surface, Image &image, bool upload);
+    void download_jpeg(const Surface &surface, Image &image);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
     void completed_cpu_access() { ready_.notify_all(); }
@@ -247,10 +265,12 @@ public:
 private:
     struct Decode {
         std::shared_ptr<DecodeSession> session;
-        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData, Mpeg2DecodeData, Mpeg4DecodeData> data;
+        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData, Mpeg2DecodeData, Mpeg4DecodeData, JpegDecodeData> data;
         std::vector<DecodeReference> refs;
         H264Slots::PictureId id() const
         {
+            if (std::holds_alternative<JpegDecodeData>(data))
+                return 0;
             if (const auto *vp9 = std::get_if<Vp9DecodeData>(&data))
                 return vp9->id;
             if (const auto *vp8 = std::get_if<Vp8DecodeData>(&data))

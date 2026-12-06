@@ -72,27 +72,16 @@ void huffman_tables(Input segment, JpegDecodeImage &image)
         if (type >= 32 || index >= 4)
             throw std::invalid_argument("invalid JPEG Huffman table selector");
         JpegDecodeHuffman table;
-        int available = 1;
         unsigned symbols = 0;
         for (auto &count : table.counts) {
             count = segment.take();
-            available = 2 * available - count;
-            if (available <= 0)
-                throw std::invalid_argument("oversubscribed JPEG Huffman table or all-ones code");
             symbols += count;
         }
         if (!symbols || symbols > (ac ? 162U : 12U))
             throw std::invalid_argument("unsupported baseline JPEG Huffman symbol count");
-        std::array<bool, 256> used{};
-        for (unsigned i = 0; i < symbols; ++i) {
-            const auto symbol = segment.take();
-            const auto magnitude = symbol & 15;
-            if (used[symbol] || (!ac && symbol > 11) ||
-                (ac && symbol != 0xf0 && symbol && (!magnitude || magnitude > 10)))
-                throw std::invalid_argument("invalid baseline JPEG Huffman symbol");
-            used[symbol] = true;
-            table.symbols.push_back(symbol);
-        }
+        for (unsigned i = 0; i < symbols; ++i)
+            table.symbols.push_back(segment.take());
+        jpeg_validate_decode_huffman(table, ac);
         (ac ? image.tables.ac : image.tables.dc)[index] = std::move(table);
     }
 }
@@ -121,20 +110,7 @@ void frame(Input segment, JpegDecodeImage &image)
     }
     if (segment.remaining())
         throw std::invalid_argument("unexpected bytes in JPEG frame segment");
-    const auto &luma = image.planes[0];
-    if (image.components == 1) {
-        if (luma.horizontal != 1 || luma.vertical != 1)
-            throw std::invalid_argument("unsupported grayscale JPEG sampling");
-        return;
-    }
-    for (unsigned i = 1; i < image.components; ++i)
-        if (image.planes[i].horizontal != 1 || image.planes[i].vertical != 1)
-            throw std::invalid_argument("expected canonical JPEG chroma sampling");
-    if ((luma.horizontal != 1 && luma.horizontal != 2) || (luma.vertical != 1 && luma.vertical != 2))
-        throw std::invalid_argument("unsupported JPEG luma sampling");
-    image.sampling = luma.horizontal == 2 ?
-        (luma.vertical == 2 ? JpegSampling::yuv420 : JpegSampling::yuv422h) :
-        (luma.vertical == 2 ? JpegSampling::yuv422v : JpegSampling::yuv444);
+    image.sampling = jpeg_sampling(image);
 }
 
 void scan(Input segment, JpegDecodeImage &image)
@@ -164,7 +140,7 @@ void scan(Input segment, JpegDecodeImage &image)
         throw std::invalid_argument("unsupported baseline JPEG scan syntax");
 }
 
-void entropy(Input input, JpegDecodeImage &image)
+void entropy(Input input, JpegDecodeImage &image, bool require_eoi)
 {
     image.scan_offset = input.position();
     unsigned next_restart = 0;
@@ -188,10 +164,16 @@ void entropy(Input input, JpegDecodeImage &image)
             throw std::invalid_argument("unexpected marker in JPEG entropy stream");
         next_restart = (next_restart + 1) % 8;
     }
+    if (!require_eoi && input.position() > image.scan_offset) {
+        image.scan_size = input.position() - image.scan_offset;
+        return;
+    }
     throw std::invalid_argument("JPEG entropy stream has no EOI marker");
 }
 
-JpegDecodeTables default_tables()
+} // namespace
+
+JpegDecodeTables jpeg_default_decode_tables()
 {
     const auto standard = jpeg_standard_huffman();
     JpegDecodeTables tables;
@@ -203,7 +185,55 @@ JpegDecodeTables default_tables()
     return tables;
 }
 
-} // namespace
+JpegSampling jpeg_sampling(const JpegDecodeImage &image)
+{
+    if (image.components != 1 && image.components != 3)
+        throw std::invalid_argument("unsupported JPEG component count");
+    const auto &luma = image.planes[0];
+    if (image.components == 1) {
+        if (luma.horizontal != 1 || luma.vertical != 1)
+            throw std::invalid_argument("unsupported grayscale JPEG sampling");
+        return JpegSampling::gray;
+    }
+    for (unsigned i = 1; i < image.components; ++i)
+        if (image.planes[i].horizontal != 1 || image.planes[i].vertical != 1)
+            throw std::invalid_argument("expected canonical JPEG chroma sampling");
+    if ((luma.horizontal != 1 && luma.horizontal != 2) || (luma.vertical != 1 && luma.vertical != 2))
+        throw std::invalid_argument("unsupported JPEG luma sampling");
+    return luma.horizontal == 2 ?
+        (luma.vertical == 2 ? JpegSampling::yuv420 : JpegSampling::yuv422h) :
+        (luma.vertical == 2 ? JpegSampling::yuv422v : JpegSampling::yuv444);
+}
+
+void jpeg_validate_decode_huffman(const JpegDecodeHuffman &table, bool ac)
+{
+    int available = 1;
+    unsigned count = 0;
+    for (auto length : table.counts) {
+        available = 2 * available - length;
+        if (available <= 0)
+            throw std::invalid_argument("oversubscribed JPEG Huffman table or all-ones code");
+        count += length;
+    }
+    if (!count || count > (ac ? 162U : 12U) || count != table.symbols.size())
+        throw std::invalid_argument("invalid baseline JPEG Huffman symbol count");
+    std::array<bool, 256> used{};
+    for (const auto symbol : table.symbols) {
+        const auto magnitude = symbol & 15;
+        if (used[symbol] || (!ac && symbol > 11) ||
+            (ac && symbol != 0xf0 && symbol && (!magnitude || magnitude > 10)))
+            throw std::invalid_argument("invalid baseline JPEG Huffman symbol");
+        used[symbol] = true;
+    }
+}
+
+void jpeg_validate_scan(const std::vector<std::byte> &packet, JpegDecodeImage &image,
+                        std::size_t start, std::size_t length)
+{
+    if (start > packet.size() || length > packet.size() - start)
+        throw std::invalid_argument("invalid JPEG scan buffer bounds");
+    entropy(Input(packet, start, start + length), image, false);
+}
 
 JpegDecodeImage parse_baseline_jpeg(const std::vector<std::byte> &packet, const JpegDecodeTables *previous)
 {
@@ -211,7 +241,7 @@ JpegDecodeImage parse_baseline_jpeg(const std::vector<std::byte> &packet, const 
     if (input.word() != 0xffd8)
         throw std::invalid_argument("missing JPEG SOI marker");
     JpegDecodeImage image;
-    image.tables = previous ? *previous : default_tables();
+    image.tables = previous ? *previous : jpeg_default_decode_tables();
     while (input.remaining()) {
         if (input.take() != 0xff)
             break;
@@ -230,7 +260,7 @@ JpegDecodeImage parse_baseline_jpeg(const std::vector<std::byte> &packet, const 
             break;
         case 0xda:
             scan(segment, image);
-            entropy(input, image);
+            entropy(input, image, true);
             return image;
         default:
             if ((marker < 0xe0 || marker > 0xef) && marker != 0xfe)

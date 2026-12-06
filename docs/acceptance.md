@@ -67,8 +67,12 @@ extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical
 table reuse in a two-picture sequence. Native planes may differ from
 software JPEG IDCT by at most one code value on these fixtures.
 Require one completed NVJPG job per coded picture and reject
-unqualified MCU layouts before submission. VA negotiation and
-application decode are separate gates.
+unqualified MCU layouts before submission. Run
+`tools/check-vaapi-jpeg-decode` to validate stock FFmpeg negotiation
+and readback for the six fixtures, a mixed-header MJPEG stream,
+and a libva client that queues the second image without any table
+buffers. VA and direct NVJPG outputs must agree byte for byte after
+repacking 4:2:0 as NV12.
 
 The VP9 VA gate builds with `-DTEGRA_EXPERIMENTAL_VP9=ON`.
 Run `tools/check-vaapi-vp9-config.py` against both builds, then

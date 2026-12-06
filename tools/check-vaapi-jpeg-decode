@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 9 ]]; then
+    printf 'usage: %s DRIVER_DIR VA_CLIENT FFMPEG OBSERVER SDK_CAPTURE_DIR EXTENDED_FIXTURES DIRECT_RESULTS MIXED_MJPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+client=$(realpath -- "$2")
+ffmpeg=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+reference=$(realpath -- "$5")
+extended=$(realpath -- "$6")
+direct=$(realpath -- "$7")
+mjpeg=$(realpath -- "$8")
+out=$(realpath -m -- "$9")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$client" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+run_traced()
+{
+    local name=$1 cursor status=0
+    shift
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" "$@" \
+        > "$name.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
+        exit 1
+    fi
+    if ((status)); then tail -40 "$name.log" >&2; exit "$status"; fi
+}
+
+for spec in '420 nv12 320x240' '422h yuv422p 320x240' '444 yuv444p 320x240' \
+            'gray gray 320x240' '422v yuv440p 320x240' 'restart nv12 854x480'; do
+    read -r fixture pix size <<< "$spec"
+    input="$reference/$fixture.jpg"
+    if [[ "$fixture" == 422v || "$fixture" == restart ]]; then input="$extended/$fixture.jpg"; fi
+    name="$out/$fixture"
+    run_traced "$name" "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -hwaccel vaapi \
+        -hwaccel_output_format vaapi -hwaccel_device "$node" -c:v mjpeg -i "$input" \
+        -frames:v 1 -vf "hwdownload,format=$pix" -pix_fmt "$pix" -c:v rawvideo -f rawvideo "$name.yuv"
+    test "$("$tools/count-engine-submits" 0xc0 "$name.drm.log")" -eq 1
+    python3 - "$name.yuv" "$direct/$fixture.yuv" "$size" "$pix" <<'PY'
+from pathlib import Path
+import sys
+
+va, direct = (Path(path).read_bytes() for path in sys.argv[1:3])
+width, height = map(int, sys.argv[3].split("x"))
+if sys.argv[4] == "nv12":
+    y = width * height
+    interleaved = bytearray(len(direct))
+    interleaved[:y] = direct[:y]
+    interleaved[y::2] = direct[y:5 * y // 4]
+    interleaved[y + 1::2] = direct[5 * y // 4:]
+    direct = interleaved
+if not va or va != direct:
+    raise SystemExit("VA JPEG output differs from the direct decoder")
+PY
+    sha256sum "$input" "$name.yuv" "$name.drm.log" >> "$out/manifest.txt"
+    printf '%s matches direct NVJPG decode\n' "$fixture"
+done
+
+run_traced "$out/reuse" "$client" "$node" "$reference/420.jpg" "$out/reuse.yuv"
+test "$("$tools/count-engine-submits" 0xc0 "$out/reuse.drm.log")" -eq 2
+cat "$out/420.yuv" "$out/420.yuv" | cmp "$out/reuse.yuv" -
+
+run_traced "$out/mjpeg" "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -hwaccel vaapi \
+    -hwaccel_output_format vaapi -hwaccel_device "$node" -c:v mjpeg -f mjpeg -i "$mjpeg" \
+    -vf hwdownload,format=nv12 -pix_fmt nv12 -c:v rawvideo -f rawvideo "$out/mjpeg.yuv"
+test "$("$tools/count-engine-submits" 0xc0 "$out/mjpeg.drm.log")" -eq 4
+"$ffmpeg" -nostdin -v error -xerror -c:v mjpeg -f mjpeg -i "$mjpeg" -pix_fmt yuvj420p \
+    -c:v rawvideo -f rawvideo "$out/mjpeg.software"
+python3 - "$out/mjpeg.yuv" "$out/mjpeg.software" <<'PY'
+from pathlib import Path
+import sys
+
+va, software = (Path(path).read_bytes() for path in sys.argv[1:])
+stride = 320 * 240
+extent = stride * 3 // 2
+if len(va) != extent * 4 or len(software) != len(va):
+    raise SystemExit("wrong MJPEG decoded extent")
+for offset in range(0, len(va), extent):
+    a = va[offset:offset + extent]
+    b = software[offset:offset + extent]
+    expected = bytearray(b)
+    expected[stride::2] = b[stride:5 * stride // 4]
+    expected[stride + 1::2] = b[5 * stride // 4:]
+    if max(abs(x - y) for x, y in zip(a, expected)) > 1:
+        raise SystemExit("MJPEG decode exceeds the NVJPG IDCT tolerance")
+PY
+sha256sum "$out/reuse.yuv" "$mjpeg" "$out/mjpeg.yuv" "$out/mjpeg.drm.log" >> "$out/manifest.txt"
+printf 'libva table reuse and stock abbreviated MJPEG passed\n'

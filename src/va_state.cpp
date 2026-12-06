@@ -13,6 +13,30 @@ P010Layout p010_layout(Nv12Layout layout)
     return {layout.width, layout.height, layout.stride};
 }
 
+void copy_jpeg_plane(const std::shared_ptr<GemBuffer> &plane, unsigned pitch, unsigned width, unsigned height,
+                     std::byte *dst, unsigned dst_pitch)
+{
+    const auto map = plane->map_cpu();
+    for (unsigned row = 0; row < height; ++row)
+        std::memcpy(dst + row * dst_pitch, map.data() + row * pitch, width);
+}
+
+void jpeg_to_semiplanar(const NvjpgDecoded &jpeg, const std::shared_ptr<GemBuffer> &linear,
+                        unsigned y_pitch, unsigned uv_pitch, unsigned uv_offset)
+{
+    const auto out = linear->map_cpu();
+    const auto &native = jpeg.layout;
+    copy_jpeg_plane(jpeg.y, native.y_pitch, native.width, native.height, out.data(), y_pitch);
+    const auto u = jpeg.u->map_cpu();
+    const auto v = jpeg.v->map_cpu();
+    auto *uv = out.data() + uv_offset;
+    for (unsigned row = 0; row < native.chroma_height; ++row)
+        for (unsigned x = 0; x < native.chroma_width; ++x) {
+            uv[row * uv_pitch + 2 * x] = u.data()[row * native.uv_pitch + x];
+            uv[row * uv_pitch + 2 * x + 1] = v.data()[row * native.uv_pitch + x];
+        }
+}
+
 bool engine_available(const std::shared_ptr<DrmDevice> &device, unsigned engine)
 {
     try {
@@ -62,9 +86,9 @@ void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &l
         tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
     else if (tiled.vp9_encode_chroma)
         vic_.detile_planes_420(tiled.pixels, tiled.vp9_encode_chroma, tiled.layout, linear, layout, region);
-    else if (surface.format == NvencHevcFormat{Pixel420::p012})
+    else if (surface.format == SurfaceFormat{Pixel420::p012})
         vic_.detile_p012(tiled.pixels, tiled.layout, linear, p010_layout(layout), region);
-    else if (surface.format == NvencHevcFormat{Pixel420::p010})
+    else if (surface.format == SurfaceFormat{Pixel420::p010})
         vic_.detile_p010(tiled.pixels, tiled.layout, linear, p010_layout(layout), region);
     else
         vic_.detile_420(tiled.pixels, tiled.layout, linear, layout, region);
@@ -74,7 +98,9 @@ void Display::detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuf
                          Linear444 layout)
 {
     const VicRect region{0, 0, layout.width - 1, layout.height - 1};
-    if (tiled.avc_444)
+    if (tiled.jpeg)
+        jpeg_to_semiplanar(*tiled.jpeg, linear, layout.stride, layout.chroma_stride, layout.luma_size());
+    else if (tiled.avc_444)
         vic_.detile_444(tiled.pixels, {}, *tiled.avc_444, linear, layout, region);
     else
         tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
@@ -109,7 +135,7 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
         staging = allocate(coded);
     const auto input = linear->map_cpu();
     const auto output = staging->map_cpu();
-    const unsigned sample = source.format == NvencHevcFormat{Pixel420::p010} ? 2 : 1;
+    const unsigned sample = source.format == SurfaceFormat{Pixel420::p010} ? 2 : 1;
     const unsigned visible_bytes = visible.width * sample;
     for (unsigned plane = 0; plane < 2; ++plane) {
         const auto src_height = visible.height >> plane;
@@ -230,6 +256,24 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
         }
     }
     return linear;
+}
+
+void Display::download_jpeg(const Surface &surface, Image &image)
+{
+    const auto &layout = image.layout;
+    if (!surface.tiled || !surface.tiled->jpeg)
+        throw std::invalid_argument("JPEG planar surface has no decoded picture");
+    const auto &jpeg = *surface.tiled->jpeg;
+    const auto &native = jpeg.layout;
+    auto *buffer = image.buffer->bytes.data();
+    copy_jpeg_plane(jpeg.y, native.y_pitch, native.width, native.height,
+                    buffer + layout.offsets[0], layout.pitches[0]);
+    if (jpeg.u) {
+        copy_jpeg_plane(jpeg.u, native.uv_pitch, native.chroma_width, native.chroma_height,
+                        buffer + layout.offsets[1], layout.pitches[1]);
+        copy_jpeg_plane(jpeg.v, native.uv_pitch, native.chroma_width, native.chroma_height,
+                        buffer + layout.offsets[2], layout.pitches[2]);
+    }
 }
 
 void Display::download_image(const Surface &surface, Buffer &image, unsigned row_bytes)
@@ -368,7 +412,7 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     const auto &source = *picture.destination;
     auto reconstructed = surfaces.lookup(input.picture->decoded_curr_pic.picture_id);
     auto &session = *picture.encode;
-    const auto parameters = input.finish(*sequence, source.format, source.layout.width,
+    const auto parameters = input.finish(*sequence, source.hevc_format(), source.layout.width,
                                          source.layout.height, picture.encode_frame_rate.value_or(0));
     const auto align32 = [](unsigned extent) { return (extent + 31) & ~31U; };
     if (!reconstructed || reconstructed == picture.destination || reconstructed->format != source.format ||
@@ -397,6 +441,25 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
         session.frame_num = parameters.poc;
     }
     return result;
+}
+
+VAStatus Display::enqueue_jpeg_decode(Picture &picture)
+{
+    auto data = picture.jpeg->finish();
+    const auto &image = data.image;
+    const auto &surface = *picture.destination;
+    const bool dims = surface.layout.width == image.width && surface.layout.height == image.height;
+    SurfaceFormat format;
+    switch (image.sampling) {
+    case JpegSampling::gray: format = PixelJpeg::gray; break;
+    case JpegSampling::yuv420: format = Pixel420::nv12; break;
+    case JpegSampling::yuv422h: format = PixelJpeg::yuv422h; break;
+    case JpegSampling::yuv422v: format = PixelJpeg::yuv422v; break;
+    case JpegSampling::yuv444: format = Pixel444::nv24; break;
+    }
+    if (!dims || surface.format != format)
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    return queue({{}, picture.destination, Decode{picture.decode, std::move(data), {}}, {}, {}});
 }
 
 VAStatus Display::enqueue_jpeg_encode(Picture &picture)
@@ -464,6 +527,8 @@ VAStatus Display::enqueue_vp9_encode(Picture &picture)
 
 VAStatus Display::retain_decode_references(Picture &picture)
 {
+    if (picture.jpeg)
+        return VA_STATUS_SUCCESS;
     std::vector<VASurfaceID> ids;
     if (picture.h264) {
         for (const auto &ref : picture.h264->references())
@@ -556,7 +621,7 @@ VAStatus Display::enqueue_referenced(Picture &picture, Data data)
 VAStatus Display::enqueue_vp9(Picture &picture, Vp9DecodeData data)
 {
     const auto pixels = picture.destination->format;
-    const auto depth = pixels == NvencHevcFormat{Pixel420::p012} ? 12U : pixels == NvencHevcFormat{Pixel420::p010} ? 10U : 8U;
+    const auto depth = pixels == SurfaceFormat{Pixel420::p012} ? 12U : pixels == SurfaceFormat{Pixel420::p010} ? 10U : 8U;
     if (data.parameters.bit_depth != depth)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     return enqueue_referenced(picture, std::move(data));
@@ -784,7 +849,23 @@ void Display::process()
             const auto failed = job.decode ? VA_STATUS_ERROR_DECODING_ERROR :
                 job.encode ? VA_STATUS_ERROR_ENCODING_ERROR : VA_STATUS_ERROR_OPERATION_FAILED;
             try {
-                if (job.decode) {
+                if (job.decode && std::holds_alternative<JpegDecodeData>(job.decode->data)) {
+                    auto &jpeg = std::get<JpegDecodeData>(job.decode->data);
+                    auto &session = *job.decode->session;
+                    merge_jpeg_decode_tables(jpeg.image, session.jpeg_tables ? *session.jpeg_tables : jpeg_default_decode_tables());
+                    NvjpgDecoder decoder(device);
+                    auto decoded = decoder.decode(jpeg.packet, jpeg.image);
+                    if (jpeg.image.sampling == JpegSampling::yuv420) {
+                        output = allocate(job.destination->layout);
+                        const auto layout = job.destination->layout;
+                        jpeg_to_semiplanar(decoded, output, layout.stride, layout.stride,
+                                           layout.stride * layout.height);
+                    } else {
+                        tiled.emplace();
+                        tiled->jpeg = std::make_shared<NvjpgDecoded>(std::move(decoded));
+                    }
+                    session.jpeg_tables = std::move(jpeg.image.tables);
+                } else if (job.decode) {
                     tiled = decode(*job.decode);
                 } else if (job.encode &&
                            std::holds_alternative<JpegEncodeParameters>(job.encode->parameters)) {
@@ -828,7 +909,7 @@ void Display::process()
                         session.encode_upload.reset();
                         session.hevc_encoder.reset();
                         session.hevc_encoder = std::make_unique<NvencHevc>(
-                            device, params.width, params.height, source.format, params.level);
+                            device, params.width, params.height, source.hevc_format(), params.level);
                         session.encoder_width = params.width;
                         session.encoder_height = params.height;
                         session.hevc_level = params.level;
@@ -910,7 +991,7 @@ void Display::process()
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
                     if (source.tiled) {
                         detile(source, output, target, region);
-                    } else if (source.format == NvencHevcFormat{Pixel420::p010}) {
+                    } else if (source.format == SurfaceFormat{Pixel420::p010}) {
                         vic_.blit_p010(source.backing, p010_layout(source.layout), output,
                                       p010_layout(target), region);
                     } else {

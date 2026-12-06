@@ -714,3 +714,29 @@ Reference traces and inputs are under
 and the additional inputs are named `422v.jpg` and `restart.jpg`
 under the directory named by `current-nvjpg-decode-extended`.
 [NVJPG firmware definitions](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328553.html)
+
+### VA-API JPEG decode
+
+JPEG VLD and EncPicture share the same profile and are enabled
+when the NVJPG channel opens. VLD accepts baseline single-scan
+JPEG parameters and entropy data. The worker applies each valid
+table update in submission order and keeps the resulting tables
+only after the picture completes successfully. The entropy
+buffer accepts input with or without EOI because VA clients may
+submit just the scan. The packed hardware submission always
+includes EOI.
+
+Output is NV12 for 4:2:0 and native Y800, 422H, 422V, or 444P for
+the other qualified sampling layouts. The 4:2:0 frontend combines
+the two native chroma planes in a single CPU copy. Native planar
+surfaces retain their NVJPG-backed GEM allocations until release.
+VA synchronizes image access through the existing surface and
+worker synchronization.
+
+Stock FFmpeg decoded all six direct fixtures with byte-exact
+agreement after repacking the direct 4:2:0 reference as NV12.
+Its mixed-header four-picture MJPEG stream remained within one
+code value of independent software decode. The libva client
+queues an image with tables and then a second image without
+table buffers. Both complete on NVJPG and remain readable after
+context destruction.

@@ -34,6 +34,12 @@ struct JpegDecodeImage {
     JpegDecodeTables tables;
 };
 
+JpegDecodeTables jpeg_default_decode_tables();
+JpegSampling jpeg_sampling(const JpegDecodeImage &image);
+void jpeg_validate_decode_huffman(const JpegDecodeHuffman &table, bool ac);
+void jpeg_validate_scan(const std::vector<std::byte> &packet, JpegDecodeImage &image,
+                        std::size_t start, std::size_t length);
+
 JpegDecodeImage parse_baseline_jpeg(const std::vector<std::byte> &packet,
                                     const JpegDecodeTables *previous = nullptr);
 
