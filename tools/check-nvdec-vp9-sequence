@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 6 || ! $6 =~ ^(0|12)$ ]]; then
-    printf 'usage: %s PROBE DRM_OBSERVER VENDOR_CAPTURE IVF_DIRECTORY NEW_DISK_OUTPUT_DIR EXPECTED_BACKWARD_ADAPTATIONS_0_OR_12\n' "$0" >&2
+if [[ $# -lt 6 || $# -gt 9 ]]; then
+    printf 'usage: %s PROBE DRM_OBSERVER VENDOR_CAPTURE IVF_DIRECTORY NEW_DISK_OUTPUT_DIR ADAPTATIONS [CODED_FRAMES [VISIBLE_FRAMES [SOFTWARE_DIR]]]\n' "$0" >&2
     exit 2
 fi
 probe=$(realpath -- "$1")
@@ -10,6 +10,13 @@ capture=$(realpath -- "$3")
 fixtures=$(realpath -- "$4")
 out=$(realpath -m -- "$5")
 expected_adaptations=$6
+coded=${7:-12}
+visible=${8:-$coded}
+software=$(realpath -- "${9:-$capture}")
+if [[ ! $expected_adaptations =~ ^[0-9]+$ || ! $coded =~ ^[1-9][0-9]*$ || ! $visible =~ ^[0-9]+$ ]]; then
+    printf 'expected numeric VP9 frame counts\n' >&2
+    exit 2
+fi
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 tools=$(dirname "$(realpath -- "$0")")
 mkdir -m 700 -- "$out" "$out/tmp"
@@ -22,17 +29,18 @@ export TMPDIR="$out/tmp"
 
 for depth in 8 10; do
     run="$out/vp9-$depth"
-    python3 - "$capture/vp9-$depth.drm.log" "$run" <<'PY'
+    python3 - "$capture/vp9-$depth.drm.log" "$run" "$coded" <<'PY'
 from pathlib import Path
 import sys
 
-trace, target = map(Path, sys.argv[1:])
+trace, target = map(Path, sys.argv[1:3])
+coded = int(sys.argv[3])
 lines = trace.read_text().splitlines()
 for record, size, name in (("probabilities.before", 3744, ".vendor-probabilities"),
                            ("counts.after", 13264, ".vendor-counters")):
     tables = [bytes.fromhex(line.split(" data ", 1)[1]) for line in lines if f" {record} " in line]
-    if len(tables) != 12 or any(len(table) != size for table in tables):
-        raise SystemExit(f"expected 12 complete vendor {record} records")
+    if len(tables) != coded or any(len(table) != size for table in tables):
+        raise SystemExit(f"expected {coded} complete vendor {record} records")
     target.with_suffix(name).write_bytes(b"".join(tables))
 PY
     "$probe" --counters "$run.vendor-counters" "$fixtures/$depth.ivf" \
@@ -49,9 +57,10 @@ PY
         printf 'observer inserted a fence wait in the direct decode\n' >&2
         exit 1
     fi
-    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 12
-    test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 12
-    cmp "$run.direct" "$capture/vp9-$depth.software"
-    sha256sum "$run.direct" "$capture/vp9-$depth.software" "$run.probabilities" "$run.drm.log" >> "$out/manifest.txt"
-    printf '%s-bit VP9 output matches software and replay matches vendor tables for all 12 pictures\n' "$depth"
+    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq "$coded"
+    test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq "$visible"
+    cmp "$run.direct" "$software/vp9-$depth.software"
+    sha256sum "$run.direct" "$software/vp9-$depth.software" "$run.probabilities" "$run.drm.log" >> "$out/manifest.txt"
+    printf '%s-bit VP9 decoded %s pictures, presented %s, and matched software pixels and vendor entropy replay\n' \
+        "$depth" "$coded" "$visible"
 done

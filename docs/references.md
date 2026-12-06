@@ -478,3 +478,45 @@ on both planes. Its nearby 864×480 control in
 `vp9-width-control-20261205T235048Z/` matches software at both depths.
 The direct-driver result establishes a working path for the measured
 854-wide case. It does not locate the vendor failure.
+
+### VP9 hidden pictures, packet indexes and repeated presentation
+
+The packet path validates the entire superframe index, picture headers,
+reference-slot transitions, tile bounds and Boolean syntax before the
+first submission. The duplicate marker bytes must agree and member
+lengths must cover the payload exactly. A final marker without its
+matching opening marker is rejected since conforming bare VP9 frames
+cannot end in that byte range. A disposable default entropy context
+suffices to check bit consumption. The real submission remaps
+probabilities using the live context after each completed member.
+Runtime failure after a committed prefix clears the prediction chain
+and requires a new key picture. An ambiguous fence leaves all affected
+allocations pinned. [VP9 superframe specification](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf#page=166)
+
+A hidden picture updates the slots, entropy and previous-coded-picture
+motion state. A show-existing header takes a reference to its slot's
+decoded generation for presentation, with no NVDEC job or changes to
+coded-picture state. One packet can present multiple pictures. Each
+retains its own backing even if a subsequent member refreshes its slot.
+[libvpx decode state](https://github.com/webmproject/libvpx/blob/main/vp9/decoder/vp9_decoder.c#L445-L456)
+
+`vp9-altref-20261205T235314Z/final-qualification/` records 52 coded
+pictures and 48 presentations at each depth in the original 320×240
+streams. The four hidden alternate-reference pictures per stream
+exercise entropy contexts 0 and 1, alternate reference sign bias and
+compound prediction selection. Adding two show-existing commands per
+depth, both within a superframe and as a standalone packet, increases
+the presentation count to 50 with the same 52 NVDEC jobs. The 50
+presentations match both native FFmpeg and libvpx byte for byte. Offline
+counter replay continues to match all 52 vendor tables at each depth.
+The recovery gate inserts a superframe with a good first member and
+a bad Boolean padding bit in the second. It sees exactly the original
+12 NVDEC jobs and 12 pixel-identical presentations at each depth.
+
+The reference capture in `vp9-segmented-reference-20261205T235955Z/`
+records 24 segmented pictures. Both depths exercise a new segment
+map, reuse of the previous map, and a temporal map update. The vendor
+pixels diverge from native FFmpeg and libvpx, which agree exactly.
+The setup and traces remain usable to investigate the segmentation
+transport. Direct segmentation, intra-only frames and the VA-API
+entry point remain open.

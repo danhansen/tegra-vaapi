@@ -65,27 +65,17 @@ unsigned read_transform_mode(const std::vector<std::byte> &bytes, const Vp9Frame
     return mode == 3 ? mode + unsigned(bools.read()) : mode;
 }
 
-bool has_superframe_index(const std::vector<std::byte> &bytes)
+unsigned superframe_marker(const std::vector<std::byte> &bytes)
 {
+    if (bytes.empty())
+        throw std::invalid_argument("empty VP9 packet");
     const auto marker = std::to_integer<unsigned>(bytes.back());
     if ((marker & 0xe0) != 0xc0)
-        return false;
-    const auto count = (marker & 7) + 1;
-    const auto magnitude = ((marker >> 3) & 3) + 1;
-    const auto index_bytes = 2 + count * magnitude;
+        return 0;
+    const auto index_bytes = 2 + ((marker & 7) + 1) * (((marker >> 3) & 3) + 1);
     if (bytes.size() < index_bytes || bytes[bytes.size() - index_bytes] != bytes.back())
-        return false;
-    std::size_t cursor = bytes.size() - index_bytes + 1;
-    std::uint64_t sum = 0;
-    for (unsigned frame = 0; frame < count; ++frame) {
-        std::uint32_t length = 0;
-        for (unsigned shift = 0; shift < magnitude; ++shift)
-            length |= std::to_integer<std::uint32_t>(bytes[cursor++]) << (shift * 8);
-        if (!length)
-            return false;
-        sum += length;
-    }
-    return sum == bytes.size() - index_bytes;
+        throw std::invalid_argument("VP9 packet ends in an unmatched superframe marker");
+    return marker;
 }
 
 void parse_segment(Bits &bits, Vp9Frame &frame)
@@ -146,10 +136,36 @@ void parse_tiles(const std::vector<std::byte> &bytes, Vp9Frame &frame)
 }
 }  // namespace
 
+std::vector<Vp9PacketFrame> split_vp9_packet(const std::vector<std::byte> &bytes)
+{
+    const auto marker = superframe_marker(bytes);
+    if (!marker)
+        return {{0, bytes.size()}};
+    const auto count = (marker & 7) + 1;
+    const auto magnitude = ((marker >> 3) & 3) + 1;
+    const auto payload = bytes.size() - (2 + count * magnitude);
+    auto index = payload + 1;
+    std::size_t offset = 0;
+    std::vector<Vp9PacketFrame> frames;
+    frames.reserve(count);
+    for (unsigned frame = 0; frame < count; ++frame) {
+        std::uint32_t length = 0;
+        for (unsigned byte = 0; byte < magnitude; ++byte)
+            length |= std::to_integer<std::uint32_t>(bytes[index++]) << (byte * 8);
+        if (!length || length > payload - offset)
+            throw std::invalid_argument("VP9 superframe length exceeds packet payload");
+        frames.push_back({offset, length});
+        offset += length;
+    }
+    if (offset != payload)
+        throw std::invalid_argument("VP9 superframe index leaves unused packet bytes");
+    return frames;
+}
+
 Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9ReferenceMap &references,
                         const Vp9Frame *previous)
 {
-    if (bytes.empty() || has_superframe_index(bytes))
+    if (superframe_marker(bytes))
         throw std::invalid_argument("expected a single VP9 frame without a superframe index");
     Bits bits(bytes);
     if (bits.read(2) != 2)
@@ -159,8 +175,24 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
     frame.profile = profile_low | (bits.read(1) << 1);
     if (frame.profile != 0 && frame.profile != 2)
         throw std::invalid_argument("unsupported VP9 profile");
-    if (bits.flag())
-        throw std::invalid_argument("VP9 show-existing frame is outside this parser");
+    if (bits.flag()) {
+        const auto index = bits.read(3);
+        const auto &ref = references[index];
+        if (!ref.width || !ref.height || ref.profile != frame.profile)
+            throw std::invalid_argument("VP9 show-existing frame refers to an unavailable or mismatched picture");
+        if (bits.end_header() != bytes.size())
+            throw std::invalid_argument("VP9 show-existing frame contains extra payload");
+        frame.display_reference = index;
+        frame.key = false;
+        frame.show_frame = true;
+        frame.refresh_refs = 0;
+        frame.width = frame.render_width = ref.width;
+        frame.height = frame.render_height = ref.height;
+        frame.depth = ref.depth;
+        frame.color_space = ref.color_space;
+        frame.full_range = ref.full_range;
+        return frame;
+    }
     frame.key = !bits.flag();
     frame.show_frame = bits.flag();
     frame.error_resilient = bits.flag();

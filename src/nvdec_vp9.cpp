@@ -17,6 +17,7 @@ constexpr unsigned read = DRM_TEGRA_CHANNEL_MAP_READ;
 constexpr unsigned rw = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 constexpr unsigned sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
 
+constexpr unsigned max_frame_bytes = 1572864 - page;
 constexpr unsigned probability_bytes = 3744, count_bytes = 16384, tile_bytes = 1792;
 
 std::size_t align(std::size_t value, unsigned boundary)
@@ -36,7 +37,7 @@ struct Geometry {
                               (width == 854 && height == 480 && frame.tile_columns_log2 == 1) ||
                               (width == 1280 && height == 720 && frame.tile_columns_log2 == 2);
         if (!measured || (frame.depth != 8 && frame.depth != 10) ||
-            frame.tile_rows_log2 || frame.segmented || !frame.show_frame || frame.uv_ac != frame.uv_dc)
+            frame.tile_rows_log2 || frame.segmented || frame.uv_ac != frame.uv_dc)
             throw std::invalid_argument("VP9 picture outside the observed Xavier transport geometry");
     }
 
@@ -53,6 +54,17 @@ struct Geometry {
                 false, ten ? Pixel420::p010 : Pixel420::nv12};
     }
 };
+
+void validate_picture(const Vp9Frame &frame, const Vp9ReferenceMap &references)
+{
+    if (frame.display_reference)
+        return;
+    const Geometry geometry(frame);
+    if (!frame.key)
+        for (const auto index : frame.references)
+            if (references[index].width != geometry.width || references[index].height != geometry.height)
+                throw std::invalid_argument("VP9 scaled inter references are outside the observed transport");
+}
 
 struct Buffer {
     std::shared_ptr<GemBuffer> pixels;
@@ -188,11 +200,12 @@ struct NvdecVp9::Workspace {
 };
 
 struct NvdecVp9::Output {
+    BlockLinear420 layout;
     Buffer picture;
 
     Output(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
            BlockLinear420 layout)
-        : picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw) {}
+        : layout(layout), picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw) {}
 };
 
 struct NvdecVp9::StreamState {
@@ -216,24 +229,102 @@ NvdecVp9::~NvdecVp9() = default;
 
 Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet)
 {
-    return decode_packet(packet, true);
-}
-
-Vp9Decoded NvdecVp9::decode(const std::vector<std::byte> &packet)
-{
-    return decode_packet(packet, false);
-}
-
-Vp9Decoded NvdecVp9::decode_packet(const std::vector<std::byte> &packet, bool key_only)
-{
-    if (packet.size() > 1572864 - page)
+    if (packet.size() > max_frame_bytes)
         throw std::invalid_argument("VP9 input exceeds the calibrated stream allocation");
+    std::lock_guard lock(mutex_);
+    if (pending_)
+        throw std::logic_error("previous VP9 submission did not complete cleanly");
+    auto frame = parse_vp9_keyframe(packet);
+    return decode_picture(packet, std::move(frame));
+}
+
+Vp9Decoded NvdecVp9::display_reference(unsigned slot) const
+{
+    const auto &previous = state_->pictures[slot];
+    return {previous->picture.pixels, previous->layout, 0, 0};
+}
+
+std::vector<Vp9Decoded> NvdecVp9::decode(const std::vector<std::byte> &packet)
+{
+    const auto slices = split_vp9_packet(packet);
+    for (const auto &slice : slices)
+        if (slice.bytes > max_frame_bytes)
+            throw std::invalid_argument("VP9 input exceeds the calibrated stream allocation");
+
     std::lock_guard lock(mutex_);
     if (pending_)
         throw std::logic_error("previous VP9 submission did not complete cleanly");
     auto &state = *state_;
     const auto previous = state.previous ? &*state.previous : nullptr;
-    auto frame = key_only ? parse_vp9_keyframe(packet) : parse_vp9_frame(packet, state.geometry, previous);
+    std::vector<Vp9Decoded> visible;
+    visible.reserve(slices.size());
+    bool completed_picture = false;
+    const auto submit_member = [&](const std::vector<std::byte> &bytes, Vp9Frame frame) {
+        if (frame.display_reference) {
+            visible.push_back(display_reference(*frame.display_reference));
+        } else {
+            const auto show = frame.show_frame;
+            auto picture = decode_picture(bytes, std::move(frame));
+            completed_picture = true;
+            if (show)
+                visible.push_back(std::move(picture));
+        }
+    };
+    if (slices.size() == 1 && slices.front().bytes == packet.size()) {
+        auto frame = parse_vp9_frame(packet, state.geometry, previous);
+        validate_picture(frame, state.geometry);
+        submit_member(packet, std::move(frame));
+        return visible;
+    }
+
+    // Validate every member before submission. A disposable default context
+    // is sufficient to consume the Boolean header. Only the remapped
+    // probability values depend on earlier NVDEC counters.
+    struct Member {
+        std::vector<std::byte> packet;
+        Vp9Frame frame;
+    };
+    std::vector<Member> members;
+    members.reserve(slices.size());
+    auto slots = state.geometry;
+    const Vp9ForwardContexts syntax;
+    const Vp9Frame *preceding = previous;
+    for (const auto &slice : slices) {
+        const auto start = packet.begin() + slice.offset;
+        std::vector<std::byte> bytes(start, start + slice.bytes);
+        auto frame = parse_vp9_frame(bytes, slots, preceding);
+        validate_picture(frame, slots);
+        if (!frame.display_reference)
+            syntax.prepare(bytes, frame);
+        members.push_back({std::move(bytes), std::move(frame)});
+        const auto &next = members.back().frame;
+        if (!next.display_reference) {
+            for (unsigned slot = 0; slot < slots.size(); ++slot)
+                if (next.refresh_refs & (1U << slot))
+                    slots[slot] = vp9_reference_geometry(next);
+            preceding = &next;
+        }
+    }
+    try {
+        for (auto &member : members)
+            submit_member(member.packet, std::move(member.frame));
+    } catch (...) {
+        // A completed prefix may have changed motion scratch. Require a
+        // new key picture after failure. For an unresolved fence, keep the
+        // allocations pinned as in the single-picture error path.
+        if (completed_picture && !pending_) {
+            state = {};
+            work_.reset();
+        }
+        throw;
+    }
+    return visible;
+}
+
+Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Frame frame)
+{
+    auto &state = *state_;
+    const auto previous = state.previous ? &*state.previous : nullptr;
     const Geometry geometry(frame);
     const auto layout = geometry.layout(frame.depth == 10);
     const auto probabilities = state.contexts.prepare(packet, frame);
@@ -247,9 +338,6 @@ Vp9Decoded NvdecVp9::decode_packet(const std::vector<std::byte> &packet, bool ke
     if (!frame.key) {
         for (unsigned ref = 0; ref < references.size(); ++ref) {
             const auto slot = frame.references[ref];
-            const auto &ref_geometry = state.geometry[slot];
-            if (ref_geometry.width != geometry.width || ref_geometry.height != geometry.height)
-                throw std::invalid_argument("VP9 scaled inter references are outside the observed transport");
             const auto earlier = references.begin() + ref;
             const auto &picture = state.pictures[slot];
             if (std::find(references.begin(), earlier, picture) == earlier)

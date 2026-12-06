@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s PROBE DRM_OBSERVER KEY_CAPTURE SEQUENCE_CAPTURE IVF_DIRECTORY NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+keys=$(realpath -- "$3")
+capture=$(realpath -- "$4")
+fixtures=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+tools=$(dirname "$(realpath -- "$0")")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+
+for depth in 8 10; do
+    stem="$out/vp9-$depth"
+    python3 -B - "$tools/add-vp9-show-existing.py" "$keys" "$depth" "$stem.bad-packet" <<'PACKET'
+from pathlib import Path
+import json
+import runpy
+import sys
+
+script, capture, depth, output = sys.argv[1:]
+path = Path(capture)
+data = (path / f"key-{depth}.vp9").read_bytes()
+parsed = json.loads((path / "validated-keyframes.json").read_text())[depth]["parser"]
+padding = parsed["header"] + parsed["compressed"] - 1
+if data[padding] & 1:
+    raise ValueError("fixture has no zero Boolean padding bit to flip")
+bad = bytearray(data)
+bad[padding] |= 1
+Path(output).write_bytes(runpy.run_path(script)["bundle"]([data, bytes(bad)]))
+PACKET
+    timeout -k 2 30 env -u TEGRA_DRM_BUFFERS LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" \
+        "$probe" --decode "$node" "$fixtures/$depth.ivf" "$stem.bad-packet" \
+        > "$stem.direct" 2> "$stem.log" || { cat "$stem.log" >&2; exit 1; }
+    grep -Fxq 'rejected inserted packet: nonzero VP9 compressed-header padding' "$stem.log"
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 12
+    cmp "$stem.direct" "$capture/vp9-$depth.software"
+    printf '%s-bit VP9 rejected the malformed superframe without submitting work or losing its references\n' "$depth"
+done

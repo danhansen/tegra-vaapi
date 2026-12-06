@@ -29,9 +29,8 @@ struct Hardware {
     explicit Hardware(const char *node)
         : device(std::make_shared<tegra::DrmDevice>(node)), decoder(device), vic(device) {}
 
-    void write_picture(const std::vector<std::byte> &packet)
+    void write_picture(const tegra::Vp9Decoded &frame)
     {
-        const auto frame = decoder.decode(packet);
         const auto &layout = frame.layout;
         const bool ten = layout.format == tegra::Pixel420::p010;
         const unsigned row_bytes = layout.width * (ten ? 2 : 1);
@@ -51,7 +50,8 @@ struct Hardware {
     std::shared_ptr<tegra::GemBuffer> destination;
 };
 
-int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr)
+int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr,
+         const std::vector<std::byte> *rejected_packet = nullptr)
 {
     std::ifstream stream(path, std::ios::binary);
     std::array<char, 32> container{};
@@ -64,6 +64,22 @@ int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr
     tegra::Vp9ReferenceMap references{};
     std::optional<tegra::Vp9Frame> previous;
     unsigned frames = 0, adapted_frames = 0;
+    const auto replay = [&](const std::vector<std::byte> &bytes) {
+        auto frame = tegra::parse_vp9_frame(bytes, references, previous ? &*previous : nullptr);
+        if (frame.display_reference)
+            return;
+        const auto probabilities = contexts.prepare(bytes, frame);
+        tegra::Vp9EntropyCounts counts;
+        if (counters && !counters->read(reinterpret_cast<char *>(counts.data()), counts.size()))
+            throw std::invalid_argument("missing VP9 counter table for a coded picture");
+        contexts.commit(frame, probabilities, counters ? &counts : nullptr);
+        adapted_frames += !frame.frame_parallel && frame.refresh_context;
+        for (unsigned index = 0; index < references.size(); ++index)
+            if (frame.refresh_refs & (1U << index))
+                references[index] = tegra::vp9_reference_geometry(frame);
+        previous = std::move(frame);
+        write_bytes(probabilities.table.data(), probabilities.table.size());
+    };
     while (stream.peek() != std::char_traits<char>::eof()) {
         std::array<unsigned char, 12> header{};
         stream.read(reinterpret_cast<char *>(header.data()), header.size());
@@ -74,20 +90,29 @@ int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr
         if (!stream.read(reinterpret_cast<char *>(bytes.data()), bytes.size()))
             throw std::invalid_argument("truncated IVF packet");
         if (hardware) {
-            hardware->write_picture(bytes);
+            for (const auto &picture : hardware->decoder.decode(bytes))
+                hardware->write_picture(picture);
+            if (!frames && rejected_packet) {
+                bool rejected = false;
+                try {
+                    hardware->decoder.decode(*rejected_packet);
+                } catch (const std::invalid_argument &failure) {
+                    std::cerr << "rejected inserted packet: " << failure.what() << '\n';
+                    rejected = true;
+                }
+                if (!rejected)
+                    throw std::runtime_error("invalid VP9 packet was not rejected during preflight");
+            }
         } else {
-            auto frame = tegra::parse_vp9_frame(bytes, references, previous ? &*previous : nullptr);
-            const auto probabilities = contexts.prepare(bytes, frame);
-            tegra::Vp9EntropyCounts counts;
-            if (counters && !counters->read(reinterpret_cast<char *>(counts.data()), counts.size()))
-                throw std::invalid_argument("missing VP9 counter table for an IVF packet");
-            contexts.commit(frame, probabilities, counters ? &counts : nullptr);
-            adapted_frames += !frame.frame_parallel && frame.refresh_context;
-            for (unsigned index = 0; index < references.size(); ++index)
-                if (frame.refresh_refs & (1U << index))
-                    references[index] = tegra::vp9_reference_geometry(frame);
-            previous = std::move(frame);
-            write_bytes(probabilities.table.data(), probabilities.table.size());
+            const auto members = tegra::split_vp9_packet(bytes);
+            if (members.size() == 1 && members.front().bytes == bytes.size()) {
+                replay(bytes);
+            } else {
+                for (const auto &range : members) {
+                    const auto begin = bytes.begin() + range.offset;
+                    replay({begin, begin + range.bytes});
+                }
+            }
         }
         ++frames;
     }
@@ -112,15 +137,26 @@ int main(int argc, char **argv)
                 throw std::invalid_argument("could not open the VP9 counter file");
             return dump(argv[3], nullptr, &counters);
         }
-        if (argc == 4 && std::string_view(argv[1]) == "--decode") {
+        if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--decode") {
             std::ifstream soc("/sys/devices/soc0/soc_id");
             unsigned id = 0;
             if (!(soc >> id) || id != 25)
                 throw std::runtime_error("this probe requires Tegra194");
+            std::vector<std::byte> rejected;
+            if (argc == 5) {
+                std::ifstream packet(argv[4], std::ios::binary | std::ios::ate);
+                const auto length = packet.tellg();
+                if (length <= 0 || length > (1U << 24))
+                    throw std::invalid_argument("invalid VP9 rejection fixture length");
+                rejected.resize(static_cast<std::size_t>(length));
+                packet.seekg(0);
+                if (!packet.read(reinterpret_cast<char *>(rejected.data()), length))
+                    throw std::invalid_argument("could not load the VP9 rejection fixture");
+            }
             Hardware hardware(argv[2]);
-            return dump(argv[3], &hardware);
+            return dump(argv[3], &hardware, nullptr, argc == 5 ? &rejected : nullptr);
         }
-        std::cerr << "usage: tegra-vp9-forward-contexts [--decode DRM_NODE | --counters COUNTER_FILE] input.ivf > output.bin\n";
+        std::cerr << "usage: tegra-vp9-forward-contexts [--decode DRM_NODE | --counters COUNTER_FILE] input.ivf [REJECT_AFTER_FIRST] > output.bin\n";
         return 2;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

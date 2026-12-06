@@ -4,6 +4,8 @@
 
 namespace tegra {
 
+struct Vp9Frame;
+
 class Vp9Decoded {
 public:
     const BlockLinear420 layout;
@@ -29,14 +31,16 @@ public:
     explicit NvdecVp9(std::shared_ptr<const DrmDevice> device);
     ~NvdecVp9();
 
-    Vp9Decoded decode(const std::vector<std::byte> &packet);
+    // A packet can present zero, one, or several pictures in display order.
+    std::vector<Vp9Decoded> decode(const std::vector<std::byte> &packet);
     Vp9Decoded decode_keyframe(const std::vector<std::byte> &packet);
 
 private:
     struct Workspace;
     struct Output;
     struct StreamState;
-    Vp9Decoded decode_packet(const std::vector<std::byte> &packet, bool key_only);
+    Vp9Decoded decode_picture(const std::vector<std::byte> &packet, Vp9Frame frame);
+    Vp9Decoded display_reference(unsigned slot) const;
 
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;

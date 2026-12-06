@@ -2,9 +2,16 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace tegra {
+
+struct Vp9PacketFrame {
+    std::size_t offset, bytes;
+};
+
+std::vector<Vp9PacketFrame> split_vp9_packet(const std::vector<std::byte> &bytes);
 
 struct Vp9Tile {
     std::size_t offset, bytes;
@@ -20,6 +27,7 @@ struct Vp9Frame {
     unsigned profile = 0, depth = 8, width = 0, height = 0;
     unsigned render_width = 0, render_height = 0, color_space = 0;
     bool key = true, full_range = false, show_frame = false, error_resilient = false;
+    std::optional<unsigned> display_reference;
     bool high_precision_mv = false;
     unsigned interpolation_filter = 0, refresh_refs = 255, reset_context = 0;
     std::array<unsigned, 3> references{};
@@ -49,7 +57,7 @@ struct Vp9ReferenceGeometry {
 using Vp9ReferenceMap = std::array<Vp9ReferenceGeometry, 8>;
 
 // Parse a full Profile 0/2 frame against a snapshot of the committed stream
-// state. Show-existing and intra-only pictures need separate state handling.
+// state. A show-existing header identifies the logical slot to present.
 Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9ReferenceMap &references,
                         const Vp9Frame *previous = nullptr);
 Vp9Frame parse_vp9_keyframe(const std::vector<std::byte> &bytes);

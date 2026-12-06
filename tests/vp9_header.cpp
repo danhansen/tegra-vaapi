@@ -75,6 +75,37 @@ int main()
             frame.tiles[0].bytes != 2 || frame.tiles[1].bytes != 1 ||
             frame.tiles[0].offset != frame.header_bytes + frame.compressed_bytes + 4)
             return 1;
+        auto indexed = packet;
+        indexed.insert(indexed.end(), {std::byte{0x89}, std::byte{0xc1},
+                                       static_cast<std::byte>(packet.size()), std::byte{1}, std::byte{0xc1}});
+        const auto ranges = tegra::split_vp9_packet(indexed);
+        if (ranges.size() != 2 || ranges[0].offset != 0 || ranges[0].bytes != packet.size() ||
+            ranges[1].offset != packet.size() || ranges[1].bytes != 1)
+            return 1;
+        reject([&] { tegra::parse_vp9_keyframe(indexed); });
+        auto unmatched = indexed;
+        unmatched[unmatched.size() - 4] = std::byte{0};
+        reject([&] { tegra::split_vp9_packet(unmatched); });
+        auto zero = indexed;
+        zero[zero.size() - 2] = std::byte{0};
+        reject([&] { tegra::split_vp9_packet(zero); });
+        auto oversized = indexed;
+        oversized[oversized.size() - 2] = std::byte{2};
+        reject([&] { tegra::split_vp9_packet(oversized); });
+        auto undersized = indexed;
+        undersized[undersized.size() - 3] = static_cast<std::byte>(packet.size() - 1);
+        reject([&] { tegra::split_vp9_packet(undersized); });
+
+        tegra::Vp9ReferenceMap slots{};
+        slots[1] = tegra::vp9_reference_geometry(frame);
+        const auto tag = static_cast<std::byte>(0x89 | (ten_bit ? 0x10 : 0));
+        const auto shown = tegra::parse_vp9_frame({tag}, slots);
+        if (shown.display_reference != 1 || !shown.show_frame || shown.key || shown.refresh_refs ||
+            shown.width != frame.width || shown.height != frame.height || shown.depth != frame.depth)
+            return 1;
+        reject([&] { tegra::parse_vp9_frame({tag}, {}); });
+        reject([&] { tegra::parse_vp9_frame({tag, std::byte{0}}, slots); });
+
         auto truncated = packet;
         truncated.pop_back();
         reject([&] { tegra::parse_vp9_keyframe(truncated); });
