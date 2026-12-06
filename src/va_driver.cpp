@@ -12,6 +12,7 @@ namespace tegra::va {
 namespace {
 
 constexpr unsigned max_extent = 4096;
+constexpr unsigned jpeg_min_extent = 16, jpeg_max_extent = 4096;
 
 template<class F>
 VAStatus protect(F &&run) noexcept
@@ -555,12 +556,13 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     const bool mpeg2 = mpeg2_profile(config->profile);
     const bool mpeg4 = mpeg4_profile(config->profile);
     const bool mvc = config->profile == VAProfileH264StereoHigh;
+    const bool vc1 = vc1_profile(config->profile);
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
-        attribute(VASurfaceAttribMinWidth, get, encode && hevc ? NvencHevc::min_width : encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg4 ? NvdecMpeg2::mpeg4_min_width : mpeg2 ? NvdecMpeg2::min_width : vp9 ? NvdecVp9::min_width : vp8 ? NvdecVp8::min_width : decode ? h264_min_width : 16),
-        attribute(VASurfaceAttribMinHeight, get, encode && hevc ? NvencHevc::min_height : encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg4 ? NvdecMpeg2::mpeg4_min_height : mpeg2 ? NvdecMpeg2::min_height : vp9 ? NvdecVp9::min_height : vp8 ? NvdecVp8::min_height : decode ? h264_min_height : 16),
-        attribute(VASurfaceAttribMaxWidth, get, jpeg ? 4096 : vp9_encode ? 896 : encode && hevc ? NvencHevc::max_width(hevc_444) : encode ? NvencH264::max_width : hevc ? (hevc_uhd ? NvdecHevc::max_width : NvdecHevc::narrow_max_width) : vp9 ? NvdecVp9::max_width : vp8 ? NvdecVp8::max_width : mpeg4 || mpeg2 ? NvdecMpeg2::max_width : decode ? (mvc ? h264_narrow_max_width : h264_max_width) : max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, jpeg ? 4096 : vp9_encode ? 512 : encode && hevc ? NvencHevc::max_coded_height(hevc_444) : encode ? NvencH264::max_coded_height : hevc ? (hevc_uhd ? NvdecHevc::max_coded_height : NvdecHevc::narrow_max_height) : vp9 ? NvdecVp9::max_height : vp8 ? NvdecVp8::max_height : mpeg4 || mpeg2 ? NvdecMpeg2::max_height : decode ? (mvc ? h264_narrow_max_height : h264_max_height) : max_extent),
+        attribute(VASurfaceAttribMinWidth, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_width : encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg4 ? NvdecMpeg2::mpeg4_min_width : mpeg2 ? NvdecMpeg2::min_width : vp9 ? NvdecVp9::min_width : vp8 ? NvdecVp8::min_width : vc1 ? vc1_min_width : decode ? h264_min_width : 16),
+        attribute(VASurfaceAttribMinHeight, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_height : encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg4 ? NvdecMpeg2::mpeg4_min_height : mpeg2 ? NvdecMpeg2::min_height : vp9 ? NvdecVp9::min_height : vp8 ? NvdecVp8::min_height : vc1 ? vc1_min_height : decode ? h264_min_height : 16),
+        attribute(VASurfaceAttribMaxWidth, get, jpeg ? jpeg_max_extent : vp9_encode ? 896 : encode && hevc ? NvencHevc::max_width(hevc_444) : encode ? NvencH264::max_width : hevc ? (hevc_uhd ? NvdecHevc::max_width : NvdecHevc::narrow_max_width) : vp9 ? NvdecVp9::max_width : vp8 ? NvdecVp8::max_width : mpeg4 || mpeg2 ? NvdecMpeg2::max_width : vc1 ? vc1_max_width : decode ? (mvc ? h264_narrow_max_width : h264_max_width) : max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, jpeg ? jpeg_max_extent : vp9_encode ? 512 : encode && hevc ? NvencHevc::max_coded_height(hevc_444) : encode ? NvencH264::max_coded_height : hevc ? (hevc_uhd ? NvdecHevc::max_coded_height : NvdecHevc::narrow_max_height) : vp9 ? NvdecVp9::max_height : vp8 ? NvdecVp8::max_height : mpeg4 || mpeg2 ? NvdecMpeg2::max_height : vc1 ? vc1_max_height : decode ? (mvc ? h264_narrow_max_height : h264_max_height) : max_extent),
     };
     constexpr std::array<SurfaceFormat, 8> candidates{
         Pixel420::nv12, Pixel420::p010, Pixel420::p012, Pixel444::nv24, Pixel444::p410,
@@ -684,7 +686,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         const bool decode = selected->entrypoint == VAEntrypointVLD;
         const bool jpeg = selected->profile == VAProfileJPEGBaseline;
         const bool encode = selected->entrypoint == VAEntrypointEncSlice;
-        if (jpeg && (width < 16 || height < 16 || width > 4096 || height > 4096))
+        if (jpeg && !valid_size(width, height, jpeg_max_extent, jpeg_max_extent))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         const bool hevc = encode ? hevc_profile(selected->profile) : hevc_decode_profile(selected->profile);
         const bool vp9_encode = encode && selected->profile == VAProfileVP9Profile0;

@@ -2453,3 +2453,23 @@ stream using CQP 22 and Level 4.2, with 16 NVDEC, 32 VIC and
 16 NVENC jobs and 16 frames decoded by software. The existing
 geometry and crop, MBAFF, PAFF and MVC regressions and all
 20 host tests pass.
+
+### Guarded capability and board-evidence audit
+
+`capability-audit-20261206T133204Z/` retains the baseline and
+corrected capability tables, CMake caches and guarded traces for
+a default build and one with all five experimental flags enabled.
+The stock libva probe verifies both context-size endpoints for
+every advertised pair and checks rejection just above the
+maximum dimensions. The original default build fails at the
+VC-1 Advanced maximum of 3840×2176. The corrected metadata reports
+1920×1088 for each VC-1 profile, and supplies JPEG VLD's 16×16
+minimum context size. Both corrected builds pass every context
+bound check with zero engine submits.
+
+`family-witnesses.tsv` indexes one archived live trace per
+family in NVIDIA's Xavier NX decode and encode table. The audit
+recounts engine submits and checks representative pixel evidence,
+including the archived JPEG IDCT tolerance and the exact
+VP9 reconstruction. The complete acceptance plan tracks the
+remaining cases separately.
