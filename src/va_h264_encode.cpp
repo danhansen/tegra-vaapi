@@ -233,6 +233,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     if (reordered) {
         parameters.display_order = poc;
         parameters.poc_step = 1;
+        parameters.ip_period = seq.ip_period;
         parameters.b_l0_references = 1;
         parameters.headers.reorder_frames = seq.ip_period - 1;
     }

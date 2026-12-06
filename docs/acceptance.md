@@ -620,7 +620,20 @@ for cropped 3834×2150 Main. Test full 3840×2160 High as the
 second case. For each path require four B slices in eight
 hardware-encoded pictures and eight independently decoded
 pictures. Compare direct hardware reconstructions to the software
-output in display order. Bitrate-controlled B pictures remain open.
+output in display order.
+
+For B-picture rate control, use the 320×240 Main fixture with
+`-g 8 -refs 1 -bf 2 -b_depth 1` and a 1,500,000-bit VBV.
+Use CBR at 750,000 bit/s with 300,000 bits initial occupancy
+and VBR at 400,000 bit/s with 750,000 bit/s peak and 150,000
+bits initial occupancy. Test 96 CBR pictures and 480 VBR pictures
+at 24 fps. Pass the matching NVIDIA DRM capture as
+`--rate-reference` to the B-picture checker. Require the
+firmware setup and initial rate state to match, maintain state
+between submissions, and verify NAL HRD, the timing messages,
+the independently decoded frame count and an average within 15%
+of target. Bitrate-controlled B pictures at larger resolutions
+and in High profile still need board qualification.
 
 For H.264 4K encode, check the full-size High and cropped Main
 NVIDIA traces before running `tools/check-nvenc-h264-uhd`.

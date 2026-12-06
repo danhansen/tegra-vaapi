@@ -385,8 +385,6 @@ VAStatus Display::enqueue_encode(Picture &picture)
     if (reordered)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
 #endif
-    if (reordered && session.rc_mode != VA_RC_CQP)
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
     const bool bidirectional = input.slice->slice_type % 5 == 1;
     const auto poc = parameters.display_order.value_or(2U * input.picture->frame_num);
     const auto &rate = input.rate_control ? input.rate_control : picture.encode_rate;

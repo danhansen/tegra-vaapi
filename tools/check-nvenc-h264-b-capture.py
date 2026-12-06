@@ -14,6 +14,8 @@ class Job:
     moves: dict = field(default_factory=dict)
     setup: bytes = b""
     status: bytes = b""
+    rate_before: bytes = b""
+    rate_after: bytes = b""
     returned: bool = False
 
     def methods(self):
@@ -51,15 +53,20 @@ def read_jobs(path):
                 elif event == "submit.return":
                     job.returned = fields["rc"] == "0"
                 elif (event, fields.get("method")) in (
-                    ("config.before", "0x710"), ("status.after", "0x718")
+                    ("config.before", "0x710"), ("status.after", "0x718"),
+                    ("nvenc.rc.before", "0x724"), ("nvenc.rc.after", "0x724")
                 ) and tokens[-1] != "unavailable":
                     payload = bytes.fromhex(" ".join(tokens[tokens.index("data") + 1:]))
                     if len(payload) != int(fields["size"]):
                         raise ValueError(f"{ident}: truncated {event}")
                     if event == "config.before":
                         job.setup = payload
-                    else:
+                    elif event == "status.after":
                         job.status = payload
+                    elif event == "nvenc.rc.before":
+                        job.rate_before = payload
+                    else:
+                        job.rate_after = payload
     return [job for _, job in jobs.values()]
 
 
@@ -207,6 +214,21 @@ def check_capture(trace, headers, picture_count, b_count, expected_missing, rese
     print(f"{trace}: {len(slices)} pictures, {b_count} B slices, {len(jobs) - len(missing)} complete gathers")
 
 
+def check_rate_control(trace, reference):
+    jobs, vendor = read_jobs(trace), read_jobs(reference)
+    first = vendor[0]
+    mode = first.methods()[0x700] >> 24
+    if mode not in (17, 18) or len(first.setup) < 0xb4 or not first.rate_before:
+        raise ValueError("missing vendor H.264 rate-control setup and initial state")
+    for index, job in enumerate(jobs):
+        if job.methods()[0x700] >> 24 != mode or job.setup[0x70:0xb4] != first.setup[0x70:0xb4]:
+            raise ValueError(f"picture {index}: rate-control mode or firmware setup differs from the reference")
+        expected = first.rate_before if index == 0 else jobs[index - 1].rate_after
+        if not job.rate_after or not expected or job.rate_before != expected:
+            raise ValueError(f"picture {index}: initial rate state or retained firmware history differs")
+    print(f"{trace}: {len(jobs)} pictures match vendor rate setup and carry forward firmware state")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
@@ -217,10 +239,13 @@ def main():
     parser.add_argument("--reset-me-at-idr", action="store_true",
                         help="allow the direct driver's scratch rotation to restart at each IDR")
     parser.add_argument("--poc-step", type=int, choices=(1, 2), default=2)
+    parser.add_argument("--rate-reference", type=Path, help="vendor DRM trace for identical rate and GOP settings")
     args = parser.parse_args()
     try:
         check_capture(args.trace, args.headers, args.pictures, args.b_pictures, set(args.missing_gather),
                       args.reset_me_at_idr, args.poc_step)
+        if args.rate_reference:
+            check_rate_control(args.trace, args.rate_reference)
     except (KeyError, ValueError, struct.error) as error:
         parser.exit(1, f"{args.trace}: {error}\n")
 

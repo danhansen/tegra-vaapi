@@ -147,7 +147,7 @@ unsigned fullness_divisor(const NvencH264RateControl &rate)
     return rate.mode == NvencH264RateMode::cbr ? 5U : 10U;
 }
 
-void initialize_rate(Buffer &state, const NvencH264RateControl &rate)
+void initialize_rate(Buffer &state, const NvencH264RateControl &rate, unsigned ip_period)
 {
     const auto cpu = state.backing->map_cpu();
     auto *data = cpu.data();
@@ -155,19 +155,21 @@ void initialize_rate(Buffer &state, const NvencH264RateControl &rate)
     const auto fullness = rate.initial_fullness ? std::uint64_t(*rate.initial_fullness) * 16 :
         std::uint64_t(rate.buffer_bits) * 16 / fullness_divisor(rate);
     set_le(data, 0, static_cast<unsigned>(fullness));
-    constexpr std::array complexity{24U, 19U, 48U};
+    const std::array complexity{ip_period > 1 ? 28U : 24U, 19U, 48U};
     for (unsigned type = 0; type < complexity.size(); ++type) {
         set_le(data, 0x08 + type * 4, complexity[type]);
         for (unsigned frame = 0; frame < 3; ++frame)
             set_le(data, 0x14 + (type * 3 + frame) * 4, complexity[type]);
     }
-    set_le(data, 0x38, (rate.intra_period - 1) * 16);
+    const auto p_pictures = (rate.intra_period - 1) / ip_period;
+    set_le(data, 0x38, p_pictures * 16);
+    set_le(data, 0x3c, (rate.intra_period - 1 - p_pictures) * 16);
     set_le(data, 0x50, 256); // Initial quantizer scale.
     set_le(data, 0x54, std::clamp(rate.initial_qp ? rate.initial_qp : 26U,
                                  rate.min_qp, rate.max_qp ? rate.max_qp : 51U));
 }
 
-void make_rate_setup(std::byte *data, const Sizes &sizes, const NvencH264RateControl &rate)
+void make_rate_setup(std::byte *data, const Sizes &sizes, const NvencH264RateControl &rate, unsigned ip_period)
 {
     const bool cbr = rate.mode == NvencH264RateMode::cbr;
     const auto pixels = sizes.macroblocks * 256U;
@@ -188,7 +190,7 @@ void make_rate_setup(std::byte *data, const Sizes &sizes, const NvencH264RateCon
     set_le(data, 0x90, rate.buffer_bits);
     set_le(data, 0x94, rate.peak_bps);
     set_le(data, 0xa0, rate.intra_period);
-    set_le(data, 0xa4, rate.intra_period - 1);
+    set_le(data, 0xa4, (rate.intra_period - 1) / ip_period);
     set_le(data, 0xa8, static_cast<unsigned>(std::uint64_t(rate.buffer_bits) * 256 /
                                             (std::uint64_t(pixels) * fullness_divisor(rate))));
     set_le(data, 0xac, cbr ? 0 : fixed_rate(rate.target_bps));
@@ -246,7 +248,7 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     set_le(data, 0xb8, 0x10000);
     set_le(data, 0xbc, 0x10200);
     if (rate)
-        make_rate_setup(data, sizes, *rate);
+        make_rate_setup(data, sizes, *rate, parameters.ip_period);
 
     constexpr unsigned me_table = 0x200;
     constexpr unsigned md_table = 0x300;
@@ -528,7 +530,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto rate = validate_rate(parameters.rate ? parameters.rate : rate_, headers.lossless_444());
     if ((bidirectional && (!reordered || parameters.b_l0_references < 1 || parameters.b_l0_references > 2)) ||
         (parameters.poc_step != 2 && (!reordered || parameters.poc_step != 1)) ||
-        (reordered && (rate || (headers.profile_idc != 77 && !headers.high()) ||
+        (reordered ? parameters.ip_period < 2 || parameters.ip_period > 3 : parameters.ip_period != 1) ||
+        (reordered && ((headers.profile_idc != 77 && !headers.high()) ||
                        headers.constrained_high || headers.poc_type != 0 ||
                        headers.poc_bits != 8 || headers.frame_number_bits != 8 ||
                        headers.max_references != 2 || headers.default_l0_references != 1 ||
@@ -558,7 +561,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("NVENC picture index exhausted");
     if (predicted && (!ip_compatible || !ip_sequence_ || active_headers_ != header_bytes ||
-                      reordered_ != reordered || active_poc_step_ != parameters.poc_step || !anchor_ || !reconstruction ||
+                      reordered_ != reordered || active_poc_step_ != parameters.poc_step ||
+                      active_ip_period_ != parameters.ip_period || !anchor_ || !reconstruction ||
                       anchor_->backing == reconstruction || anchor_->backing == source ||
                       gop_frame_ >= max_ip_frames - 1))
         throw std::invalid_argument("inter picture requires a distinct reconstruction and active H.264 GOP");
@@ -572,7 +576,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                 previous_anchor_->backing == source || poc <= last_b_poc_ || poc >= future ||
                 poc <= static_cast<unsigned>(previous_anchor_->poc_in_frames))
                 throw std::invalid_argument("B picture requires two distinct anchors bracketing its display order");
-        } else if (poc <= future || poc - future > 3) {
+        } else if (poc <= future || poc - future > parameters.ip_period) {
             throw std::invalid_argument("P picture display order must follow the previous H.264 anchor");
         }
     }
@@ -688,8 +692,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
     submit.syncpt.id = sync_.id();
     submit.syncpt.increments = 1;
-    if (rate && (active_rate_ != rate || parameters.reset_rate))
-        initialize_rate(memory.rate_control, *rate);
+    if (rate && (active_rate_ != rate || active_ip_period_ != parameters.ip_period || parameters.reset_rate))
+        initialize_rate(memory.rate_control, *rate, parameters.ip_period);
     pending_input_ = std::move(input);
     pending_reconstruction_ = std::move(reconstructed);
     pending_references_ = std::move(references);
@@ -740,6 +744,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         last_idr_ = idr;
         reordered_ = reordered;
         active_poc_step_ = parameters.poc_step;
+        active_ip_period_ = parameters.ip_period;
         ip_sequence_ = ip_compatible;
         active_headers_ = ip_sequence_ ? std::move(header_bytes) : std::vector<std::byte>{};
     }

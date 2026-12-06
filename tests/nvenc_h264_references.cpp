@@ -26,9 +26,15 @@ void check_b_submission()
         tegra::NvencIdrParameters picture;
         picture.headers.max_references = 2;
         picture.headers.default_l0_references = 1;
+        picture.ip_period = 3;
 
+        picture.rate = tegra::NvencH264RateControl{tegra::NvencRateMode::cbr, 750000, 750000, 1500000, 24 * 256, 8};
         picture.display_order = 0;
         encoder.encode_idr(vic, source, source_layout, picture, surfaces[0]);
+        const auto config = fake.read_binding(0x710, 0xa8);
+        const auto rc = fake.read_binding(0x724, 0x40);
+        CHECK(config[0xa4] == std::byte{2});
+        CHECK(rc[8] == std::byte{28} && rc[0x38] == std::byte{32} && rc[0x3c] == std::byte{80});
         const auto past = fake.binding(0x730).backing_offset;
         picture.display_order = 3;
         encoder.encode_p(vic, source, source_layout, picture, surfaces[1]);

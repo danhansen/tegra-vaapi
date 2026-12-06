@@ -30,6 +30,7 @@ struct NvencIdrParameters {
     std::optional<unsigned> display_order{};
     unsigned poc_step = 2;
     unsigned b_l0_references = 2;
+    unsigned ip_period = 1;
 };
 
 struct NvencH264Result {
@@ -98,6 +99,7 @@ private:
     unsigned next_me_slot_ = 1;
     unsigned last_b_poc_ = 0;
     unsigned active_poc_step_ = 2;
+    unsigned active_ip_period_ = 1;
     bool reordered_ = false;
     unsigned gop_frame_ = 0;
     std::optional<NvencH264RateControl> active_rate_;

@@ -105,8 +105,10 @@ void encode(const char *node, const char *output, const char *filename, bool ip,
         upload(linear, planar, frame);
         const unsigned target_index = reordered ? surface_order[within_gop] : count & 1;
         const auto &target = reconstruction[target_index];
-        if (reordered)
+        if (reordered) {
             parameters.display_order = display_order[within_gop];
+            parameters.ip_period = 3;
+        }
         const auto result = target_index == 2
             ? encoder.encode_b(vic, linear, planar, parameters, target)
             : (ip || reordered) && within_gop

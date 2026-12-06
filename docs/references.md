@@ -2653,3 +2653,30 @@ test uses 60 fps timing. The trace checker verifies all 32 NVENC
 jobs, and none of the four live tests logs a new media fault.
 Run `tools/check-nvenc-h264-uhd` with the `--b` option to
 reproduce the run. All 21 host tests pass.
+
+### Bitrate control for reordered H.264 GOPs
+
+The pinned NVIDIA captures at
+`h264-b-encode-20261206T135720Z/` and
+`h264-b-rc-reference-20261206/` cover GOP lengths 8 and 12
+with one and two B pictures between anchors. The configured
+P count is integer `(GOP - 1) / ip_period`. The initial
+Q4 counters at 0x38 and 0x3c split the non-IDR pictures
+between P and B. The initial P complexity increases from
+24 to 28 when B pictures are enabled. The firmware then
+updates its state across each submitted picture.
+
+With the experimental VA build, Main at 320×240 and two B
+pictures between anchors at 24 fps passed the checks in
+`h264-b-rate-20261206/`. The 96-picture CBR run averaged
+789,970 bit/s against a target of 750,000. The 480-picture
+VBR run averaged 414,851 bit/s against a target of 400,000.
+A shorter 96-picture VBR run averaged 481,206 bit/s. Each
+run emitted the expected B slices and decoded every picture
+in software. Each IDR has a buffering-period SEI and each
+picture a timing SEI. The independent firmware rate setup
+and initial state match the NVIDIA references byte for byte.
+The rate buffers persist through successive pictures and
+IDRs. None of these runs logged a new media fault.
+All 21 host tests and the eight existing VA H.264 I/P rate
+cases also pass with this build.
