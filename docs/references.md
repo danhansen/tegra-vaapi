@@ -2949,3 +2949,52 @@ media faults appear. These runs check average bitrate on the
 test input. Short-window peak enforcement, dynamic control
 changes and concurrent rate-controlled sessions have separate
 acceptance requirements.
+
+### Current Go-VOD regression and HDR10 integration
+
+`govod-current-20261206/` records the current Xavier driver
+with the pinned Go-VOD fallback candidate. The healthy run passed
+all five independently playable 480p HLS responses, including
+forward and backward seeks and EOF. Progressive MP4 decoded all
+336 video pictures and stereo AAC. Its initial SPS and PPS match
+the first encoded sample. The guarded fallback canceled six
+hardware probe submissions, then delivered the same playable
+HLS and progressive results with zero rendition engine submissions.
+
+`hdr-integration-20261206/` uses generated Main10 input with BT.2020
+primaries and PQ transfer. The unmodified FFmpeg 9.0.2 sources are
+built with static zimg 3.0.6 at
+`f819b14e8f39d1282400b0d9543e8ef73c1b2bbd`. Generate the
+fixture with `tools/generate-hevc-hdr-fixtures` on bunnybox
+and build the HDR binary with the optional zimg source argument
+to `tools/build-go-vod-test-ffmpeg`. Run autoreconf on
+bunnybox if the zimg configure script is missing before entering
+the cross-build container.
+
+The four 12-picture FFmpeg tests in `matrix/` cover software
+decode and encode, hardware on either axis, and hardware on both.
+Hardware decode reads back P010 before the CPU zscale and Hable
+filters. H.264 VA encode uploads the converted NV12 SDR result.
+Software independently decodes every output. Hardware and software
+input decode produce identical SDR picture digests for each output
+encoder, with explicitly verified BT.709 tags. The fully
+accelerated combination records 12 NVDEC, 24 VIC and 12 NVENC
+jobs. The fully software combination records zero engine jobs.
+
+The loopback HDR10 run in `govod/` passes the HLS seek and EOF
+cases and decodes all 336 progressive pictures with stereo AAC.
+Every rendition signals BT.709 SDR. The progressive trace records
+336 NVDEC, 672 VIC and 336 NVENC jobs. The pinned candidate
+falls back to CPU tone mapping when its OpenCL probe cannot run,
+and retains hardware decode and encode. The run produced no new
+media faults.
+
+The rotated HDR10 run in `govod-portrait/` delivers a
+480×854 portrait rendition with no residual display rotation
+metadata. All five HLS seek and EOF cases and the 336-picture
+progressive response pass with BT.709 tags. In the first
+progressive picture, luma mean absolute error is 0.274 against
+the intended counterclockwise software reference and 63.605
+against the clockwise control. This checks the pixel orientation
+as well as its dimensions. Hardware remains active on both
+codec axes. The run produced no new media faults.

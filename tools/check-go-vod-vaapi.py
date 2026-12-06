@@ -223,9 +223,10 @@ def fetch(base, leaf, client, quality, vaapi, out, reject_status=None):
     raise RuntimeError(f"{leaf}: timed out waiting for {quality} rendition")
 
 
-def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None):
+def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None, *, hdr10=False, expected_width=None):
     args = [ffprobe, "-v", "error", "-count_frames", "-show_entries",
-            "stream=codec_name,codec_type,profile,height,pix_fmt,channels,nb_read_frames", "-of", "json", path]
+            "stream=codec_name,codec_type,profile,width,height,pix_fmt,channels,nb_read_frames,"
+            "color_primaries,color_transfer,color_space:stream_side_data=rotation", "-of", "json", path]
     meta = subprocess.run(args, check=True, capture_output=True).stdout
     path.with_suffix(".json").write_bytes(meta)
     streams = json.loads(meta)["streams"]
@@ -239,6 +240,11 @@ def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None):
             or int(video.get("nb_read_frames", 0)) != expected_frames
             or audio["codec_name"] != "aac" or audio["channels"] != 2):
         raise RuntimeError(f"{path}: unexpected stream properties {streams}")
+    if hdr10 and any(video.get(field) != "bt709" for field in ("color_space", "color_transfer", "color_primaries")):
+        raise RuntimeError(f"{path}: HDR10 rendition did not signal BT.709 SDR")
+    if expected_width is not None and (video.get("width") != expected_width or
+            any(side.get("rotation", 0) for side in video.get("side_data_list", []))):
+        raise RuntimeError(f"{path}: display rotation was not baked into the expected {expected_width}×{height} pixels")
     subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1",
                     "-i", path, "-map", "0:v:0", "-map", "0:a:0", "-c:a", "aac", "-f", "null", "-"],
                    check=True)
@@ -363,6 +369,12 @@ def main():
                         help="delay the progressive MP4 header without changing encoder arguments")
     parser.add_argument("--expect-software-decode", action="store_true",
                         help="require software input decode with hardware scaling and encoding")
+    parser.add_argument("--expect-hdr10-tonemap", action="store_true",
+                        help="require BT.709 video from the HDR10 fixture")
+    parser.add_argument("--expect-height", type=int, default=480,
+                        help="expected rendition height when the source is rotated")
+    parser.add_argument("--expect-width", type=int,
+                        help="require this output width with display rotation cleared")
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
     args = parser.parse_args()
     guarded = args.blocked_va or args.va_fallback
@@ -469,7 +481,8 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                             (out / leaf).write_bytes(media)
                             segment = out / f"{quality}-{index:06d}.mp4"
                             segment.write_bytes(init + media)
-                            check_media(args.ffmpeg, args.ffprobe, segment, 480, 48, profile)
+                            check_media(args.ffmpeg, args.ffprobe, segment, args.expect_height, 48, profile,
+                                        hdr10=args.expect_hdr10_tonemap, expected_width=args.expect_width)
                         completed.append("hls")
                         print("HLS late, backward, forward and EOF requests decoded 48 frames each with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
@@ -479,7 +492,8 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         data = fetch(base, f"{quality}.mp4", "1123456789abcdef", quality, vaapi, out)
                         mp4 = out / "progressive.mp4"
                         mp4.write_bytes(data)
-                        check_media(args.ffmpeg, args.ffprobe, mp4, 480, 336, profile)
+                        check_media(args.ffmpeg, args.ffprobe, mp4, args.expect_height, 336, profile,
+                                    hdr10=args.expect_hdr10_tonemap, expected_width=args.expect_width)
                         if vaapi and not args.va_fallback:
                             verify_initial_avc_sample(args.ffprobe, mp4, out)
                         completed.append("mp4")

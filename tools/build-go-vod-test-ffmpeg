@@ -1,24 +1,45 @@
 #!/usr/bin/env bash
 # Run inside the Xavier cross-build container with the workspace on disk.
 set -euo pipefail
-if [[ $# != 1 ]]; then
-    printf 'usage: %s CROSS_WORKSPACE\n' "$0" >&2
+if [[ $# != 1 && $# != 2 ]]; then
+    printf 'usage: %s CROSS_WORKSPACE [ZIMG_SOURCE]\n' "$0" >&2
     exit 2
 fi
 work=$(realpath -- "$1")
 export TMPDIR="$work/tmp"
 export PKG_CONFIG_PATH="$work/lib/pkgconfig:$work/x264-build/lib/pkgconfig"
-export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
 jobs=${BUILD_JOBS:-4}
-mkdir -p -- "$TMPDIR" "$work/ffmpeg-build"
+build="$work/ffmpeg-build"
+hdr=()
+if [[ $# == 2 ]]; then
+    zimg=$(realpath -- "$2")
+    build="$work/ffmpeg-hdr-build"
+    if [[ ! -f $work/zimg-install/lib/pkgconfig/zimg.pc ]]; then
+        mkdir -p -- "$TMPDIR" "$work/zimg-build"
+        if [[ ! -x $zimg/configure ]]; then (cd "$zimg" && autoreconf -fi); fi
+        (
+            cd "$work/zimg-build"
+            CC=aarch64-linux-gnu-gcc-13 CXX=aarch64-linux-gnu-g++-13 CXXFLAGS="-O2 -fPIC" \
+                "$zimg/configure" --host=aarch64-linux-gnu --prefix="$work/zimg-install" --enable-static --disable-shared
+            make -j"$jobs"
+            make install
+        )
+    fi
+    export PKG_CONFIG_PATH="$PKG_CONFIG_PATH:$work/zimg-install/lib/pkgconfig"
+    hdr=(--enable-libzimg --enable-filter=zscale,tonemap "--extra-libs=-lstdc++ -lm")
+fi
+export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
+mkdir -p -- "$TMPDIR" "$build"
 
-cd "$work/x264"
-CC=aarch64-linux-gnu-gcc-13 ./configure --host=aarch64-linux-gnu --cross-prefix=aarch64-linux-gnu- \
-    --prefix="$work/x264-build" --enable-static --disable-cli --disable-opencl
-make -j"$jobs"
-make install
+if [[ $# == 1 || ! -f $work/x264-build/lib/pkgconfig/x264.pc || ! -f $work/x264-build/lib/libx264.a ]]; then
+    cd "$work/x264"
+    CC=aarch64-linux-gnu-gcc-13 ./configure --host=aarch64-linux-gnu --cross-prefix=aarch64-linux-gnu- \
+        --prefix="$work/x264-build" --enable-static --disable-cli --disable-opencl
+    make -j"$jobs"
+    make install
+fi
 
-cd "$work/ffmpeg-build"
+cd "$build"
 "$work/ffmpeg-source/configure" --enable-cross-compile --target-os=linux --arch=aarch64 \
     --cross-prefix=aarch64-linux-gnu- --cc=aarch64-linux-gnu-gcc-13 --cxx=aarch64-linux-gnu-g++-13 \
     --pkg-config=pkg-config --pkg-config-flags=--static --extra-ldflags=-Wl,--allow-shlib-undefined \
@@ -32,5 +53,6 @@ cd "$work/ffmpeg-build"
     --enable-encoder=h264_vaapi,hevc_vaapi,libx264,aac,rawvideo,wrapped_avframe \
     --enable-muxer=mp4,mov,hls,mpegts,h264,hevc,rawvideo,framemd5,null \
     --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
-    --enable-filter=scale_vaapi,hwupload,hwdownload,hwmap,scale,format,transpose,setsar,fps,aresample,aformat,pad,setpts,crop
+    --enable-filter=scale_vaapi,hwupload,hwdownload,hwmap,scale,format,transpose,setsar,fps,aresample,aformat,pad,setpts,crop \
+    "${hdr[@]}"
 make -j"$jobs" ffmpeg ffprobe

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG FFPROBE DRM_OBSERVER HDR10_MAIN10_INPUT NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+ffprobe=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+input=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$ffprobe" "$observer" "$input" > "$out/manifest.sha256"
+
+probe() {
+    "$ffprobe" -v error -select_streams v:0 -show_entries \
+        stream=profile,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries -of default "$1"
+}
+probe "$input" > "$out/input.stream"
+for field in 'profile=Main 10' 'width=640' 'height=480' 'pix_fmt=yuv420p10le' \
+             'color_range=tv' 'color_space=bt2020nc' 'color_transfer=smpte2084' 'color_primaries=bt2020'; do
+    grep -Fxq "$field" "$out/input.stream"
+done
+
+decode_va=(-hwaccel vaapi -hwaccel_device tegra -hwaccel_output_format vaapi)
+device=(-init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra)
+tone='zscale=transfer=linear:matrix=gbr:npl=100,format=gbrpf32le,tonemap=hable:desat=0:peak=10,zscale=w=320:h=240:primaries=709:transfer=709:matrix=709:range=limited:dither=none'
+for decode in sw va; do
+    pre=()
+    readback=
+    dec_jobs=0
+    if [[ $decode == va ]]; then
+        pre=("${decode_va[@]}")
+        readback='hwdownload,'
+        dec_jobs=12
+    fi
+    for encode in sw va; do
+        run="$out/$decode-$encode"
+        mkdir -m 700 -- "$run"
+        enc=(-c:v libx264 -pix_fmt yuv420p)
+        post='format=yuv420p'
+        enc_jobs=0
+        if [[ $encode == va ]]; then
+            enc=(-c:v h264_vaapi -coder cabac -rc_mode CQP)
+            post='format=nv12,hwupload'
+            enc_jobs=12
+        fi
+        command=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror "${device[@]}" "${pre[@]}"
+            -threads 1 -c:v hevc -i "$input" -an -filter_threads 1 -vf "${readback}format=p010le,$tone,$post"
+            "${enc[@]}" -profile:v main -level:v 2.1 -g 8 -refs 1 -threads 1 -bf 0 -qp 25
+            -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709)
+        if [[ $decode == va && $encode == va ]]; then
+            if timeout -k 1 20 python3 -I -B "$tools/block-tegra-submits.py" env LD_PRELOAD="$observer" \
+                TEGRA_DRM_BLOCK_SUBMIT=1 TEGRA_DRM_TRACE="$run/guard.drm" \
+                "${command[@]}" -frames:v 1 -f null - > "$run/guard.log" 2>&1; then exit 1; fi
+            grep -q 'submit.return .*blocked=1' "$run/guard.drm"
+            test "$("$tools/count-engine-submits" 0xf0 "$run/guard.drm")" -eq 0
+        fi
+        cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        rc=0
+        timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/encode.drm" \
+            "${command[@]}" -f h264 "$run/output.h264" > "$run/encode.log" 2>&1 || rc=$?
+        journalctl -k -b --after-cursor="$cursor" --no-pager > "$run/kernel.log"
+        if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then
+            exit 1
+        fi
+        if (( rc )); then tail -45 "$run/encode.log" >&2; exit "$rc"; fi
+        test "$("$tools/count-engine-submits" 0xf0 "$run/encode.drm")" -eq "$dec_jobs"
+        test "$("$tools/count-engine-submits" 0x5d "$run/encode.drm")" -eq "$((dec_jobs + enc_jobs))"
+        test "$("$tools/count-engine-submits" 0x21 "$run/encode.drm")" -eq "$enc_jobs"
+        probe "$run/output.h264" > "$run/output.stream"
+        for field in 'width=320' 'height=240' 'pix_fmt=yuv420p' \
+                     'color_range=tv' 'color_space=bt709' 'color_transfer=bt709' 'color_primaries=bt709'; do
+            grep -Fxq "$field" "$run/output.stream"
+        done
+        "$ffmpeg" -nostdin -v error -xerror -err_detect explode -threads 1 -c:v h264 -i "$run/output.h264" \
+            -an -fps_mode passthrough -pix_fmt nv12 -c:v rawvideo -threads:v 1 -f framemd5 "$run/output.md5"
+        test "$(grep -c '^[0-9]' "$run/output.md5")" -eq 12
+        sha256sum "$run/output.h264" "$run/output.md5" >> "$out/manifest.sha256"
+        printf '%s: twelve BT.709 SDR frames, NVDEC %s, VIC %s, NVENC %s\n' "${run##*/}" \
+            "$dec_jobs" "$((dec_jobs + enc_jobs))" "$enc_jobs"
+    done
+done
+for encode in sw va; do
+    cmp "$out/sw-$encode/output.md5" "$out/va-$encode/output.md5"
+done

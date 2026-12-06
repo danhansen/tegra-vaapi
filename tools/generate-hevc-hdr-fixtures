@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    printf 'usage: %s FFMPEG_WITH_X265_AND_ZSCALE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+out=$(realpath -m -- "$2")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+pq='zscale=matrixin=709:transferin=709:primariesin=709:rangein=limited:primaries=2020:transfer=smpte2084:matrix=2020_ncl:range=limited:npl=100,format=yuv420p10le'
+master='G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)'
+generate() {
+    local path=$1 size=$2 frames=$3 gop=$4 preset=$5 crf=$6
+    "$ffmpeg" -nostdin -hide_banner -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24" \
+        -vf "$pq" -frames:v "$frames" -c:v libx265 -profile:v main10 -preset "$preset" -crf "$crf" \
+        -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc -color_range tv \
+        -x265-params "pools=2:frame-threads=1:keyint=$gop:min-keyint=$gop:scenecut=0:repeat-headers=1:hdr10=1:master-display=$master:max-cll=1000,400" \
+        "$path" 2> "$path.log" || { tail -24 "$path.log" >&2; exit 1; }
+}
+generate "$out/input-main10-hdr.mkv" 640x480 12 8 fast 17
+generate "$out/govod-chunk.mp4" 1280x720 48 48 ultrafast 20
+"$ffmpeg" -nostdin -v error -xerror -stream_loop 6 -i "$out/govod-chunk.mp4" \
+    -f lavfi -i sine=frequency=500:sample_rate=48000 -map 0:v:0 -map 1:a:0 -c:v copy \
+    -c:a aac -ac 2 -t 14 -movflags +faststart "$out/govod-hdr-720.mp4"
+"$ffmpeg" -nostdin -v error -xerror -display_rotation:v:0 90 -i "$out/govod-hdr-720.mp4" \
+    -map 0 -c copy -movflags +faststart "$out/govod-hdr-rotated.mp4"
+sha256sum "$ffmpeg" "$out/input-main10-hdr.mkv" "$out/govod-hdr-720.mp4" "$out/govod-hdr-rotated.mp4" > "$out/manifest.sha256"
