@@ -3308,3 +3308,25 @@ pictures through both size changes and match software byte for byte.
 The default driver leaves VP8 opt-in. Stock FFmpeg takes its software
 path and returns the same samples and timestamps with zero submits.
 [FFmpeg VP8 dimension update](https://www.ffmpeg.org/doxygen/trunk/vp8_8c_source.html)
+
+### Decode fallback and encode capability boundaries on the default build
+
+`codec-boundary-20261206/` repeats both fallback matrices using the
+29-entry default module. MPEG-1 chooses software with VA requested.
+The four unsupported HEVC chroma/depth cases and the six VP9
+Profile 1/3 cases each reproduce all 12 native software pictures
+and presentation timestamps. The guarded VA AV1 request returns
+ENOSYS before output, and explicit dav1d retry matches libaom. None
+of these cases attempts a Tegra engine submission.
+
+The guarded libva encode probe rejects HEVC Main12 and Main
+4:4:4 12, VP9 Profile 2, VP8, MPEG-2, MPEG-4 and AV1 encode. It
+also rejects P012 for HEVC Main10 and P010 for VP9 Profile 0 at
+configuration time. The stock VA path returns an error with P012
+input and produces no bitstream or submit. At the same input depth,
+the pinned Jetson FFmpeg NV MPI wrapper offers P010 as its deepest
+HEVC input and refuses the request with automatic conversion disabled.
+The software x265 Main12 retry decodes back to all four original P012
+frames byte for byte, including significant bits below P010 precision.
+These results establish the rejection and fallback boundaries of the
+tested interfaces. [NVIDIA Xavier V4L2 encode formats](https://docs.nvidia.com/jetson/archives/r35.4.1/ApiReference/group__V4L2Enc.html)

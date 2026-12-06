@@ -601,8 +601,8 @@ padding bits remain zero. Repeat the existing 8-bit and 10-bit
 fixtures as a functional regression.
 
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
-to test unadvertised profiles without submitting engine work. The gate generates
-small fixtures, verifies the loaded module and the codec rejection, and compares
+to test unadvertised profiles without submitting engine work. The basic gate generates MPEG-1 and AV1 fixtures, verifies the loaded
+module and codec selection, and compares
 frame hashes and timestamps with explicit software decode. FFmpeg selects software
 directly for MPEG-1 on the pinned build. For AV1, require the VA request to fail
 before output and verify an explicit dav1d retry against libaom. This gate covers
@@ -668,6 +668,13 @@ The size cycle should allocate once for 4K and once for 8K.
 | HEVC | Main and Main10, including P010 luma step fixture with decoder-side precision checks. Test 4:4:4 and 12-bit cases individually and record rejection or qualified support. |
 | VP8/VP9 and JPEG | Exercise each availability claim from the board inventory, with an explicit VP9 encode test and confirmed engine class for JPEG. For JPEG cover chroma and quality controls and verify frame-to-frame table behavior for MJPEG output where available. |
 | AV1 and remaining formats | Verify capability response and application fallback on unsupported combinations. Do not infer encode support from working decode. |
+
+Run `tools/check-vaapi-vp9-config.py --codec unsupported-encode`
+under the submit guard. Check profile, entrypoint and render-target
+rejections separately. Request HEVC encode from P012 without
+permitting an automatic reduction to P010. Verify a 12-bit software
+retry and compare all decoded samples with the original input when
+using a lossless fixture.
 
 Run `tools/check-vaapi-forced-idr` against the clean default build.
 Force mid-GOP IDRs at display frames 7 and 19 with a scheduled GOP

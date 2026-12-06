@@ -113,9 +113,30 @@ Separate caller polling and timeouts from the worker watchdog. Use a monotonic d
 
 ## Concurrency
 
-The registry lock protects IDs and association only. Release it before taking an object lock, executing an ioctl or waiting. Use a short per-context lock for picture and session state. Backing storage tracks the last writer and active readers across engine sessions, aliases and CPU maps. Resolve repeated imports of one DMA-BUF to shared allocation hazards and reserve a job’s inputs and outputs together. Allow shared reads and serialize accesses involving a writer. Model encoder input and references as reads, with separate writes to reconstructed surfaces and coded storage. A surface tracks its public readiness and error state. Engine session submission is serialized by its own lock. Exclusive access covers writes to scratch, config and gather storage until completion with the single-job model. If later using asynchronous retirement, give each in-flight job separate writable storage. Avoid lock inversion by publishing completion outside the engine lock and never calling the registry from a fence wait. Use a consistent ID order for any locks taken on more than one surface.
+Each object registry holds the public ID association and returns a
+strong reference from lookup. The display metadata mutex serializes
+picture assembly, queue admission, dependency state and publication.
+The display worker releases it while submitting and waiting on an
+engine. It serializes the hardware jobs in its display queue, while
+separate displays or FFmpeg processes can submit concurrently.
+Synchronous image transfers release the metadata mutex after marking
+the surface busy. A readback mutex protects the reusable staging GEM,
+and the VIC session mutex orders readback and worker submissions.
 
-Display termination blocks new calls, retires sessions, and releases state after outstanding calls drop their references. Make resource creation and teardown idempotent at each acquisition boundary. Exercise races with separate contexts, independent surfaces, export, map and destroy, and under failed submissions. Follow libva's cross-context threading contract.
+A GEM backing takes one exclusive, nonblocking reservation per CPU
+map or participating engine job, including read-only uses. Reimports
+of the same DMA-BUF on the same DRM device resolve to a shared backing
+and reservation. Because reservation conflicts return busy, taking
+several reservations cannot deadlock across surfaces. A job retains
+its objects and mappings across the fence. An unresolved submission
+poisons the affected reservations. Synchronization across external
+DMA-BUF users follows the import and export contract.
+
+The callback admission lock protects entry and display lifetime.
+Termination detaches the public driver state, waits for admitted calls,
+and joins the display worker before destroying the DRM device. Test
+races among separate contexts, export, map and destroy during both
+ordinary completion and failure.
 
 ## Parameterization
 
@@ -130,7 +151,7 @@ Use the vendor-derived block-linear VIC upload for pitch-linear input. The encod
 
 Represent coded output as a stable segment descriptor and separately owned immutable payload. Its state transitions from empty to queued to complete or failed. Coded buffer maps and `vaSyncBuffer` wait on that specific job. The source surface can also track encoder reads for `vaSyncSurface` callers. Buffer readiness applies to both the actual hardware VCL interval and software-generated headers. Validate their combined size against the client's coded capacity before publishing anything. An overflow produces an explicit result with no truncated packet. A caller that destroys a queued buffer retires the public ID, while the job retains its allocation and still respects the DMA lifetime. Reuse an output buffer only after the current packet is complete and all maps have been released.
 
-Validate profile-level limits, frame cadence, format, packed-header negotiation, slice controls, and reference semantics at the VA boundary. Keep SPS and PPS fields consistent with the firmware picture setup. The single-slice Main IDR path currently lacks inter-frame support. Advertise encode entrypoints only after an actual client passes coded-buffer lifetime, upload, reconstruction and software decode checks. Extend the backend and acceptance rows to cover the remaining rate control, picture types, profiles and codecs.
+Validate profile-level limits, frame cadence, format, packed-header negotiation, slice controls, and reference semantics at the VA boundary. Keep SPS and PPS fields consistent with the firmware picture setup. The AVC and HEVC paths support I/P pictures and reordered GOPs for the qualified profiles. The current VA encoder uses one slice per picture. The acceptance matrix records which profiles can use CQP, CBR, VBR and B pictures, together with coded-buffer lifetime, upload, reconstruction and software decode evidence.
 
 ### HEVC reconstruction ownership
 

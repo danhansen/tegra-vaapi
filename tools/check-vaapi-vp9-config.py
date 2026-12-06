@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check HEVC Main12, MPEG-2, MPEG-4, VP8 or VP9 profile exposure and render-target formats without decoding."""
+"""Check VA profiles, entrypoints and render-target masks without submitting work."""
 
 import argparse
 from ctypes import CDLL, POINTER, Structure, byref, c_int, c_uint, c_void_p
@@ -13,6 +13,14 @@ PROFILES = {
     "mpeg4": {2: 0x0001, 3: 0x0001},  # Simple and Advanced Simple/NV12.
     "vp8": {14: 0x0001},
     "vp9": {19: 0x0001, 21: 0x0100},  # VP9 Profile 0/NV12 and Profile 2/P010.
+    "unsupported-encode": {
+        18: 0x1000,               # HEVC Main10 with P012 input.
+        19: 0x0100,               # VP9 Profile 0 with P010 input.
+        1: 0, 2: 0, 3: 0,        # MPEG-2 Main and MPEG-4 Part 2.
+        14: 0, 21: 0, 23: 0,      # VP8, VP9 Profile 2, HEVC Main12.
+        24: 0, 25: 0, 28: 0,      # HEVC Main 422 10/12 and Main 444 12.
+        32: 0,                    # AV1 Profile 0.
+    },
     "unsupported": {
         20: 0, 22: 0,              # VP9 Profile 1 and 3.
         24: 0, 25: 0, 28: 0,       # HEVC Main 422 10/12 and Main 444 12.
@@ -23,6 +31,7 @@ VLD = 1
 ENC_SLICE = 6
 UNSUPPORTED_PROFILE = 0x0C
 UNSUPPORTED_ENTRYPOINT = 0x0D
+UNSUPPORTED_RT_FORMAT = 0x0E
 INVALID_PARAMETER = 0x12
 
 
@@ -52,6 +61,21 @@ def check_empty_picture(va, display, config, target):
             va.vaDestroyContext(display, context)
     finally:
         va.vaDestroySurfaces(display, byref(surface), 1)
+
+
+def check_unsupported_encode(va, display, profiles):
+    for profile, target in PROFILES["unsupported-encode"].items():
+        config = c_uint()
+        attrs = Attribute(0, target) if target else None
+        expected = (UNSUPPORTED_RT_FORMAT if target else
+                    UNSUPPORTED_ENTRYPOINT if profile in profiles else UNSUPPORTED_PROFILE)
+        status = va.vaCreateConfig(display, profile, ENC_SLICE, byref(attrs) if attrs else None,
+                                   int(attrs is not None), byref(config))
+        if status == 0:
+            va.vaDestroyConfig(display, config)
+        if status != expected:
+            raise RuntimeError(f"encode profile {profile}, RT format {target:#x}: expected {expected:#x}, got {status:#x}")
+    print("VA rejected unsupported encode profiles and render-target formats")
 
 
 def configure(driver, device, enabled, codec, p012):
@@ -86,6 +110,9 @@ def configure(driver, device, enabled, codec, p012):
         profiles = (c_int * va.vaMaxNumProfiles(display))()
         if va.vaQueryConfigProfiles(display, profiles, byref(count)):
             raise RuntimeError("VA profile query failed")
+        if codec == "unsupported-encode":
+            check_unsupported_encode(va, display, profiles[:count.value])
+            return
         formats = dict(PROFILES[codec])
         if codec == "vp9" and p012:
             formats[21] |= 0x1000
@@ -136,7 +163,7 @@ def main():
     parser.add_argument("--codec", choices=tuple(PROFILES), default="vp9")
     parser.add_argument("--p012", action="store_true", help="expect P012 in the VP9 Profile 2 format mask")
     args = parser.parse_args()
-    if args.codec == "unsupported" and args.expected != "off":
+    if args.codec.startswith("unsupported") and args.expected != "off":
         parser.error("unsupported profiles can only be checked for absence")
     configure(args.driver_directory, args.device, args.expected == "on", args.codec, args.p012)
 

@@ -110,33 +110,14 @@ if [[ $# == 7 ]]; then
     base=("$ffmpeg" -nostdin -hide_banner -xerror)
     ln -s -- "$fixtures/av1.mkv" "$out/av1.mkv"
 else
-for format in yuvj420p yuvj422p yuvj444p; do
-    generate "mjpeg-$format" mjpeg -c:v mjpeg -pix_fmt "$format"
-    grep -Fxq "pix_fmt=$format" "$out/mjpeg-$format.stream"
-done
-generate mpeg1 mpeg1video -c:v mpeg1video
-generate mpeg2 mpeg2video -c:v mpeg2video -bf 2
-generate mpeg2-interlaced mpeg2video -c:v mpeg2video -vf setfield=tff -flags +ildct+ilme
-grep -Eq '^field_order=(tt|tb)$' "$out/mpeg2-interlaced.stream"
-generate mpeg4-sp mpeg4 -c:v mpeg4
-generate mpeg4-asp mpeg4 -c:v mpeg4 -bf 2
-grep -Fxq 'profile=Simple Profile' "$out/mpeg4-sp.stream"
-grep -Fxq 'profile=Advanced Simple Profile' "$out/mpeg4-asp.stream"
-generate av1 av1 -c:v libaom-av1 -cpu-used 8
-
-for name in mjpeg-yuvj420p mjpeg-yuvj422p mjpeg-yuvj444p mpeg1 mpeg2 mpeg2-interlaced mpeg4-sp mpeg4-asp; do
-    decode "$name" software -hwaccel none > "$out/$name.software.log" 2>&1
-    decode_vaapi "$name"
-    test "$(cat "$out/$name.vaapi.exit")" -eq 0
-    if [[ $name != mpeg1 ]]; then
-        codec=$(sed -n 's/^codec_name=//p' "$out/$name.stream")
-        grep -Fq "No support for codec $codec profile " "$out/$name.vaapi.log"
-        grep -Fq 'Failed setup for format vaapi' "$out/$name.vaapi.log"
-    fi
-    check_frames "$out/$name.software.frames"
-    cmp "$out/$name.software.frames" "$out/$name.vaapi.frames"
-    printf '%s: %s software frame hashes and timestamps match with VA-API requested\n' "$name" "$frames"
-done
+    generate mpeg1 mpeg1video -c:v mpeg1video
+    generate av1 av1 -c:v libaom-av1 -cpu-used 8
+    decode mpeg1 software -hwaccel none > "$out/mpeg1.software.log" 2>&1
+    decode_vaapi mpeg1
+    test "$(cat "$out/mpeg1.vaapi.exit")" -eq 0
+    check_frames "$out/mpeg1.software.frames"
+    cmp "$out/mpeg1.software.frames" "$out/mpeg1.vaapi.frames"
+    printf 'mpeg1: %s software frame hashes and timestamps match with VA-API requested\n' "$frames"
 fi
 
 decode_vaapi av1
