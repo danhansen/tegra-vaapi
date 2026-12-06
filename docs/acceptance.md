@@ -13,7 +13,7 @@ in NVIDIA's Xavier NX multimedia table. Profile, bit depth, geometry,
 rate control and resilience have separate acceptance requirements in
 the sections below. The driver has a live witness for **6 of 6 listed
 decode families** across its build options and **4 of 4 listed encode
-families**. The default build exposes **4 of the 6 listed decode
+families**. The default build exposes **5 of the 6 listed decode
 families** and all four listed encode families.
 [NVIDIA Xavier NX multimedia specifications](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html#multimedia)
 
@@ -24,16 +24,15 @@ families** and all four listed encode families.
 | JPEG decode | Default | NVJPG baseline and mixed-header MJPEG. Tests include grayscale, 4:2:0, 4:2:2 and 4:4:4 and account for IDCT rounding. |
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
-| MPEG-4 Part 2 decode | Experimental | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
+| MPEG-4 Part 2 decode | Default | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. Main and High CQP B pictures pass at cropped and full 4K. High also passes 4K60 CBR and VBR with B pictures. Lossless 4:4:4 has a separate geometry and codec gate. |
 | HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. CBR and VBR through 4K30 pass in builds linked with libvpx RTC. |
 
 MPEG-1, MPEG-2 and VC-1 have additional evidence outside the six
-decode families in this count. MPEG-2 Main uses the experimental
-build option, and VC-1 Simple, Main and Advanced are available in
-the default build. The HEVC 4:2:2, HEVC 12-bit 4:4:4, VP9 Profile
+decode families in this count. MPEG-2 Main and VC-1 Simple, Main
+and Advanced are available in the default build. The HEVC 4:2:2, HEVC 12-bit 4:4:4, VP9 Profile
 1/3 and AV1 fallback cases have their own records in
 [the profile fallback results](references.md#validation-of-unadvertised-profiles-and-real-playback-fallback).
 
@@ -42,8 +41,7 @@ Use the `tegra-va-capabilities` tool with `--check-bounds` under
 the formats and context bounds through stock libva, creates
 contexts at both reported endpoints, and checks rejection above
 each maximum. Require zero engine submits. The snapshot records
-26 profile/entrypoint pairs by default and 30 with the three
-additional decode options enabled. Both builds expose ten encode pairs
+29 profile/entrypoint pairs by default and 30 when VP8 is enabled. Both builds expose ten encode pairs
 and one VPP pair.
 
 The family witnesses establish functional coverage at the cited
@@ -429,6 +427,10 @@ software decoding of the three source segments. Stock FFmpeg 9.0.2
 passes VP9 Profile 0 and Profile 2 at 8, 10 and 12 bits. VP8 passes
 with `tools/patches/ffmpeg-vp8-resize.patch` applied to the hardware
 client. Run the software oracle with the unmodified FFmpeg binary.
+Also request VA through unmodified FFmpeg with the default driver.
+Require all 36 resized frames to use software with the same plane
+checksums and no submitted Tegra jobs. With VP8 forced on, record
+the unmodified client's context handling at the first resize.
 For VP9 changes that retain active references at another resolution,
 build `tools/generate-vp9-inter-resize.c` with libvpx and feed its IVF
 output to `tools/check-vaapi-vp9-inter-resize`. It requires an initial
@@ -478,8 +480,8 @@ default and custom matrices. The direct and VA gates must check open-GOP
 references, reordered display, extent, pixel tolerance and real engine
 counts. Qualify interlaced frame and separate field pictures independently.
 
-Build with `-DTEGRA_EXPERIMENTAL_MPEG2=ON` for the MPEG-2 frame
-picture gate. Check the default and experimental modules with
+Use the default build for the MPEG-2 frame picture gate.
+Check the default and an explicitly disabled module with
 `tools/check-vaapi-vp9-config.py --codec mpeg2`. Run
 `tools/check-vaapi-mpeg2` with the vendor capture directory in dry and
 live modes. Dry mode requires a blocked gather for progressive and
@@ -531,9 +533,8 @@ option with the submit guard to check the first set of bindings.
 Check actual output in display order, one decode and readback job per
 picture, and B-VOP prediction across an open GOP. Retain separate
 checks for input features outside the two progressive qualification
-fixtures. Build with `-DTEGRA_EXPERIMENTAL_MPEG4=ON` and check both
-profiles against the default build with
-`tools/check-vaapi-vp9-config.py --codec mpeg4`. Run
+fixtures. Check both default profiles and the explicitly disabled
+configuration with `tools/check-vaapi-vp9-config.py --codec mpeg4`. Run
 `tools/check-vaapi-mpeg4` in dry and live modes. Require the
 native VOP header reconstruction to preserve the macroblock bits
 and the firmware setup to match the direct path. Check B-picture
@@ -929,6 +930,9 @@ For each encode test use a software decoder to confirm independent playback, fra
   HLS and progressive gates. Require hardware decode for NV12. Use
   `--expect-software-decode` on the 12-bit fixture to check that Go-VOD
   can convert it for the SDR rendition while retaining VIC and NVENC.
+- Test MPEG-2 Main and MPEG-4 Advanced Simple with 336 pictures and
+  stereo AAC through HLS and progressive. Require NVDEC, VIC and NVENC.
+  Use `--drm-trace-only` when verbose libva buffer dumps are unnecessary.
 - Run `tools/check-go-vod-vaapi.py --blocked-va` on the synthetic SDR H.264/AAC fixture. Deny submissions for the daemon and all descendants, and confirm the rendition workers reached blocked H.264 NVDEC jobs. Check that repeated HLS segment requests yield no media. Reject any progressive HTTP 200 response when no video frames can be decoded, including a broken HTTP body with only audio samples. This option checks failure containment on the older pinned daemon. With the fallback candidate use `--va-fallback` to require the ordered four-mode probe, complete HLS and progressive responses, and zero successful hardware submits. Also run the ordinary hardware gate to confirm that the preferred mode still works. Use `--software` for the software control.
 - Run repeat and concurrency cases with bounded memory, full cleanup and no persistent kernel allocations after all users release them. Compare the current nvmpi stack for per-rendition startup latency, throughput and copies. Record at least single-session and concurrent results.
 - Use `tools/check-vaapi-concurrent-transcode.py` for two distinct

@@ -467,6 +467,8 @@ def main():
     parser.add_argument("--expect-width", type=int,
                         help="require this output width with display rotation cleared")
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
+    parser.add_argument("--drm-trace-only", action="store_true",
+                        help="skip verbose libva buffers while retaining engine submissions")
     args = parser.parse_args()
     guarded = args.blocked_va or args.va_fallback
     if args.concurrent_progressive and (args.kind == "hls" or args.expect_software_decode):
@@ -503,8 +505,11 @@ if {bool(args.origin_fault)!r} and "-f" in argv and argv[argv.index("-f") + 1] i
 if argv != sys.argv[1:]:
     base.with_suffix(".effective.json").write_text(json.dumps(argv))
 ffmpeg = {str(args.ffmpeg)!r}
-trace_env = {{"LD_PRELOAD": {str(args.observer)!r}, "TEGRA_DRM_TRACE": str(base.with_suffix(".drm.log")),
-              "LIBVA_TRACE": str(base) + ".va"}}
+trace_env = {{"LD_PRELOAD": {str(args.observer)!r}, "TEGRA_DRM_TRACE": str(base.with_suffix(".drm.log"))}}
+if {args.drm_trace_only!r}:
+    os.environ.pop("LIBVA_TRACE", None)
+else:
+    trace_env["LIBVA_TRACE"] = str(base) + ".va"
 if {guarded!r}:
     trace_env["TEGRA_DRM_BLOCK_SUBMIT"] = "1"
 os.environ.update(trace_env)

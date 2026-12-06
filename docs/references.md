@@ -3278,3 +3278,33 @@ hardware engines. The 12-bit rendition selects software decode for
 conversion to 8-bit SDR and keeps VIC and NVENC. Both depths pass
 HLS seeking and EOF and complete progressive playback with valid AVC
 headers. No live test reports a new media-engine fault.
+
+### Default MPEG-2 and MPEG-4 decode and VP8 frontend coverage
+
+`default-legacy-20261206/` records the rebuilt default module and
+stock FFmpeg with MPEG-2 and MPEG-4 decode enabled. All 29 advertised
+profile and entrypoint bounds pass under the submit guard. All 22
+host tests pass. MPEG-2 progressive default and custom quantizer
+fixtures match the vendor output. Interlaced frame pictures and both
+separate-field orders pass the native software pixel comparisons.
+Each field fixture uses 24 NVDEC and 12 VIC jobs. MPEG-4 Simple and
+Advanced Simple each match all 12 vendor pictures in display order.
+The separate packetized quarter-pixel and interlaced B-VOP
+regressions also match the archived hardware output exactly.
+
+Both MPEG-2 Main and MPEG-4 Advanced Simple loopback Go-VOD fixtures
+pass HLS seeking and EOF. Each full progressive rendition decodes
+336 video frames and stereo AAC with 336 NVDEC, 672 VIC and 336
+NVENC jobs. The live kernel logs contain no new media faults. The
+libva buffer dumps for these completed runs are kept gzip-compressed.
+The `govod-drm-only/` run independently repeats the MPEG-2 progressive
+case with the same engine counts and retains 9.1 MiB of artifacts.
+
+The VP8-enabled diagnostic module completes the first 12 pictures
+with stock FFmpeg 9.0.2. On the first size change the frontend keeps
+the original VA context and EndPicture returns invalid parameter.
+With the existing frontend patch, three VA contexts deliver all 36
+pictures through both size changes and match software byte for byte.
+The default driver leaves VP8 opt-in. Stock FFmpeg takes its software
+path and returns the same samples and timestamps with zero submits.
+[FFmpeg VP8 dimension update](https://www.ffmpeg.org/doxygen/trunk/vp8_8c_source.html)

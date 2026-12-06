@@ -53,10 +53,10 @@ cd "$build"
     --disable-autodetect --disable-debug --disable-doc --disable-everything --disable-ffplay \
     --enable-ffmpeg --enable-ffprobe --enable-gpl --enable-libx264 --enable-vaapi \
     --enable-protocol=file,pipe,http,tcp \
-    --enable-demuxer=mov,matroska,ivf,h264,hevc,aac,rawvideo,hls,mpegts \
-    --enable-parser=h264,hevc,vp9,aac,aac_latm \
-    --enable-decoder=h264,hevc,vp9,aac,rawvideo,pcm_s16le \
-    --enable-hwaccel=h264_vaapi,hevc_vaapi,vp9_vaapi \
+    --enable-demuxer=mov,matroska,ivf,h264,hevc,mpegvideo,m4v,aac,rawvideo,hls,mpegts \
+    --enable-parser=h264,hevc,mpegvideo,mpeg4video,vp8,vp9,aac,aac_latm \
+    --enable-decoder=h264,hevc,mpeg2video,mpeg4,vp8,vp9,aac,rawvideo,pcm_s16le \
+    --enable-hwaccel=h264_vaapi,hevc_vaapi,mpeg2_vaapi,mpeg4_vaapi,vp8_vaapi,vp9_vaapi \
     --enable-encoder=h264_vaapi,hevc_vaapi,libx264,aac,rawvideo,wrapped_avframe \
     --enable-muxer=mp4,mov,hls,mpegts,h264,hevc,rawvideo,framehash,framemd5,null \
     --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
