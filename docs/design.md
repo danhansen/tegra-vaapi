@@ -114,21 +114,31 @@ hidden. The IVF packet interface suppresses hidden presentations
 and can emit several presentations from one packet.
 [FFmpeg packet dispatch](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vp9.c#L1498-L1565) · [FFmpeg VA buffers](https://ffmpeg.org/doxygen/trunk/vaapi__vp9_8c_source.html)
 
-Collect the VA picture parameters, slice parameters and slice data
-with the existing buffer ownership rules. Validate the picture
-against the parsed header before hardware submission. Resolve each
-active reference slot through the VA reference array and retain the
-scheduled surface generation when admitting the job. At execution,
-verify that the generations agree with the decoder's committed
-logical slots. Publish the retained decoded backing to the target
-surface on successful completion. Apply the existing NV12 or P010
-transfer and failure rules to that generation. FFmpeg sends the
-effective intra context number, and its interpolation enumeration
-swaps selectors 0 and 1. Neither value can be copied blindly into
-the raw firmware setup. The public VA slice contract also permits
-omitting the uncompressed header. That path still needs an explicit
-parameter translation and its own acceptance case.
-[libva VP9 decode interface](https://github.com/intel/libva/blob/master/va/va_dec_vp9.h)
+The frontend collects VA picture parameters, slice parameters and
+data with the existing buffer ownership rules. Retain the active VA
+surface generations when receiving the picture parameters. Queue
+admission rejects a generation changed since that call. At execution
+the worker checks that each retained generation is resident and that
+its immutable reconstruction matches the decoder's committed slot.
+The worker checks the coded header and its normalized VA fields before
+submitting to NVDEC. FFmpeg sends the effective intra context number,
+and its VA interpolation enumeration swaps selectors 0 and 1.
+[FFmpeg parameter mapping](https://ffmpeg.org/doxygen/trunk/vaapi__vp9_8c_source.html)
+
+The session publishes a tiled generation for every successfully
+decoded picture, including hidden ones. The read-only facade supports
+NV12/P010 downloads, VPP regions and encoder input. A failed picture,
+including one skipped after a failed dependency, invalidates the VA
+prediction chain until a key picture. An ambiguous submission stays
+quarantined for the life of its VA context.
+
+The experimental profiles require a complete packet and a target
+surface with the coded dimensions. The all-data buffer supports
+offset zero or an explicit offset at the compressed header, with
+the uncompressed header present in both cases. The public VA slice
+contract also permits omitting the uncompressed header. That case
+requires translation from VA's derived quantization and filter
+parameters and remains in the acceptance matrix. [libva VP9 decode interface](https://github.com/intel/libva/blob/master/va/va_dec_vp9.h)
 
 ## Implementation order
 

@@ -17,7 +17,6 @@ constexpr unsigned read = DRM_TEGRA_CHANNEL_MAP_READ;
 constexpr unsigned rw = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 constexpr unsigned sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
 
-constexpr unsigned max_frame_bytes = 1572864 - page;
 constexpr unsigned probability_bytes = 3744, count_bytes = 16384, tile_bytes = 1792;
 
 std::size_t align(std::size_t value, unsigned boundary)
@@ -181,12 +180,19 @@ Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *
     return setup;
 }
 
-void Vp9Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, unsigned stride) const
+void Vp9Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
+                        std::optional<VicRect> region) const
 {
     if (layout.format == Pixel420::p010)
-        vic.detile_p010(pixels_, layout, destination, {layout.width, layout.height, stride});
+        vic.detile_p010(pixels_, layout, destination, {target.width, target.height, target.stride}, region);
     else
-        vic.detile_420(pixels_, layout, destination, {layout.width, layout.height, stride});
+        vic.detile_420(pixels_, layout, destination, target, region);
+}
+
+bool NvdecVp9::supports_extent(unsigned width, unsigned height)
+{
+    return (width == 320 && height == 240) || (width == 854 && height == 480) ||
+           (width == 1280 && height == 720);
 }
 
 struct NvdecVp9::Workspace {
@@ -256,6 +262,32 @@ Vp9Decoded NvdecVp9::decode_keyframe(const std::vector<std::byte> &packet)
     if (pending_)
         throw std::logic_error("previous VP9 submission did not complete cleanly");
     auto frame = parse_vp9_keyframe(packet);
+    return decode_picture(packet, std::move(frame));
+}
+
+Vp9Decoded NvdecVp9::decode_coded(const std::vector<std::byte> &packet,
+                                  const std::array<const Vp9Decoded *, 3> &references,
+                                  const std::function<void(const Vp9Frame &)> &check_header)
+{
+    if (packet.size() > max_frame_bytes)
+        throw std::invalid_argument("VP9 input exceeds the calibrated stream allocation");
+    std::lock_guard lock(mutex_);
+    if (pending_)
+        throw std::logic_error("previous VP9 submission did not complete cleanly");
+    const auto previous = state_->previous ? &*state_->previous : nullptr;
+    auto frame = parse_vp9_frame(packet, state_->geometry, previous);
+    if (frame.display_reference)
+        throw std::invalid_argument("a VA VP9 decode job must contain a coded picture");
+    validate_picture(frame, state_->geometry);
+    check_header(frame);
+
+    if (!frame.is_intra())
+        for (unsigned ref = 0; ref < references.size(); ++ref) {
+            const auto &current = state_->pictures[frame.references[ref]];
+            if (!current || !references[ref] || current->picture.pixels != references[ref]->pixels_ ||
+                references[ref]->poisoned())
+                throw std::invalid_argument("VA VP9 reference does not match the committed slot generation");
+        }
     return decode_picture(packet, std::move(frame));
 }
 

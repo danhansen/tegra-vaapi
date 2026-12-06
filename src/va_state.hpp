@@ -5,6 +5,7 @@
 #include "va_h264_encode.hpp"
 #include "va_hevc.hpp"
 #include "va_hevc_encode.hpp"
+#include "va_vp9.hpp"
 
 #include <va/va_backend.h>
 
@@ -22,9 +23,12 @@ struct TiledSurface {
     std::shared_ptr<GemBuffer> pixels;
     BlockLinear420 layout;
     std::shared_ptr<const NvencHevcSurface> hevc_reconstruction{};
+    std::shared_ptr<const Vp9Decoded> vp9{};
 
     bool poisoned() const
     {
+        if (vp9)
+            return vp9->poisoned();
         return hevc_reconstruction ? hevc_reconstruction->poisoned() : pixels->poisoned();
     }
 };
@@ -60,6 +64,7 @@ struct DecodeSession {
     // Access restricted to the display worker.
     std::unique_ptr<NvdecH264> decoder;
     std::unique_ptr<NvdecHevc> hevc;
+    std::unique_ptr<NvdecVp9> vp9;
     unsigned max_references = 0;
     bool failed = false;
 };
@@ -99,6 +104,7 @@ struct Picture {
     std::shared_ptr<DecodeSession> decode;
     std::optional<H264Input> h264;
     std::optional<HevcInput> hevc;
+    std::optional<Vp9Input> vp9;
     std::shared_ptr<EncodeSession> encode;
     std::optional<H264EncodeInput> h264_encode;
     std::optional<HevcEncodeInput> hevc_encode;
@@ -118,6 +124,7 @@ struct Picture {
         source_region.reset();
         h264.reset();
         hevc.reset();
+        vp9.reset();
         h264_encode.reset();
         hevc_encode.reset();
         retained.clear();
@@ -167,9 +174,10 @@ public:
     VAStatus enqueue_encode(Picture &picture);
     VAStatus enqueue_hevc_encode(Picture &picture);
     VAStatus wait_coded(Buffer &buffer, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
-    VAStatus retain_h264_references(Picture &picture);
+    VAStatus retain_decode_references(Picture &picture);
     VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
     VAStatus enqueue_hevc(Picture &picture, HevcDecodeData data);
+    VAStatus enqueue_vp9(Picture &picture, Vp9DecodeData data);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
     void completed_cpu_access() { ready_.notify_all(); }
@@ -178,11 +186,15 @@ public:
 private:
     struct Decode {
         std::shared_ptr<DecodeSession> session;
-        std::variant<H264DecodeData, HevcDecodeData> data;
+        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData> data;
         std::vector<DecodeReference> refs;
         H264Slots::PictureId id() const
         {
-            return std::visit([](const auto &input) { return input.picture.id; }, data);
+            if (const auto *vp9 = std::get_if<Vp9DecodeData>(&data))
+                return vp9->id;
+            if (const auto *hevc = std::get_if<HevcDecodeData>(&data))
+                return hevc->picture.id;
+            return std::get<H264DecodeData>(data).picture.id;
         }
     };
     struct Encode {

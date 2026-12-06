@@ -3,6 +3,7 @@
 #include "vic.hpp"
 
 #include <array>
+#include <functional>
 
 namespace tegra {
 
@@ -20,7 +21,9 @@ public:
     const BlockLinear420 layout;
     const unsigned intra_blocks, inter_blocks;
 
-    void detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, unsigned stride) const;
+    void detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
+                std::optional<VicRect> region = std::nullopt) const;
+    bool poisoned() const { return pixels_->poisoned(); }
     bool shares_backing(const Vp9Decoded &other) const { return pixels_ == other.pixels_; }
 
 private:
@@ -37,12 +40,18 @@ private:
 // reference mapping, entropy contexts and previous-picture scratch.
 class NvdecVp9 {
 public:
+    static constexpr std::size_t max_frame_bytes = 1572864 - 4096;
+    static bool supports_extent(unsigned width, unsigned height);
+
     explicit NvdecVp9(std::shared_ptr<const DrmDevice> device);
     ~NvdecVp9();
 
     // A packet can present zero, one, or several pictures in display order.
     std::vector<Vp9Decoded> decode(const std::vector<std::byte> &packet);
     Vp9Decoded decode_keyframe(const std::vector<std::byte> &packet);
+    Vp9Decoded decode_coded(const std::vector<std::byte> &packet,
+                            const std::array<const Vp9Decoded *, 3> &references,
+                            const std::function<void(const Vp9Frame &)> &check_header);
 
 private:
     struct Workspace;

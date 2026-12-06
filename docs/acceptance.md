@@ -40,6 +40,17 @@ Decode acceptance checks include actual pixel depth, frame count, expected outpu
 
 For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 
+The VP9 VA gate builds with `-DTEGRA_EXPERIMENTAL_VP9=ON`.
+Run `tools/check-vaapi-vp9-config.py` against both builds, then
+`tools/check-vaapi-vp9` on isolated complete-frame IVF fixtures
+using stock FFmpeg. The revised alternate-reference stream has 52
+coded jobs and 50 presentations at each depth. Its repeated-reference
+presentations must match software while adding zero NVDEC jobs.
+Run the segmented and intra-only cases after direct transport
+qualification. Keep compressed-header-only VA inputs, fragments,
+resolution changes, incompatible slot generations, and failed
+dependencies in the broader acceptance matrix.
+
 ## Integrated behavior
 
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.

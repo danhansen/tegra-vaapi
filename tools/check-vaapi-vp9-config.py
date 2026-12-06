@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Check VP9 profile exposure and render-target formats without decoding."""
+
+import argparse
+from ctypes import CDLL, POINTER, Structure, byref, c_int, c_uint, c_void_p
+import os
+from pathlib import Path
+
+
+PROFILES = {19: 0x0001, 21: 0x0100}  # VA VP9 Profile 0/NV12 and Profile 2/P010.
+VLD = 1
+UNSUPPORTED_PROFILE = 0x0C
+INVALID_PARAMETER = 0x12
+
+
+class Attribute(Structure):
+    _fields_ = [("type", c_int), ("value", c_uint)]
+
+
+def check_empty_picture(va, display, config, target):
+    surface = c_uint()
+    status = va.vaCreateSurfaces(display, target, 320, 240, byref(surface), 1, None, 0)
+    if status:
+        raise RuntimeError(f"could not create VA surface: {status:#x}")
+    try:
+        context = c_uint()
+        status = va.vaCreateContext(display, config, 320, 240, 1, byref(surface), 1, byref(context))
+        if status:
+            raise RuntimeError(f"could not create VA VP9 context: {status:#x}")
+        try:
+            # EndPicture rejects incomplete uploads and clears BeginPicture
+            # state, so the same surface is still admissible on retry.
+            for _ in range(2):
+                if va.vaBeginPicture(display, context, surface):
+                    raise RuntimeError("VA VP9 BeginPicture failed")
+                if va.vaEndPicture(display, context) != INVALID_PARAMETER:
+                    raise RuntimeError("VA VP9 accepted an empty picture")
+        finally:
+            va.vaDestroyContext(display, context)
+    finally:
+        va.vaDestroySurfaces(display, byref(surface), 1)
+
+
+def configure(driver, device, enabled):
+    os.environ.update(LIBVA_DRIVER_NAME="tegra_direct", LIBVA_DRIVERS_PATH=str(driver.resolve()))
+    va = CDLL("libva.so.2")
+    drm = CDLL("libva-drm.so.2")
+    drm.vaGetDisplayDRM.argtypes = [c_int]
+    drm.vaGetDisplayDRM.restype = c_void_p
+    va.vaInitialize.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
+    va.vaTerminate.argtypes = [c_void_p]
+    va.vaMaxNumProfiles.argtypes = [c_void_p]
+    va.vaQueryConfigProfiles.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
+    va.vaGetConfigAttributes.argtypes = [c_void_p, c_int, c_int, POINTER(Attribute), c_int]
+    va.vaCreateConfig.argtypes = [c_void_p, c_int, c_int, POINTER(Attribute), c_int, POINTER(c_uint)]
+    va.vaDestroyConfig.argtypes = [c_void_p, c_uint]
+    va.vaCreateSurfaces.argtypes = [c_void_p, c_uint, c_uint, c_uint, POINTER(c_uint), c_uint, c_void_p, c_uint]
+    va.vaDestroySurfaces.argtypes = [c_void_p, POINTER(c_uint), c_int]
+    va.vaCreateContext.argtypes = [c_void_p, c_uint, c_int, c_int, c_int, POINTER(c_uint), c_int, POINTER(c_uint)]
+    va.vaDestroyContext.argtypes = [c_void_p, c_uint]
+    va.vaBeginPicture.argtypes = [c_void_p, c_uint, c_uint]
+    va.vaEndPicture.argtypes = [c_void_p, c_uint]
+
+    fd = os.open(device, os.O_RDWR | os.O_CLOEXEC)
+    display = drm.vaGetDisplayDRM(fd)
+    initialized = False
+    try:
+        major, minor = c_int(), c_int()
+        if not display or va.vaInitialize(display, byref(major), byref(minor)):
+            raise RuntimeError("Tegra VA display initialization failed")
+        initialized = True
+        count = c_int()
+        profiles = (c_int * va.vaMaxNumProfiles(display))()
+        if va.vaQueryConfigProfiles(display, profiles, byref(count)):
+            raise RuntimeError("VA profile query failed")
+        for profile, target in PROFILES.items():
+            if (profile in profiles[:count.value]) != enabled:
+                raise RuntimeError(f"unexpected VA exposure for profile {profile}")
+            attribute = Attribute(0, 0)  # VAConfigAttribRTFormat.
+            status = va.vaGetConfigAttributes(display, profile, VLD, byref(attribute), 1)
+            if enabled and (status or attribute.value != target):
+                raise RuntimeError(f"wrong VA render-target format for profile {profile}")
+            if not enabled and status != UNSUPPORTED_PROFILE:
+                raise RuntimeError(f"default driver accepted VP9 profile {profile}")
+            config = c_uint()
+            status = va.vaCreateConfig(display, profile, VLD, None, 0, byref(config))
+            if enabled:
+                if status:
+                    raise RuntimeError(f"could not create VA config for profile {profile}")
+                try:
+                    check_empty_picture(va, display, config, target)
+                finally:
+                    va.vaDestroyConfig(display, config)
+            elif status != UNSUPPORTED_PROFILE:
+                raise RuntimeError(f"default driver created VP9 profile {profile}")
+    finally:
+        if initialized:
+            va.vaTerminate(display)
+        os.close(fd)
+    print(f"VA VP9 profiles {'enabled with NV12/P010' if enabled else 'disabled by default'}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("driver_directory", type=Path)
+    parser.add_argument("expected", choices=("on", "off"))
+    parser.add_argument("--device", default="/dev/dri/renderD128")
+    args = parser.parse_args()
+    configure(args.driver_directory, args.device, args.expected == "on")
+
+
+if __name__ == "__main__":
+    main()

@@ -585,3 +585,24 @@ with the donor key pictures. The existing 24 segmented and 104
 hidden-reference entropy replay records are unchanged. The host test
 suite and ARM cross-build pass. Xavier hardware qualification for
 intra-only and segmentation remains open.
+
+### Experimental VP9 VA frontend
+
+`frontend-vp9-va-20261206T002107Z/verified/` contains the enabled
+and default AArch64 builds. The default build exposes no VP9
+profiles. The experimental build negotiates Profile 0 with NV12
+and Profile 2 with P010 and creates a VA context and surface for
+each. An incomplete picture is rejected twice in the same context,
+which verifies that admission state clears between attempts.
+The DRM observer reports zero NVDEC and VIC submissions during
+these queries. Both host builds pass nine tests, including the
+VP9 VA checks for active aliases, filter-enum translation,
+effective intra contexts, complete-frame offsets and rejection
+of unsupported depth and fragmented data.
+
+Stock FFmpeg VP9 decode through the VA frontend remains to be
+verified with the retained hardware gates after the NVDEC recovery
+control. The current VA path supports complete packet input at
+the three measured coded geometries. It does not yet translate
+VA submissions that omit the uncompressed header or require
+padded VA surface extents.

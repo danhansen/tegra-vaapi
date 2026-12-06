@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 8 || ! $7 =~ ^[1-9][0-9]*$ || ! $8 =~ ^[1-9][0-9]*$ ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER IVF_DIR SOFTWARE_DIR NEW_DISK_OUTPUT_DIR CODED PRESENTED\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+software=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+coded=$7
+presented=$8
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$ffmpeg" -version
+    rg 'MemAvailable|CmaFree' /proc/meminfo
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+for depth in 8 10; do
+    format=nv12
+    if [[ $depth == 10 ]]; then format=p010le; fi
+    stem="$out/vp9-$depth"
+    timeout --kill-after=2 45 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" \
+        LIBVA_TRACE="$stem.va" "$ffmpeg" -nostdin -hide_banner -v verbose -xerror \
+        -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -threads 1 -c:v vp9 \
+        -i "$fixtures/$depth.ivf" -an -vf "hwdownload,format=$format,settb=1/24,setpts=N" \
+        -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$stem.hardware" \
+        > "$stem.log" 2>&1 || { tail -50 "$stem.log" >&2; exit 1; }
+    grep -q 'pixfmt:vaapi' "$stem.log"
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$coded"
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -ge 1
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
+             awk '{ sum += $1 } END { print sum }')" -eq "$coded"
+    cmp "$stem.hardware" "$software/vp9-$depth.software"
+    sha256sum "$fixtures/$depth.ivf" "$stem.hardware" "$software/vp9-$depth.software" \
+        "$stem.drm.log" >> "$out/manifest.txt"
+    printf '%s-bit VA VP9 decoded %s pictures and matched %s software presentations\n' "$depth" "$coded" "$presented"
+done
