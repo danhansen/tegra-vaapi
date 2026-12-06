@@ -2,7 +2,7 @@
 # Run inside the Xavier cross-build container with the workspace on disk.
 set -euo pipefail
 if [[ $# != 1 && $# != 2 ]]; then
-    printf 'usage: %s CROSS_WORKSPACE [ZIMG_SOURCE]\n' "$0" >&2
+    printf 'usage: %s CROSS_WORKSPACE [ZIMG_SOURCE] (optional FFMPEG_DRM_HEADERS)\n' "$0" >&2
     exit 2
 fi
 work=$(realpath -- "$1")
@@ -27,6 +27,13 @@ if [[ $# == 2 ]]; then
     fi
     export PKG_CONFIG_PATH="$PKG_CONFIG_PATH:$work/zimg-install/lib/pkgconfig"
     hdr=(--enable-libzimg --enable-filter=zscale,tonemap "--extra-libs=-lstdc++ -lm")
+fi
+drm=()
+if [[ -n ${FFMPEG_DRM_HEADERS:-} ]]; then
+    headers=$(realpath -- "$FFMPEG_DRM_HEADERS")
+    [[ -r $headers/xf86drm.h && -r $headers/libdrm/drm_fourcc.h ]]
+    drm=(--enable-libdrm "--extra-cflags=-I$headers -I$headers/libdrm")
+    build="$build-drm"
 fi
 export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
 mkdir -p -- "$TMPDIR" "$build"
@@ -54,5 +61,5 @@ cd "$build"
     --enable-muxer=mp4,mov,hls,mpegts,h264,hevc,rawvideo,framemd5,null \
     --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
     --enable-filter=scale_vaapi,hwupload,hwdownload,hwmap,scale,format,transpose,setsar,fps,aresample,aformat,pad,setpts,crop \
-    "${hdr[@]}"
+    "${hdr[@]}" "${drm[@]}"
 make -j"$jobs" ffmpeg ffprobe

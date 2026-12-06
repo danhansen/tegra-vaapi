@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER AVC_INPUT HEVC_MAIN10_INPUT EXPECTED_FRAMES NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+avc=$(realpath -- "$4")
+hevc=$(realpath -- "$5")
+frames=$6
+out=$(realpath -m -- "$7")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+[[ $frames =~ ^[1-9][0-9]*$ ]]
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS TEGRA_DRM_FAIL_FIRST_GEM
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$avc" "$hevc"
+} > "$out/manifest.txt"
+
+for codec in h264 hevc; do
+    if [[ $codec == h264 ]]; then input=$avc; format=nv12; else input=$hevc; format=p010le; fi
+    name="$out/$codec"
+    common=(-nostdin -hide_banner -v error -xerror)
+    stream=(-threads 1 -c:v "$codec" -i "$input" -map 0:v:0 -an)
+    digest=(-fps_mode passthrough -c:v rawvideo -pix_fmt "$format" -f framemd5 -)
+    decode=("$ffmpeg" "${common[@]}" -init_hw_device "drm=drm:$node" -init_hw_device vaapi=va@drm
+        -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi "${stream[@]}"
+        -vf "hwmap=derive_device=drm:mode=read,format=drm_prime,hwdownload,format=$format" "${digest[@]}")
+    if timeout -k 2 30 env LD_PRELOAD="$observer" TEGRA_DRM_BLOCK_SUBMIT=1 TEGRA_DRM_TRACE="$name.guard.drm" \
+        python3 "$tools/block-tegra-submits.py" "${decode[@]}" > "$name.guard.md5" 2> "$name.guard.log"; then
+        printf 'guarded %s decode unexpectedly succeeded\n' "$codec" >&2
+        exit 1
+    fi
+    grep -q 'blocked=1' "$name.guard.drm"
+    test "$("$tools/count-engine-submits" 0xf0 "$name.guard.drm")" -eq 0
+    test "$("$tools/count-engine-submits" 0x5d "$name.guard.drm")" -eq 0
+
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    status=0
+    timeout -k 2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm" LIBVA_TRACE="$name.va" \
+        "${decode[@]}" > "$name.hwmap.md5" 2> "$name.hwmap.log" || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$name.kernel.log"
+    if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
+        exit 1
+    fi
+    if [[ $status != 0 ]]; then
+        cat "$name.hwmap.log" >&2
+        exit "$status"
+    fi
+    "$ffmpeg" "${common[@]}" "${stream[@]}" "${digest[@]}" > "$name.software.md5"
+    test "$(grep -vc '^#' "$name.software.md5")" -eq "$frames"
+    diff -u "$name.software.md5" "$name.hwmap.md5"
+    exports=$(grep -ahc 'vaExportSurfaceHandle ret = VA_STATUS_SUCCESS' "$name.va".* |
+        awk '{ sum += $1 } END { print sum }')
+    test "$exports" -eq "$frames"
+    test "$("$tools/count-engine-submits" 0xf0 "$name.drm")" -eq "$frames"
+    test "$("$tools/count-engine-submits" 0x5d "$name.drm")" -eq "$frames"
+    printf '%s %s DRM PRIME2 mapping matched %s decoded frames\n' "$codec" "$format" "$frames"
+done

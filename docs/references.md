@@ -3096,4 +3096,18 @@ reports success. Tiled buffers remain private to the codec's reference
 pictures. Codec-surface export is read-only and requires synchronized
 access by the consumer. This qualification covers NV12 and P010 and
 one object per surface. It leaves separately backed planes, native
-modifier exports and stock FFmpeg `hwmap` negotiation for other tests.
+modifier exports for other tests.
+
+`prime-hwmap-20261206/explicit-drm/` qualifies the same 12 AVC and
+12 HEVC Main10 pictures with unmodified FFmpeg 9.0.2 built with
+libdrm. FFmpeg derives its VA device from the open DRM device, then
+uses `hwmap=derive_device=drm:mode=read,format=drm_prime,hwdownload`.
+An explicit `drm_prime` on the filter link is required for this
+pipeline. With the format unspecified, FFmpeg negotiated a different
+hardware pixel format and returned `ENOSYS` while mapping. Each
+qualified run has 12 successful NVDEC and 12 VIC submissions with
+identical software and mapped frame digests, including timestamps.
+`prime-hwmap-20261206/recipe/` repeats the gate with the binary built
+by `tools/build-go-vod-test-ffmpeg` and verifies exactly 12 successful
+libva surface exports per codec. The guarded runs reach blocked decoder submissions and the live
+kernel logs have no new media faults.

@@ -90,6 +90,13 @@ Decode a finite AVC NV12 clip and a finite HEVC Main10 P010 clip
 with `-fps_mode passthrough`. Require the exported planes to match
 native software decode for every presented frame. Require no
 output with submissions blocked and no new media faults live.
+Run `tools/check-vaapi-prime-hwmap` on the same finite inputs
+with stock FFmpeg configured for VA-API and libdrm. Set
+`FFMPEG_DRM_HEADERS` to the unpacked libdrm development include
+root when using `tools/build-go-vod-test-ffmpeg`. The FFmpeg test
+derives the VA device from the render node's DRM context, forces
+`drm_prime` after the read-only mapping, and requires matching
+frame digests, presentation timestamps, and engine counts.
 
 The host `tegra-nvdec-faults` test checks a successful reference
 followed by an untouched picture status for all three NVDEC codecs.
