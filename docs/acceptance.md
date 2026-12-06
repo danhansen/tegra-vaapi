@@ -95,6 +95,18 @@ read from the original imported FDs. The host worker test pauses
 and faults the final split VIC copy to check that it gates readiness
 and invalidates both plane backings on a timeout.
 
+For native block-linear NV12 and P010, run `tests/va_prime_xavier.c`
+with `--tiled` and `--tiled-seeded`. Pass the log2 GOB block height
+as the final argument and test values 0 through 5 in the seeded case.
+The seeded case writes the source using the published GOB equations.
+Both cases check the destination's physical bytes and modifier after
+VA teardown. Reject the older sector order and unaligned chroma
+without submitting an operation for the rejected descriptor. Run
+the decode probe with `VA_PRIME_TEST_TARGETS=tiled` and the HEVC
+encoder with `--prime-tiled` and `--prime-tiled-target`. Compare the
+software or native reference for every frame and retain guard,
+engine and kernel traces.
+
 For codec PRIME2 export, run the HEVC SDK test at each depth with
 `--prime-recon`. Export a completed reconstruction as read-only,
 then submit another IDR into that surface. Compare the original

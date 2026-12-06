@@ -74,6 +74,16 @@ for prediction and the decode session or encoder prediction chain
 requires recovery. External access to imported codec targets must
 respect VA synchronization and the codec's reference lifetime.
 
+The native PRIME2 path accepts the uncompressed Xavier sector order,
+8-row GOB generation and generic page kind (`s=1`, `g=0`, `k=0xfe`).
+It requires one object, zero luma offset, matching plane pitches and
+a block-aligned chroma offset. Validate the GOB-rounded sizes of both
+planes before mapping. The imported object retains this geometry and
+modifier through re-export. Image transfer, VPP and codec jobs use
+VIC when converting between this storage and pitch-linear staging.
+Internal reference buffers and DRM PRIME2 objects keep independent
+lifetimes. [Linux DRM modifier definitions](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/master/include/uapi/drm/drm_fourcc.h)
+
 For each import, validate plane/object counts, ranges and pitch arithmetic, alignment, recognized modifier and permitted use. Start with linear NV12 and add validated 10- and 12-bit and block-linear layouts. Validate both decode reference layout and displayed output layout where they differ. Only advertise a linear CPU view of a layout we can actually map. Perform explicit VIC conversion to a compatible layout when required. Never reinterpret a different storage layout or narrow sample depth silently. A correct staged path can qualify separately from DMA-BUF zero-copy.
 
 Map each object into the relevant engine channel with the permissions the job needs. Keep mapping lifetime nested inside channel and storage lifetime. Hold submitted command/config, output and scratch storage until the job retires, including after client cancellation. For CPU access to DMA-BUF storage, use the required begin/end synchronization and honor decoder, processing and encoder fences. Validate actual transfer behavior with checksum tests and record all copies in benchmarks.

@@ -233,13 +233,31 @@ static void write_prime_reconstruction(FILE *raw, const VADRMPRIMESurfaceDescrip
         const unsigned pitch = desc->layers[0].pitch[plane];
         const unsigned rows = g.coded_height >> plane;
         const size_t size = desc->objects[object].size;
-        CHECK(pitch >= bytes && offset + (rows - 1) * (size_t)pitch + bytes <= size);
+        const uint64_t modifier = desc->objects[object].drm_format_modifier;
+        const int tiled = modifier != DRM_FORMAT_MOD_LINEAR;
+        CHECK(pitch >= bytes);
+        if (tiled) {
+            CHECK(modifier == DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 0xfe, 2));
+            CHECK(offset + pitch * (size_t)((rows + 31) & ~31U) <= size);
+        } else {
+            CHECK(offset + (rows - 1) * (size_t)pitch + bytes <= size);
+        }
         const unsigned char *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
         CHECK(map != MAP_FAILED);
         struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
         CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
-        for (unsigned row = 0; row < rows; ++row)
-            CHECK(fwrite(map + offset + row * (size_t)pitch, 1, bytes, raw) == bytes);
+        unsigned char *line = tiled ? malloc(bytes) : NULL;
+        CHECK(!tiled || line);
+        for (unsigned row = 0; row < rows; ++row) {
+            const unsigned char *data = map + offset + row * (size_t)pitch;
+            if (tiled) {
+                for (unsigned x = 0; x < bytes; ++x)
+                    line[x] = map[offset + prime_fixture_tiled_byte(x, row, pitch, modifier & 15)];
+                data = line;
+            }
+            CHECK(fwrite(data, 1, bytes, raw) == bytes);
+        }
+        free(line);
         sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
         CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
         CHECK(munmap((void *)map, size) == 0);
@@ -250,10 +268,12 @@ int main(int argc, char **argv)
 {
     const int update = argc == 6 && !strcmp(argv[5], "--rate-reset");
     const int split = argc == 6 && !strcmp(argv[5], "--prime-split");
-    const int prime = split || (argc == 6 && !strcmp(argv[5], "--prime"));
+    const int tiled = argc == 6 && !strcmp(argv[5], "--prime-tiled");
+    const int prime = split || tiled || (argc == 6 && !strcmp(argv[5], "--prime"));
     const int prime_recon = argc == 6 && !strcmp(argv[5], "--prime-recon");
     const int split_target = argc == 6 && !strcmp(argv[5], "--prime-split-target");
-    const int prime_target = split_target || (argc == 6 && !strcmp(argv[5], "--prime-target"));
+    const int tiled_target = argc == 6 && !strcmp(argv[5], "--prime-tiled-target");
+    const int prime_target = split_target || tiled_target || (argc == 6 && !strcmp(argv[5], "--prime-target"));
     CHECK(argc == 5 || argc == 7 || update || prime || prime_recon || prime_target);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
@@ -297,8 +317,8 @@ int main(int argc, char **argv)
     }
     VASurfaceID source, recon[frames];
     if (prime) {
-        VADRMPRIMESurfaceDescriptor input = split ? prime_fixture_split(va, rt, width, height)
-                                                 : prime_fixture_object(va, rt, width, height);
+        VADRMPRIMESurfaceDescriptor input = tiled ? prime_fixture_tiled(va, rt, width, height)
+            : split ? prime_fixture_split(va, rt, width, height) : prime_fixture_object(va, rt, width, height);
         VA(prime_fixture_import(va, rt, &input, &source));
         for (unsigned i = 0; i < input.num_objects; ++i)
             close(input.objects[i].fd);
@@ -308,8 +328,9 @@ int main(int argc, char **argv)
     VADRMPRIMESurfaceDescriptor targets[frames];
     if (prime_target) {
         for (unsigned i = 0; i < frames; ++i) {
-            targets[i] = split_target ? prime_fixture_split(va, rt, coded_width, coded_height)
-                                      : prime_fixture_object(va, rt, coded_width, coded_height);
+            targets[i] = tiled_target ? prime_fixture_tiled(va, rt, coded_width, coded_height)
+                : split_target ? prime_fixture_split(va, rt, coded_width, coded_height)
+                               : prime_fixture_object(va, rt, coded_width, coded_height);
             VA(prime_fixture_import(va, rt, &targets[i], &recon[i]));
         }
     } else {

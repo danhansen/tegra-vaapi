@@ -3152,3 +3152,25 @@ Submit guards passed and the live kernel logs report no new media
 faults. All 22 host tests pass, including a split output case that
 holds the final copy fence and a timeout case that leaves both
 output GEMs poisoned and does not publish a decoded reference.
+
+### Xavier block-linear PRIME2 imports and re-export
+
+`prime-block-linear-20261206/` retains the ARM64 module, SDK probes,
+engine traces, kernel logs and exact pixel evidence. Guarded VIC
+uploads and readbacks show the sector bit on the block-linear
+relocations. The NV12 and P010 tests read independent CPU-seeded
+XBAR-layout bytes and verify the physical output bytes after
+export. All six GOB block heights pass each bit depth, including
+plane gaps and chroma edge padding. The kernel logs show no faults.
+
+Twelve AVC NV12 frames, twelve HEVC Main10 P010 frames and two
+JPEG NV12 pictures match their established decode oracles directly
+from the exported tiled objects. The Main and Main10 SDK encoder
+tests each match four native coded frames and reconstructions for
+both imported tiled inputs and imported tiled outputs. All 22 host
+tests pass. This path supports a single uncompressed object with a
+shared plane pitch. Ordinary codec exports still use the qualified
+linear projection. Separately backed tiled planes, compressed
+modifiers and native no-copy export of driver-owned codec buffers
+remain outside this qualification.
+[NVIDIA TRM GOB addressing](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/a/0/8/a0808d84bcb2524b5ee54ddea208b294887cd42e.pdf#page=245)

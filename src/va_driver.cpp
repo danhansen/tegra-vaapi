@@ -608,6 +608,12 @@ bool prime_linear_format(SurfaceFormat format)
     return format == SurfaceFormat{Pixel420::nv12} || format == SurfaceFormat{Pixel420::p010};
 }
 
+constexpr std::uint64_t xavier_block_linear(unsigned block_height)
+{
+    // Uncompressed, Xavier sector order, 8-row GOB, generic page kind.
+    return DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 0xfe, block_height);
+}
+
 void import_prime_surface(Surface &surface, const std::shared_ptr<const DrmDevice> &device,
                           const VADRMPRIMESurfaceDescriptor &metadata)
 {
@@ -620,7 +626,7 @@ void import_prime_surface(Surface &surface, const std::shared_ptr<const DrmDevic
         metadata.width != width || metadata.height != height ||
         (metadata.num_objects != 1 && metadata.num_objects != 2) ||
         (metadata.num_layers != 1 && metadata.num_layers != 2))
-        throw std::invalid_argument("unsupported linear PRIME2 surface descriptor");
+        throw std::invalid_argument("unsupported PRIME2 surface descriptor");
     const auto &y = metadata.layers[0];
     const bool separate = metadata.num_layers == 2;
     const auto &uv = metadata.layers[separate ? 1 : 0];
@@ -637,8 +643,8 @@ void import_prime_surface(Surface &surface, const std::shared_ptr<const DrmDevic
         throw std::invalid_argument("invalid PRIME2 plane object indices");
     const auto import = [&](unsigned index, std::size_t extent) {
         const auto &obj = metadata.objects[index];
-        if (obj.drm_format_modifier != DRM_FORMAT_MOD_LINEAR || extent > obj.size)
-            throw std::invalid_argument("invalid PRIME2 linear object size or modifier");
+        if (extent > obj.size)
+            throw std::invalid_argument("invalid PRIME2 object size");
         auto buffer = GemBuffer::import_dma_buf(device, obj.fd, obj.size);
         if (extent > buffer->size())
             throw std::invalid_argument("PRIME2 plane exceeds the existing GEM mapping");
@@ -651,8 +657,20 @@ void import_prime_surface(Surface &surface, const std::shared_ptr<const DrmDevic
     const auto row_bytes = width * sample_bytes(format);
     if (y_pitch < row_bytes || uv_pitch < row_bytes)
         throw std::invalid_argument("PRIME2 pitch is too short");
+    const auto modifier = metadata.objects[yi].drm_format_modifier;
+    if (metadata.objects[uvi].drm_format_modifier != modifier)
+        throw std::invalid_argument("inconsistent PRIME2 plane modifiers");
     const Nv12Layout layout{width, height, y_pitch, y_offset, uv_offset};
-    if (split) {
+    if (modifier != DRM_FORMAT_MOD_LINEAR) {
+        const unsigned block_height = modifier & 15;
+        if (block_height > 5 || modifier != xavier_block_linear(block_height) || split ||
+            y_offset || y_pitch != uv_pitch || uv_offset % (512U << block_height))
+            throw std::invalid_argument("unsupported Xavier block-linear PRIME2 layout");
+        const BlockLinear420 tiled{width, height, y_pitch, block_height, uv_offset, false,
+                                  std::get<Pixel420>(format)};
+        surface.backing = import(yi, uv_offset + tiled.chroma_size());
+        surface.native_layout = tiled;
+    } else if (split) {
         // Reuse the VIC pitch and alignment checks for each independent plane.
         Nv12Layout{width, height, y_pitch, y_offset}.size();
         Nv12Layout{width, height, uv_pitch, uv_offset}.size();
@@ -794,7 +812,8 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
             if (size <= 0 || std::uint64_t(size) > UINT32_MAX)
                 throw std::invalid_argument("invalid exported PRIME2 object size");
             object.size = static_cast<uint32_t>(size);
-            object.drm_format_modifier = DRM_FORMAT_MOD_LINEAR;
+            object.drm_format_modifier = surface->native_layout
+                ? xavier_block_linear(surface->native_layout->block_height) : DRM_FORMAT_MOD_LINEAR;
         };
         for (unsigned i = 0; i < result.num_objects; ++i)
             result.objects[i].fd = -1;
@@ -836,10 +855,11 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
             uv.num_planes = 1;
         }
         y.offset[0] = layout.luma_offset;
-        y.pitch[0] = layout.stride;
+        y.pitch[0] = surface->native_layout ? surface->native_layout->stride : layout.stride;
         uv.object_index[uv_plane] = view.chroma ? 1 : 0;
-        uv.offset[uv_plane] = view.chroma ? layout.chroma_offset : layout.uv_offset();
-        uv.pitch[uv_plane] = view.chroma ? view.chroma_pitch : layout.stride;
+        uv.offset[uv_plane] = surface->native_layout ? surface->native_layout->uv_offset
+            : view.chroma ? layout.chroma_offset : layout.uv_offset();
+        uv.pitch[uv_plane] = view.chroma ? view.chroma_pitch : y.pitch[0];
         std::memcpy(description, &result, sizeof(result));
         return VA_STATUS_SUCCESS;
     });
@@ -1525,7 +1545,13 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
                         throw std::runtime_error("DMA-BUF upload target has unresolved work");
                     linear = state.allocate(surface->layout);
                 }
-                state.transfer_linear_image(surface->linear_view(linear), *image->buffer, row_bytes, true);
+                if (surface->native_layout) {
+                    auto staging = state.allocate(surface->layout);
+                    state.transfer_linear_image({surface->layout, staging}, *image->buffer, row_bytes, true);
+                    state.store_native(*surface, staging);
+                } else {
+                    state.transfer_linear_image(surface->linear_view(linear), *image->buffer, row_bytes, true);
+                }
             } else {
                 state.download_image(*surface, *image->buffer, row_bytes);
             }

@@ -119,6 +119,15 @@ void Display::detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuf
         tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
 }
 
+void Display::store_native(const Surface &surface, const std::shared_ptr<GemBuffer> &linear)
+{
+    const auto &native = *surface.native_layout;
+    if (native.format == Pixel420::p010)
+        vic_.tile_p010(linear, p010_layout(surface.layout), surface.backing, native);
+    else
+        vic_.tile_420(linear, surface.layout, surface.backing, native);
+}
+
 std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
 {
     if (surface.split) {
@@ -127,7 +136,7 @@ std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
                             std::get<Pixel420>(surface.format));
         return linear;
     }
-    if (surface.backing)
+    if (surface.backing && !surface.native_layout)
         return surface.backing;
     if (surface.full_chroma()) {
         const auto layout = surface.linear_444();
@@ -137,7 +146,9 @@ std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
         return linear;
     }
     auto linear = allocate(surface.layout);
-    if (surface.tiled)
+    if (surface.native_layout)
+        detile(TiledSurface{surface.backing, *surface.native_layout}, surface.format, linear, surface.layout, std::nullopt);
+    else if (surface.tiled)
         detile(surface, linear, surface.layout,
                VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
     return linear;
@@ -315,7 +326,7 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
 {
     std::unique_lock lock(readback_mutex_, std::defer_lock);
     auto linear = surface.backing;
-    if (!linear && surface.tiled) {
+    if (surface.native_layout || (!linear && surface.tiled)) {
         // The VA metadata lock is released before this call. Keep the staging
         // slot exclusive until the CPU has copied the visible samples.
         lock.lock();
@@ -325,8 +336,11 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
             readback_.reset();
         if (!readback_)
             readback_ = std::make_shared<GemBuffer>(device, surface.layout.size(), GemBuffer::Usage::readback);
-        detile(surface, readback_, surface.layout,
-               VicRect{0, 0, surface.layout.width - 1, surface.layout.height - 1});
+        const VicRect region{0, 0, surface.layout.width - 1, surface.layout.height - 1};
+        if (surface.native_layout)
+            detile(TiledSurface{surface.backing, *surface.native_layout}, surface.format, readback_, surface.layout, region);
+        else
+            detile(surface, readback_, surface.layout, region);
         linear = readback_;
     }
     if (!linear)
@@ -1288,7 +1302,8 @@ void Display::process()
                     auto decoded = decoder.decode(jpeg.packet, jpeg.image);
                     if (jpeg.image.sampling == JpegSampling::yuv420) {
                         const auto layout = job.destination->layout;
-                        output = project && !job.destination->split ? job.destination->backing : allocate(layout);
+                        output = project && !job.destination->split && !job.destination->native_layout
+                            ? job.destination->backing : allocate(layout);
                         jpeg_to_semiplanar(decoded, output, layout.stride, layout.stride,
                                            layout.uv_offset(), layout.luma_offset);
                     } else {
@@ -1445,12 +1460,17 @@ void Display::process()
                     }
                     const auto &source = *job.source;
                     const auto target = job.destination->layout;
+                    if (job.destination->native_layout)
+                        output = allocate(target);
                     const auto region = job.source_region.value_or(
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
                     if (source.split || job.destination->split) {
-                        const auto input = source.backing ? source.backing : linear_for_encode(source);
+                        const auto input = source.backing && !source.native_layout
+                            ? source.backing : linear_for_encode(source);
                         vic_.blit_linear_420(source.linear_view(input), job.destination->linear_view(output),
                                             std::get<Pixel420>(source.format), region);
+                    } else if (source.native_layout) {
+                        detile(TiledSurface{source.backing, *source.native_layout}, source.format, output, target, region);
                     } else if (source.tiled && !source.backing) {
                         detile(source, output, target, region);
                     } else if (source.format == SurfaceFormat{Pixel420::p010}) {
@@ -1464,16 +1484,21 @@ void Display::process()
                     const auto &destination = *job.destination;
                     const auto layout = destination.layout;
                     if (tiled) {
-                        output = destination.split ? allocate(layout) : destination.backing;
+                        output = destination.split || destination.native_layout ? allocate(layout) : destination.backing;
                         detile(*tiled, destination.format, output, layout,
                                VicRect{0, 0, layout.width - 1, layout.height - 1});
                     }
-                    if (!output || (!destination.split && output != destination.backing))
+                    if (!output || (!destination.split && !destination.native_layout && output != destination.backing))
                         throw std::logic_error("PRIME2 projection was not updated");
                     if (destination.split)
                         vic_.blit_linear_420({layout, output}, destination.linear_view(destination.backing),
                                             std::get<Pixel420>(destination.format));
-                    output = destination.backing;
+                    if (!destination.native_layout)
+                        output = destination.backing;
+                }
+                if (job.destination && job.destination->native_layout) {
+                    store_native(*job.destination, output);
+                    output = job.destination->backing;
                 }
             } catch (const std::bad_alloc &) {
                 result = VA_STATUS_ERROR_ALLOCATION_FAILED;

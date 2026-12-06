@@ -14,12 +14,6 @@
 #include <va/va_drmcommon.h>
 #include <va/va_vpp.h>
 
-#if __has_include(<drm_fourcc.h>)
-#include <drm_fourcc.h>
-#else
-#include <drm/drm_fourcc.h>
-#endif
-
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 #define VA(x) do { VAStatus s_ = (x); if (s_ != VA_STATUS_SUCCESS) { \
     fprintf(stderr, "%s: %s\n", #x, vaErrorStr(s_)); exit(1); } } while (0)
@@ -52,6 +46,21 @@ static void pixels(unsigned char *base, unsigned pitch, unsigned plane, int high
         }
 }
 
+static void check_tiled(const unsigned char *base, unsigned pitch, unsigned plane, int high, unsigned bh)
+{
+    const unsigned bytes = high ? 2 : 1;
+    for (unsigned y = 0; y < ((unsigned)height >> plane); ++y)
+        for (unsigned x = 0; x < width; ++x) {
+            const uint16_t expected = sample(x, y, plane, high);
+            const unsigned char *p = base + prime_fixture_tiled_byte(x * bytes, y, pitch, bh);
+            if (p[0] != (expected & 255) || (high && p[1] != expected >> 8)) {
+                fprintf(stderr, "Unexpected tiled sample at plane %u (%u,%u), got %u, expected %u\n",
+                        plane, x, y, high ? p[0] | p[1] << 8 : p[0], expected);
+                exit(1);
+            }
+        }
+}
+
 static void cpu_sync(int fd, uint64_t flags)
 {
     struct dma_buf_sync sync = {.flags = flags};
@@ -61,7 +70,11 @@ static void cpu_sync(int fd, uint64_t flags)
 int main(int argc, char **argv)
 {
     const int split = argc == 4 && !strcmp(argv[3], "--split");
-    CHECK((argc == 3 || split) && (!strcmp(argv[2], "8") || !strcmp(argv[2], "10")));
+    const int seed_tiled = argc >= 4 && !strcmp(argv[3], "--tiled-seeded");
+    const int tiled = seed_tiled || (argc >= 4 && !strcmp(argv[3], "--tiled"));
+    const unsigned block_height = argc == 5 ? strtoul(argv[4], NULL, 10) : 2;
+    CHECK(argc <= 5 && (argc != 5 || tiled));
+    CHECK((argc == 3 || split || tiled) && (!strcmp(argv[2], "8") || !strcmp(argv[2], "10")));
     const int high = !strcmp(argv[2], "10");
     const unsigned format = high ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
     int fd = open(argv[1], O_RDWR | O_CLOEXEC);
@@ -73,7 +86,13 @@ int main(int argc, char **argv)
                                          : prime_fixture_object(va, format, width, height);
     VADRMPRIMESurfaceDescriptor out = split ? prime_fixture_split(va, format, width, height)
                                           : prime_fixture_object(va, format, width, height);
-    CHECK(in.objects[0].drm_format_modifier == DRM_FORMAT_MOD_LINEAR);
+    if (tiled) {
+        close(in.objects[0].fd);
+        close(out.objects[0].fd);
+        in = prime_fixture_tiled_layout(va, format, width, height, block_height);
+        out = prime_fixture_tiled_layout(va, format, width, height, block_height);
+    }
+    CHECK((in.objects[0].drm_format_modifier != DRM_FORMAT_MOD_LINEAR) == tiled);
     int in_fd = in.objects[0].fd, out_fd = out.objects[0].fd;
     VASurfaceID source, dest, unused;
 
@@ -97,6 +116,14 @@ int main(int argc, char **argv)
     bad.objects[0].drm_format_modifier = DRM_FORMAT_MOD_INVALID;
     CHECK(prime_fixture_import(va, format, &bad, &unused) == VA_STATUS_ERROR_INVALID_PARAMETER);
 
+    if (tiled) {
+        bad = in;
+        bad.objects[0].drm_format_modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 0, 0, 0xfe, 2);
+        CHECK(prime_fixture_import(va, format, &bad, &unused) == VA_STATUS_ERROR_INVALID_PARAMETER);
+        bad = in;
+        bad.layers[0].offset[1] += 256;
+        CHECK(prime_fixture_import(va, format, &bad, &unused) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    }
     VA(prime_fixture_import(va, format, &in, &source));
     const unsigned out_uv = out.layers[0].offset[1];
     const unsigned stride = out.layers[0].pitch[0], uv_stride = out.layers[0].pitch[1];
@@ -109,6 +136,26 @@ int main(int argc, char **argv)
     out.layers[1].pitch[0] = uv_stride;
     out.layers[1].object_index[0] = split;
     VA(prime_fixture_import(va, format, &out, &dest));
+    if (seed_tiled) {
+        const size_t size = in.objects[0].size;
+        unsigned char *map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, in_fd, 0);
+        CHECK(map != MAP_FAILED);
+        cpu_sync(in_fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
+        const unsigned bytes = high ? 2 : 1;
+        const unsigned bh = in.objects[0].drm_format_modifier & 15;
+        for (unsigned plane = 0; plane < 2; ++plane)
+            for (unsigned y = 0; y < ((unsigned)height >> plane); ++y)
+                for (unsigned x = 0; x < width; ++x) {
+                    const uint16_t value = sample(x, y, plane, high);
+                    const size_t offset = in.layers[0].offset[plane] + prime_fixture_tiled_byte(x * bytes, y, in.layers[0].pitch[plane], bh);
+                    CHECK(offset + bytes <= size);
+                    map[offset] = value & 255;
+                    if (high)
+                        map[offset + 1] = value >> 8;
+                }
+        cpu_sync(in_fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+        CHECK(munmap(map, size) == 0);
+    }
     close(in_fd);
     close(out_fd);
     if (split) {
@@ -125,7 +172,8 @@ int main(int argc, char **argv)
     for (unsigned plane = 0; plane < 2; ++plane)
         pixels((unsigned char *)map + image.offsets[plane], image.pitches[plane], plane, high, 1);
     VA(vaUnmapBuffer(va, image.buf));
-    VA(vaPutImage(va, source, image.image_id, 0, 0, width, height, 0, 0, width, height));
+    if (!seed_tiled)
+        VA(vaPutImage(va, source, image.image_id, 0, 0, width, height, 0, 0, width, height));
 
     VAConfigID cfg;
     VAContextID vpp;
@@ -148,6 +196,7 @@ int main(int argc, char **argv)
     CHECK(actual.num_objects == (unsigned)(1 + split) && actual.num_layers == 2 && actual.fourcc == image_format.fourcc);
     CHECK(actual.layers[0].offset[0] == out.layers[0].offset[0] && actual.layers[1].offset[0] == out_uv);
     CHECK(actual.layers[0].pitch[0] == stride && actual.layers[1].pitch[0] == uv_stride);
+    CHECK(actual.objects[0].drm_format_modifier == out.objects[0].drm_format_modifier);
     VADRMPRIMESurfaceDescriptor composed;
     VA(vaExportSurfaceHandle(va, dest, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
                             VA_EXPORT_SURFACE_COMPOSED_LAYERS | VA_EXPORT_SURFACE_READ_ONLY, &composed));
@@ -183,13 +232,17 @@ int main(int argc, char **argv)
         map = mmap(NULL, size, PROT_READ, MAP_SHARED, exported, 0);
         CHECK(map != MAP_FAILED);
         cpu_sync(exported, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
-        pixels((unsigned char *)map + actual.layers[plane].offset[0], actual.layers[plane].pitch[0], plane, high, 0);
+        unsigned char *base = (unsigned char *)map + actual.layers[plane].offset[0];
+        if (tiled)
+            check_tiled(base, actual.layers[plane].pitch[0], plane, high, actual.objects[object].drm_format_modifier & 15);
+        else
+            pixels(base, actual.layers[plane].pitch[0], plane, high, 0);
         cpu_sync(exported, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
         CHECK(munmap(map, size) == 0);
     }
     for (unsigned i = 0; i < actual.num_objects; ++i)
         close(actual.objects[i].fd);
     printf("%s %s import, VIC copy, image readback and export lifetime agree byte for byte.\n",
-           high ? "P010" : "NV12", split ? "split" : "shared");
+           high ? "P010" : "NV12", tiled ? "block-linear" : split ? "split" : "shared");
     return 0;
 }

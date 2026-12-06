@@ -88,6 +88,9 @@ struct Surface {
         std::shared_ptr<GemBuffer> chroma;
     };
     std::optional<SplitPlanes> split;
+    // Imported block-linear storage keeps its own geometry alongside the
+    // pitch-linear staging layout used by codec and image entry points.
+    std::optional<BlockLinear420> native_layout;
     Linear420View linear_view(const std::shared_ptr<GemBuffer> &luma) const
     {
         return split ? Linear420View{split->layout, luma, split->chroma, split->chroma_pitch}
@@ -312,6 +315,7 @@ public:
     std::shared_ptr<GemBuffer> transfer_444(const Surface &surface, Image &image, bool upload);
     void download_jpeg(const Surface &surface, Image &image);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
+    void store_native(const Surface &surface, const std::shared_ptr<GemBuffer> &linear);
     static void transfer_linear_image(const Linear420View &view, Buffer &image,
                                       unsigned row_bytes, bool upload);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
