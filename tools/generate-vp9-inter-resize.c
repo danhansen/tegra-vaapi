@@ -65,19 +65,24 @@ static void apply_roi(vpx_codec_ctx_t *encoder, unsigned width, unsigned height)
 
 int main(int argc, char **argv)
 {
-    if (argc > 3 || (argc >= 2 && strcmp(argv[1], "8") &&
+    if (argc > 4 || (argc >= 2 && strcmp(argv[1], "8") &&
                      strcmp(argv[1], "10") && strcmp(argv[1], "12")) ||
-        (argc == 3 && strcmp(argv[2], "roi"))) {
-        fprintf(stderr, "usage: %s [8|10|12 [roi]] > output.ivf\n", argv[0]);
+        (argc >= 3 && strcmp(argv[2], "plain") && strcmp(argv[2], "roi")) ||
+        (argc == 4 && strcmp(argv[3], "uhd"))) {
+        fprintf(stderr, "usage: %s [8|10|12 [plain|roi [uhd]]] > output.ivf\n", argv[0]);
         return EXIT_FAILURE;
     }
     const unsigned depth = argc >= 2 ? (unsigned)atoi(argv[1]) : 8;
+    const int roi = argc >= 3 && !strcmp(argv[2], "roi");
+    const int uhd = argc == 4;
+    const unsigned large_width = uhd ? 3840 : 1280, large_height = uhd ? 2160 : 720;
+    const unsigned small_width = uhd ? 1920 : 854, small_height = uhd ? 1080 : 480;
     vpx_codec_ctx_t encoder = {0};
     vpx_codec_enc_cfg_t config;
     vpx_codec_iface_t *codec = vpx_codec_vp9_cx();
     check(vpx_codec_enc_config_default(codec, &config, 0), &encoder);
-    config.g_w = 1280;
-    config.g_h = 720;
+    config.g_w = large_width;
+    config.g_h = large_height;
     config.g_profile = depth == 8 ? 0 : 2;
     config.g_input_bit_depth = depth;
     config.g_bit_depth = (vpx_bit_depth_t)depth;
@@ -86,7 +91,7 @@ int main(int argc, char **argv)
     config.g_lag_in_frames = 0;
     config.kf_mode = VPX_KF_DISABLED;
     config.rc_end_usage = VPX_CBR;
-    config.rc_target_bitrate = 1500;
+    config.rc_target_bitrate = uhd ? 6000 : 1500;
     check(vpx_codec_enc_init(&encoder, codec, &config, depth == 8 ? 0 : VPX_CODEC_USE_HIGHBITDEPTH), &encoder);
     check(vpx_codec_control(&encoder, VP8E_SET_CPUUSED, 6), &encoder);
     check(vpx_codec_control(&encoder, VP9E_SET_AQ_MODE, 0), &encoder);
@@ -103,15 +108,15 @@ int main(int argc, char **argv)
     for (unsigned frame = 0; frame < frame_count; ++frame) {
         if (frame % frames_per_size == 0) {
             const int smaller = frame == frames_per_size;
-            config.g_w = smaller ? 854 : 1280;
-            config.g_h = smaller ? 480 : 720;
+            config.g_w = smaller ? small_width : large_width;
+            config.g_h = smaller ? small_height : large_height;
             check(vpx_codec_enc_config_set(&encoder, &config), &encoder);
-            check(vpx_codec_control(&encoder, VP9E_SET_TILE_COLUMNS, smaller ? 1 : 2), &encoder);
+            check(vpx_codec_control(&encoder, VP9E_SET_TILE_COLUMNS, 1 + uhd + !smaller), &encoder);
             const vpx_img_fmt_t format = depth == 8 ? VPX_IMG_FMT_I420 : VPX_IMG_FMT_I42016;
             if (!vpx_img_alloc(&image, format, config.g_w, config.g_h, 32))
                 return EXIT_FAILURE;
         }
-        if (argc == 3)
+        if (roi)
             apply_roi(&encoder, config.g_w, config.g_h);
         draw(&image, frame, depth);
         check(vpx_codec_encode(&encoder, &image, frame, 1, 0, VPX_DL_REALTIME), &encoder);

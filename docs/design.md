@@ -287,12 +287,17 @@ boundaries derived from the VP9 header. The fixed-size geometry does
 not select a tile layout. Stock clients can request any VP9 tile grid
 within the supported extent.
 
-For the measured Profile 0 and 2 transitions between 1280×720 and 854×480,
-the firmware keeps the 1280×720 strides, chroma offsets and scratch
-capacity throughout the inter sequence. Program the coded width and
-height independently for every reference and the output. The native
-decoder binds the whole allocation but gives VIC the picture's visible
-extent. The firmware receives a size-change flag on each transition.
+For Profile 0 and 2 inter-frame transitions within the allocated
+extent, keep the workspace capacity and sample pitch from the preceding
+intra picture. Program the coded width and height independently for
+every reference and the output. The NVDEC command binds each luma and
+chroma address independently, so the reconstruction uses the coded
+height to size the planes and choose the chroma offset. VIC receives
+the visible extent. This permits a smaller allocation when a stream
+shrinks without discarding references. The decoder checks the scale
+ratios for every bound reference and signals coded size changes to the
+firmware. Growth beyond the preceding intra extent is a separate
+case that still needs qualification.
 On any coded size change, start with the zero segment map and retain
 the parsed segment feature parameters. If the resized picture updates
 the map, commit its destination after successful decode so the next

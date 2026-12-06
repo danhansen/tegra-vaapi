@@ -34,7 +34,7 @@ unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS TEGRA_DRM_VP9_SETUP TEGRA_DRM_VP9
 common=("$ffmpeg" -nostdin -hide_banner -nostats -v info -xerror -threads 1)
 hw=("${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v vp9 -i "$input"
     -vf "hwdownload,format=$format,showinfo")
-output=(-an -fps_mode passthrough -noautoscale -c:v rawvideo -threads:v 1 -f rawvideo)
+output=(-an -fps_mode passthrough -noautoscale -c:v rawvideo -threads:v 1 -f framehash)
 if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
     env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
     "${hw[@]}" -frames:v 1 -f null - > "$out/guard.log" 2>&1; then
@@ -52,7 +52,7 @@ if [[ $mode == roi* ]]; then
     trace+=(TEGRA_DRM_BUFFERS=1 TEGRA_DRM_VP9_SETUP=1 TEGRA_DRM_VP9_SEGMENTS=1)
 fi
 result=0
-timeout -k 2 35 "${trace[@]}" "${hw[@]}" "${output[@]}" "$out/va.raw" > "$out/va.log" 2>&1 || result=$?
+timeout -k 2 35 "${trace[@]}" "${hw[@]}" "${output[@]}" "$out/va.hash" > "$out/va.log" 2>&1 || result=$?
 journalctl -k --after-cursor "$cursor" --no-pager > "$out/kernel.log"
 if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then
     cat "$out/kernel.log" >&2
@@ -69,15 +69,20 @@ test "$(grep -ahc 'vaCreateContext ret = VA_STATUS_SUCCESS' "$out"/va.*.thd-* | 
 test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out"/va.*.thd-* | awk '{n += $1} END {print n}')" -eq 24
 
 "${common[@]}" -hwaccel none -c:v vp9 -i "$input" -vf "format=$format,showinfo" \
-    "${output[@]}" "$out/software.raw" > "$out/software.log" 2>&1
-python3 -I -B - "$out" "$format" "$mode" <<'PY'
+    "${output[@]}" "$out/software.hash" > "$out/software.log" 2>&1
+python3 -I -B - "$out" "$format" "$mode" "$input" <<'PY'
 from pathlib import Path
 import re
+import struct
 import sys
 
 out = Path(sys.argv[1])
+with Path(sys.argv[4]).open('rb') as ivf:
+    width, height = struct.unpack_from('<HH', ivf.read(16), 12)
+large = f'{width}x{height}'
+small = {'1280x720': '854x480', '3840x2160': '1920x1080'}[large]
 frame = re.compile(r'pts:\s*(\d+) pts_time:[^\n]+? fmt:(\w+) [^\n]+? s:(\d+x\d+) [^\n]+? type:(\w)')
-expected = [(str(index), sys.argv[2], '854x480' if 8 <= index < 16 else '1280x720', 'P' if index else 'I')
+expected = [(str(index), sys.argv[2], small if 8 <= index < 16 else large, 'P' if index else 'I')
             for index in range(24)]
 for name in ('software', 'va'):
     if frame.findall((out / f'{name}.log').read_text()) != expected:
@@ -90,12 +95,18 @@ if sys.argv[3].endswith('fragments'):
         raise ValueError('expected BEGIN, MIDDLE and END for each VP9 picture')
     print('All 24 pictures used BEGIN, MIDDLE and END buffer pairs')
 PY
-cmp "$out/va.raw" "$out/software.raw"
+cmp "$out/va.hash" "$out/software.hash"
 if [[ $mode == roi* ]]; then
-    python3 -I -B - "$out/va.drm.log" <<'PYTHON'
+    python3 -I -B - "$out/va.drm.log" "$input" <<'PYTHON'
 from collections import defaultdict
 from pathlib import Path
+import struct
 import sys
+
+with Path(sys.argv[2]).open('rb') as ivf:
+    width, height = struct.unpack_from('<HH', ivf.read(16), 12)
+map_bytes = ((width + 63) // 64) * ((height + 63) // 64) * 32
+map_bytes = (map_bytes + 4095) // 4096 * 4096
 
 fields = {'config.before', 'segment.input.before', 'segment.input.after', 'segment.output.after'}
 jobs = defaultdict(dict)
@@ -119,7 +130,7 @@ for index, job in enumerate(pictures):
     before = job.get('segment.input.before', b'')
     after = job.get('segment.input.after', b'')
     written = job.get('segment.output.after', b'')
-    if len(before) != 8192 or len(written) != 8192 or before != after:
+    if len(before) != map_bytes or len(written) != map_bytes or before != after:
         raise ValueError(f'picture {index}: missing map or unexpected write to segment input')
     expected = bytes(len(before)) if index in (0, 1, 8, 16) else previous
     if before != expected or (index and not any(written)):
@@ -128,5 +139,5 @@ for index, job in enumerate(pictures):
 print('Temporal segmentation resets at pictures 8 and 16 and uses each newly committed map')
 PYTHON
 fi
-sha256sum "$out"/{va,software}.raw >> "$out/manifest.txt"
+sha256sum "$out"/{va,software}.hash >> "$out/manifest.txt"
 printf '%s-bit VP9 inter resize passed all 24 pictures with exact samples and presentation timestamps\n' "$depth"

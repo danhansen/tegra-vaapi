@@ -46,9 +46,8 @@ struct Geometry {
         return align(width * bytes_per_sample, 64) / bytes_per_sample;
     }
 
-    BlockLinear420 layout(unsigned depth) const
+    BlockLinear420 layout(unsigned depth, unsigned pitch) const
     {
-        const unsigned pitch = pitch_samples(depth) * (depth == 8 ? 1 : 2);
         const auto format = depth == 8 ? Pixel420::nv12 : depth == 10 ? Pixel420::p010 : Pixel420::p012;
         return {width, height, pitch, 4, align(pitch * align(height, 128), plane_alignment), false, format};
     }
@@ -61,9 +60,8 @@ bool same_extent(const Vp9ReferenceGeometry &a, const Vp9ReferenceGeometry &b)
 
 bool within_storage(const Vp9ReferenceGeometry &picture, const Vp9ReferenceGeometry &storage)
 {
-    return picture.depth == storage.depth && (same_extent(picture, storage) ||
-        (storage.width == 1280 && storage.height == 720 &&
-         picture.width == 854 && picture.height == 480));
+    return picture.depth == storage.depth &&
+        picture.width <= storage.width && picture.height <= storage.height;
 }
 
 void validate_picture(const Vp9Frame &frame, const Vp9ReferenceMap &references,
@@ -76,10 +74,17 @@ void validate_picture(const Vp9Frame &frame, const Vp9ReferenceMap &references,
         return;
     const auto current = vp9_reference_geometry(frame);
     if (!within_storage(current, storage))
-        throw std::invalid_argument("VP9 inter extent is outside the observed transport");
-    for (const auto index : frame.references)
-        if (!within_storage(references[index], storage))
-            throw std::invalid_argument("VP9 reference extent is outside the observed transport");
+        throw std::invalid_argument("VP9 inter extent is outside the reconstruction backing");
+    for (const auto index : frame.references) {
+        const auto &reference = references[index];
+        if (!within_storage(reference, storage))
+            throw std::invalid_argument("VP9 reference extent is outside the reconstruction backing");
+        // The firmware receives all three references. Keep every binding
+        // within the qualified VP9 scaling ratios, even for unused slots.
+        if (reference.width > 2 * frame.width || reference.height > 2 * frame.height ||
+            frame.width > 16 * reference.width || frame.height > 16 * reference.height)
+            throw std::invalid_argument("VP9 reference scale is outside the qualified range");
+    }
 }
 
 struct Buffer {
@@ -253,9 +258,9 @@ struct NvdecVp9::Output {
     Buffer picture;
 
     Output(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
-           BlockLinear420 visible, const BlockLinear420 &backing)
-        : layout(visible),
-          picture(device, channel, backing.uv_offset + align(backing.chroma_size(), plane_alignment), rw) {}
+           BlockLinear420 layout)
+        : layout(layout),
+          picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw) {}
 };
 
 struct NvdecVp9::StreamState {
@@ -404,10 +409,11 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     const auto previous = state.previous ? &*state.previous : nullptr;
     const Geometry geometry(frame);
     const auto storage = vp9_xavier_storage(frame, work_ ? work_->storage : Vp9ReferenceGeometry{});
-    const auto backing = Geometry(storage.width, storage.height).layout(storage.depth);
-    auto layout = backing;
-    layout.width = frame.width;
-    layout.height = frame.height;
+    const Geometry storage_geometry(storage.width, storage.height);
+    const unsigned pitch = storage_geometry.pitch_samples(frame.depth) * (frame.depth == 8 ? 1 : 2);
+    // Keep the calibrated sample pitch and size the separately bound planes
+    // for the coded height of this reconstruction.
+    const auto layout = geometry.layout(frame.depth, pitch);
     const auto probabilities = state.contexts.prepare(packet, frame);
     const auto payload = frame.header_bytes + frame.compressed_bytes;
     const auto length = packet.size() - payload;
@@ -421,7 +427,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
             const auto slot = frame.references[ref];
             const auto earlier = references.begin() + ref;
             const auto &picture = state.pictures[slot];
-            if (picture->layout.stride != backing.stride || picture->layout.uv_offset != backing.uv_offset)
+            if (picture->layout.stride != layout.stride)
                 throw std::invalid_argument("VP9 inter reference has incompatible backing geometry");
             if (std::find(references.begin(), earlier, picture) == earlier)
                 reference_uses.push_back(picture->picture.pixels->access_.reserve());
@@ -438,7 +444,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
         work.stream.reset();
         work.stream = std::make_unique<Buffer>(device_, channel_, required, read);
     }
-    auto output = std::make_shared<Output>(device_, channel_, layout, backing);
+    auto output = std::make_shared<Output>(device_, channel_, layout);
     {
         const auto setup = vp9_xavier_picture_setup(frame, previous, probabilities, length, state.geometry, storage);
         const auto mapped_setup = work.setup.pixels->map_cpu();
@@ -488,8 +494,8 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     bind(gather, 0x5dc, work.filter.range());
     const auto bind_picture = [&](unsigned slot, const Output &source) {
         const auto &mapping = source.picture.map;
-        bind(gather, 0x430 + slot * 4, mapping.range(0, backing.luma_size()), sector);
-        bind(gather, 0x474 + slot * 4, mapping.range(backing.uv_offset, backing.chroma_size()), sector);
+        bind(gather, 0x430 + slot * 4, mapping.range(0, source.layout.luma_size()), sector);
+        bind(gather, 0x474 + slot * 4, mapping.range(source.layout.uv_offset, source.layout.chroma_size()), sector);
     };
     bind_picture(3, *output);
     for (unsigned ref = 0; ref < references.size(); ++ref)

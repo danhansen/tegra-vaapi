@@ -2145,3 +2145,29 @@ All 20 host tests pass, and the generator reproduces all 17
 archived IVF inputs byte for byte.
 
 [NVIDIA Xavier NX video decode limits](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html)
+
+### VP9 inter-frame transitions between 4K and 1080p
+
+`vpx-uhd-resize/` retains 24-picture streams at 8, 10 and 12 bits
+that switch from 3840×2160 to 1920×1080 and back. NVIDIA's 72
+NVDEC configuration records show unchanged 3840-sample pitches
+and scratch offsets, with the coded size changing per picture and
+per reference. The independent firmware setup replay matches those
+fields exactly. Both 8-bit VA paths match software on all 24
+pictures. The ROI run also checks both segmentation resets and the
+newly committed maps. The prior 12-bit 720p/480p ROI case passes.
+
+Two 10-bit VA runs using 4K-sized backing for each 1080p picture
+failed when Tegra DRM could not allocate 25,690,112 contiguous bytes.
+Sizing each plane for the coded height while retaining the measured
+pitch reduces the high-depth 1080p reconstruction to 13,893,632
+bytes, about 46 percent less. The relocation trace confirms that
+the 1080p chroma offset falls from 16,777,216 to 8,912,896 bytes.
+The 10- and 12-bit VA runs still fail at that smaller allocation
+with the stock FFmpeg surface pool. No engine fault appears in
+the journal. Using the direct decoder without that pool, both
+high-depth streams submit 24 NVDEC and 24 VIC jobs and match every
+software frame hash. These runs separate the codec and layout
+qualification from full high-depth VA acceptance on this kernel.
+
+[VP9 reference scaling](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf#page=72) · [Tegra proposal to use shmem with a DMA IOMMU](https://www.mail-archive.com/dri-devel%40lists.freedesktop.org/msg646991.html)
