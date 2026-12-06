@@ -2998,3 +2998,29 @@ the intended counterclockwise software reference and 63.605
 against the clockwise control. This checks the pixel orientation
 as well as its dimensions. Hardware remains active on both
 codec axes. The run produced no new media faults.
+
+### Go-VOD source failure before the first playable fragment
+
+`govod-source-faults-20261206/` records the pinned fallback
+candidate against an isolated range-capable origin. A test user
+agent limits fault injection to the actual rendition workers.
+The probe and metadata requests can still read the intact
+source. The faulted responses advertise the normal ranges
+but stop at the first media-data box. One case closes the
+connection, and the other holds it open until teardown.
+
+The truncated case returns empty HLS HTTP 408 and progressive
+HTTP 500 responses in 10.426 and 30.011 seconds, respectively.
+The stalled case returns the same empty statuses in 10.400
+and 30.012 seconds. Both rendition traces record zero NVDEC,
+VIC and NVENC submissions. Neither run leaves fixture FFmpeg
+processes alive after daemon teardown or logs a media fault.
+
+Use the standard Go-VOD gate with `--origin-fault truncate`
+or `--origin-fault stall` to reproduce the runs. This evidence
+covers failure before the first playable fragment. Failure
+after a progressive response has already committed HTTP 200
+remains a separate test.
+The healthy control in `healthy/` passed all five HLS seek
+and EOF cases and the full 336-picture progressive response.
+The initial AVC parameter sets match the first encoded sample.

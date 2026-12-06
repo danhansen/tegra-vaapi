@@ -26,8 +26,30 @@ def local_port():
         return server.getsockname()[1]
 
 
-def origin_for(clip):
+def before_media_data(clip):
+    # The fast-start fixture places its complete moov before the first mdat.
+    with clip.open("rb") as file:
+        have_moov = False
+        while header := file.read(8):
+            if len(header) != 8:
+                break
+            size, kind = struct.unpack(">I4s", header)
+            header_size = 8
+            if size == 1:
+                size = struct.unpack(">Q", file.read(8))[0]
+                header_size = 16
+            if size < header_size:
+                break
+            if kind == b"mdat" and have_moov:
+                return file.tell()
+            have_moov |= kind == b"moov"
+            file.seek(size - header_size, os.SEEK_CUR)
+    raise ValueError("origin fault test needs a fast-start MP4 fixture")
+
+
+def origin_for(clip, fault=None, release=None, fault_log=None):
     size = clip.stat().st_size
+    cutoff = before_media_data(clip) if fault else size
 
     class Origin(http.server.BaseHTTPRequestHandler):
         def do_HEAD(self):
@@ -72,14 +94,25 @@ def origin_for(clip):
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.end_headers()
             if body:
+                agent = self.headers.get("User-Agent", "")
+                rendition = agent.removeprefix("GoVOD-Origin-Fault-Fixture/")
+                faulted = fault and rendition != agent and rendition in ("hls", "mp4") and end >= cutoff
+                remaining = max(0, min(end + 1, cutoff) - start) if faulted else end - start + 1
+                sent = remaining
                 try:
                     with clip.open("rb") as file:
                         file.seek(start)
-                        remaining = end - start + 1
-                        while remaining:
-                            chunk = file.read(min(remaining, 65536))
+                        while remaining and (chunk := file.read(min(remaining, 65536))):
                             self.wfile.write(chunk)
                             remaining -= len(chunk)
+                    if faulted:
+                        self.wfile.flush()
+                        with fault_log.open("a") as log:
+                            print(f"{rendition} {fault} range={start}-{end} sent={sent - remaining} declared={end - start + 1}",
+                                  file=log)
+                        if fault == "stall":
+                            release.wait()
+                        self.close_connection = True
                 except (BrokenPipeError, ConnectionResetError):
                     pass
 
@@ -188,16 +221,16 @@ def verify_initial_avc_sample(ffprobe, path, output):
     print("Initial AVC SPS/PPS exactly match the first encoded video sample")
 
 
-def fetch(base, leaf, client, quality, vaapi, out, reject_status=None):
+def fetch(base, leaf, client, quality, vaapi, out, reject_status=None, attempts=3, timeout=30):
     spec = {"client": client, "fileid": 1, "etag": "fixture1", "serviceToken": "fixture",
             "profile": leaf, "config": {"chunkSize": 2, "qf": 22, "vaapi": vaapi,
                                          "useGopSize": True}}
     request = Request(f"{base}/vod", data=json.dumps(spec).encode(),
                       headers={"Content-Type": "application/json"})
-    for attempt in range(1, 4):
+    for attempt in range(1, attempts + 1):
         started = time.monotonic()
         try:
-            with urlopen(request, timeout=30) as response:
+            with urlopen(request, timeout=timeout) as response:
                 status = response.status
                 try:
                     data = read_progressive(response, started, out) if leaf.endswith(".mp4") else response.read()
@@ -213,7 +246,7 @@ def fetch(base, leaf, client, quality, vaapi, out, reject_status=None):
         if reject_status is not None:
             if status != reject_status or data:
                 raise RuntimeError(f"{leaf}: expected empty HTTP {reject_status}, got {status} with {len(data)} bytes")
-            if status != 408 or attempt == 3:
+            if status != 408 or attempt == attempts:
                 return data
             continue
         if status == 200 and data:
@@ -250,7 +283,7 @@ def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None, *,
                    check=True)
 
 
-def verify_engine_traces(output, software, expected, software_decode=False):
+def rendition_engine_counts(output):
     counter = Path(__file__).with_name("count-engine-submits")
     totals = {"hls": [0, 0, 0], "mp4": [0, 0, 0]}
     for args_path in sorted(output.glob("ffmpeg-*.args.json")):
@@ -265,6 +298,11 @@ def verify_engine_traces(output, software, expected, software_decode=False):
             result = subprocess.run([counter, engine, trace], check=True, capture_output=True, text=True)
             totals[kind][index] += int(result.stdout)
     (output / "engine-counts.json").write_text(json.dumps(totals))
+    return totals
+
+
+def verify_engine_traces(output, software, expected, software_decode=False):
+    totals = rendition_engine_counts(output)
     for kind in expected:
         if software and any(totals[kind]):
             raise RuntimeError(f"{kind}: software control submitted hardware jobs")
@@ -363,6 +401,8 @@ def main():
                       help="verify that VA requests fall back to software when Tegra submissions are denied")
     mode.add_argument("--blocked-va", action="store_true",
                       help="verify that the pinned daemon rejects media when VA submissions are denied")
+    mode.add_argument("--origin-fault", choices=("truncate", "stall"),
+                      help="deny media bytes only to HLS and progressive rendition workers")
     mode.add_argument("--qualified-main", action="store_true",
                       help="explicitly select the qualified Main CQP encoder configuration")
     parser.add_argument("--delay-progressive-moov", action="store_true",
@@ -404,6 +444,9 @@ if {bool(args.qualified_main or args.delay_progressive_moov)!r} and "h264_vaapi"
     # In-band SPS/PPS arrive with the first encoded IDR. Let the
     # progressive muxer see them before writing the initial moov.
     argv[argv.index("-movflags") + 1] = "frag_keyframe+delay_moov"
+if {bool(args.origin_fault)!r} and "-f" in argv and argv[argv.index("-f") + 1] in ("hls", "mp4"):
+    pos = argv.index("-i")
+    argv[pos:pos] = ["-user_agent", "GoVOD-Origin-Fault-Fixture/" + argv[argv.index("-f") + 1]]
 if argv != sys.argv[1:]:
     base.with_suffix(".effective.json").write_text(json.dumps(argv))
 ffmpeg = {str(args.ffmpeg)!r}
@@ -415,7 +458,9 @@ os.environ.update(trace_env)
 os.execv(ffmpeg, [ffmpeg, *argv])
 """)
     (out / "ffmpeg.observe").chmod(0o700)
-    origin = origin_for(args.clip)
+    release = threading.Event()
+    fault_log = out / "origin-fault.log"
+    origin = origin_for(args.clip, args.origin_fault, release, fault_log)
     thread = threading.Thread(target=origin.serve_forever, daemon=True)
     thread.start()
     port = local_port()
@@ -451,7 +496,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                 quality = "480p"
                 vaapi = not args.software
                 profile = None if args.software or args.va_fallback else "Main" if args.qualified_main else "High"
-                if args.blocked_va:
+                if args.blocked_va or args.origin_fault:
                     for kind, leaf, client, status in (
                             ("hls", "480p-000003.m4s", "0123456789abcdef", 408),
                             ("mp4", "480p.mp4", "1123456789abcdef", 500)):
@@ -459,11 +504,13 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                             continue
                         completed.append(kind)
                         try:
-                            fetch(base, leaf, client, quality, True, out, reject_status=status)
-                            print(f"{kind}: blocked VA-API request returned empty HTTP {status}")
+                            fetch(base, leaf, client, quality, True, out, reject_status=status,
+                                  attempts=1 if args.origin_fault else 3, timeout=65 if args.origin_fault else 30)
+                            cause = args.origin_fault or "blocked VA-API"
+                            print(f"{kind}: {cause} request returned empty HTTP {status}")
                         except (IncompleteRead, RuntimeError) as error:
                             errors.append(f"{kind}: {error}")
-                if args.kind != "mp4" and not args.blocked_va:
+                if args.kind != "mp4" and not (args.blocked_va or args.origin_fault):
                     try:
                         request = lambda leaf: fetch(base, leaf, "0123456789abcdef", quality, vaapi, out)
                         master = request("index.m3u8")
@@ -487,7 +534,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         print("HLS late, backward, forward and EOF requests decoded 48 frames each with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"HLS: {error}")
-                if args.kind != "hls" and not args.blocked_va:
+                if args.kind != "hls" and not (args.blocked_va or args.origin_fault):
                     try:
                         data = fetch(base, f"{quality}.mp4", "1123456789abcdef", quality, vaapi, out)
                         mp4 = out / "progressive.mp4"
@@ -511,11 +558,29 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
     finally:
+        release.set()
         origin.shutdown()
         origin.server_close()
         thread.join()
     if args.blocked_va:
         verify_blocked_renditions(out, completed)
+    elif args.origin_fault:
+        observed = {line.split()[0] for line in fault_log.read_text().splitlines()} if fault_log.exists() else set()
+        if not set(completed).issubset(observed):
+            errors.append(f"renditions missing origin fault evidence: {sorted(set(completed) - observed)}")
+        address = f"127.0.0.1:{origin.server_port}".encode()
+        totals = rendition_engine_counts(out)
+        for kind in completed:
+            if totals[kind][2]:
+                errors.append(f"{kind}: faulted rendition submitted {totals[kind][2]} encode jobs")
+        for invocation in out.glob("ffmpeg-*.args.json"):
+            pid = invocation.name.split("-", 1)[1].split(".", 1)[0]
+            try:
+                command = Path("/proc", pid, "cmdline").read_bytes()
+            except FileNotFoundError:
+                continue
+            if address in command:
+                errors.append(f"fixture FFmpeg process {pid} survived daemon teardown")
     else:
         verify_engine_traces(out, args.software or args.va_fallback, completed, args.expect_software_decode)
     if errors:
