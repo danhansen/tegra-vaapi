@@ -2069,4 +2069,12 @@ timestamps, 24 NVDEC submits and 24 VIC submits. No engine faults
 appeared in either run. See the `direct-candidate/` and `final-va/`
 logs.
 
+The retained `inter-frame/high-depth/` captures extend this sequence
+to Profile 2 at 10 and 12 bits. NVIDIA and our driver both bound
+chroma at byte 1,966,080 and used 1280-sample pitches across the
+transitions. The setup checker matched all 48 high-depth geometry
+records against the vendor submissions. Stock FFmpeg with our VA
+driver presented all 48 high-depth pictures with exact software
+samples and timestamps. The retained 8-bit rerun also matched.
+
 [libvpx resize tests](https://github.com/webmproject/libvpx/blob/v1.17.0/test/resize_test.cc)

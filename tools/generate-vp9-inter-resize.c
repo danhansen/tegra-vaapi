@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <vpx/vp8cx.h>
 
 enum { frames_per_size = 8, frame_count = 3 * frames_per_size };
@@ -24,7 +25,7 @@ static void write_le(unsigned long long value, unsigned count)
     }
 }
 
-static void draw(vpx_image_t *image, unsigned frame)
+static void draw(vpx_image_t *image, unsigned frame, unsigned depth)
 {
     for (unsigned plane = 0; plane < 3; ++plane) {
         const unsigned width = image->d_w >> (plane != 0);
@@ -34,28 +35,41 @@ static void draw(vpx_image_t *image, unsigned frame)
             for (unsigned x = 0; x < width; ++x) {
                 const unsigned xx = 256 * x / width;
                 const unsigned yy = 256 * y / height;
-                row[x] = 16 + ((xx + frame + 32 * ((xx / 24 + yy / 30 + plane) & 1)
-                               + plane * yy / 4) % 208);
+                const unsigned value = 16 + ((xx + frame + 32 * ((xx / 24 + yy / 30 + plane) & 1)
+                                              + plane * yy / 4) % 208);
+                if (depth == 8)
+                    row[x] = value;
+                else
+                    ((uint16_t *)row)[x] = (value << (depth - 8)) + ((x + y) & ((1U << (depth - 8)) - 1));
             }
         }
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "8") &&
+                     strcmp(argv[1], "10") && strcmp(argv[1], "12"))) {
+        fprintf(stderr, "usage: %s [8|10|12] > output.ivf\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+    const unsigned depth = argc == 2 ? (unsigned)atoi(argv[1]) : 8;
     vpx_codec_ctx_t encoder = {0};
     vpx_codec_enc_cfg_t config;
     vpx_codec_iface_t *codec = vpx_codec_vp9_cx();
     check(vpx_codec_enc_config_default(codec, &config, 0), &encoder);
     config.g_w = 1280;
     config.g_h = 720;
+    config.g_profile = depth == 8 ? 0 : 2;
+    config.g_input_bit_depth = depth;
+    config.g_bit_depth = (vpx_bit_depth_t)depth;
     config.g_timebase = (vpx_rational_t){1, 24};
     config.g_threads = 1;
     config.g_lag_in_frames = 0;
     config.kf_mode = VPX_KF_DISABLED;
     config.rc_end_usage = VPX_CBR;
     config.rc_target_bitrate = 1500;
-    check(vpx_codec_enc_init(&encoder, codec, &config, 0), &encoder);
+    check(vpx_codec_enc_init(&encoder, codec, &config, depth == 8 ? 0 : VPX_CODEC_USE_HIGHBITDEPTH), &encoder);
     check(vpx_codec_control(&encoder, VP8E_SET_CPUUSED, 6), &encoder);
     check(vpx_codec_control(&encoder, VP9E_SET_AQ_MODE, 0), &encoder);
 
@@ -75,10 +89,11 @@ int main(void)
             config.g_h = smaller ? 480 : 720;
             check(vpx_codec_enc_config_set(&encoder, &config), &encoder);
             check(vpx_codec_control(&encoder, VP9E_SET_TILE_COLUMNS, smaller ? 1 : 2), &encoder);
-            if (!vpx_img_alloc(&image, VPX_IMG_FMT_I420, config.g_w, config.g_h, 32))
+            const vpx_img_fmt_t format = depth == 8 ? VPX_IMG_FMT_I420 : VPX_IMG_FMT_I42016;
+            if (!vpx_img_alloc(&image, format, config.g_w, config.g_h, 32))
                 return EXIT_FAILURE;
         }
-        draw(&image, frame);
+        draw(&image, frame, depth);
         check(vpx_codec_encode(&encoder, &image, frame, 1, 0, VPX_DL_REALTIME), &encoder);
         const vpx_codec_cx_pkt_t *packet;
         vpx_codec_iter_t iter = NULL;

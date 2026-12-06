@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 5 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER IVF NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# -lt 5 || $# -gt 6 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER IVF NEW_DISK_OUTPUT_DIR [8|10|12]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -9,6 +9,13 @@ ffmpeg=$(realpath -- "$2")
 observer=$(realpath -- "$3")
 input=$(realpath -- "$4")
 out=$(realpath -m -- "$5")
+depth=${6:-8}
+case "$depth" in
+    8) format=nv12 ;;
+    10) format=p010le ;;
+    12) format=p012le ;;
+    *) exit 2 ;;
+esac
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 mkdir -m 700 -- "$out" "$out/tmp"
@@ -21,7 +28,7 @@ unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
 
 common=("$ffmpeg" -nostdin -hide_banner -nostats -v info -xerror -threads 1)
 hw=("${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v vp9 -i "$input"
-    -vf hwdownload,format=nv12,showinfo)
+    -vf "hwdownload,format=$format,showinfo")
 output=(-an -fps_mode passthrough -noautoscale -c:v rawvideo -threads:v 1 -f rawvideo)
 if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
     env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
@@ -37,7 +44,7 @@ cursor=$(sed -n 's/^-- cursor: //p' "$out/kernel.cursor")
 test -n "$cursor"
 result=0
 timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/va.drm.log" LIBVA_TRACE="$out/va" \
-    "${hw[@]}" "${output[@]}" "$out/va.nv12" > "$out/va.log" 2>&1 || result=$?
+    "${hw[@]}" "${output[@]}" "$out/va.raw" > "$out/va.log" 2>&1 || result=$?
 journalctl -k --after-cursor "$cursor" --no-pager > "$out/kernel.log"
 if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then
     cat "$out/kernel.log" >&2
@@ -53,21 +60,21 @@ done
 test "$(grep -ahc 'vaCreateContext ret = VA_STATUS_SUCCESS' "$out"/va.*.thd-* | awk '{n += $1} END {print n}')" -eq 3
 test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out"/va.*.thd-* | awk '{n += $1} END {print n}')" -eq 24
 
-"${common[@]}" -hwaccel none -c:v vp9 -i "$input" -vf format=nv12,showinfo \
-    "${output[@]}" "$out/software.nv12" > "$out/software.log" 2>&1
-python3 -I -B - "$out" <<'PY'
+"${common[@]}" -hwaccel none -c:v vp9 -i "$input" -vf "format=$format,showinfo" \
+    "${output[@]}" "$out/software.raw" > "$out/software.log" 2>&1
+python3 -I -B - "$out" "$format" <<'PY'
 from pathlib import Path
 import re
 import sys
 
 out = Path(sys.argv[1])
-frame = re.compile(r'pts:\s*(\d+) pts_time:[^\n]+? fmt:nv12 [^\n]+? s:(\d+x\d+) [^\n]+? type:(\w)')
-expected = [(str(index), '854x480' if 8 <= index < 16 else '1280x720', 'P' if index else 'I')
+frame = re.compile(r'pts:\s*(\d+) pts_time:[^\n]+? fmt:(\w+) [^\n]+? s:(\d+x\d+) [^\n]+? type:(\w)')
+expected = [(str(index), sys.argv[2], '854x480' if 8 <= index < 16 else '1280x720', 'P' if index else 'I')
             for index in range(24)]
 for name in ('software', 'va'):
     if frame.findall((out / f'{name}.log').read_text()) != expected:
         raise ValueError(f'{name}: expected 24 pictures, one keyframe and two inter-picture size changes')
 PY
-cmp "$out/va.nv12" "$out/software.nv12"
-sha256sum "$out"/{va,software}.nv12 >> "$out/manifest.txt"
-printf 'VP9 inter resize passed all 24 pictures with exact samples and presentation timestamps\n'
+cmp "$out/va.raw" "$out/software.raw"
+sha256sum "$out"/{va,software}.raw >> "$out/manifest.txt"
+printf '%s-bit VP9 inter resize passed all 24 pictures with exact samples and presentation timestamps\n' "$depth"

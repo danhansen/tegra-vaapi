@@ -284,9 +284,10 @@ build `tools/generate-vp9-inter-resize.c` with libvpx and feed its IVF
 output to `tools/check-vaapi-vp9-inter-resize`. It requires an initial
 keyframe followed by 23 inter pictures, two size changes, three VA
 contexts, 24 NVDEC submits, 24 VIC submits and exact software bytes
-and timestamps. The current transport qualifies the 8-bit 1280×720 to
-854×480 and back case. High-depth and segmented inter-picture size
-changes need separate captures and acceptance.
+and timestamps. Generate separate 8-, 10- and 12-bit fixtures and
+pass the depth to the gate. All three depths qualify 1280×720 to
+854×480 and back. Inter-picture size changes with active segmentation
+still need a separate capture and acceptance.
 
 For MPEG-2, start with `tools/capture-mpeg2-decode`. Run
 `tegra-mpeg2-setup` on both progressive elementary streams, then use

@@ -64,7 +64,7 @@ bool same_extent(const Vp9ReferenceGeometry &a, const Vp9ReferenceGeometry &b)
 bool within_storage(const Vp9ReferenceGeometry &picture, const Vp9ReferenceGeometry &storage)
 {
     return picture.depth == storage.depth && (same_extent(picture, storage) ||
-        (storage.depth == 8 && storage.width == 1280 && storage.height == 720 &&
+        (storage.width == 1280 && storage.height == 720 &&
          picture.width == 854 && picture.height == 480));
 }
 

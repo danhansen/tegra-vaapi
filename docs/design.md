@@ -277,7 +277,7 @@ generation and committed-slot checks. The metadata mutex serializes
 attachment and generation changes. The worker processes the queued
 pictures in order, including jobs admitted before detachment.
 
-For the measured Profile 0 transition between 1280×720 and 854×480,
+For the measured Profile 0 and 2 transitions between 1280×720 and 854×480,
 the firmware keeps the 1280×720 strides, chroma offsets and scratch
 capacity throughout the inter sequence. Program the coded width and
 height independently for every reference and the output. The native
