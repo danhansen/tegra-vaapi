@@ -133,7 +133,7 @@ def check_temporal(setup, poc, l0, l1):
         raise ValueError("equal-POC masks differ")
 
 
-def check_capture(trace, headers, picture_count, b_count, expected_missing):
+def check_capture(trace, headers, picture_count, b_count, expected_missing, reset_me_at_idr=False):
     jobs, slices = read_jobs(trace), read_slices(headers)
     if len(jobs) != picture_count or len(slices) != picture_count:
         raise ValueError(f"expected {picture_count} jobs and slices, found {len(jobs)} and {len(slices)}")
@@ -155,6 +155,8 @@ def check_capture(trace, headers, picture_count, b_count, expected_missing):
                 if me_read == me_write or (previous_me_write and me_read != previous_me_write):
                     raise ValueError("motion-estimation scratch does not alternate across inter submits")
                 previous_me_write = me_write
+            elif reset_me_at_idr:
+                previous_me_write = None
             if not job.setup:
                 if index not in expected_missing or header["slice_type"] % 5 != 0 or not header["nal_ref_idc"]:
                     raise ValueError("unexpected incomplete gather")
@@ -212,9 +214,12 @@ def main():
     parser.add_argument("--pictures", type=int, required=True)
     parser.add_argument("--b-pictures", type=int, required=True)
     parser.add_argument("--missing-gather", type=int, action="append", default=[])
+    parser.add_argument("--reset-me-at-idr", action="store_true",
+                        help="allow the direct driver's scratch rotation to restart at each IDR")
     args = parser.parse_args()
     try:
-        check_capture(args.trace, args.headers, args.pictures, args.b_pictures, set(args.missing_gather))
+        check_capture(args.trace, args.headers, args.pictures, args.b_pictures, set(args.missing_gather),
+                      args.reset_me_at_idr)
     except (KeyError, ValueError, struct.error) as error:
         parser.exit(1, f"{args.trace}: {error}\n")
 

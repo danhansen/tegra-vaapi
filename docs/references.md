@@ -2610,7 +2610,17 @@ kernel's Tegra submit guard.
 
 The direct probe's `INPUT --b RECONSTRUCTION` mode reads complete
 eight-picture NV12 GOPs in coded order and writes reconstruction
-in display order. Live acceptance requires software decoding
-every B picture, byte-exact reconstruction comparison in display
-order and a clean kernel trace. VA-API B-picture negotiation and
-submission remain open.
+in display order. The Xavier runs at
+`h264-b-direct-20261206/live-gop1/` and `live-gop2/`
+produced four and eight B pictures respectively at CQP 25.
+The trace checker matched the reference bindings and temporal
+controls on all submitted jobs. Pass `--reset-me-at-idr` for the
+direct driver, which reinitializes motion scratch at each IDR.
+NVIDIA's CBR trace rotates its scratch buffers across the IDR.
+
+The native software decoder matched every hardware reconstruction
+byte for byte in display order and reproduced the same second GOP
+when decoding from its IDR. Both runs had clean kernel traces.
+The 12-picture I/P regression produced the same bitstream and
+reconstructions as the previous build. VA-API B-picture
+negotiation and submission remain open.

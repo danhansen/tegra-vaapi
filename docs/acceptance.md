@@ -594,6 +594,17 @@ Use `tools/check-nvenc-h264-baseline` for Constrained Baseline.
 Compare the direct readback with software decode and confirm
 stock VA I/P encoding at 320×240 and cropped 854×480. Check
 profile 66, constraint set 1 and CAVLC in the emitted syntax.
+For native H.264 Main B pictures, use `tegra-nvenc-idr` with
+`INPUT --b RECONSTRUCTION` on the 320×240 NV12 fixture. Exercise
+two eight-picture GOPs with display indices 0,3,1,2,6,4,5,7 submitted
+within each GOP. Require 16 successful hardware pictures, eight
+disposable B slices, and exact software-decoded pixels against
+the display-order reconstruction. Decode the second GOP again
+from its IDR and compare its eight pictures. Use
+`tools/check-nvenc-h264-b-capture.py` with `--reset-me-at-idr`
+to verify the picture setup and reference bindings. This
+qualifies the native transport; exercise VA-API separately.
+
 For H.264 4K encode, check the full-size High and cropped Main
 NVIDIA traces before running `tools/check-nvenc-h264-uhd`.
 The optional `--guard-only` mode verifies that both direct and VA
