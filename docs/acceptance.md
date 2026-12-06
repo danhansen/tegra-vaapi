@@ -46,6 +46,7 @@ on the retained single-key-picture native traces to check the captured bytes and
 emit their hashes. The checker expects one observer-blocked submission and all
 expected post-submit records marked unavailable. Use the inherited
 `tools/block-tegra-submits.py` guard when generating fresh dry-run traces.
+Leave `TEGRA_DRM_VP9_SEGMENTS` unset for this fixed keyframe comparison.
 
 ## Decode inventory
 
@@ -67,7 +68,12 @@ using stock FFmpeg. The revised alternate-reference stream has 52
 coded jobs and 50 presentations at each depth. Its repeated-reference
 presentations must match software while adding zero NVDEC jobs.
 Run the segmented and intra-only cases after direct transport
-qualification. Keep compressed-header-only VA inputs, fragments,
+qualification. On controlled captures with `TEGRA_DRM_BUFFERS=1` and
+`TEGRA_DRM_VP9_SEGMENTS=1`, confirm the read and write segment backings
+and offsets, and record each region before and after the diagnostic
+fence. An overlapping region is reported as unavailable. Follow each temporal update with map
+reuse and check the read binding and bytes against the last committed
+write. Keep compressed-header-only VA inputs, fragments,
 resolution changes, incompatible slot generations, and failed
 dependencies in the broader acceptance matrix.
 

@@ -543,8 +543,9 @@ blocks. The first fault journal, failing DRM trace, and known-good
 control output are retained under
 `vp9-segmented-reference-20261205T235955Z/`. The initial trace
 matched the vendor's 19 methods, relocations, shifts and layout flags.
-Its segment input, probability and tile mappings were read-only
-where the vendor used read-write. The corrected candidate matches
+Its segment-map input, probability and tile mappings were read-only
+where the vendor used read-write. The coded-stream mapping was read-only
+in both traces. The corrected candidate matches
 the vendor permissions. The faulting device address was not resolved
 to a backing, so the permissions have not been established as the
 cause.
@@ -797,3 +798,30 @@ checks exact snapshot sizes and ties each payload to its gather method and
 relocation. `final/native-keyframe-negative.log` records rejection of seven
 mutations, including mismatched bindings, shortened padding, and a successful
 ioctl result contradicting the blocked submission.
+
+### Guarded segmented VP9 binding comparison
+
+`vp9-segmented-guarded-20261206T013339Z/segmented-key-comparisons.json`
+compares the corrected candidate's first segmented 320×240 picture at
+both depths with the archived vendor submission. All 19 relocation
+methods, offsets, flags, shifts and mapping permissions match. Setup,
+probability, tile, and logical coded stream bytes match. The corrected
+probability, tile, and segment-map input mappings differ from the failed
+candidate by having read-write permission.
+
+The backing sizes match except for the native 8,192-byte coded
+stream backing versus the vendor's 1,576,960-byte backing. The native
+allocation contains 3,941 or 3,966 coded bytes followed by at least a
+full page of zero padding. The vendor used separate mapping IDs for
+the luma and chroma planes of the same backing. The native candidate
+uses one mapping ID with the same backing offsets and sector flags.
+These observations do not establish the cause of the hardware fault.
+
+The corrected native input and output segment-map bindings resolve to
+distinct 4,096-byte backings, both zero before the first segmented
+picture. The unsegmented controls start with the same zero state.
+All four attempts ran under both the inherited kernel submit filter and
+the observer block. The `both-maps/` traces record both segment bindings
+with the final observer. The segment maps and other post-submit snapshots
+are unavailable in those traces. Fenced vendor and native map captures
+still require live NVDEC.

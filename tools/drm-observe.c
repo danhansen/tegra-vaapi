@@ -31,6 +31,7 @@ static int motion_capture;
 static int enc_setup_capture;
 static int hevc_capture;
 static int vp9_capture;
+static int vp9_segments;
 static int vp8_capture;
 static int block_submit;
 
@@ -46,6 +47,7 @@ static void initialize(void)
     enc_setup_capture = getenv("TEGRA_DRM_NVENC_SETUP") != NULL;
     hevc_capture = getenv("TEGRA_DRM_HEVC_SETUP") != NULL;
     vp9_capture = getenv("TEGRA_DRM_VP9_SETUP") != NULL;
+    vp9_segments = getenv("TEGRA_DRM_VP9_SEGMENTS") != NULL;
     vp8_capture = getenv("TEGRA_DRM_VP8_SETUP") != NULL;
     block_submit = getenv("TEGRA_DRM_BLOCK_SUBMIT") != NULL;
     if (!path)
@@ -134,6 +136,7 @@ struct after_target {
 struct status_target {
     struct after_target status, motion, motion_writer, counts;
     struct after_target vp8_setup, vp8_probabilities, vp8_history;
+    struct after_target vp9_segment_input, vp9_segment_output;
 };
 
 static struct after_target *active_targets[128];
@@ -374,7 +377,8 @@ static int has_after_targets(const struct status_target *target)
 {
     return target->status.fd >= 0 || target->motion.fd >= 0 || target->motion_writer.fd >= 0 ||
            target->counts.fd >= 0 || target->vp8_setup.fd >= 0 ||
-           target->vp8_probabilities.fd >= 0 || target->vp8_history.fd >= 0;
+           target->vp8_probabilities.fd >= 0 || target->vp8_history.fd >= 0 ||
+           target->vp9_segment_input.fd >= 0 || target->vp9_segment_output.fd >= 0;
 }
 
 static void release_target(struct after_target *target)
@@ -465,6 +469,14 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
                     method == 0x5c0 ? "probabilities.before" : "tiles.before";
                 record_mapping_payload(id, fd, context, method, reloc, label, length, 1);
             }
+        }
+        if (vp9_segments && codec == 9 && (method == 0x5c8 || method == 0x5cc)) {
+            const int output = method == 0x5cc;
+            record_mapping_payload(id, fd, context, method, reloc,
+                                   output ? "segment.output.before" : "segment.input.before", 65536, 1);
+            // Treat both read-write mappings as possible firmware writes.
+            struct after_target *target = output ? &status->vp9_segment_output : &status->vp9_segment_input;
+            select_after(fd, context, method, reloc, target, 0, 65536, 1);
         }
         // Diagnostic for the second picture of the pinned 1280x720 fixture.
         // Its colocated slot is one and the slot span is 235520 bytes.
@@ -728,6 +740,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     struct status_target status = {
         .status.fd = -1, .motion.fd = -1, .motion_writer.fd = -1, .counts.fd = -1,
         .vp8_setup.fd = -1, .vp8_probabilities.fd = -1, .vp8_history.fd = -1,
+        .vp9_segment_input.fd = -1, .vp9_segment_output.fd = -1,
     };
     unsigned long number = 0;
     int diagnose_completion = 0;
@@ -808,6 +821,8 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         record_after(number, fd, "config.after", &status.vp8_setup, waited);
         record_after(number, fd, "probabilities.after", &status.vp8_probabilities, waited);
         record_after(number, fd, "history.after", &status.vp8_history, waited);
+        record_after(number, fd, "segment.input.after", &status.vp9_segment_input, waited);
+        record_after(number, fd, "segment.output.after", &status.vp9_segment_output, waited);
         fflush(log_file);
         funlockfile(log_file);
     }
