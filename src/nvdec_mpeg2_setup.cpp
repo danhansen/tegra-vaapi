@@ -19,7 +19,7 @@ constexpr std::array<unsigned, 64> zigzag{
 };
 
 // Both EOS records are included in the size passed to Xavier firmware.
-constexpr std::array<std::byte, 16> eos{
+constexpr std::array<std::byte, mpeg2_eos_bytes> eos{
     std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0xb7},
     std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
     std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0xb7},

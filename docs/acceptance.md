@@ -102,6 +102,16 @@ default and custom matrices. The direct and VA gates must check open-GOP
 references, reordered display, extent, pixel tolerance and real engine
 counts. Qualify interlaced frame and separate field pictures independently.
 
+Build with `-DTEGRA_EXPERIMENTAL_MPEG2=ON` for the current
+progressive frame VA gate. Check the default and experimental modules
+with `tools/check-vaapi-vp9-config.py --codec mpeg2`. Use
+`tools/check-vaapi-mpeg2` with the vendor capture directory, first in
+dry mode and then live. Dry mode requires a blocked progressive gather
+and no interlaced submissions. Live mode requires twelve VA callbacks,
+NVDEC jobs and VIC readbacks per fixture, with vendor-identical pixels
+in display order. A later interlaced implementation must replace the
+guarded rejection with separate field and interlaced frame acceptance.
+
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
 to test unadvertised profiles without submitting engine work. The gate generates
 small fixtures, verifies the loaded module and the codec rejection, and compares

@@ -55,6 +55,8 @@ void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &l
         tiled.vp9->detile(vic_, linear, layout, region);
     else if (tiled.vp8)
         tiled.vp8->detile(vic_, linear, layout, region);
+    else if (tiled.mpeg2)
+        tiled.mpeg2->detile(vic_, linear, layout, region);
     else if (tiled.hevc_reconstruction)
         tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
     else if (surface.format == Pixel420::p010)
@@ -283,6 +285,10 @@ VAStatus Display::retain_decode_references(Picture &picture)
                 if (std::find(ids.begin(), ids.end(), id) == ids.end())
                     ids.push_back(id);
             }
+    } else if (picture.mpeg2) {
+        for (const auto id : picture.mpeg2->references())
+            if (id != VA_INVALID_SURFACE && std::find(ids.begin(), ids.end(), id) == ids.end())
+                ids.push_back(id);
     } else {
         for (const auto &ref : picture.hevc->parameters->ReferenceFrames)
             if (ref.picture_id != VA_INVALID_SURFACE && !(ref.flags & VA_PICTURE_HEVC_INVALID))
@@ -338,7 +344,7 @@ VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
 }
 
 template<class Data>
-VAStatus Display::enqueue_vpx(Picture &picture, Data data)
+VAStatus Display::enqueue_referenced(Picture &picture, Data data)
 {
     if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
         return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
@@ -353,12 +359,17 @@ VAStatus Display::enqueue_vpx(Picture &picture, Data data)
 
 VAStatus Display::enqueue_vp9(Picture &picture, Vp9DecodeData data)
 {
-    return enqueue_vpx(picture, std::move(data));
+    return enqueue_referenced(picture, std::move(data));
 }
 
 VAStatus Display::enqueue_vp8(Picture &picture, Vp8DecodeData data)
 {
-    return enqueue_vpx(picture, std::move(data));
+    return enqueue_referenced(picture, std::move(data));
+}
+
+VAStatus Display::enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data)
+{
+    return enqueue_referenced(picture, std::move(data));
 }
 
 TiledSurface Display::decode(const Decode &job)
@@ -370,6 +381,26 @@ TiledSurface Display::decode(const Decode &job)
             throw std::invalid_argument("VA reference generation has not decoded");
         return *ref->surface->tiled;
     };
+    if (const auto *mpeg2 = std::get_if<Mpeg2DecodeData>(&job.data)) {
+        auto &session = *job.session;
+        if (session.failed && mpeg2->picture.type != 1)
+            throw std::invalid_argument("VA MPEG-2 session requires an intra picture after failure");
+        std::array<const Mpeg2Decoded *, 2> anchors{};
+        for (unsigned slot = 0; slot < anchors.size(); ++slot) {
+            const auto id = mpeg2->references[slot];
+            if (id != VA_INVALID_SURFACE) {
+                anchors[slot] = resident(id).mpeg2.get();
+                if (!anchors[slot])
+                    throw std::invalid_argument("VA MPEG-2 input is not a resident MPEG-2 backing");
+            }
+        }
+        if (!session.mpeg2)
+            session.mpeg2 = std::make_unique<NvdecMpeg2>(device);
+        auto output = std::make_shared<Mpeg2Decoded>(
+            session.mpeg2->decode(mpeg2->picture, mpeg2->stream, anchors[0], anchors[1]));
+        session.failed = false;
+        return {nullptr, output->layout, nullptr, nullptr, nullptr, std::move(output)};
+    }
     if (const auto *vp8 = std::get_if<Vp8DecodeData>(&job.data)) {
         auto &session = *job.session;
         if (session.failed && !vp8->frame.key)
@@ -651,7 +682,8 @@ void Display::process()
         }
         if (result != VA_STATUS_SUCCESS && job.decode &&
             (std::holds_alternative<Vp8DecodeData>(job.decode->data) ||
-             std::holds_alternative<Vp9DecodeData>(job.decode->data)))
+             std::holds_alternative<Vp9DecodeData>(job.decode->data) ||
+             std::holds_alternative<Mpeg2DecodeData>(job.decode->data)))
             job.decode->session->failed = true;
         if (job.encode) {
             auto &coded = *job.encode->coded;

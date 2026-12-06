@@ -8,6 +8,7 @@
 namespace tegra {
 
 using Mpeg2Matrix = std::array<std::uint8_t, 64>;
+inline constexpr std::size_t mpeg2_eos_bytes = 16;
 using Mpeg2FirmwareSetup = std::array<std::byte, 1024>;
 
 struct Mpeg2Picture {

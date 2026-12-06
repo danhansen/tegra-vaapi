@@ -1032,3 +1032,27 @@ a fresh I picture before prediction resumes. The live probe is
 `tegra-mpeg2-setup --decode DRM_NODE INPUT.m2v`, with `--first`
 for the single-picture acceptance check. VA callback integration,
 additional geometry, interlaced handling and MPEG-1 remain open.
+
+### Stock FFmpeg progressive MPEG-2 VA-API qualification
+
+`mpeg2-va-20261206T025306Z/` retains the experimental and default
+modules, profile results, FFmpeg 9.0.2 logs and DRM traces. The
+experimental module exposes MPEG-2 Main decode with NV12. The
+default build rejects the profile. Empty pictures were rejected
+without leaving the surface unusable for another BeginPicture.
+
+The progressive guarded callback reached the same 1,024-byte setup,
+10,579-byte coded stream and 60-byte slice table as the qualified
+direct key. The interlaced frame fixture failed in VA RenderPicture
+before a hardware submission. Stock FFmpeg subsequently decoded
+the default and custom matrix progressive fixtures through live VA
+at 320×240. Each retained video has twelve successful EndPicture
+calls, twelve NVDEC jobs and twelve VIC readbacks. All 24 frames
+match the vendor byte for byte in display order. No new kernel
+messages appeared during the live run.
+
+All 18 host tests passed, and the new MPEG-2 VA buffer test passed
+under ASan and UBSan. The measured scope is progressive Main frame
+pictures at the qualified resolution. Broader resolutions, field
+and interlaced decoding, MPEG-1, and alternate client matrix and
+fragment submission modes remain open.

@@ -5,6 +5,7 @@
 #include "va_h264_encode.hpp"
 #include "va_hevc.hpp"
 #include "va_hevc_encode.hpp"
+#include "va_mpeg2.hpp"
 #include "va_vp8.hpp"
 #include "va_vp9.hpp"
 
@@ -26,6 +27,7 @@ struct TiledSurface {
     std::shared_ptr<const NvencHevcSurface> hevc_reconstruction{};
     std::shared_ptr<const Vp9Decoded> vp9{};
     std::shared_ptr<const Vp8Decoded> vp8{};
+    std::shared_ptr<const Mpeg2Decoded> mpeg2{};
 
     bool poisoned() const
     {
@@ -33,6 +35,8 @@ struct TiledSurface {
             return vp9->poisoned();
         if (vp8)
             return vp8->poisoned();
+        if (mpeg2)
+            return mpeg2->poisoned();
         return hevc_reconstruction ? hevc_reconstruction->poisoned() : pixels->poisoned();
     }
 };
@@ -88,6 +92,7 @@ struct DecodeSession {
     std::unique_ptr<NvdecHevc> hevc;
     std::unique_ptr<NvdecVp9> vp9;
     std::unique_ptr<NvdecVp8> vp8;
+    std::unique_ptr<NvdecMpeg2> mpeg2;
     unsigned max_references = 0;
     bool failed = false;
 };
@@ -129,6 +134,7 @@ struct Picture {
     std::optional<HevcInput> hevc;
     std::optional<Vp9Input> vp9;
     std::optional<Vp8Input> vp8;
+    std::optional<Mpeg2Input> mpeg2;
     std::shared_ptr<EncodeSession> encode;
     std::optional<H264EncodeInput> h264_encode;
     std::optional<HevcEncodeInput> hevc_encode;
@@ -150,6 +156,7 @@ struct Picture {
         hevc.reset();
         vp9.reset();
         vp8.reset();
+        mpeg2.reset();
         h264_encode.reset();
         hevc_encode.reset();
         retained.clear();
@@ -205,6 +212,7 @@ public:
     VAStatus enqueue_hevc(Picture &picture, HevcDecodeData data);
     VAStatus enqueue_vp9(Picture &picture, Vp9DecodeData data);
     VAStatus enqueue_vp8(Picture &picture, Vp8DecodeData data);
+    VAStatus enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
     void completed_cpu_access() { ready_.notify_all(); }
@@ -213,7 +221,7 @@ public:
 private:
     struct Decode {
         std::shared_ptr<DecodeSession> session;
-        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData> data;
+        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData, Mpeg2DecodeData> data;
         std::vector<DecodeReference> refs;
         H264Slots::PictureId id() const
         {
@@ -221,6 +229,8 @@ private:
                 return vp9->id;
             if (const auto *vp8 = std::get_if<Vp8DecodeData>(&data))
                 return vp8->id;
+            if (const auto *mpeg2 = std::get_if<Mpeg2DecodeData>(&data))
+                return mpeg2->id;
             if (const auto *hevc = std::get_if<HevcDecodeData>(&data))
                 return hevc->picture.id;
             return std::get<H264DecodeData>(data).picture.id;
@@ -243,7 +253,7 @@ private:
     void process();
     TiledSurface decode(const Decode &job);
     template<class Data>
-    VAStatus enqueue_vpx(Picture &picture, Data data);
+    VAStatus enqueue_referenced(Picture &picture, Data data);
     H264Slots::PictureId next_picture_id_ = 0;
 
     std::shared_ptr<GemBuffer> linear_for_encode(const Surface &surface);

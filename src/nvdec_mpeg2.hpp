@@ -28,6 +28,9 @@ public:
     explicit NvdecMpeg2(std::shared_ptr<const DrmDevice> device);
     ~NvdecMpeg2();
 
+    static constexpr unsigned stream_buffer_bytes = 1576960;
+    static constexpr unsigned max_payload_bytes = stream_buffer_bytes - 4096 - mpeg2_eos_bytes;
+    static constexpr unsigned max_slices = 4096 / sizeof(std::uint32_t);
     static bool supports_extent(unsigned width, unsigned height);
 
     // Decode one progressive frame. A P picture uses its forward anchor.

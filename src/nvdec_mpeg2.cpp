@@ -11,7 +11,7 @@ namespace tegra {
 namespace {
 
 constexpr unsigned page = 4096;
-constexpr unsigned stream_bytes = 1576960, plane_bytes = 128 * 1024;
+constexpr unsigned plane_bytes = 128 * 1024;
 constexpr unsigned read = DRM_TEGRA_CHANNEL_MAP_READ;
 constexpr unsigned rw = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 constexpr unsigned sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
@@ -53,7 +53,7 @@ struct NvdecMpeg2::Workspace {
     Buffer setup, stream, slices, histogram, status;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel)
-        : setup(device, channel, page, read), stream(device, channel, stream_bytes, read),
+        : setup(device, channel, page, read), stream(device, channel, stream_buffer_bytes, read),
           slices(device, channel, page, rw), histogram(device, channel, page, rw),
           status(device, channel, page, rw) {}
 };
@@ -98,8 +98,8 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
                                const Mpeg2Decoded *forward, const Mpeg2Decoded *backward)
 {
     if (!supports_extent(picture.width, picture.height) || !picture.frame_pred_frame_dct ||
-        stream.bytes.size() > stream_bytes - page ||
-        stream.offsets.size() > page / sizeof(std::uint32_t))
+        stream.bytes.size() > max_payload_bytes + mpeg2_eos_bytes ||
+        stream.offsets.size() > max_slices)
         throw std::invalid_argument("MPEG-2 picture exceeds the qualified progressive transport layout");
     const BlockLinear420 layout{picture.width, picture.height, 320, 4, plane_bytes, false};
     const auto setup = mpeg2_progressive_setup(picture, stream, layout.stride);

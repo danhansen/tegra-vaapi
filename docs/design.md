@@ -297,6 +297,24 @@ and a different GOB selector. Its pixel mismatch remains open. Qualify
 interlaced frame and paired-field pictures independently and retain
 software fallback for unadvertised layouts.
 
+### MPEG-2 for VA clients
+
+`TEGRA_EXPERIMENTAL_MPEG2` exposes MPEG-2 Main decode at 320×240
+with NV12 surfaces. The current frontend accepts progressive frame
+pictures, explicit luma intra and non-intra matrices, and identical
+chroma weights when the client supplies them. The sequence-level
+progressive flag is outside the VA picture interface. Validate the
+start prefix, bounded slice ranges, macroblock positions, quantizer
+and actual slice-header bit length. Order slices across all render
+calls. Coalesce complete slices into the firmware stream at EndPicture.
+
+Retain both surface objects and scheduled generations when accepting
+references. Check the generations again at enqueue and when the
+worker resolves their resident backings. I pictures have no required
+anchor, P pictures require a forward anchor, and B pictures require
+both. Reject field pictures, interlaced frame pictures, partial
+slices and separate chroma matrices before submitting a job.
+
 ## Native GEM diagnostics
 
 The DRM observer snapshots an exported DMA-BUF through an observer-owned
