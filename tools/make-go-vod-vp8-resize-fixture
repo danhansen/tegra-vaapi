@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 3 ]]; then
+    printf 'usage: %s PACKAGING_FFMPEG FFPROBE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+ffprobe=$(realpath -- "$2")
+out=$(realpath -m -- "$3")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+for size in 1280x720 640x360; do
+    "$ffmpeg" -nostdin -hide_banner -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24" \
+        -frames:v 24 -an -c:v libvpx -pix_fmt yuv420p -threads:v 1 -cpu-used 6 \
+        -profile:v 0 -g 24 -lag-in-frames 0 -auto-alt-ref 0 -b:v 0 -crf 34 "$out/$size.mkv"
+done
+{
+    printf 'ffconcat version 1.0\n'
+    for _ in {1..7}; do
+        printf "file '1280x720.mkv'\nduration 1\nfile '640x360.mkv'\nduration 1\n"
+    done
+} > "$out/playlist.ffconcat"
+clip="$out/vp8-resize.mkv"
+"$ffmpeg" -nostdin -hide_banner -v warning -xerror -f concat -i "$out/playlist.ffconcat" \
+    -f lavfi -i sine=frequency=440:sample_rate=48000 -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -ac 2 \
+    -t 14 "$clip" > "$out/fixture.log" 2>&1
+"$ffprobe" -v error -select_streams v:0 -show_entries frame=pts_time,width,height,key_frame \
+    -show_frames -of json "$clip" > "$out/frames.json"
+python3 -I -B - "$out/frames.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as stream:
+    frames = json.load(stream)["frames"]
+if len(frames) != 336:
+    raise ValueError("expected 336 VP8 pictures")
+for index, frame in enumerate(frames):
+    width, height = (1280, 720) if index // 24 % 2 == 0 else (640, 360)
+    if (frame["width"], frame["height"], frame["key_frame"]) != (width, height, int(index % 24 == 0)):
+        raise ValueError(f"unexpected VP8 geometry or keyframe at picture {index}")
+    if abs(float(frame["pts_time"]) - index / 24) > 0.001:
+        raise ValueError(f"unexpected VP8 timestamp at picture {index}")
+PY
+test "$("$ffprobe" -v error -select_streams a:0 -show_entries stream=codec_name,channels -of csv=p=0 "$clip")" = aac,2
+sha256sum "$ffmpeg" "$ffprobe" "$out/"*.mkv >> "$out/manifest.sha256"

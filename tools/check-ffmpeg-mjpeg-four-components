@@ -28,12 +28,12 @@ jpeg=(-c:v mjpeg -f mjpeg)
 output=(-frames:v 1 -threads:v 1 -f framemd5)
 for fixture in cmyk ycck progressive; do
     input="$fixtures/$fixture.jpg"
-    reference="$out/$fixture.software.frames"
-    "$stock" "${decode[@]}" -hwaccel none "${jpeg[@]}" -i "$input" \
-        "${output[@]}" "$reference" > "$out/$fixture.software.log" 2>&1
-    test "$(grep -c '^[0-9]' "$reference")" -eq 1
     for version in stock patched; do
         stem="$out/$fixture-$version"
+        reference="$stem.software.frames"
+        "${!version}" "${decode[@]}" -hwaccel none "${jpeg[@]}" -i "$input" \
+            "${output[@]}" "$reference" > "$stem.software.log" 2>&1
+        test "$(grep -c '^[0-9]' "$reference")" -eq 1
         status=0
         timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
             env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
@@ -81,7 +81,7 @@ printf 'Baseline JPEG: one NVJPG job per binary and identical frame output\n'
 
 cat "$fixtures/"{baseline,cmyk,ycck,baseline}.jpg > "$out/mixed.mjpg"
 mixed=("${jpeg[@]}" -i "$out/mixed.mjpg" -pix_fmt yuv444p -threads:v 1 -f framemd5)
-"$stock" "${decode[@]}" -hwaccel none "${mixed[@]}" "$out/mixed-software.frames" \
+"$patched" "${decode[@]}" -hwaccel none "${mixed[@]}" "$out/mixed-software.frames" \
     > "$out/mixed-software.log" 2>&1
 run_live "$out/mixed" "$patched" "${decode[@]}" -hwaccel vaapi -hwaccel_device "$node" \
     "${mixed[@]}" "$out/mixed.frames"

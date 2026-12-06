@@ -3554,6 +3554,35 @@ seconds with hardware decode. The requests finish at 4.72 and 6.07
 seconds, respectively. The hardware path provides engine offload.
 The single pair leaves throughput under other loads unmeasured.
 
+### VP8 resize playback with the patched FFmpeg client
+
+`govod-vp8-resize-20261206/` records a separate ARM FFmpeg 9.0.2
+build with the VP8 resize and four-component JPEG patches applied.
+The VP8-enabled driver and that client pass the 36-frame direct
+resize test through both geometry changes. The Go-VOD fixture has
+336 frames at 24 fps with stereo AAC. It switches between 1280×720
+and 640×360 at 13 keyframes.
+
+The initial hardware and software-decoded progressive renditions
+both played through. Their pixels differed. The separate VP8
+readbacks matched native software before scaling. At 854×480 the
+VIC outputs differed only in chroma, with peaks of 161 and 149
+sample values for the two source sizes. The tiled NV12 path used
+the zero chroma position while the linear path used centered
+chroma.
+
+The corrected VIC path uses the centered NV12 chroma grid for
+both source layouts. `siting-before/` and `siting-after/` retain the
+regression witness. All 24 scaled frames match for each source
+size with the corrected driver. The paired-client Go-VOD run in
+`fixed/` passes late, backward, forward and EOF HLS requests.
+Each progressive AVC rendition returns 336 byte-identical decoded
+frames. Both have 672 VIC and 336 NVENC jobs. The VP8-enabled
+configuration uses 336 NVDEC jobs, and the default configuration
+uses software decode. All 22 host tests, the six 10- and 12-bit
+VIC conversion checks, and the companion JPEG fallback test pass.
+No new media faults appear in these live test windows.
+
 ### Main12 playback with VIC downscale and NV12 output
 
 `hevc-main12-govod-20261206/` records the 1080p Main12 SDR clip

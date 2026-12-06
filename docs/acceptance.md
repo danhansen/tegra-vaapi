@@ -1061,6 +1061,24 @@ For each encode test use a software decoder to confirm independent playback, fra
   HLS and progressive gates. Require NVDEC, VIC and NVENC through
   the SDR path at both depths. Use `--expect-software-decode` with the
   previous module as a software-decode control for the 12-bit fixture.
+- To qualify VP8 playback with the resize fix, apply both
+  `tools/patches/ffmpeg-vp8-resize.patch` and
+  `tools/patches/ffmpeg-mjpeg-four-components.patch` to a separate
+  FFmpeg 9.0.2 checkout. Run `tools/build-go-vod-test-ffmpeg` with
+  `FFMPEG_SOURCE_DIR` pointing to that checkout and
+  `FFMPEG_BUILD_DIR` pointing to a separate build directory. Use
+  `FFMPEG_DRM_HEADERS` for the aarch64 DRM headers. Build the driver
+  with `TEGRA_EXPERIMENTAL_VP8=ON` for this client.
+- Generate the variable-size input with
+  `tools/make-go-vod-vp8-resize-fixture`. Check identical scaled
+  NV12 frames from tiled and linear decode with
+  `tools/check-vaapi-vp8-scaling`. Run the Go-VOD HLS and MP4 gate
+  at `--expect-width 854 --drm-trace-only` and repeat progressive
+  with the default driver and `--expect-software-decode`. Require
+  336 decoded progressive frames with stereo AAC, 336 NVDEC jobs
+  in the hardware run and zero in the software-decode control,
+  672 VIC and 336 NVENC jobs in each, and identical decoded
+  progressive AVC frames.
 - For HEVC Main12, package the cropped 1920×1088 Main12 fixture with
   `tools/make-go-vod-main12-fixture` and run `tools/check-go-vod-vaapi.py
   --drm-trace-only` against the resulting 1080p MP4. Require 48 frames in

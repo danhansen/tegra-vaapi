@@ -7,6 +7,7 @@ import errno
 import http.server
 from http.client import IncompleteRead
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -50,6 +51,7 @@ def before_media_data(clip):
 
 def origin_for(clip, fault=None, release=None, fault_log=None):
     size = clip.stat().st_size
+    content_type = mimetypes.guess_type(clip.name)[0] or "application/octet-stream"
     cutoff = before_media_data(clip) if fault else size
 
     class Origin(http.server.BaseHTTPRequestHandler):
@@ -88,7 +90,7 @@ def origin_for(clip, fault=None, release=None, fault_log=None):
                     self.send_error(416)
                     return
             self.send_response(206 if requested else 200)
-            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Type", content_type)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(end - start + 1))
             if requested:
