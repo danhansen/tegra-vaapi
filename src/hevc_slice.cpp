@@ -63,7 +63,7 @@ private:
 }  // namespace
 
 HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vector<HevcShortRef> &sps_refs,
-                          unsigned sps_count)
+                          unsigned sps_count, unsigned extra_header_bits)
 {
     constexpr std::array start{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
     constexpr std::array another_nal{std::byte{0}, std::byte{0}, std::byte{1}};
@@ -82,6 +82,10 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vec
     if (idr)
         bits.read(1); // no_output_of_prior_pics_flag
     bits.ue(0); // PPS ID.
+    if (extra_header_bits > 7)
+        throw std::invalid_argument("invalid HEVC extra slice header length");
+    if (extra_header_bits)
+        bits.read(extra_header_bits);
     const auto type = static_cast<HevcSliceType>(bits.ue(2));
     if ((type == HevcSliceType::i) != idr)
         throw std::invalid_argument("HEVC slice type contradicts the NAL type");

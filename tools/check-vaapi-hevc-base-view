@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_HEVC_FFMPEG OBSERVER MV_HEVC_ANNEX_B NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+input=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVERS_PATH="$driver" LIBVA_DRIVER_NAME=tegra_direct
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$input"
+} > "$out/manifest.txt"
+
+native=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1 -f hevc -c:v hevc)
+hardware=(-hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi)
+for view in 0 1; do
+    "${native[@]}" -view_ids "$view" -i "$input" -an -pix_fmt nv12 -fps_mode passthrough \
+        -c:v rawvideo -threads:v 1 -f rawvideo "$out/view$view.software.nv12" > "$out/view$view.software.log" 2>&1
+    test "$(stat -c %s "$out/view$view.software.nv12")" -eq "$((1280 * 720 * 3 / 2 * 12))"
+    stem="$out/view$view.guard"
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "${native[@]}" "${hardware[@]}" -view_ids "$view" -i "$input" -an -vf hwdownload,format=nv12 \
+        -fps_mode passthrough -f rawvideo "$stem.nv12" > "$stem.log" 2>&1; then
+        printf 'MV-HEVC view %s unexpectedly completed guarded hardware decode\n' "$view" >&2
+        exit 1
+    fi
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 0
+    if [[ $view == 0 ]]; then
+        grep -q 'submit.return .*blocked=1' "$stem.drm.log"
+    else
+        grep -q 'Failed to end picture decode issue' "$stem.log"
+        if grep -q 'submit.begin' "$stem.drm.log"; then
+            printf 'MV-HEVC dependent view reached a firmware submit\n' >&2
+            exit 1
+        fi
+    fi
+done
+if cmp -s "$out/view0.software.nv12" "$out/view1.software.nv12"; then
+    printf 'The fixture does not have two distinct views\n' >&2
+    exit 1
+fi
+
+timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/live.drm.log" LIBVA_TRACE="$out/live.va" \
+    "${native[@]}" "${hardware[@]}" -view_ids 0 -i "$input" -an -vf hwdownload,format=nv12 \
+    -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$out/base.nv12" > "$out/live.log" 2>&1
+grep -aq 'num_extra_slice_header_bits[[:space:]]*=[[:space:]]*2' "$out/live.va".*
+test "$("$tools/count-engine-submits" 0xf0 "$out/live.drm.log")" -eq 12
+test "$("$tools/count-engine-submits" 0x5d "$out/live.drm.log")" -eq 12
+cmp "$out/base.nv12" "$out/view0.software.nv12"
+sha256sum "$out"/*.software.nv12 "$out/base.nv12" "$out/live.drm.log" >> "$out/manifest.txt"
+printf 'MV-HEVC base view matches 12 software frames. Dependent view rejected before submission.\n'

@@ -1615,3 +1615,29 @@ The vendor exports frames after the errors, and they differ from
 software. A Simple Profile pass still requires a successful
 fixture and valid firmware status.
 [Archived WMV9 Simple Profile sample](https://samples.ffmpeg.org/V-codecs/WMV9/wmv-samples/)
+
+
+### MV-HEVC base-view decoding through VA-API
+
+`mv-hevc-D6U9290F/` retains the two native view references, the
+vendor trace, guarded VA requests and live base-view output.
+The 1280×720 Annex B fixture has twelve VCL NAL units in each
+layer. NVIDIA submitted twelve pictures. Each declared coded
+payload included VCL from both layers, yet the output contained
+twelve pictures, all identical to the independent base-view
+oracle. Native FFmpeg decoded both views and produced distinct
+references.
+
+The VA base-view request originally failed on the two extra
+slice-header bits signaled in the PPS. The driver reads those
+bits before slice type and forwards their length to the firmware.
+The RPS skip span continues to start after slice type. Twelve
+base-view pictures now match the native decoder byte for byte,
+with twelve NVDEC jobs and twelve VIC readbacks. The guarded
+dependent-view request fails before any submit. This result
+qualifies base-view playback and narrows the remaining
+dependent-view question to the firmware interface. The public
+HEVC picture structure supplies temporal reference lists. The
+NVIDIA Xavier forum also records the absence of an MV-HEVC
+software implementation for this platform.
+[NVIDIA Xavier MV-HEVC discussion](https://forums.developer.nvidia.com/t/hevc-multiview-coding-on-xavier-nx/180551) · [Public NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)

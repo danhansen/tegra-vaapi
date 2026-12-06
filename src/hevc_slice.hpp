@@ -22,6 +22,7 @@ struct HevcSlice {
 // For one base-layer slice, PPS 0, and at most one SPS short-term set.
 // Keep Annex B input escaped; only the parser consumes RBSP bytes.
 HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b,
-                          const std::vector<HevcShortRef> &sps_refs = {}, unsigned sps_count = 0);
+                          const std::vector<HevcShortRef> &sps_refs = {}, unsigned sps_count = 0,
+                          unsigned extra_header_bits = 0);
 
 }  // namespace tegra

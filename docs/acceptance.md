@@ -106,6 +106,15 @@ for both. Compare SMM0005 against software as a separate check and
 record the known B-picture differences. Test Simple and Advanced
 interlaced streams separately.
 
+Use `tools/check-vaapi-hevc-base-view` with the two-layer 1280×720
+MV-HEVC Annex B fixture. Keep the views distinct in the native
+software oracle. Require the base view to reach a blocked gather,
+then decode 12 pictures through NVDEC and VIC with exact visible
+pixels. The fixture exercises two PPS extra header bits. The
+guarded dependent-view request must fail before a hardware gather.
+Test dependent-view hardware decoding separately if a firmware
+interface becomes available.
+
 Use `tools/check-nvjpg-decode` with the SDK decoder captures and
 extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical
 4:2:2, 4:4:4, grayscale, restart markers on a cropped picture, and

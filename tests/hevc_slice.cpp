@@ -31,6 +31,22 @@ int main()
     CHECK(picture.short_term[1].delta_poc == -4 && picture.short_term[1].used);
     CHECK(picture.short_term[2].delta_poc == 1 && picture.short_term[2].used);
 
+    const std::vector extended{
+        std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}, std::byte{2}, std::byte{1},
+        std::byte{0xe4}, std::byte{0x0a}, std::byte{0x6a}, std::byte{0x7c}, std::byte{0x20}, std::byte{0},
+    };
+    const auto extra = tegra::parse_hevc_slice(extended, {}, 0, 2);
+    CHECK(extra.type == picture.type && extra.poc_lsb == picture.poc_lsb &&
+          extra.skip_bits == picture.skip_bits && extra.short_term.size() == picture.short_term.size());
+    for (std::size_t i = 0; i < extra.short_term.size(); ++i) {
+        CHECK(extra.short_term[i].delta_poc == picture.short_term[i].delta_poc);
+        CHECK(extra.short_term[i].used == picture.short_term[i].used);
+    }
+    try {
+        tegra::parse_hevc_slice(extended, {}, 0, 8);
+        std::abort();
+    } catch (const std::invalid_argument &) {}
+
     auto truncated = predictive;
     truncated.pop_back();
     invalid(truncated);

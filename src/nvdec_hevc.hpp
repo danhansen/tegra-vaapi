@@ -22,7 +22,7 @@ struct HevcSequence {
     unsigned chroma_format = 1;
     bool amp = false, transform_skip = false, deblocking_control = false;
     bool cabac_init = false, deblocking_disabled = false, list_modification = false;
-    unsigned sps_rps_count = 0;
+    unsigned sps_rps_count = 0, extra_header_bits = 0;
     std::vector<HevcShortRef> sps_refs;
 };
 

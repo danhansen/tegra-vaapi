@@ -83,7 +83,7 @@ void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice
         p.transform_depth_inter > p.max_cb - p.min_tb || p.transform_depth_intra > p.max_cb - p.min_tb ||
         p.initial_qp < -6 * (static_cast<int>(p.depth) - 8) || p.initial_qp > 51 ||
         !p.default_l0 || p.default_l0 > 15 || !p.default_l1 || p.default_l1 > 15 ||
-        p.qp_delta_depth > p.max_cb - p.min_cb || p.parallel_merge_log2 < 2 || p.parallel_merge_log2 > 4)
+        p.extra_header_bits > 7 || p.qp_delta_depth > p.max_cb - p.min_cb || p.parallel_merge_log2 < 2 || p.parallel_merge_log2 > 4)
         throw std::invalid_argument("unsupported Xavier HEVC sequence settings");
     if (picture.idr != slice.idr || picture.reference != slice.reference ||
         (picture.idr ? picture.poc != 0 || !picture.references.empty()
@@ -112,7 +112,7 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
     put(out, 0x60, p.transform_depth_inter | (p.transform_depth_intra << 3) |
                    (unsigned(p.amp) << 7) | (unsigned(p.sao) << 8) | (unsigned(p.temporal_mvp) << 27) |
                    (unsigned(p.smooth_intra) << 28));
-    put(out, 0x64, (unsigned(p.sign_data_hiding) << 5) | (unsigned(p.cabac_init) << 6) |
+    put(out, 0x64, (p.extra_header_bits << 2) | (unsigned(p.sign_data_hiding) << 5) | (unsigned(p.cabac_init) << 6) |
                    (p.default_l0 << 7) |
                    (p.default_l1 << 11) | (static_cast<unsigned>(p.initial_qp + (static_cast<int>(p.depth) - 8) * 6) << 15) |
                    (unsigned(p.transform_skip) << 23) | (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
@@ -215,7 +215,8 @@ HevcDecoded NvdecHevc::decode_idr(const HevcSequence &sequence, const std::vecto
 HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &picture,
                              const std::vector<std::byte> &annex_b)
 {
-    const auto slice = parse_hevc_slice(annex_b, sequence.sps_refs, sequence.sps_rps_count);
+    const auto slice = parse_hevc_slice(annex_b, sequence.sps_refs, sequence.sps_rps_count,
+                                        sequence.extra_header_bits);
     validate(sequence, picture, slice);
     if (sequence.depth != depth_ || sequence.width != layout_.width || sequence.height != layout_.height ||
         sequence.chroma_format != (layout_444_ ? 3U : 1U))

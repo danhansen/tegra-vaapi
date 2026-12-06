@@ -90,7 +90,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
             std::int64_t(ref->pic_order_cnt) + 1 == p.CurrPic.pic_order_cnt)
             sps_refs.push_back({-1, true});
     }
-    const auto nal = parse_hevc_slice(stream, sps_refs, p.num_short_term_ref_pic_sets);
+    const auto nal = parse_hevc_slice(stream, sps_refs, p.num_short_term_ref_pic_sets, p.num_extra_slice_header_bits);
     constexpr unsigned unsupported_reference = VA_PICTURE_HEVC_INVALID | VA_PICTURE_HEVC_FIELD_PIC |
                                                VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE;
     if (p.CurrPic.picture_id != destination || p.CurrPic.flags & unsupported_reference ||
@@ -108,7 +108,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         (!full_chroma && (h.pps_disable_deblocking_filter_flag || h.lists_modification_present_flag)) ||
         h.slice_segment_header_extension_present_flag ||
         p.num_short_term_ref_pic_sets > 1 || p.num_long_term_ref_pic_sps ||
-        p.num_extra_slice_header_bits || p.log2_max_pic_order_cnt_lsb_minus4 != 4 ||
+        p.log2_max_pic_order_cnt_lsb_minus4 != 4 ||
         p.pps_cb_qp_offset || p.pps_cr_qp_offset || p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
         !s.LongSliceFlags.fields.LastSliceOfPic || s.LongSliceFlags.fields.dependent_slice_segment_flag ||
         s.slice_segment_address || s.slice_data_byte_offset < 2 ||
@@ -153,6 +153,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     seq.deblocking_disabled = h.pps_disable_deblocking_filter_flag;
     seq.list_modification = h.lists_modification_present_flag;
     seq.sps_rps_count = p.num_short_term_ref_pic_sets;
+    seq.extra_header_bits = p.num_extra_slice_header_bits;
     seq.sps_refs = std::move(sps_refs);
     result.picture.idr = nal.idr;
     result.picture.reference = nal.reference;
