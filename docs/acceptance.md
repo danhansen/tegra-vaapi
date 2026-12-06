@@ -179,6 +179,21 @@ and leave 56 and 33 output pictures per depth. Verify byte-exact
 frame hashes and timestamps against the same native software
 seeks and distinguish decoded seek preroll from displayed frames.
 
+Run `tools/check-vaapi-hevc-tiles` with Kvazaar 2.3.2 Main and
+Main10 fixtures at 832×512 and 24 Hz. Build the Main10 encoder
+with `KVZ_BIT_DEPTH=10`. Encode twelve pictures from `testsrc2`
+with `--preset fast --gop 0 --period 12 --ref 2 --qp 14
+--no-open-gop --no-tmvp --no-wpp --no-info --hash none`.
+Try `--tiles 3x2` with the default slice layout and with
+`--slices tiles`, then use `--tiles-width-split 256,576
+--tiles-height-split 128,320 --slices tiles` for nonuniform
+tiles. Name the streams `DEPTH-single.hevc`,
+`DEPTH-tile-slices.hevc` and `DEPTH-nonuniform.hevc`.
+Repeat Main10 nonuniform with `--period 0` and 36 pictures as
+`10-wrap.hevc`. Require one initial IDR, a four-bit POC-LSB
+field, and VA POC reaching 32. Verify exact software frame
+hashes, coded slice counts, and every firmware tile-table entry.
+
 Use `tools/check-vaapi-hevc-base-view` with the two-layer 1280×720
 MV-HEVC Annex B fixture. Keep the views distinct in the native
 software oracle. Require the base view to reach a blocked gather,

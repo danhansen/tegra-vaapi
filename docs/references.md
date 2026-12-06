@@ -1962,3 +1962,29 @@ The separately captured NVMPi seek reached firmware but its
 wrapper emitted nonmonotonic timestamps and the muxer rejected
 the output. The current VA path completes both accurate seeks.
 [HEVC random access and leading picture terminology](https://www.rfc-editor.org/rfc/rfc7798.html)
+
+
+### HEVC uniform and nonuniform tiles
+
+`hevc-tiles/` retains the Kvazaar 2.3.2 tiled fixtures, NVIDIA
+gathers, software references and VA traces. NVIDIA's firmware
+table uses little-endian CTB width and height pairs in tile-row
+order. The uniform 3×2 grid has columns 4/4/5 and rows 4/4.
+The nonuniform 3×3 grid has columns 4/5/4 and rows 2/3/3.
+Firmware fields carry the actual row and column counts.
+
+Main and Main10 each matched native software byte for byte
+on twelve frames per layout, both with a single slice covering
+several tiles and with one independent slice per tile. The
+36-picture nonuniform Main10 fixture has one IDR and a
+four-bit POC-LSB field, which wraps twice. Full POC reaches 32
+in its VA trace. The 108 total pictures each completed one VA
+decode, NVDEC job and VIC readback. The acceptance gate compares
+all firmware tile counts and table entries against the known
+grid. Separate host checks exercise independent slices whose
+raster start addresses decrease when changing tiles.
+
+The tiled fixtures disable filtering across tile edges and
+wavefront entropy synchronization. All 20 host tests and the
+untiled multi-slice transition and CRA/seek regressions passed.
+[Kvazaar tile and slice options](https://github.com/ultravideo/kvazaar/blob/v2.3.2/README.md) · [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)

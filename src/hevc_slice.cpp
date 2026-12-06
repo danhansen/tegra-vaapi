@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -65,7 +66,7 @@ constexpr std::array start{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1
 constexpr std::array another_nal{std::byte{0}, std::byte{0}, std::byte{1}};
 
 HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::vector<HevcShortRef> &sps_refs,
-                      unsigned sps_count, unsigned extra_header_bits, unsigned ctb_count)
+                      unsigned sps_count, unsigned extra_header_bits, unsigned ctb_count, unsigned poc_bits)
 {
     if (end - begin < 8 || !std::equal(start.begin(), start.end(), begin) || begin[5] != std::byte{1} ||
         std::search(begin + 6, end, another_nal.begin(), another_nal.end()) != end)
@@ -111,7 +112,7 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::v
     if (sps_count > 1)
         throw std::invalid_argument("unsupported HEVC SPS reference-set count");
     const auto start_bit = bits.position();
-    slice.poc_lsb = bits.read(8);
+    slice.poc_lsb = bits.read(poc_bits);
     if (bits.read(1)) {
         if (sps_count != 1 || sps_refs.empty() || sps_refs.size() > 15)
             throw std::invalid_argument("unavailable HEVC SPS short-term reference set");
@@ -147,22 +148,51 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vec
 {
     if (annex_b.size() < 8 || annex_b.size() > hevc_max_access_unit_bytes)
         throw std::invalid_argument("invalid HEVC slice extent");
-    return parse_slice(annex_b.data(), annex_b.data() + annex_b.size(), sps_refs, sps_count, extra_header_bits, 1);
+    return parse_slice(annex_b.data(), annex_b.data() + annex_b.size(), sps_refs, sps_count, extra_header_bits, 1, 8);
+}
+
+std::vector<unsigned> HevcTileGrid::scan_order(unsigned columns, unsigned rows) const
+{
+    if (widths.empty() && heights.empty())
+        return {};
+    const auto complete = [](const auto &extents, unsigned total, unsigned limit) {
+        return !extents.empty() && extents.size() <= limit &&
+            std::all_of(extents.begin(), extents.end(), [total](unsigned extent) { return extent && extent <= total; }) &&
+            std::accumulate(extents.begin(), extents.end(), 0U) == total;
+    };
+    if (!complete(widths, columns, 20) || !complete(heights, rows, 22))
+        throw std::invalid_argument("HEVC tiles do not partition the CTB grid");
+    std::vector<unsigned> order(columns * rows);
+    unsigned index = 0, top = 0;
+    for (const auto height : heights) {
+        unsigned left = 0;
+        for (const auto width : widths) {
+            for (unsigned y = top; y < top + height; ++y)
+                for (unsigned x = left; x < left + width; ++x)
+                    order[y * columns + x] = index++;
+            left += width;
+        }
+        top += height;
+    }
+    return order;
 }
 
 std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &annex_b, unsigned ctb_count,
                                             const std::vector<HevcShortRef> &sps_refs, unsigned sps_count,
-                                            unsigned extra_header_bits)
+                                            unsigned extra_header_bits, unsigned poc_bits,
+                                            const std::vector<unsigned> &tile_scan)
 {
-    if (annex_b.size() < 8 || annex_b.size() > hevc_max_access_unit_bytes || !ctb_count)
-        throw std::invalid_argument("invalid HEVC access-unit extent");
+    if (annex_b.size() < 8 || annex_b.size() > hevc_max_access_unit_bytes || !ctb_count ||
+        poc_bits < 4 || poc_bits > 16 || (!tile_scan.empty() && tile_scan.size() != ctb_count))
+        throw std::invalid_argument("invalid HEVC access-unit extent or POC width");
+    const auto scan = [&](unsigned address) { return tile_scan.empty() ? address : tile_scan[address]; };
     std::vector<HevcSlice> slices;
     const auto *end = annex_b.data() + annex_b.size();
     for (const auto *begin = annex_b.data(); begin != end;) {
         if (end - begin < 8)
             throw std::invalid_argument("truncated HEVC slice");
         const auto *next = std::search(begin + 6, end, start.begin(), start.end());
-        auto slice = parse_slice(begin, next, sps_refs, sps_count, extra_header_bits, ctb_count);
+        auto slice = parse_slice(begin, next, sps_refs, sps_count, extra_header_bits, ctb_count, poc_bits);
         if (slices.empty()) {
             if (slice.segment_address)
                 throw std::invalid_argument("HEVC access unit does not start at the first CTB");
@@ -171,7 +201,7 @@ std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &anne
             const auto same_ref = [](const auto &a, const auto &b) {
                 return a.delta_poc == b.delta_poc && a.used == b.used;
             };
-            if (slice.segment_address <= slices.back().segment_address ||
+            if (scan(slice.segment_address) <= scan(slices.back().segment_address) ||
                 slice.type != first.type || slice.nal_type != first.nal_type ||
                 slice.poc_lsb != first.poc_lsb || slice.skip_bits != first.skip_bits ||
                 !std::equal(first.short_term.begin(), first.short_term.end(), slice.short_term.begin(),

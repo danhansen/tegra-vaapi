@@ -88,7 +88,7 @@ void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice
     if (picture.idr != slice.idr || picture.cra != slice.cra || picture.reference != slice.reference ||
         (picture.idr ? picture.poc != 0 || !picture.references.empty()
                      : picture.references.size() > slice.short_term.size() ||
-                       (static_cast<unsigned>(picture.poc) & 0xff) != slice.poc_lsb))
+                       (static_cast<unsigned>(picture.poc) & ((1U << p.poc_bits) - 1)) != slice.poc_lsb))
         throw std::invalid_argument("HEVC client picture does not match the slice reference set");
 }
 
@@ -116,8 +116,9 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
                    (p.default_l0 << 7) |
                    (p.default_l1 << 11) | (static_cast<unsigned>(p.initial_qp + (static_cast<int>(p.depth) - 8) * 6) << 15) |
                    (unsigned(p.transform_skip) << 23) | (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
-    put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(p.entropy_sync) << 5) |
-                   (unsigned(p.loop_filter_across_slices) << 17) | (unsigned(p.deblocking_control) << 18) |
+    put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(!p.tiles.widths.empty()) << 4) |
+                   (unsigned(p.entropy_sync) << 5) | (p.tiles.widths.size() << 6) | (p.tiles.heights.size() << 11) |
+                   (unsigned(p.loop_filter_across_tiles) << 16) | (unsigned(p.loop_filter_across_slices) << 17) | (unsigned(p.deblocking_control) << 18) |
                    (unsigned(p.deblocking_disabled) << 20) | (unsigned(p.list_modification) << 21) |
                    (p.parallel_merge_log2 << 22));
     put(out, 0x70, std::count_if(slice.short_term.begin(), slice.short_term.end(),
@@ -219,8 +220,11 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     if (sequence.max_cb != 5 && sequence.max_cb != 6)
         throw std::invalid_argument("unsupported HEVC coding block size");
     const auto ctb = 1U << sequence.max_cb;
-    const auto slices = parse_hevc_access_unit(annex_b, align(layout_.width, ctb) / ctb *
-        (align(layout_.height, ctb) / ctb), sequence.sps_refs, sequence.sps_rps_count, sequence.extra_header_bits);
+    const auto columns = align(layout_.width, ctb) / ctb;
+    const auto rows = align(layout_.height, ctb) / ctb;
+    const auto tile_scan = sequence.tiles.scan_order(columns, rows);
+    const auto slices = parse_hevc_access_unit(annex_b, columns * rows, sequence.sps_refs, sequence.sps_rps_count,
+                                              sequence.extra_header_bits, sequence.poc_bits, tile_scan);
     const auto &slice = slices.front();
     validate(sequence, picture, slice);
     if (sequence.depth != depth_ || sequence.width != layout_.width || sequence.height != layout_.height ||
@@ -311,8 +315,17 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
 
     {
         const auto memory = work.tiles.pixels->map_cpu();
-        const auto ctb = 1U << sequence.max_cb;
-        put(memory.data(), 0, (align(layout_.width, ctb) / ctb) | ((align(layout_.height, ctb) / ctb) << 16));
+        std::fill_n(memory.data(), page, std::byte{0});
+        if (sequence.tiles.widths.empty()) {
+            put(memory.data(), 0, columns | (rows << 16));
+        } else {
+            unsigned offset = 0;
+            for (const auto height : sequence.tiles.heights)
+                for (const auto width : sequence.tiles.widths) {
+                    put(memory.data(), offset, width | (height << 16));
+                    offset += 4;
+                }
+        }
     }
 
     Gather gather(140);

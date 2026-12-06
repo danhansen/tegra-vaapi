@@ -21,6 +21,11 @@ struct HevcSlice {
 
 constexpr std::size_t hevc_max_access_unit_bytes = 1572864 - 4096;
 
+struct HevcTileGrid {
+    std::vector<unsigned> widths, heights; // In CTBs, including the final tile.
+    std::vector<unsigned> scan_order(unsigned columns, unsigned rows) const;
+};
+
 // For base-layer slices, PPS 0, and at most one SPS short-term set.
 // Keep Annex B input escaped; only the parser consumes RBSP bytes.
 HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b,
@@ -29,6 +34,7 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b,
 
 std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &annex_b, unsigned ctb_count,
                                             const std::vector<HevcShortRef> &sps_refs, unsigned sps_count,
-                                            unsigned extra_header_bits);
+                                            unsigned extra_header_bits, unsigned poc_bits = 8,
+                                            const std::vector<unsigned> &tile_scan = {});
 
 }  // namespace tegra

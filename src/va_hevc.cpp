@@ -21,6 +21,23 @@ VAStatus read_record(std::optional<T> &field, unsigned size, const std::vector<s
     return VA_STATUS_SUCCESS;
 }
 
+template<std::size_t N>
+std::vector<unsigned> tile_extents(const std::uint16_t (&minus_one)[N], unsigned count, unsigned total)
+{
+    if (count > N || count >= total)
+        throw std::invalid_argument("invalid HEVC tile count");
+    std::vector<unsigned> extents;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto extent = 1U + minus_one[i];
+        if (extent >= total)
+            throw std::invalid_argument("HEVC tile crosses the picture boundary");
+        extents.push_back(extent);
+        total -= extent;
+    }
+    extents.push_back(total);
+    return extents;
+}
+
 }  // namespace
 
 VAStatus HevcInput::append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes)
@@ -91,6 +108,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     if (!parameters || slices.empty() || !pending.empty() || stream.empty())
         throw std::invalid_argument("incomplete VA HEVC picture");
     const auto &p = *parameters;
+    if (!NvdecHevc::valid_extent(p.pic_width_in_luma_samples, p.pic_height_in_luma_samples))
+        throw std::invalid_argument("unsupported VA HEVC coded extent");
     const auto &f = p.pic_fields.bits;
     const auto &h = p.slice_parsing_fields.bits;
     const bool full_chroma = f.chroma_format_idc == 3;
@@ -116,8 +135,15 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     const auto ctb = 1U << log2_ctb;
     const auto columns = (p.pic_width_in_luma_samples + ctb - 1) / ctb;
     const auto rows = (p.pic_height_in_luma_samples + ctb - 1) / ctb;
+    HevcTileGrid tiles;
+    if (f.tiles_enabled_flag) {
+        tiles.widths = tile_extents(p.column_width_minus1, p.num_tile_columns_minus1, columns);
+        tiles.heights = tile_extents(p.row_height_minus1, p.num_tile_rows_minus1, rows);
+    }
+    const auto tile_scan = tiles.scan_order(columns, rows);
+    const auto poc_bits = 4U + p.log2_max_pic_order_cnt_lsb_minus4;
     const auto coded_slices = parse_hevc_access_unit(stream, columns * rows, sps_refs,
-                                                     p.num_short_term_ref_pic_sets, p.num_extra_slice_header_bits);
+        p.num_short_term_ref_pic_sets, p.num_extra_slice_header_bits, poc_bits, tile_scan);
     if (coded_slices.size() != slices.size())
         throw std::invalid_argument("HEVC slice data contains unexpected extra NAL units");
     const auto &nal = coded_slices.front();
@@ -134,23 +160,21 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     constexpr unsigned unsupported_reference = VA_PICTURE_HEVC_INVALID | VA_PICTURE_HEVC_FIELD_PIC |
                                                VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE;
     if (p.CurrPic.picture_id != destination || p.CurrPic.flags & unsupported_reference ||
-        !NvdecHevc::valid_extent(p.pic_width_in_luma_samples, p.pic_height_in_luma_samples) ||
         (p.bit_depth_luma_minus8 != 0 && p.bit_depth_luma_minus8 != 2 && p.bit_depth_luma_minus8 != 4) ||
         p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
         (f.chroma_format_idc != 1 && (!full_chroma || p.bit_depth_luma_minus8 == 4)) ||
         f.separate_colour_plane_flag || f.pcm_enabled_flag || f.scaling_list_enabled_flag ||
         (!full_chroma && (f.amp_enabled_flag || f.transform_skip_enabled_flag)) ||
         f.constrained_intra_pred_flag || f.weighted_bipred_flag || f.transquant_bypass_enabled_flag ||
-        f.tiles_enabled_flag || f.pcm_loop_filter_disabled_flag ||
+        f.pcm_loop_filter_disabled_flag ||
         h.long_term_ref_pics_present_flag || h.output_flag_present_flag ||
         (!full_chroma && h.cabac_init_present_flag) || h.dependent_slice_segments_enabled_flag ||
         h.pps_slice_chroma_qp_offsets_present_flag || h.deblocking_filter_override_enabled_flag ||
         (!full_chroma && (h.pps_disable_deblocking_filter_flag || h.lists_modification_present_flag)) ||
         h.slice_segment_header_extension_present_flag ||
         p.num_short_term_ref_pic_sets > 1 || p.num_long_term_ref_pic_sps ||
-        p.log2_max_pic_order_cnt_lsb_minus4 != 4 ||
         p.pps_cb_qp_offset || p.pps_cr_qp_offset || p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
-        p.st_rps_bits != (nal.idr ? 0 : nal.skip_bits - 9) ||
+        p.st_rps_bits != (nal.idr ? 0 : nal.skip_bits - poc_bits - 1) ||
         (h.IdrPicFlag != 0) != nal.idr || (h.RapPicFlag != 0) != (nal.idr || nal.cra))
         throw std::invalid_argument("VA picture is outside the qualified HEVC path");
 
@@ -183,12 +207,15 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     seq.transform_skip = f.transform_skip_enabled_flag;
     // VA omits the PPS control-present bit. With overrides and offsets absent,
     // enabling the control preserves the baseline filter settings.
-    seq.deblocking_control = full_chroma;
+    seq.deblocking_control = full_chroma || f.tiles_enabled_flag;
     seq.cabac_init = h.cabac_init_present_flag;
     seq.deblocking_disabled = h.pps_disable_deblocking_filter_flag;
     seq.list_modification = h.lists_modification_present_flag;
     seq.sps_rps_count = p.num_short_term_ref_pic_sets;
     seq.extra_header_bits = p.num_extra_slice_header_bits;
+    seq.poc_bits = poc_bits;
+    seq.loop_filter_across_tiles = f.tiles_enabled_flag && f.loop_filter_across_tiles_enabled_flag;
+    seq.tiles = std::move(tiles);
     seq.sps_refs = std::move(sps_refs);
     result.picture.idr = nal.idr;
     result.picture.cra = nal.cra;

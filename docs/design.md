@@ -187,6 +187,15 @@ different geometry or color properties. Keep each context's
 reference generations separate and return visible samples with
 the frame's original range metadata.
 
+For tiled HEVC, derive the CTB widths and heights from the VA
+arrays and infer the final row and column from the coded extent.
+Validate the complete partition before constructing a raster
+to tile-scan map. Compare independent slice starts in tile-scan
+order. The firmware tile table contains a pair of little-endian
+16-bit width and height values per tile in tile-row order.
+Read the SPS POC-LSB width from the VA picture and use the full
+client POC for retained references and for checks across wraps.
+
 HEVC CRA pictures set the firmware random-access flag while
 retaining their POC and an independent intra payload. During
 continuous decoding keep the unused reconstructed anchors in

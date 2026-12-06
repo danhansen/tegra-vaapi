@@ -93,4 +93,28 @@ int main()
                            byte{0xe1}, byte{0x62}, byte{0x25}, byte{0xdf}, byte{0xdc}, byte{0x60}};
     const auto leading = tegra::parse_hevc_slice(rasl);
     CHECK(!leading.cra && !leading.idr && leading.reference && leading.type == tegra::HevcSliceType::b);
+
+    const tegra::HevcTileGrid tiles{{2, 2}, {2}};
+    const auto tile_scan = tiles.scan_order(4, 2);
+    CHECK(tile_scan == std::vector<unsigned>({0, 1, 4, 5, 2, 3, 6, 7}));
+    try {
+        tiles.scan_order(4, 3);
+        std::abort();
+    } catch (const std::invalid_argument &) {}
+    // These independent IDR segments start at raster addresses 0, 4
+    // and 2. The tile-scan addresses still increase.
+    std::vector tiled_picture = first_idr;
+    const std::vector tile_left{byte{0}, byte{0}, byte{0}, byte{1}, byte{0x28}, byte{1},
+                                byte{0x31}, byte{0x80}, byte{0x80}};
+    const std::vector tile_right{byte{0}, byte{0}, byte{0}, byte{1}, byte{0x28}, byte{1},
+                                 byte{0x29}, byte{0x80}, byte{0x80}};
+    tiled_picture.insert(tiled_picture.end(), tile_left.begin(), tile_left.end());
+    tiled_picture.insert(tiled_picture.end(), tile_right.begin(), tile_right.end());
+    const auto tiled_slices = tegra::parse_hevc_access_unit(tiled_picture, 8, {}, 0, 0, 8, tile_scan);
+    CHECK(tiled_slices.size() == 3 && tiled_slices[1].segment_address == 4 &&
+          tiled_slices[2].segment_address == 2);
+    const std::vector short_poc{byte{0}, byte{0}, byte{0}, byte{1}, byte{2}, byte{1},
+                                byte{0xe2}, byte{0x5f}, byte{0xe8}, byte{0x67}};
+    const auto short_slices = tegra::parse_hevc_access_unit(short_poc, 104, {}, 0, 0, 4);
+    CHECK(short_slices.size() == 1 && short_slices[0].poc_lsb == 1);
 }
