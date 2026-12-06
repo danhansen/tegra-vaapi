@@ -2035,3 +2035,35 @@ with 36 NVDEC and 36 VIC submits. Neither run logged a Tegra fault.
 The verified client patch is in `tools/patches/ffmpeg-vp8-resize.patch`.
 
 [FFmpeg 9.0 VP8 decoder](https://ffmpeg.org/doxygen/9.0/vp8_8c_source.html)
+
+### VP9 inter pictures with scaled references
+
+`vpx-resize/inter-frame/` holds a 24-picture VP9 Profile 0 stream with
+one initial keyframe. Inter pictures change size at zero-based
+pictures 8 and 16, from 1280×720 to 854×480 and back. Build
+`tools/generate-vp9-inter-resize.c` with a C compiler and the
+libvpx 1.17.0 headers and library. The generator writes IVF to stdout
+and asserts that all 23 subsequent packets remain inter pictures.
+
+The NVIDIA backend submitted 24 NVDEC jobs and 24 VIC jobs. It
+returned a constant 1280×720 output buffer. Cropping both planes to
+each picture's coded extent gives exact software output for all 24
+pictures. The capture records 1280-sample pitches and a 1 MiB
+chroma offset throughout, including for 854×480 reconstructions.
+The firmware reference records at 0x48, 0x50 and 0x58 use each
+reference's coded dimensions. At picture 16 the first two references
+are 854×480 and the third is 1280×720. Bit 2 at 0x68 is set only
+at the two coded size changes.
+
+Stock FFmpeg retains the old reference surface IDs when it destroys
+its old VA context and creates one at 854×480. At picture 8,
+`vaRenderPicture` rejects those IDs under the current context
+ownership check. `vaEndPicture` then reports invalid parameters
+because the picture was discarded. Eight NVDEC jobs submit and the
+kernel log stays free of engine faults. The change also needs to
+preserve the firmware backing and VP9 parser, probability and
+reference slot state across the new context. Simply accepting the
+old surface IDs would leave these state and layout requirements
+unmet.
+
+[libvpx resize tests](https://github.com/webmproject/libvpx/blob/v1.17.0/test/resize_test.cc)
