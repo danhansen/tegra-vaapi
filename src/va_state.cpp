@@ -121,6 +121,12 @@ void Display::detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuf
 
 std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
 {
+    if (surface.split) {
+        auto linear = allocate(surface.layout);
+        vic_.blit_linear_420(surface.linear_view(surface.backing), {surface.layout, linear},
+                            std::get<Pixel420>(surface.format));
+        return linear;
+    }
     if (surface.backing)
         return surface.backing;
     if (surface.full_chroma()) {
@@ -325,12 +331,29 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
     }
     if (!linear)
         linear = allocate(surface.layout);
-    const auto map = linear->map_cpu();
+    transfer_linear_image(surface.linear_view(linear), image, row_bytes, false);
+}
+
+void Display::transfer_linear_image(const Linear420View &view, Buffer &image, unsigned row_bytes, bool upload)
+{
+    const auto y = view.luma->map_cpu();
+    std::optional<GemBuffer::CpuMap> uv;
+    if (view.chroma)
+        uv.emplace(view.chroma->map_cpu());
+    const auto &layout = view.layout;
     for (unsigned plane = 0; plane < 2; ++plane) {
-        const auto offset = plane ? surface.layout.uv_offset() : surface.layout.luma_offset;
-        for (unsigned row = 0; row < (surface.layout.height >> plane); ++row)
-            std::memcpy(image.bytes.data() + (plane * surface.layout.height + row) * row_bytes,
-                        map.data() + offset + row * surface.layout.stride, row_bytes);
+        const bool split_uv = plane && uv.has_value();
+        auto *base = split_uv ? uv->data() + layout.chroma_offset
+                              : y.data() + (plane ? layout.uv_offset() : layout.luma_offset);
+        const auto pitch = split_uv ? view.chroma_pitch : layout.stride;
+        for (unsigned row = 0; row < (layout.height >> plane); ++row) {
+            auto *mapped = base + row * pitch;
+            auto *pixel = image.bytes.data() + (plane * layout.height + row) * row_bytes;
+            if (upload)
+                std::memcpy(mapped, pixel, row_bytes);
+            else
+                std::memcpy(pixel, mapped, row_bytes);
+        }
     }
 }
 
@@ -1413,7 +1436,8 @@ void Display::process()
                     tiled = std::move(reconstructed);
                 } else {
                     output = job.destination->backing;
-                    if (!output || output->poisoned()) {
+                    if (!output || output->poisoned() ||
+                        (job.destination->split && job.destination->split->chroma->poisoned())) {
                         if (job.destination->prime_shared)
                             throw std::runtime_error("DMA-BUF destination has unresolved work");
                         output = allocate(job.destination->layout);
@@ -1422,7 +1446,11 @@ void Display::process()
                     const auto target = job.destination->layout;
                     const auto region = job.source_region.value_or(
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
-                    if (source.tiled && !source.backing) {
+                    if (source.split || job.destination->split) {
+                        const auto input = source.backing ? source.backing : linear_for_encode(source);
+                        vic_.blit_linear_420(source.linear_view(input), job.destination->linear_view(output),
+                                            std::get<Pixel420>(source.format), region);
+                    } else if (source.tiled && !source.backing) {
                         detile(source, output, target, region);
                     } else if (source.format == SurfaceFormat{Pixel420::p010}) {
                         vic_.blit_p010(source.backing, p010_layout(source.layout), output,

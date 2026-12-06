@@ -3111,3 +3111,24 @@ identical software and mapped frame digests, including timestamps.
 by `tools/build-go-vod-test-ffmpeg` and verifies exactly 12 successful
 libva surface exports per codec. The guarded runs reach blocked decoder submissions and the live
 kernel logs have no new media faults.
+
+### Split linear PRIME2 planes
+
+`prime-split-20261206/` holds the module, SDK probes, engine and
+kernel logs, and outputs for NV12 and P010. The pinned host build
+passes all 22 tests. Guard traces show independent VIC mappings
+for the two input and two output objects, with no successful
+submit. Luma starts at byte 4096 and chroma at byte 8192. The
+live VIC tests at both depths use one copy job each and match
+all visible bytes after upload, processing, download and VA
+teardown. Both composed and separate layer exports preserve
+pitch, offset and object identity.
+
+HEVC Main and Main10 split-source encodes match native sources
+for all four access units and reconstructions per depth. The
+split input adds four VIC jobs per test to gather both planes into
+one staging object. The single-object import, reconstruction export
+reuse, and stock FFmpeg DRM mapping regressions also pass. The live
+kernel logs contain no new media faults. This covers split linear
+imports for image transfer, VPP and encode input. Imported codec
+write targets and native block-linear PRIME2 modifiers remain open.

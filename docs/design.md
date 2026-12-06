@@ -50,6 +50,22 @@ lifetimes as native GEM buffers. A CPU mapping begins and ends
 DMA-buf CPU access while it holds the reservation. A failed end
 poisons the backing so another job cannot submit it. [Linux DMA-buf CPU access](https://docs.kernel.org/driver-api/dma-buf.html) · [NVIDIA NvBufSurface tags](https://docs.nvidia.com/jetson/archives/r35.6.0/ApiReference/group__ds__aaa.html)
 
+For linear NV12 and P010 PRIME2 imports, resolve each plane through
+its descriptor's object index. Check byte pitches and offsets against
+the corresponding object's size. Two-object surfaces retain both
+GEM references and each plane's own byte pitch. The VIC mappings
+retain both output objects and both input objects until the fence.
+A failed or ambiguous submit poisons all participating backings.
+Reject an import that describes the same GEM twice, and reject VIC
+operations where a source object aliases either output object.
+Re-export uses a fresh descriptor per object and preserves the
+original plane offsets and pitches in both layer representations.
+VA image transfers reserve both backing objects during CPU access.
+Video encode gathers split inputs into contiguous linear staging via
+VIC before the existing codec upload. Decode and reconstruction keep
+private tiled storage and can project completed pictures to a linear
+DMA-BUF through the read-only export path.
+
 For each import, validate plane/object counts, ranges and pitch arithmetic, alignment, recognized modifier and permitted use. Start with linear NV12 and add validated 10- and 12-bit and block-linear layouts. Validate both decode reference layout and displayed output layout where they differ. Only advertise a linear CPU view of a layout we can actually map. Perform explicit VIC conversion to a compatible layout when required. Never reinterpret a different storage layout or narrow sample depth silently. A correct staged path can qualify separately from DMA-BUF zero-copy.
 
 Map each object into the relevant engine channel with the permissions the job needs. Keep mapping lifetime nested inside channel and storage lifetime. Hold submitted command/config, output and scratch storage until the job retires, including after client cancellation. For CPU access to DMA-BUF storage, use the required begin/end synchronization and honor decoder, processing and encoder fences. Validate actual transfer behavior with checksum tests and record all copies in benchmarks.

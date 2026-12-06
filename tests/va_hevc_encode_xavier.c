@@ -226,7 +226,8 @@ static void check_projection(VADisplay va, VAProfile profile, VASurfaceID source
 int main(int argc, char **argv)
 {
     const int update = argc == 6 && !strcmp(argv[5], "--rate-reset");
-    const int prime = argc == 6 && !strcmp(argv[5], "--prime");
+    const int split = argc == 6 && !strcmp(argv[5], "--prime-split");
+    const int prime = split || (argc == 6 && !strcmp(argv[5], "--prime"));
     const int prime_recon = argc == 6 && !strcmp(argv[5], "--prime-recon");
     CHECK(argc == 5 || argc == 7 || update || prime || prime_recon);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
@@ -271,9 +272,11 @@ int main(int argc, char **argv)
     }
     VASurfaceID source, recon[frames];
     if (prime) {
-        VADRMPRIMESurfaceDescriptor input = prime_fixture_object(va, rt, width, height);
+        VADRMPRIMESurfaceDescriptor input = split ? prime_fixture_split(va, rt, width, height)
+                                                 : prime_fixture_object(va, rt, width, height);
         VA(prime_fixture_import(va, rt, &input, &source));
-        close(input.objects[0].fd);
+        for (unsigned i = 0; i < input.num_objects; ++i)
+            close(input.objects[i].fd);
     } else {
         VA(vaCreateSurfaces(va, rt, width, height, &source, 1, NULL, 0));
     }

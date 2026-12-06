@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <va/va.h>
 #include <va/va_drm.h>
@@ -33,23 +34,22 @@ static uint16_t sample(unsigned x, unsigned y, unsigned plane, int high)
     return high ? (base * 4 + ((x + y) % 4)) << 6 : base;
 }
 
-static void pixels(unsigned char *map, unsigned pitch, const unsigned *offsets, int high, int write_pixels)
+static void pixels(unsigned char *base, unsigned pitch, unsigned plane, int high, int write_pixels)
 {
-    for (unsigned plane = 0; plane < 2; ++plane)
-        for (unsigned y = 0; y < ((unsigned)height >> plane); ++y)
-            for (unsigned x = 0; x < width; ++x) {
-                const uint16_t expected = sample(x, y, plane, high);
-                unsigned char *p = map + offsets[plane] + y * pitch + x * (high ? 2 : 1);
-                if (write_pixels) {
-                    *p = expected & 255;
-                    if (high)
-                        p[1] = expected >> 8;
-                } else {
-                    CHECK(*p == (expected & 255));
-                    if (high)
-                        CHECK(p[1] == expected >> 8);
-                }
+    for (unsigned y = 0; y < ((unsigned)height >> plane); ++y)
+        for (unsigned x = 0; x < width; ++x) {
+            const uint16_t expected = sample(x, y, plane, high);
+            unsigned char *p = base + y * pitch + x * (high ? 2 : 1);
+            if (write_pixels) {
+                *p = expected & 255;
+                if (high)
+                    p[1] = expected >> 8;
+            } else {
+                CHECK(*p == (expected & 255));
+                if (high)
+                    CHECK(p[1] == expected >> 8);
             }
+        }
 }
 
 static void cpu_sync(int fd, uint64_t flags)
@@ -60,7 +60,8 @@ static void cpu_sync(int fd, uint64_t flags)
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 3 && (!strcmp(argv[2], "8") || !strcmp(argv[2], "10")));
+    const int split = argc == 4 && !strcmp(argv[3], "--split");
+    CHECK((argc == 3 || split) && (!strcmp(argv[2], "8") || !strcmp(argv[2], "10")));
     const int high = !strcmp(argv[2], "10");
     const unsigned format = high ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
     int fd = open(argv[1], O_RDWR | O_CLOEXEC);
@@ -68,7 +69,10 @@ int main(int argc, char **argv)
     VADisplay va = vaGetDisplayDRM(fd);
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
-    VADRMPRIMESurfaceDescriptor in = prime_fixture_object(va, format, width, height), out = prime_fixture_object(va, format, width, height);
+    VADRMPRIMESurfaceDescriptor in = split ? prime_fixture_split(va, format, width, height)
+                                         : prime_fixture_object(va, format, width, height);
+    VADRMPRIMESurfaceDescriptor out = split ? prime_fixture_split(va, format, width, height)
+                                          : prime_fixture_object(va, format, width, height);
     CHECK(in.objects[0].drm_format_modifier == DRM_FORMAT_MOD_LINEAR);
     int in_fd = in.objects[0].fd, out_fd = out.objects[0].fd;
     VASurfaceID source, dest, unused;
@@ -77,7 +81,17 @@ int main(int argc, char **argv)
     bad.objects[0].size++;
     CHECK(prime_fixture_import(va, format, &bad, &unused) == VA_STATUS_ERROR_INVALID_PARAMETER);
     bad = in;
-    bad.layers[0].offset[1] = bad.layers[0].offset[0];
+    if (split) {
+        bad.objects[1].fd = bad.objects[0].fd;
+        CHECK(prime_fixture_import(va, format, &bad, &unused) == VA_STATUS_ERROR_INVALID_PARAMETER);
+        bad = in;
+        bad.objects[1].size = bad.layers[0].offset[1];
+        CHECK(prime_fixture_import(va, format, &bad, &unused) == VA_STATUS_ERROR_INVALID_PARAMETER);
+        bad = in;
+        bad.layers[0].object_index[1] = bad.num_objects;
+    } else {
+        bad.layers[0].offset[1] = bad.layers[0].offset[0];
+    }
     CHECK(prime_fixture_import(va, format, &bad, &unused) == VA_STATUS_ERROR_INVALID_PARAMETER);
     bad = in;
     bad.objects[0].drm_format_modifier = DRM_FORMAT_MOD_INVALID;
@@ -85,17 +99,22 @@ int main(int argc, char **argv)
 
     VA(prime_fixture_import(va, format, &in, &source));
     const unsigned out_uv = out.layers[0].offset[1];
-    const unsigned stride = out.layers[0].pitch[0];
+    const unsigned stride = out.layers[0].pitch[0], uv_stride = out.layers[0].pitch[1];
     out.num_layers = 2;
     out.layers[0].num_planes = 1;
     out.layers[0].drm_format = high ? DRM_FORMAT_R16 : DRM_FORMAT_R8;
     out.layers[1].num_planes = 1;
     out.layers[1].drm_format = high ? DRM_FORMAT_GR1616 : DRM_FORMAT_GR88;
     out.layers[1].offset[0] = out_uv;
-    out.layers[1].pitch[0] = stride;
+    out.layers[1].pitch[0] = uv_stride;
+    out.layers[1].object_index[0] = split;
     VA(prime_fixture_import(va, format, &out, &dest));
     close(in_fd);
     close(out_fd);
+    if (split) {
+        close(in.objects[1].fd);
+        close(out.objects[1].fd);
+    }
 
     VAImageFormat image_format = {.fourcc = in.fourcc};
     VAImage image;
@@ -103,7 +122,8 @@ int main(int argc, char **argv)
     CHECK(image.pitches[0] == image.pitches[1]);
     void *map;
     VA(vaMapBuffer(va, image.buf, &map));
-    pixels(map, image.pitches[0], image.offsets, high, 1);
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels((unsigned char *)map + image.offsets[plane], image.pitches[plane], plane, high, 1);
     VA(vaUnmapBuffer(va, image.buf));
     VA(vaPutImage(va, source, image.image_id, 0, 0, width, height, 0, 0, width, height));
 
@@ -125,13 +145,29 @@ int main(int argc, char **argv)
     VADRMPRIMESurfaceDescriptor actual;
     VA(vaExportSurfaceHandle(va, dest, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
                             VA_EXPORT_SURFACE_SEPARATE_LAYERS | VA_EXPORT_SURFACE_READ_ONLY, &actual));
-    CHECK(actual.num_objects == 1 && actual.num_layers == 2 && actual.fourcc == image_format.fourcc);
+    CHECK(actual.num_objects == (unsigned)(1 + split) && actual.num_layers == 2 && actual.fourcc == image_format.fourcc);
     CHECK(actual.layers[0].offset[0] == out.layers[0].offset[0] && actual.layers[1].offset[0] == out_uv);
-    CHECK(actual.layers[0].pitch[0] == stride && actual.layers[1].pitch[0] == stride);
+    CHECK(actual.layers[0].pitch[0] == stride && actual.layers[1].pitch[0] == uv_stride);
+    VADRMPRIMESurfaceDescriptor composed;
+    VA(vaExportSurfaceHandle(va, dest, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                            VA_EXPORT_SURFACE_COMPOSED_LAYERS | VA_EXPORT_SURFACE_READ_ONLY, &composed));
+    CHECK(composed.num_objects == actual.num_objects && composed.num_layers == 1 && composed.layers[0].num_planes == 2);
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        CHECK(composed.layers[0].object_index[plane] == actual.layers[plane].object_index[0]);
+        CHECK(composed.layers[0].offset[plane] == actual.layers[plane].offset[0]);
+        CHECK(composed.layers[0].pitch[plane] == actual.layers[plane].pitch[0]);
+    }
+    for (unsigned i = 0; i < composed.num_objects; ++i) {
+        struct stat a, b;
+        CHECK(fstat(actual.objects[i].fd, &a) == 0 && fstat(composed.objects[i].fd, &b) == 0);
+        CHECK(a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+        close(composed.objects[i].fd);
+    }
 
     VA(vaGetImage(va, dest, 0, 0, width, height, image.image_id));
     VA(vaMapBuffer(va, image.buf, &map));
-    pixels(map, image.pitches[0], image.offsets, high, 0);
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels((unsigned char *)map + image.offsets[plane], image.pitches[plane], plane, high, 0);
     VA(vaUnmapBuffer(va, image.buf));
     VA(vaDestroyImage(va, image.image_id));
     VA(vaDestroySurfaces(va, &source, 1));
@@ -139,16 +175,21 @@ int main(int argc, char **argv)
     VA(vaTerminate(va));
     close(fd);
 
-    int exported = actual.objects[0].fd;
-    map = mmap(NULL, actual.objects[0].size, PROT_READ, MAP_SHARED, exported, 0);
-    CHECK(map != MAP_FAILED);
-    unsigned offsets[] = {actual.layers[0].offset[0], out_uv};
-    cpu_sync(exported, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
-    pixels(map, stride, offsets, high, 0);
-    cpu_sync(exported, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
-    CHECK(munmap(map, actual.objects[0].size) == 0);
-    close(exported);
-    printf("%s shared import, VIC copy, image readback and export lifetime agree byte for byte.\n",
-           high ? "P010" : "NV12");
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        const unsigned object = actual.layers[plane].object_index[0];
+        CHECK(object == plane * (unsigned)split);
+        const int exported = actual.objects[object].fd;
+        const size_t size = actual.objects[object].size;
+        map = mmap(NULL, size, PROT_READ, MAP_SHARED, exported, 0);
+        CHECK(map != MAP_FAILED);
+        cpu_sync(exported, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+        pixels((unsigned char *)map + actual.layers[plane].offset[0], actual.layers[plane].pitch[0], plane, high, 0);
+        cpu_sync(exported, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+        CHECK(munmap(map, size) == 0);
+    }
+    for (unsigned i = 0; i < actual.num_objects; ++i)
+        close(actual.objects[i].fd);
+    printf("%s %s import, VIC copy, image readback and export lifetime agree byte for byte.\n",
+           high ? "P010" : "NV12", split ? "split" : "shared");
     return 0;
 }

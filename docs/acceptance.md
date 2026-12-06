@@ -76,6 +76,13 @@ descriptor rejection, image readback, and external readback after
 surface and display teardown. Compare `tests/va_hevc_encode_xavier.c`
 with and without `--prime` at each depth. Require matching
 bitstreams and reconstructions from imported and native sources.
+Repeat the image/VIC test with `--split` and the HEVC SDK test
+with `--prime-split`. Use different luma and chroma pitches, nonzero
+plane offsets, and both PRIME2 layer representations. Require one
+VIC job for the split-to-split copy and matching bytes after VA
+teardown. Reject aliased descriptors, missing chroma storage and bad
+object indices without submitting jobs for those inputs. Compare
+split-source HEVC output and reconstruction with the native control.
 
 For codec PRIME2 export, run the HEVC SDK test at each depth with
 `--prime-recon`. Export a completed reconstruction as read-only,

@@ -326,6 +326,39 @@ void Vic42::blit_p010(std::shared_ptr<GemBuffer> source, P010Layout source_layou
            linear_planes(std::move(source), source_layout.storage()));
 }
 
+void Vic42::blit_linear_420(Linear420View source, Linear420View destination, Pixel420 pixels,
+                            std::optional<VicRect> source_region)
+{
+    const unsigned sample = pixels == Pixel420::nv12 ? 1 : 2;
+    const auto planes = [sample](const Linear420View &view) {
+        auto layout = view.layout;
+        if (layout.width > layout.stride / sample)
+            throw std::invalid_argument("invalid linear VIC luma pitch");
+        if (!view.chroma) {
+            layout.size();
+            return linear_planes(view.luma, layout);
+        }
+        const auto offset = layout.chroma_offset;
+        layout.chroma_offset = 0;
+        layout.size();
+        if (layout.width > view.chroma_pitch / sample || view.chroma_pitch % 256 ||
+            view.chroma_pitch > extent_limit || offset % 256)
+            throw std::invalid_argument("invalid separate linear VIC chroma layout");
+        return Planes{view.luma, layout.luma_size(), std::size_t(view.chroma_pitch) * (layout.height / 2),
+                      offset, 0, view.chroma, layout.luma_offset};
+    };
+    const auto src = planes(source);
+    const auto dst = planes(destination);
+    auto config = linear_420_config(source.layout, destination.layout, source_region, pixels);
+    if (source.chroma)
+        write_le(config, 0xd8, plane_geometry(source.layout.stride / sample, source.layout.height,
+                 source.chroma_pitch / (2 * sample), source.layout.height / 2));
+    if (destination.chroma)
+        write_le(config, 0x28, plane_geometry(destination.layout.stride / sample, destination.layout.height,
+                 destination.chroma_pitch / (2 * sample), destination.layout.height / 2));
+    submit(config, dst, src);
+}
+
 void Vic42::tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                     std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
                     std::optional<VicRect> source_region)
@@ -497,20 +530,30 @@ void Vic42::detile_444(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffe
 
 void Vic42::submit(const Vic42Config &config, const Planes &destination, const Planes &source)
 {
-    if (!destination.buffer || destination.buffer->size() < destination.extent())
-        throw std::invalid_argument("VIC output buffer is smaller than its layout");
-    if (source.luma && (!source.buffer || source.buffer == destination.buffer ||
-        source.buffer->size() < source.extent()))
-        throw std::invalid_argument("invalid VIC input buffer");
-    if (source.separate_chroma && (source.separate_chroma == source.buffer ||
-        source.separate_chroma == destination.buffer || source.separate_chroma->size() < source.chroma))
-        throw std::invalid_argument("invalid separate VIC chroma buffer");
+    const auto validate = [](const Planes &planes) {
+        if (!planes.buffer || planes.buffer->size() < planes.extent())
+            throw std::invalid_argument("VIC luma buffer is smaller than its layout");
+        if (planes.separate_chroma && (planes.separate_chroma == planes.buffer ||
+            planes.uv() > planes.separate_chroma->size() ||
+            planes.chroma > planes.separate_chroma->size() - planes.uv()))
+            throw std::invalid_argument("invalid separate VIC chroma buffer");
+    };
+    validate(destination);
+    if (source.luma) {
+        validate(source);
+        if (source.buffer == destination.buffer || source.buffer == destination.separate_chroma ||
+            (source.separate_chroma && (source.separate_chroma == destination.buffer ||
+                                       source.separate_chroma == destination.separate_chroma)))
+            throw std::invalid_argument("VIC input and output alias the same buffer");
+    }
     std::lock_guard lock(mutex_);
     if (pending_destination_)
         throw std::logic_error("VIC session has an unresolved job");
 
     auto destination_use = destination.buffer->access_.reserve();
-    std::optional<BackingAccess::Reservation> source_use, chroma_use;
+    std::optional<BackingAccess::Reservation> destination_chroma_use, source_use, chroma_use;
+    if (destination.separate_chroma)
+        destination_chroma_use.emplace(destination.separate_chroma->access_.reserve());
     if (source.luma)
         source_use.emplace(source.buffer->access_.reserve());
     if (source.separate_chroma)
@@ -518,7 +561,10 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
 
     auto target = std::make_unique<ChannelMapping>(engine_, destination.buffer,
                                                     DRM_TEGRA_CHANNEL_MAP_WRITE);
-    std::unique_ptr<ChannelMapping> input, chroma;
+    std::unique_ptr<ChannelMapping> target_chroma, input, chroma;
+    if (destination.separate_chroma)
+        target_chroma = std::make_unique<ChannelMapping>(engine_, destination.separate_chroma,
+                                                         DRM_TEGRA_CHANNEL_MAP_WRITE);
     if (source.luma)
         input = std::make_unique<ChannelMapping>(engine_, source.buffer, DRM_TEGRA_CHANNEL_MAP_READ);
     if (source.separate_chroma)
@@ -533,9 +579,11 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     write_address(gather, config_offset, config_map_.range(0, config.size()));
     write_address(gather, filter_offset, filter_map_.range(0, filters_->size()));
     write_address(gather, output_luma, target->range(destination.luma_offset, destination.luma), destination.relocation_flags);
-    if (destination.chroma)
-        write_address(gather, output_chroma, target->range(destination.uv(), destination.chroma),
+    if (destination.chroma) {
+        const auto &uv_mapping = target_chroma ? *target_chroma : *target;
+        write_address(gather, output_chroma, uv_mapping.range(destination.uv(), destination.chroma),
                       destination.relocation_flags);
+    }
     if (input) {
         write_address(gather, input_luma, input->range(source.luma_offset, source.luma), source.relocation_flags);
         if (source.chroma) {
@@ -563,6 +611,7 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     submit.syncpt.increments = 1;
 
     pending_destination_ = std::move(target);
+    pending_destination_chroma_ = std::move(target_chroma);
     pending_source_ = std::move(input);
     pending_chroma_ = std::move(chroma);
     try {
@@ -575,6 +624,8 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
         // job keeps the objects pinned in the kernel. Block CPU or engine
         // reuse of either backing even if this session is destroyed.
         destination_use.poison();
+        if (destination_chroma_use)
+            destination_chroma_use->poison();
         if (source_use)
             source_use->poison();
         if (chroma_use)
@@ -583,6 +634,7 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     }
     pending_chroma_.reset();
     pending_source_.reset();
+    pending_destination_chroma_.reset();
     pending_destination_.reset();
 }
 

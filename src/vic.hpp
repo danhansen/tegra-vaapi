@@ -30,6 +30,14 @@ struct P010Layout {
 
 using P012Layout = P010Layout; // Same storage width and pitch as P010.
 
+// External linear surfaces can have independently pitched GEM planes.
+struct Linear420View {
+    Nv12Layout layout;
+    std::shared_ptr<GemBuffer> luma;
+    std::shared_ptr<GemBuffer> chroma{};
+    unsigned chroma_pitch = 0;
+};
+
 enum class Pixel420 { nv12, p010, p012 };
 
 // Tegra194 4:2:0 surfaces in pitch-aligned, sector-swizzled GOB storage.
@@ -92,6 +100,9 @@ public:
                    std::optional<VicRect> source_region = std::nullopt,
                    std::optional<VicRect> destination_region = std::nullopt);
 
+    void blit_linear_420(Linear420View source, Linear420View destination, Pixel420 pixels,
+                         std::optional<VicRect> source_region = std::nullopt);
+
     void tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                   std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
                   std::optional<VicRect> source_region = std::nullopt);
@@ -141,7 +152,7 @@ private:
         std::shared_ptr<GemBuffer> separate_chroma{};
         std::size_t luma_offset = 0;
 
-        std::size_t uv() const { return separate_chroma ? 0 : chroma_offset ? chroma_offset : luma_offset + luma; }
+        std::size_t uv() const { return separate_chroma || chroma_offset ? chroma_offset : luma_offset + luma; }
         std::size_t extent() const { return chroma && !separate_chroma ? uv() + chroma : luma_offset + luma; }
     };
     static Planes linear_planes(std::shared_ptr<GemBuffer> buffer, Nv12Layout layout);
@@ -157,6 +168,7 @@ private:
     // A failed submit or wait terminates this session. Keep its storage owned
     // until teardown and never reuse it for another job.
     std::unique_ptr<ChannelMapping> pending_destination_;
+    std::unique_ptr<ChannelMapping> pending_destination_chroma_;
     std::unique_ptr<ChannelMapping> pending_source_;
     std::unique_ptr<ChannelMapping> pending_chroma_;
 };

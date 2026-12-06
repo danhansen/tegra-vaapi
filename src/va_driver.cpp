@@ -608,14 +608,17 @@ bool prime_linear_format(SurfaceFormat format)
     return format == SurfaceFormat{Pixel420::nv12} || format == SurfaceFormat{Pixel420::p010};
 }
 
-Nv12Layout prime_layout(const VADRMPRIMESurfaceDescriptor &metadata, SurfaceFormat format,
-                        unsigned width, unsigned height)
+void import_prime_surface(Surface &surface, const std::shared_ptr<const DrmDevice> &device,
+                          const VADRMPRIMESurfaceDescriptor &metadata)
 {
+    const auto format = surface.format;
+    const auto width = surface.layout.width;
+    const auto height = surface.layout.height;
     const bool nv12 = format == SurfaceFormat{Pixel420::nv12};
     const unsigned drm_format = nv12 ? DRM_FORMAT_NV12 : DRM_FORMAT_P010;
     if (!prime_linear_format(format) || metadata.fourcc != fourcc(format) ||
-        metadata.width != width || metadata.height != height || metadata.num_objects != 1 ||
-        metadata.objects[0].drm_format_modifier != DRM_FORMAT_MOD_LINEAR ||
+        metadata.width != width || metadata.height != height ||
+        (metadata.num_objects != 1 && metadata.num_objects != 2) ||
         (metadata.num_layers != 1 && metadata.num_layers != 2))
         throw std::invalid_argument("unsupported linear PRIME2 surface descriptor");
     const auto &y = metadata.layers[0];
@@ -627,14 +630,45 @@ Nv12Layout prime_layout(const VADRMPRIMESurfaceDescriptor &metadata, SurfaceForm
                     uv.drm_format != (nv12 ? DRM_FORMAT_GR88 : DRM_FORMAT_GR1616)) :
                    (y.num_planes != 2 || y.drm_format != drm_format))
         throw std::invalid_argument("invalid PRIME2 plane formats");
-    if (y.object_index[0] || uv.object_index[uv_plane] || y.pitch[0] != uv.pitch[uv_plane] ||
-        y.pitch[0] < width * sample_bytes(format) || !uv.offset[uv_plane])
-        throw std::invalid_argument("invalid PRIME2 plane offsets or pitches");
-
-    const Nv12Layout layout{width, height, y.pitch[0], y.offset[0], uv.offset[uv_plane]};
-    if (layout.size() > metadata.objects[0].size)
-        throw std::invalid_argument("PRIME2 planes exceed the described object");
-    return layout;
+    const auto yi = y.object_index[0];
+    const auto uvi = uv.object_index[uv_plane];
+    const bool split = metadata.num_objects == 2;
+    if (yi >= metadata.num_objects || uvi >= metadata.num_objects || split == (yi == uvi))
+        throw std::invalid_argument("invalid PRIME2 plane object indices");
+    const auto import = [&](unsigned index, std::size_t extent) {
+        const auto &obj = metadata.objects[index];
+        if (obj.drm_format_modifier != DRM_FORMAT_MOD_LINEAR || extent > obj.size)
+            throw std::invalid_argument("invalid PRIME2 linear object size or modifier");
+        auto buffer = GemBuffer::import_dma_buf(device, obj.fd, obj.size);
+        if (extent > buffer->size())
+            throw std::invalid_argument("PRIME2 plane exceeds the existing GEM mapping");
+        return buffer;
+    };
+    const auto y_pitch = y.pitch[0];
+    const auto uv_pitch = uv.pitch[uv_plane];
+    const auto y_offset = y.offset[0];
+    const auto uv_offset = uv.offset[uv_plane];
+    const auto row_bytes = width * sample_bytes(format);
+    if (y_pitch < row_bytes || uv_pitch < row_bytes)
+        throw std::invalid_argument("PRIME2 pitch is too short");
+    const Nv12Layout layout{width, height, y_pitch, y_offset, uv_offset};
+    if (split) {
+        // Reuse the VIC pitch and alignment checks for each independent plane.
+        Nv12Layout{width, height, y_pitch, y_offset}.size();
+        Nv12Layout{width, height, uv_pitch, uv_offset}.size();
+        auto luma = import(yi, y_offset + std::size_t(y_pitch) * height);
+        auto chroma = import(uvi, uv_offset + std::size_t(uv_pitch) * (height / 2));
+        if (luma == chroma)
+            throw std::invalid_argument("separate PRIME2 planes alias the same GEM");
+        surface.backing = std::move(luma);
+        surface.split = Surface::SplitPlanes{layout, uv_pitch, std::move(chroma)};
+    } else {
+        if (y_pitch != uv_pitch || !uv_offset)
+            throw std::invalid_argument("invalid single-object PRIME2 layout");
+        surface.backing = import(yi, layout.size());
+        surface.layout = layout;
+    }
+    surface.prime_shared = true;
 }
 
 VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, unsigned height,
@@ -705,15 +739,8 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
                 auto surface = std::make_shared<Surface>();
                 surface->layout = layout;
                 surface->format = pixels;
-                if (import) {
-                    const auto &metadata = external[created];
-                    surface->layout = prime_layout(metadata, pixels, width, height);
-                    const auto &object = metadata.objects[0];
-                    surface->backing = GemBuffer::import_dma_buf(state.device, object.fd, object.size);
-                    if (surface->backing->size() < surface->layout.size())
-                        throw std::invalid_argument("PRIME2 planes exceed the existing GEM mapping");
-                    surface->prime_shared = true;
-                }
+                if (import)
+                    import_prime_surface(*surface, state.device, external[created]);
                 ids[created] = state.surfaces.insert(std::move(surface));
             }
         } catch (...) {
@@ -747,26 +774,38 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         if (projection && (flags & VA_EXPORT_SURFACE_READ_WRITE) != VA_EXPORT_SURFACE_READ_ONLY)
             return VA_STATUS_ERROR_INVALID_SURFACE;
 
-        const auto layout = surface->layout;
-        auto backing = surface->backing;
+        const auto view = surface->linear_view(surface->backing);
+        const auto layout = view.layout;
+        auto backing = view.luma;
         surface->cpu_busy = true;
         const auto shared = surface->prime_shared;
         const auto projected = surface->prime_projection;
         surface->prime_shared = true;
         surface->prime_projection = projection;
         lock.unlock();
-        int fd = -1;
-        off_t size = 0;
+        VADRMPRIMESurfaceDescriptor result{};
+        result.num_objects = view.chroma ? 2 : 1;
+        const auto export_object = [&](unsigned i, const std::shared_ptr<GemBuffer> &buffer) {
+            auto &object = result.objects[i];
+            object.fd = buffer->export_dma_buf();
+            const auto size = lseek(object.fd, 0, SEEK_END);
+            if (size <= 0 || std::uint64_t(size) > UINT32_MAX)
+                throw std::invalid_argument("invalid exported PRIME2 object size");
+            object.size = static_cast<uint32_t>(size);
+            object.drm_format_modifier = DRM_FORMAT_MOD_LINEAR;
+        };
+        for (unsigned i = 0; i < result.num_objects; ++i)
+            result.objects[i].fd = -1;
         try {
             if (!backing)
                 backing = surface->tiled ? state.make_prime_projection(*surface) : state.allocate(layout);
-            fd = backing->export_dma_buf();
-            size = lseek(fd, 0, SEEK_END);
-            if (size <= 0 || std::uint64_t(size) > UINT32_MAX)
-                throw std::invalid_argument("invalid exported PRIME2 object size");
+            export_object(0, backing);
+            if (view.chroma)
+                export_object(1, view.chroma);
         } catch (...) {
-            if (fd >= 0)
-                close(fd);
+            for (unsigned i = 0; i < result.num_objects; ++i)
+                if (result.objects[i].fd >= 0)
+                    close(result.objects[i].fd);
             lock.lock();
             surface->prime_shared = shared;
             surface->prime_projection = projected;
@@ -779,12 +818,9 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         surface->cpu_busy = false;
         state.completed_cpu_access();
 
-        VADRMPRIMESurfaceDescriptor result{};
         result.fourcc = fourcc(surface->format);
         result.width = layout.width;
         result.height = layout.height;
-        result.num_objects = 1;
-        result.objects[0] = {fd, static_cast<uint32_t>(size), DRM_FORMAT_MOD_LINEAR};
         const bool nv12 = surface->format == SurfaceFormat{Pixel420::nv12};
         const bool separate = flags & VA_EXPORT_SURFACE_SEPARATE_LAYERS;
         result.num_layers = separate ? 2 : 1;
@@ -800,8 +836,9 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         }
         y.offset[0] = layout.luma_offset;
         y.pitch[0] = layout.stride;
-        uv.offset[uv_plane] = layout.uv_offset();
-        uv.pitch[uv_plane] = layout.stride;
+        uv.object_index[uv_plane] = view.chroma ? 1 : 0;
+        uv.offset[uv_plane] = view.chroma ? layout.chroma_offset : layout.uv_offset();
+        uv.pitch[uv_plane] = view.chroma ? view.chroma_pitch : layout.stride;
         std::memcpy(description, &result, sizeof(result));
         return VA_STATUS_SUCCESS;
     });
@@ -1483,18 +1520,12 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
                 linear = state.transfer_444(*surface, *image, upload);
             } else if (upload) {
                 linear = surface->backing;
-                if (!linear || linear->poisoned()) {
+                if (!linear || linear->poisoned() || (surface->split && surface->split->chroma->poisoned())) {
                     if (surface->prime_shared)
                         throw std::runtime_error("DMA-BUF upload target has unresolved work");
                     linear = state.allocate(surface->layout);
                 }
-                const auto map = linear->map_cpu();
-                for (unsigned plane = 0; plane < 2; ++plane) {
-                    const auto offset = plane ? surface->layout.uv_offset() : surface->layout.luma_offset;
-                    for (unsigned row = 0; row < (height >> plane); ++row)
-                        std::memcpy(map.data() + offset + row * surface->layout.stride,
-                            image->buffer->bytes.data() + (plane * height + row) * row_bytes, row_bytes);
-                }
+                state.transfer_linear_image(surface->linear_view(linear), *image->buffer, row_bytes, true);
             } else {
                 state.download_image(*surface, *image->buffer, row_bytes);
             }

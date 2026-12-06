@@ -82,6 +82,17 @@ struct Surface {
         return {layout.width, layout.height, layout.stride, 2 * layout.stride, std::get<Pixel444>(format)};
     }
     std::shared_ptr<GemBuffer> backing;
+    struct SplitPlanes {
+        Nv12Layout layout;
+        unsigned chroma_pitch;
+        std::shared_ptr<GemBuffer> chroma;
+    };
+    std::optional<SplitPlanes> split;
+    Linear420View linear_view(const std::shared_ptr<GemBuffer> &luma) const
+    {
+        return split ? Linear420View{split->layout, luma, split->chroma, split->chroma_pitch}
+                     : Linear420View{layout, luma};
+    }
     bool prime_shared = false;
     bool prime_projection = false;
     std::optional<TiledSurface> tiled;
@@ -98,7 +109,8 @@ struct Surface {
 
     bool poisoned() const
     {
-        return (backing && backing->poisoned()) || (tiled && tiled->poisoned());
+        return (backing && backing->poisoned()) || (split && split->chroma->poisoned()) ||
+               (tiled && tiled->poisoned());
     }
 
     // Query while the display metadata mutex is held.
@@ -298,6 +310,8 @@ public:
     std::shared_ptr<GemBuffer> transfer_444(const Surface &surface, Image &image, bool upload);
     void download_jpeg(const Surface &surface, Image &image);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
+    static void transfer_linear_image(const Linear420View &view, Buffer &image,
+                                      unsigned row_bytes, bool upload);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
     std::shared_ptr<GemBuffer> make_prime_projection(const Surface &surface);
     void completed_cpu_access() { ready_.notify_all(); }

@@ -29,3 +29,17 @@ static VADRMPRIMESurfaceDescriptor prime_fixture_object(VADisplay va, unsigned f
           descriptor.objects[0].size);
     return descriptor;
 }
+
+static inline VADRMPRIMESurfaceDescriptor prime_fixture_split(VADisplay va, unsigned format, unsigned width,
+                                                             unsigned height)
+{
+    VADRMPRIMESurfaceDescriptor descriptor = prime_fixture_object(va, format, width, height);
+    const VADRMPRIMESurfaceDescriptor chroma = prime_fixture_object(va, format, width + 256, height);
+    descriptor.num_objects = 2;
+    descriptor.objects[1] = chroma.objects[0];
+    descriptor.layers[0].object_index[1] = 1;
+    descriptor.layers[0].pitch[1] = chroma.layers[0].pitch[0];
+    descriptor.layers[0].offset[1] = 8192;
+    CHECK(descriptor.layers[0].pitch[0] != descriptor.layers[0].pitch[1]);
+    return descriptor;
+}
