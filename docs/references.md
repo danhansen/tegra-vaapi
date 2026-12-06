@@ -3348,3 +3348,28 @@ the coded buffer stays pending and the worker issues no new engine
 submits. After release the B-picture completes. The old scheduling
 predicate completes the queued request before readback releases,
 which makes the regression fail. All 22 host tests pass with the fix.
+
+### VIC depth conversion from linear and decoder surfaces
+
+`vic-depth-20261206/qualified-final/` tests P010 and P012 to NV12
+through stock FFmpeg. Both linear inputs, both lossless VP9
+inputs and both HEVC inputs match the expected luma and UV order
+byte for byte against the independent raw or decoded reference.
+Each conversion uses one VIC submission. Guarded setup confirms
+that the high-depth input and NV12 output carry separate pitches.
+The output selector preserves the physical UV order when paired
+with the high-depth input selectors. The same-format split-plane
+NV12 and P010 regression and all 22 host tests pass.
+
+The isolated VP9 12-bit SDR loopback run passes HLS seeks and EOF
+and returns all 336 progressive frames with stereo AAC. Progressive
+uses 336 NVDEC, 672 VIC and 336 NVENC jobs. The four HDR10-to-BT.709
+controls still pass through explicit software tone mapping. No live
+case generates a new media-engine fault.
+
+The two progressive-only controls use the same clip, binaries and
+DRM-only trace settings, with the previous and new VA modules.
+First media arrives at 2.45 seconds with software decode and 2.98
+seconds with hardware decode. The requests finish at 4.72 and 6.07
+seconds, respectively. The hardware path provides engine offload.
+The single pair leaves throughput under other loads unmeasured.

@@ -22,6 +22,7 @@ public:
     unsigned visible_width() const { return visible_width_; }
     unsigned visible_height() const { return visible_height_; }
     bool poisoned() const;
+    void detile_to_nv12(Vic42 &vic, Linear420View destination, std::optional<VicRect> region) const;
     void detile(Vic42 &vic, std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
                 std::optional<VicRect> source_region = std::nullopt) const;
 

@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$fixtures"/hevc-{10,12}.mkv "$fixtures"/vp9-{10,12}.ivf
+} > "$out/manifest.txt"
+
+# Exact MSB-aligned samples give both depths the same raw storage.
+python3 -B - "$out" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+width, height = 320, 240
+luma = bytes([16]) * 80 + bytes([64]) * 80 + bytes([176]) * 80 + bytes([235]) * 80
+chroma = bytes([32, 219]) * 40 + bytes([83, 171]) * 40 + bytes([120, 139]) * 80
+samples = luma * height + chroma * (height // 2)
+(root / 'expected.nv12').write_bytes(samples)
+(root / 'input.raw').write_bytes(b''.join(bytes([0, sample]) for sample in samples))
+PY
+
+for depth in 10 12; do
+    format=p0${depth}le
+    for codec in linear hevc vp9; do
+        stem="$out/$codec-$depth"
+        base=("$ffmpeg" -nostdin -hide_banner -v error -xerror -threads 1)
+        if [[ $codec == linear ]]; then
+            cmd=("${base[@]}" -init_hw_device "vaapi=va:$node" -filter_hw_device va
+                -f rawvideo -pixel_format "$format" -video_size 320x240 -framerate 24 -i "$out/input.raw"
+                -vf 'hwupload,scale_vaapi=w=320:h=240:format=nv12,hwdownload,format=nv12')
+            decodes=0
+        else
+            extension=ivf
+            if [[ $codec == hevc ]]; then extension=mkv; fi
+            clip="$fixtures/$codec-$depth.$extension"
+            "${base[@]}" -hwaccel none -c:v "$codec" -i "$clip" -an -pix_fmt "$format" -f rawvideo "$stem.software"
+            if [[ $codec == vp9 ]]; then cmp "$out/input.raw" "$stem.software"; fi
+            cmd=("${base[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v "$codec" -i "$clip"
+                -vf 'scale_vaapi=w=320:h=240:format=nv12,hwdownload,format=nv12')
+            decodes=1
+        fi
+        if timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm" \
+            TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 python3 "$tools/block-tegra-submits.py" \
+            "${cmd[@]}" -an -f rawvideo "$stem.guard.raw" > "$stem.guard.log" 2>&1; then
+            printf 'guarded conversion unexpectedly succeeded\n' >&2
+            exit 1
+        fi
+        if ! grep -q 'blocked=1' "$stem.guard.drm"; then cat "$stem.guard.log" >&2; exit 1; fi
+        for engine in 0xf0 0x5d; do test "$(bash "$tools/count-engine-submits" "$engine" "$stem.guard.drm")" -eq 0; done
+        if [[ $codec == linear ]]; then
+            python3 -B - "$stem.guard.drm" "$depth" <<'PY'
+from pathlib import Path
+import struct
+import sys
+
+lines = Path(sys.argv[1]).read_text().splitlines()
+row, = (line for line in lines if ' config.before ' in line and 'method=0x708 ' in line and ' data ' in line)
+setup = bytes.fromhex(row.split(' data ', 1)[1])
+
+def word(offset):
+    return struct.unpack_from('<Q', setup, offset)[0]
+
+assert word(0xd0) & 0x7f == {'10': 82, '12': 99}[sys.argv[2]]
+assert word(0x20) & 0x7f == 68
+for offset, pitch in ((0xd8, 384), (0x28, 512)):
+    assert word(offset) & 0x3fff == pitch - 1
+    assert (word(offset) >> 32) & 0x3fff == pitch // 2 - 1
+PY
+        fi
+        cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p'); test -n "$cursor"
+        code=0
+        timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
+            "${cmd[@]}" -an -f rawvideo "$stem.nv12" > "$stem.log" 2>&1 || code=$?
+        journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+        if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then exit 1; fi
+        if [[ $code != 0 ]]; then cat "$stem.log" >&2; exit "$code"; fi
+        test "$(bash "$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq "$decodes"
+        test "$(bash "$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 1
+        if [[ $codec == hevc ]]; then
+            python3 -B - "$stem.software" "$stem.nv12" <<'PY'
+from pathlib import Path
+import sys
+
+software, hardware = (Path(path).read_bytes() for path in sys.argv[1:])
+expected = software[1::2]
+assert len(expected) == len(hardware) == 320 * 240 * 3 // 2
+peak = max(abs(reference - actual) for reference, actual in zip(expected, hardware, strict=True))
+assert peak == 0, f'HEVC NV12 sample error {peak}'
+print(f'HEVC conversion peak error {peak} compared with the high-depth software decode')
+PY
+        else
+            cmp "$stem.nv12" "$out/expected.nv12"
+        fi
+        printf '%s %s-bit input verified NV12 luma and chroma in one VIC job\n' "$codec" "$depth"
+    done
+done

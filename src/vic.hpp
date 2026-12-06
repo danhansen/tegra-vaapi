@@ -100,7 +100,8 @@ public:
                    std::optional<VicRect> source_region = std::nullopt,
                    std::optional<VicRect> destination_region = std::nullopt);
 
-    void blit_linear_420(Linear420View source, Linear420View destination, Pixel420 pixels,
+    void blit_linear_420(Linear420View source, Linear420View destination,
+                         Pixel420 source_format, Pixel420 destination_format,
                          std::optional<VicRect> source_region = std::nullopt);
 
     void tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
@@ -127,6 +128,10 @@ public:
                            BlockLinear420 source_layout, std::shared_ptr<GemBuffer> destination,
                            Nv12Layout destination_layout, std::optional<VicRect> source_region);
 
+    void detile_to_nv12(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
+                        BlockLinear420 source_layout, Linear420View destination,
+                        std::optional<VicRect> source_region);
+
     void tile_444(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
                   std::shared_ptr<GemBuffer> destination, BlockLinear444 destination_layout);
 
@@ -141,8 +146,8 @@ private:
               std::optional<VicRect> source_region);
 
     void detile(std::shared_ptr<GemBuffer> source, std::shared_ptr<GemBuffer> separate_chroma,
-                BlockLinear420 source_layout, std::shared_ptr<GemBuffer> destination,
-                Nv12Layout destination_layout, std::optional<VicRect> source_region);
+                BlockLinear420 source_layout, Linear420View destination, Pixel420 destination_format,
+                std::optional<VicRect> source_region);
 
     struct Planes {
         std::shared_ptr<GemBuffer> buffer;
@@ -156,6 +161,7 @@ private:
         std::size_t extent() const { return chroma && !separate_chroma ? uv() + chroma : luma_offset + luma; }
     };
     static Planes linear_planes(std::shared_ptr<GemBuffer> buffer, Nv12Layout layout);
+    static Planes linear_planes(const Linear420View &view, Pixel420 format);
     void submit(const Vic42Config &config, const Planes &destination, const Planes &source);
 
     std::mutex mutex_;

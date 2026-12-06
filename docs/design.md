@@ -141,7 +141,14 @@ ordinary completion and failure.
 ## Parameterization
 
 - **Decode** select firmware configuration by codec, version, profile and matrix/slice data. Translate references, picture order, field layout and bit depth explicitly. Maintain a per-context reference map with consistent lifetimes across changes. Match the returned layout and crop to the actual frame. Keep container presentation timestamps and FFmpeg side data in the application layer. Preserve color and order at the boundaries represented by VA picture state, surface processing properties and bitstream VUI.
-- **VIC** validate source and destination rectangle and format pairs, pitch and color properties. Map full/limited range, matrix and rotation independently. Expose scaling and rotation after frame comparisons. Tone mapping can remain on CPU through Go-VOD's existing path. VA-to-OpenCL interop is optional and cannot be inferred from DMA-BUF support.
+- **VIC** validate source and destination rectangles, pixel-format pairs,
+  byte pitches and color properties. Same-color P010 and P012 inputs can
+  reduce to NV12 in the same VIC job that scales or detiles the image.
+  Program source and output plane geometry independently and preserve the
+  physical UV byte order when changing selectors. This depth conversion
+  preserves the source range and color interpretation. Go-VOD uses its
+  separately qualified CPU path for tone mapping and rotation. VA-to-OpenCL
+  interop requires its own qualification.
 - **Encode** negotiate H.264 profiles, level, surface input, IDR/GOP behavior, reference limits and supported rate-control modes. Distinguish bitrate and constant QP. Seed the direct path with trace-confirmed parameters. Emit consistent SPS/PPS, honor keyframe requests and verify packet bytes and frame order. Advertise packed headers, B-frames, slice layout and additional codecs only after implementing and validating their semantics. Implement coded buffer readiness and segment lifetime before advertising encode.
 - **App policy** Go-VOD still chooses fallback, starts or seeks rendition workers, and handles HTTP and HLS publication. Keep the existing production path available during qualification. Measure startup and seek behavior before considering deployment.
 

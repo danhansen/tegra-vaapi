@@ -198,6 +198,12 @@ Vp9PictureSetup vp9_xavier_picture_setup(const Vp9Frame &frame, const Vp9Frame *
     return setup;
 }
 
+void Vp9Decoded::detile_to_nv12(Vic42 &vic, Linear420View destination,
+                                 std::optional<VicRect> region) const
+{
+    vic.detile_to_nv12(pixels_, {}, layout, std::move(destination), region);
+}
+
 void Vp9Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
                         std::optional<VicRect> region) const
 {

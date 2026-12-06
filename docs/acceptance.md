@@ -940,10 +940,18 @@ For each encode test use a software decoder to confirm independent playback, fra
 - For HDR10 Go-VOD playback, pass `--expect-hdr10-tonemap` to the existing loopback gate. Use `--expect-width 480 --expect-height 854` for the 90-degree portrait fixture and verify the display rotation has been baked into the frames.
 - Use Go-VOD with generated fixtures for HLS and progressive MP4. Verify forward and backward seeks, independently decodable HLS segments, clean EOF and truncated or stalled pipeline handling. Check that incomplete output is not published as a successful rendition.
 - Run the Go-VOD gate with `--origin-fault truncate` and `--origin-fault stall` on the fast-start H.264/AAC fixture. Allow source probes to read the complete fixture. Cut the rendition workers off at the first media-data box and require empty HLS HTTP 408 and progressive HTTP 500 responses, with zero encode submissions from those workers. Verify that worker processes are gone after teardown and that healthy playback still passes.
+- Run `tools/check-vaapi-depth-conversion` with linear inputs and
+  one-picture HEVC and VP9 fixtures at 320×240. Use P010 and P012
+  step patterns with separate U and V values. Generate VP9 with
+  `libvpx-vp9 -lossless 1`. Generate HEVC with `libx265 -preset ultrafast`
+  and `-x265-params qp=1:sao=0:weightp=0:weightb=0:pools=1:frame-threads=1`.
+  Require one VIC submission and exact NV12 samples against the
+  appropriate input or software-decoded oracle. Verify both byte pitches
+  and pixel selectors with the submit guard.
 - Use 8-bit and 12-bit VP9 fixtures with stereo AAC for the loopback
-  HLS and progressive gates. Require hardware decode for NV12. Use
-  `--expect-software-decode` on the 12-bit fixture to check that Go-VOD
-  can convert it for the SDR rendition while retaining VIC and NVENC.
+  HLS and progressive gates. Require NVDEC, VIC and NVENC through
+  the SDR path at both depths. Use `--expect-software-decode` with the
+  previous module as a software-decode control for the 12-bit fixture.
 - Test MPEG-2 Main and MPEG-4 Advanced Simple with 336 pictures and
   stereo AAC through HLS and progressive. Require NVDEC, VIC and NVENC.
   Use `--drm-trace-only` when verbose libva buffer dumps are unnecessary.

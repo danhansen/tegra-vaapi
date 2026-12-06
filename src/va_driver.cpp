@@ -1330,7 +1330,9 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     const auto source = state.surfaces.lookup(params.surface);
     if (!source)
         return VA_STATUS_ERROR_INVALID_SURFACE;
-    if (source->format != picture->destination->format)
+    if (source->format != picture->destination->format &&
+        !(picture->destination->format == SurfaceFormat{Pixel420::nv12} &&
+          (source->format == SurfaceFormat{Pixel420::p010} || source->format == SurfaceFormat{Pixel420::p012})))
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     const auto &target = picture->destination->layout;
     if (!valid_size(source->layout.width, source->layout.height) ||

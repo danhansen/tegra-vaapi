@@ -140,8 +140,8 @@ std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
 {
     if (surface.split) {
         auto linear = allocate(surface.layout);
-        vic_.blit_linear_420(surface.linear_view(surface.backing), {surface.layout, linear},
-                            std::get<Pixel420>(surface.format));
+        const auto pixels = std::get<Pixel420>(surface.format);
+        vic_.blit_linear_420(surface.linear_view(surface.backing), {surface.layout, linear}, pixels, pixels);
         return linear;
     }
     if (surface.backing && !surface.native_layout)
@@ -1474,11 +1474,28 @@ void Display::process()
                         output = allocate(target);
                     const auto region = job.source_region.value_or(
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
-                    if (source.split || job.destination->split) {
+                    if (source.format != job.destination->format) {
+                        const Linear420View dest = job.destination->linear_view(output);
+                        if (source.native_layout) {
+                            vic_.detile_to_nv12(source.backing, {}, *source.native_layout, dest, region);
+                        } else if (source.backing) {
+                            vic_.blit_linear_420(source.linear_view(source.backing), dest,
+                                                std::get<Pixel420>(source.format), Pixel420::nv12, region);
+                        } else if (source.tiled && source.tiled->vp9) {
+                            source.tiled->vp9->detile_to_nv12(vic_, dest, region);
+                        } else if (source.tiled && source.tiled->hevc_reconstruction) {
+                            source.tiled->hevc_reconstruction->detile_to_nv12(vic_, dest, region);
+                        } else if (source.tiled) {
+                            vic_.detile_to_nv12(source.tiled->pixels, {}, source.tiled->layout, dest, region);
+                        } else {
+                            throw std::invalid_argument("uninitialized high-depth VPP source");
+                        }
+                    } else if (source.split || job.destination->split) {
                         const auto input = source.backing && !source.native_layout
                             ? source.backing : linear_for_encode(source);
+                        const auto pixels = std::get<Pixel420>(source.format);
                         vic_.blit_linear_420(source.linear_view(input), job.destination->linear_view(output),
-                                            std::get<Pixel420>(source.format), region);
+                                            pixels, pixels, region);
                     } else if (source.native_layout) {
                         detile(TiledSurface{source.backing, *source.native_layout}, source.format, output, target, region);
                     } else if (source.tiled && !source.backing) {
@@ -1515,9 +1532,10 @@ void Display::process()
                     }
                     if (!output || (!destination.split && !destination.native_layout && output != destination.backing))
                         throw std::logic_error("PRIME2 projection was not updated");
-                    if (destination.split)
-                        vic_.blit_linear_420({layout, output}, destination.linear_view(destination.backing),
-                                            std::get<Pixel420>(destination.format));
+                    if (destination.split) {
+                        const auto pixels = std::get<Pixel420>(destination.format);
+                        vic_.blit_linear_420({layout, output}, destination.linear_view(destination.backing), pixels, pixels);
+                    }
                     if (!destination.native_layout)
                         output = destination.backing;
                 }
