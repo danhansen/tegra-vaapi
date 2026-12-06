@@ -843,3 +843,28 @@ explicit dav1d retry produced 12 frames identical to libaom. The diagnostics
 recorded zero Tegra submit attempts in every case. These results qualify
 the tested FFmpeg software paths. They leave Go-VOD retry behavior
 and the corresponding hardware codec cases open.
+
+### Go-VOD startup failure with VA-API submission blocked
+
+`govod-va-blocked-20261206T014424Z/` retains the pinned inputs,
+daemon logs, exact FFmpeg arguments, DRM evidence and HTTP outputs.
+The three final isolated runs placed the submit filter on the daemon
+before startup so ffprobe and all FFmpeg workers inherited it.
+Each run rejected all three requests for the same HLS media segment
+with HTTP 408 and no bytes. The worker traces confirm blocked H.264
+NVDEC attempts.
+
+All three final progressive requests returned HTTP 200, flushed
+10,723 bytes and then ended with a truncated HTTP body. Each retained
+body has zero decodable video frames and 27 AAC frames. Earlier runs
+returned either empty HTTP 500 or a larger truncated HTTP 200 body.
+The gate fails the HTTP 200 case and preserves the partial file.
+The separate software run decoded each of the five HLS responses and
+all 336 progressive video frames with stereo AAC and no engine jobs.
+
+The pinned daemon makes no software retry in this plain VA-API path.
+The progressive response can commit while FFmpeg has audio to mux and
+video decode is failing. Startup acceptance needs to confirm that
+actual video output is available before publishing a successful response.
+A failure after publishing video still needs a visibly failed response,
+and automatic fallback is a separate requirement.

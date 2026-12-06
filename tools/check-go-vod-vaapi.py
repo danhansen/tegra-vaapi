@@ -2,6 +2,7 @@
 """Exercise a pinned Go-VOD daemon against a synthetic loopback origin."""
 
 import argparse
+import errno
 import http.server
 from http.client import IncompleteRead
 import json
@@ -12,6 +13,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 from urllib.error import HTTPError, URLError
@@ -186,7 +188,7 @@ def verify_initial_avc_sample(ffprobe, path, output):
     print("Initial AVC SPS/PPS exactly match the first encoded video sample")
 
 
-def fetch(base, leaf, client, quality, vaapi, out):
+def fetch(base, leaf, client, quality, vaapi, out, reject_status=None):
     spec = {"client": client, "fileid": 1, "etag": "fixture1", "serviceToken": "fixture",
             "profile": leaf, "config": {"chunkSize": 2, "qf": 22, "vaapi": vaapi,
                                          "useGopSize": True}}
@@ -197,12 +199,23 @@ def fetch(base, leaf, client, quality, vaapi, out):
         try:
             with urlopen(request, timeout=30) as response:
                 status = response.status
-                data = read_progressive(response, started, out) if leaf.endswith(".mp4") else response.read()
+                try:
+                    data = read_progressive(response, started, out) if leaf.endswith(".mp4") else response.read()
+                except (IncompleteRead, RuntimeError) as error:
+                    with (out / "requests.log").open("a") as log:
+                        print(f"{leaf} attempt={attempt} status={status} error={error}", file=log)
+                    raise
         except HTTPError as error:
             data, status = error.read(), error.code
         with (out / "requests.log").open("a") as log:
             print(f"{leaf} attempt={attempt} status={status} bytes={len(data)} "
                   f"seconds={time.monotonic() - started:.3f}", file=log)
+        if reject_status is not None:
+            if status != reject_status or data:
+                raise RuntimeError(f"{leaf}: expected empty HTTP {reject_status}, got {status} with {len(data)} bytes")
+            if status != 408 or attempt == 3:
+                return data
+            continue
         if status == 200 and data:
             return data
         if status != 408 or not leaf.endswith(".m4s"):
@@ -254,19 +267,70 @@ def verify_engine_traces(output, software, expected):
         print(f"{kind}: NVDEC, VIC and NVENC counts {totals[kind]}")
 
 
+def verify_blocked_renditions(output, expected):
+    blocked_jobs = {kind: 0 for kind in expected}
+    canceled = f"rc=-1 errno={errno.ECANCELED}"
+    for args_path in output.glob("ffmpeg-*.args.json"):
+        argv = json.loads(args_path.read_text())
+        trace = args_path.with_name(args_path.name.replace(".args.json", ".drm.log"))
+        records = trace.read_text().splitlines() if trace.exists() else []
+        begins, gathers, submits, blocked, channels = {}, {}, {}, {}, {}
+        for line in records:
+            _, _, job, fd, event, *fields = line.split()
+            if event == "gather":
+                gathers[job] = fields
+            elif event == "submit.begin":
+                ctx = next(field for field in fields if field.startswith("ctx="))
+                begins[job] = channels.get((fd, ctx))
+            elif event == "submit.return":
+                blocked[job] = fields
+            elif event == "ioctl.end":
+                if re.fullmatch(r"request=0x[0-9a-f]*64(?:48|54)", fields[0]):
+                    submits[job] = fields
+                elif fields[0] == "request=0xc0186450" and "rc=0" in fields:
+                    ctx = next(field for field in fields if field.startswith("ctx="))
+                    channels[fd, ctx] = next(field for field in fields if field.startswith("class="))
+                elif fields[0] == "request=0xc0086451" and "rc=0" in fields:
+                    ctx = next(field for field in fields if field.startswith("ctx="))
+                    channels.pop((fd, ctx), None)
+        if not begins.keys() == submits.keys() == blocked.keys():
+            raise RuntimeError(f"{trace}: incomplete Tegra submit evidence")
+        if any(not set(canceled.split()).issubset(fields) for fields in submits.values()) or any(
+                fields != canceled.split() + ["blocked=1"] for fields in blocked.values()):
+            raise RuntimeError(f"{trace}: unexpected Tegra submit result")
+        kind = argv[argv.index("-f") + 1] if "-f" in argv else None
+        if kind not in blocked_jobs:
+            continue
+        if "h264_vaapi" not in argv:
+            raise RuntimeError(f"{args_path}: unexpected software retry in the pinned Go-VOD build")
+        blocked_jobs[kind] += sum(engine == "class=0xf0" and
+                                  any(gathers[job][i:i+3] == ["10100002", "00000080", "00000003"]
+                                      for i in range(len(gathers.get(job, []))))
+                                  for job, engine in begins.items())
+    if not all(blocked_jobs.values()):
+        raise RuntimeError(f"not every requested rendition reached a blocked submission: {blocked_jobs}")
+    (output / "blocked-submits.json").write_text(json.dumps(blocked_jobs, indent=2) + "\n")
+    print(f"Blocked submissions {blocked_jobs}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("daemon", "ffmpeg", "ffprobe", "driver", "observer", "clip", "output"):
         parser.add_argument(name, type=lambda x: Path(x).resolve())
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--software", action="store_true")
+    mode.add_argument("--blocked-va", action="store_true",
+                      help="verify that the pinned daemon rejects media when VA submissions are denied")
     mode.add_argument("--qualified-main", action="store_true",
                       help="explicitly select the qualified Main CQP encoder configuration")
     parser.add_argument("--delay-progressive-moov", action="store_true",
                         help="delay the progressive MP4 header without changing encoder arguments")
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
     args = parser.parse_args()
+    if args.blocked_va and args.delay_progressive_moov:
+        parser.error("--blocked-va requires unmodified rendition arguments")
     out = args.output
+    block_guard = Path(__file__).resolve().with_name("block-tegra-submits.py")
     out.mkdir(mode=0o700)
     (out / "tmp").mkdir(mode=0o700)
     (out / "ffmpeg.observe").write_text(f"""#!/usr/bin/env python3
@@ -289,9 +353,13 @@ if {bool(args.qualified_main or args.delay_progressive_moov)!r} and "h264_vaapi"
     argv[argv.index("-movflags") + 1] = "frag_keyframe+delay_moov"
 if argv != sys.argv[1:]:
     base.with_suffix(".effective.json").write_text(json.dumps(argv))
-os.environ.update(LD_PRELOAD={str(args.observer)!r}, TEGRA_DRM_TRACE=str(base.with_suffix(".drm.log")),
-                  LIBVA_TRACE=str(base) + ".va")
-os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
+ffmpeg = {str(args.ffmpeg)!r}
+trace_env = {{"LD_PRELOAD": {str(args.observer)!r}, "TEGRA_DRM_TRACE": str(base.with_suffix(".drm.log")),
+              "LIBVA_TRACE": str(base) + ".va"}}
+if {args.blocked_va!r}:
+    trace_env["TEGRA_DRM_BLOCK_SUBMIT"] = "1"
+os.environ.update(trace_env)
+os.execv(ffmpeg, [ffmpeg, *argv])
 """)
     (out / "ffmpeg.observe").chmod(0o700)
     origin = origin_for(args.clip)
@@ -310,8 +378,11 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
     completed = []
     try:
         with (out / "govod.log").open("wb") as log:
-            child = subprocess.Popen([args.daemon, config], env=env, stdout=log, stderr=log,
-                                     start_new_session=True)
+            daemon = [args.daemon, config]
+            if args.blocked_va:
+                env.pop("LD_PRELOAD", None)
+                daemon = [sys.executable, "-I", "-B", block_guard, *daemon]
+            child = subprocess.Popen(daemon, env=env, stdout=log, stderr=log, start_new_session=True)
             try:
                 for _ in range(50):
                     if child.poll() is not None:
@@ -327,7 +398,19 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
                 quality = "480p"
                 vaapi = not args.software
                 profile = None if args.software else "Main" if args.qualified_main else "High"
-                if args.kind != "mp4":
+                if args.blocked_va:
+                    for kind, leaf, client, status in (
+                            ("hls", "480p-000003.m4s", "0123456789abcdef", 408),
+                            ("mp4", "480p.mp4", "1123456789abcdef", 500)):
+                        if args.kind not in (kind, "both"):
+                            continue
+                        completed.append(kind)
+                        try:
+                            fetch(base, leaf, client, quality, True, out, reject_status=status)
+                            print(f"{kind}: blocked VA-API request returned empty HTTP {status}")
+                        except (IncompleteRead, RuntimeError) as error:
+                            errors.append(f"{kind}: {error}")
+                if args.kind != "mp4" and not args.blocked_va:
                     try:
                         request = lambda leaf: fetch(base, leaf, "0123456789abcdef", quality, vaapi, out)
                         master = request("index.m3u8")
@@ -350,7 +433,7 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
                         print("HLS late, backward, forward and EOF requests decoded 48 frames each with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"HLS: {error}")
-                if args.kind != "hls":
+                if args.kind != "hls" and not args.blocked_va:
                     try:
                         data = fetch(base, f"{quality}.mp4", "1123456789abcdef", quality, vaapi, out)
                         mp4 = out / "progressive.mp4"
@@ -376,7 +459,10 @@ os.execv({str(args.ffmpeg)!r}, [{str(args.ffmpeg)!r}, *argv])
         origin.shutdown()
         origin.server_close()
         thread.join()
-    verify_engine_traces(out, args.software, completed)
+    if args.blocked_va:
+        verify_blocked_renditions(out, completed)
+    else:
+        verify_engine_traces(out, args.software, completed)
     if errors:
         raise SystemExit("\n".join(errors))
 
