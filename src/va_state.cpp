@@ -29,7 +29,8 @@ Display::Display(int fd) : Display(std::make_shared<DrmDevice>(fd)) {}
 
 Display::Display(std::shared_ptr<DrmDevice> drm)
     : device(std::move(drm)), h264_available(engine_available(device, 0xf0)),
-      encode_available(engine_available(device, 0x21)), vic_(device),
+      encode_available(engine_available(device, 0x21)),
+      jpeg_available(engine_available(device, 0xc0)), vic_(device),
       worker_(&Display::process, this) {}
 
 Display::~Display()
@@ -267,17 +268,19 @@ VAStatus Display::queue(Job job)
     auto &queued = jobs_.back();
     if (queued.source)
         ++queued.source->pending;
-    ++queued.destination->write_epoch;
+    if (queued.destination)
+        ++queued.destination->write_epoch;
     if (queued.decode) {
         for (auto &ref : queued.decode->refs)
             ++ref.surface->pending;
         queued.destination->scheduled = queued.decode->id();
         queued.destination->scheduled_owner = queued.decode->session;
-    } else {
+    } else if (queued.destination) {
         queued.destination->scheduled = 0;
         queued.destination->scheduled_owner.reset();
     }
-    ++queued.destination->pending;
+    if (queued.destination)
+        ++queued.destination->pending;
     if (queued.encode) {
         auto &coded = *queued.encode->coded;
         coded.segment = {};
@@ -394,6 +397,24 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
         session.frame_num = parameters.poc;
     }
     return result;
+}
+
+VAStatus Display::enqueue_jpeg_encode(Picture &picture)
+{
+    const auto &input = *picture.jpeg_encode;
+    if (!input.picture)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const auto coded = buffers.lookup(input.picture->coded_buf);
+    if (!coded || coded->type != VAEncCodedBufferType || coded->owner.lock().get() != &picture)
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    if (coded->queued || coded->maps || coded->coded_waiters)
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    const auto &layout = picture.destination->layout;
+    auto parameters = input.finish(layout.width, layout.height, picture.packed_headers != 0);
+    // NVJPG is a still-image encoder. Only the source and coded buffer
+    // are consumed by hardware; there is no reconstructed video surface.
+    return queue({picture.destination, {}, std::nullopt, std::nullopt,
+                  Encode{picture.encode, coded, std::move(parameters), {}}});
 }
 
 VAStatus Display::enqueue_vp9_encode(Picture &picture)
@@ -731,7 +752,7 @@ void Display::process()
             if (jobs_.empty())
                 return stopping_;
             const auto &job = jobs_.front();
-            if (job.destination->cpu_busy || (job.source && job.source->cpu_busy))
+            if ((job.destination && job.destination->cpu_busy) || (job.source && job.source->cpu_busy))
                 return false;
             if (job.encode && job.encode->reference && job.encode->reference->cpu_busy)
                 return false;
@@ -765,6 +786,13 @@ void Display::process()
             try {
                 if (job.decode) {
                     tiled = decode(*job.decode);
+                } else if (job.encode &&
+                           std::holds_alternative<JpegEncodeParameters>(job.encode->parameters)) {
+                    auto &params = std::get<JpegEncodeParameters>(job.encode->parameters);
+                    const auto &source = *job.source;
+                    NvjpgEncoder encoder(device);
+                    packet = encoder.encode(linear_for_encode(source), source.layout, params.quant,
+                                            std::move(params.header));
                 } else if (job.encode &&
                            std::holds_alternative<Vp9EncodeParameters>(job.encode->parameters)) {
                     const auto &encoded = *job.encode;
@@ -899,12 +927,12 @@ void Display::process()
             }
         }
         lock.lock();
-        if (result == VA_STATUS_SUCCESS) {
+        if (job.destination && result == VA_STATUS_SUCCESS) {
             job.destination->tiled = std::move(tiled);
             job.destination->backing = std::move(output);
             job.destination->resident = job.decode ? job.decode->id() : 0;
             job.destination->failure = VA_STATUS_SUCCESS;
-        } else {
+        } else if (job.destination) {
             // Only this destination belongs to the failed operation.
             // Inputs keep their own results and report backing poison
             // through completed_status().
@@ -941,7 +969,8 @@ void Display::process()
         if (job.decode)
             for (auto &ref : job.decode->refs)
                 --ref.surface->pending;
-        --job.destination->pending;
+        if (job.destination)
+            --job.destination->pending;
         ready_.notify_all();
         lock.unlock();
         job = {};

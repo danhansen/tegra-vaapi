@@ -652,3 +652,26 @@ packets at both sizes. The reference setup captures are in
 `state/vaapi-tegra-review/nvjpg-encode-reference-20261206T050420Z`
 under recognize-backend.
 [NVIDIA NVJPG device binding](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/ca58a3dde621067333f481547db4afc587d7708a/Documentation/devicetree/bindings/gpu/host1x/nvidia,tegra210-nvjpg.yaml) · [ITU-T T.81 JPEG specification](https://www.w3.org/Graphics/JPEG/itu-t81.pdf)
+
+### VA-API baseline JPEG encode
+
+The JPEG profile uses EncPicture on NVJPG and accepts NV12 full-range
+input. The frontend validates baseline 8-bit, single-scan 4:2:0
+picture parameters and the standard Huffman tables. It scales the
+provided quantization matrices using the requested quality, then
+programs the same values used in the DQT marker. Packed headers
+are checked against the dimensions, component ordering, and tables
+before submission, and valid application and comment markers are
+retained. A packed header may omit DHT for abbreviated MJPEG using
+the standard tables. The driver assembles a full header when the
+client leaves packed headers disabled.
+
+NVJPG consumes the source and produces coded data with no video
+reference or reconstructed output surface. The display worker
+retains the source and coded buffer until the fence completes.
+The libva JPEG client reads the coded buffer after destroying
+the context and produces the same quality-90 bytes as the SDK
+at 320×240 and 854×480. Stock FFmpeg produces identical decoded
+pictures with complete tables, omitted Huffman tables, and a
+sequence whose first packet carries the Huffman tables and whose
+remaining packets reuse them.

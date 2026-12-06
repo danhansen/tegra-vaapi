@@ -242,8 +242,11 @@ the resulting capture directory. This verifies one class-`0xc0` job,
 firmware setup and JPEG header parity, and software-decoded Y/U/V
 fidelity at quality 50, 75, 90 and 100 for 320×240 and 854×480.
 The quality-90 packets must also match the SDK CPU-input path byte
-for byte. VA JPEG picture parameters and MJPEG table-reuse
-interop are separate acceptance cases.
+for byte. Run `tools/check-vaapi-jpeg-encode` with the VA client,
+FFmpeg, and the reference capture directory. It compares the
+driver-generated quality-90 JPEG to the SDK, checks full and
+abbreviated headers on moving MJPEG inputs, and verifies decoded
+pixels after a transition from explicit to reused Huffman tables.
 
 For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 

@@ -69,13 +69,19 @@ void copy_plane(const std::byte *source, unsigned source_pitch, unsigned width, 
 std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv12Layout source,
                                            unsigned quality)
 {
+    auto quant = jpeg_scale_quantizers(jpeg_standard_quantizers(), quality);
+    return encode(std::move(input), source, quant, nvjpg_jpeg_header(source.width, source.height, quant));
+}
+
+std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv12Layout source,
+                                           const JpegQuantization &quant, std::vector<std::byte> jpeg)
+{
     if (!input || input->size() < source.size())
         throw std::invalid_argument("invalid NVJPG input extent");
-    auto jpeg = nvjpg_jpeg_header(source.width, source.height, quality);
     const auto pitch = align(source.width, 256);
     const auto height = align(source.height, 16);
     const auto config_data = nvjpg_encode_setup({source.width, source.height, pitch, pitch, JpegInput::nv12},
-                                                 quality);
+                                                 quant);
     const auto capacity = word(config_data.data(), 4);
     auto channel = std::make_shared<EngineChannel>(device_, 0xc0);
     Syncpoint sync(device_->ioctl());

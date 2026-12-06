@@ -259,6 +259,9 @@ unsigned rt_format(NvencHevcFormat pixels)
 
 VAStatus supported_config(Display &state, VAProfile profile, VAEntrypoint entrypoint)
 {
+    if (profile == VAProfileJPEGBaseline)
+        return state.jpeg_available && entrypoint == VAEntrypointEncPicture ?
+            VA_STATUS_SUCCESS : VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
     if (profile != VAProfileNone && !decode_profile(profile) && !encode_profile(profile))
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     if (entrypoint == VAEntrypointEncSlice && encode_profile(profile))
@@ -273,7 +276,7 @@ VAStatus supported_config(Display &state, VAProfile profile, VAEntrypoint entryp
 constexpr std::array config_types{VAConfigAttribRTFormat, VAConfigAttribDecSliceMode,
                                   VAConfigAttribRateControl, VAConfigAttribEncMaxRefFrames,
                                   VAConfigAttribEncPackedHeaders, VAConfigAttribEncMaxSlices,
-                                  VAConfigAttribEncHEVCFeatures, VAConfigAttribEncHEVCBlockSizes};
+                                  VAConfigAttribEncHEVCFeatures, VAConfigAttribEncHEVCBlockSizes, VAConfigAttribEncJPEG};
 
 unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttribType type)
 {
@@ -289,6 +292,22 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
         if (profile == VAProfileVP9Profile2)
             return VA_RT_FORMAT_YUV420_10 | (p012_exposed ? VA_RT_FORMAT_YUV420_12 : 0);
         return profile == VAProfileHEVCMain10 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
+    }
+    if (entrypoint == VAEntrypointEncPicture && profile == VAProfileJPEGBaseline) {
+        switch (type) {
+        case VAConfigAttribRateControl: return VA_RC_NONE | VA_RC_CQP;
+        case VAConfigAttribEncPackedHeaders: return VA_ENC_PACKED_HEADER_RAW_DATA;
+        case VAConfigAttribEncMaxSlices: return 1;
+        case VAConfigAttribEncJPEG: {
+            VAConfigAttribValEncJPEG jpeg{};
+            jpeg.bits.max_num_components = 3;
+            jpeg.bits.max_num_scans = 1;
+            jpeg.bits.max_num_huffman_tables = 2;
+            jpeg.bits.max_num_quantization_tables = 2;
+            return jpeg.value;
+        }
+        default: return VA_ATTRIB_NOT_SUPPORTED;
+        }
     }
     if (entrypoint == VAEntrypointVLD && type == VAConfigAttribDecSliceMode)
         return VA_DEC_SLICE_MODE_NORMAL;
@@ -345,6 +364,8 @@ VAStatus profiles(VADriverContextP ctx, VAProfile *out, int *count)
         out[(*count)++] = VAProfileHEVCMain444;
         out[(*count)++] = VAProfileHEVCMain444_10;
     }
+    if (state.jpeg_available)
+        out[(*count)++] = VAProfileJPEGBaseline;
     if (p012_exposed && state.h264_available)
         out[(*count)++] = VAProfileHEVCMain12;
     if (mpeg2_exposed && state.h264_available)
@@ -366,7 +387,8 @@ VAStatus entrypoints(VADriverContextP ctx, VAProfile profile, VAEntrypoint *out,
 {
     auto &state = display(ctx);
     if (profile != VAProfileNone && !(decode_profile(profile) && state.h264_available) &&
-        !(encode_profile(profile) && state.encode_available))
+        !(encode_profile(profile) && state.encode_available) &&
+        !(profile == VAProfileJPEGBaseline && state.jpeg_available))
         return VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
     if (!out || !count)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -377,6 +399,8 @@ VAStatus entrypoints(VADriverContextP ctx, VAProfile profile, VAEntrypoint *out,
         out[(*count)++] = VAEntrypointVLD;
     if (encode_profile(profile) && state.encode_available)
         out[(*count)++] = VAEntrypointEncSlice;
+    if (profile == VAProfileJPEGBaseline && state.jpeg_available)
+        out[(*count)++] = VAEntrypointEncPicture;
     return VA_STATUS_SUCCESS;
 }
 
@@ -414,6 +438,9 @@ VAStatus create_config(VADriverContextP ctx, VAProfile profile, VAEntrypoint ent
             if (available == VA_ATTRIB_NOT_SUPPORTED || (requested.value & ~available))
                 return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
             packed_headers = requested.value;
+        } else if (profile == VAProfileJPEGBaseline && requested.type == VAConfigAttribRateControl) {
+            if (requested.value != VA_RC_NONE && requested.value != VA_RC_CQP)
+                return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
         } else {
             const auto value = config_value(profile, entrypoint, requested.type);
             if (value == VA_ATTRIB_NOT_SUPPORTED || value != requested.value)
@@ -442,7 +469,8 @@ VAStatus query_config(VADriverContextP ctx, VAConfigID id, VAProfile *profile,
     *count = 0;
     for (auto type : config_types) {
         const auto value = type == VAConfigAttribRTFormat
-            ? config->formats : type == VAConfigAttribEncPackedHeaders && *entrypoint == VAEntrypointEncSlice
+            ? config->formats : type == VAConfigAttribEncPackedHeaders &&
+                (*entrypoint == VAEntrypointEncSlice || *entrypoint == VAEntrypointEncPicture)
                 ? config->packed_headers : config_value(*profile, *entrypoint, type);
         if (value != VA_ATTRIB_NOT_SUPPORTED)
             attrs[(*count)++] = {type, value};
@@ -461,6 +489,7 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     constexpr unsigned get = VA_SURFACE_ATTRIB_GETTABLE;
     constexpr unsigned set = get | VA_SURFACE_ATTRIB_SETTABLE;
     const bool decode = config->entrypoint == VAEntrypointVLD;
+    const bool jpeg = config->entrypoint == VAEntrypointEncPicture;
     const bool encode = config->entrypoint == VAEntrypointEncSlice;
     const bool vp9_encode = encode && config->profile == VAProfileVP9Profile0;
     const bool hevc = encode ? hevc_profile(config->profile) : hevc_decode_profile(config->profile);
@@ -471,8 +500,8 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
         attribute(VASurfaceAttribMinWidth, get, encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg4 ? NvdecMpeg2::mpeg4_width : mpeg2 ? NvdecMpeg2::min_width : vpx ? 320 : decode ? h264_min_width : 16),
         attribute(VASurfaceAttribMinHeight, get, encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg4 ? NvdecMpeg2::mpeg4_height : mpeg2 ? NvdecMpeg2::min_height : vpx ? 240 : decode ? h264_min_height : 16),
-        attribute(VASurfaceAttribMaxWidth, get, vp9_encode ? 896 : encode ? NvencH264::max_width : hevc ? NvdecHevc::max_width : vpx ? 1280 : mpeg4 ? NvdecMpeg2::mpeg4_width : mpeg2 ? NvdecMpeg2::max_width : decode ? h264_max_width : max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, vp9_encode ? 512 : encode ? NvencH264::max_coded_height : hevc ? NvdecHevc::max_coded_height : vpx ? 720 : mpeg4 ? NvdecMpeg2::mpeg4_height : mpeg2 ? NvdecMpeg2::max_height : decode ? h264_max_height : max_extent),
+        attribute(VASurfaceAttribMaxWidth, get, jpeg ? 4096 : vp9_encode ? 896 : encode ? NvencH264::max_width : hevc ? NvdecHevc::max_width : vpx ? 1280 : mpeg4 ? NvdecMpeg2::mpeg4_width : mpeg2 ? NvdecMpeg2::max_width : decode ? h264_max_width : max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, jpeg ? 4096 : vp9_encode ? 512 : encode ? NvencH264::max_coded_height : hevc ? NvdecHevc::max_coded_height : vpx ? 720 : mpeg4 ? NvdecMpeg2::mpeg4_height : mpeg2 ? NvdecMpeg2::max_height : decode ? h264_max_height : max_extent),
     };
     constexpr std::array<NvencHevcFormat, 5> candidates{
         Pixel420::nv12, Pixel420::p010, Pixel420::p012, Pixel444::nv24, Pixel444::p410};
@@ -580,7 +609,10 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         if (!selected)
             return VA_STATUS_ERROR_INVALID_CONFIG;
         const bool decode = selected->entrypoint == VAEntrypointVLD;
+        const bool jpeg = selected->entrypoint == VAEntrypointEncPicture;
         const bool encode = selected->entrypoint == VAEntrypointEncSlice;
+        if (jpeg && (width < 16 || height < 16 || width > 4096 || height > 4096))
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
         const bool hevc = encode ? hevc_profile(selected->profile) : hevc_decode_profile(selected->profile);
         const bool vp9_encode = encode && selected->profile == VAProfileVP9Profile0;
         if (vp9_encode && !NvencVp9::supports_extent(width, height) &&
@@ -629,7 +661,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         context->packed_headers = selected->packed_headers;
         if (decode)
             context->decode = std::make_shared<DecodeSession>(width, height);
-        if (encode)
+        if (encode || jpeg)
             context->encode = std::make_shared<EncodeSession>(width, height);
         *id = state.contexts.insert(std::move(context));
         return VA_STATUS_SUCCESS;
@@ -674,6 +706,11 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
             case VAEncPictureParameterBufferType:
             case VAEncSliceParameterBufferType:
             case VAEncMiscParameterBufferType:
+                break;
+            case VAQMatrixBufferType:
+            case VAHuffmanTableBufferType:
+                if (picture->profile != VAProfileJPEGBaseline || elements != 1)
+                    return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
                 break;
             case VAEncPackedHeaderParameterBufferType:
             case VAEncPackedHeaderDataBufferType:
@@ -803,6 +840,8 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
             picture->hevc_encode.emplace();
         else if (picture->profile == VAProfileVP9Profile0)
             picture->vp9_encode.emplace();
+        else if (picture->profile == VAProfileJPEGBaseline)
+            picture->jpeg_encode.emplace();
         else
             picture->h264_encode.emplace();
     }
@@ -868,7 +907,7 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     if (!picture->active || count <= 0 || !ids)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (picture->h264 || picture->hevc || picture->vp8 || picture->vp9 || picture->mpeg2 || picture->mpeg4 ||
-        picture->h264_encode || picture->hevc_encode || picture->vp9_encode) {
+        picture->h264_encode || picture->hevc_encode || picture->vp9_encode || picture->jpeg_encode) {
         const auto append = [&](const Buffer &buffer) {
             if (picture->h264)
                 return picture->h264->append(buffer.type, buffer.element_size, buffer.bytes);
@@ -887,6 +926,8 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
                                                     picture->packed_headers);
             if (picture->vp9_encode)
                 return picture->vp9_encode->append(buffer.type, buffer.element_size, buffer.bytes);
+            if (picture->jpeg_encode)
+                return picture->jpeg_encode->append(buffer.type, buffer.element_size, buffer.bytes);
             return picture->hevc_encode->append(buffer.type, buffer.element_size, buffer.bytes);
         };
         try {
@@ -978,6 +1019,8 @@ VAStatus end_picture(VADriverContextP ctx, VAContextID id)
                 result = state.enqueue_hevc_encode(*picture);
             else if (picture->vp9_encode)
                 result = state.enqueue_vp9_encode(*picture);
+            else if (picture->jpeg_encode)
+                result = state.enqueue_jpeg_encode(*picture);
             else if (picture->active && picture->source)
                 result = state.enqueue(*picture);
         } catch (...) {
@@ -1231,7 +1274,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         auto state = std::make_unique<Display>(drm->fd);
         ctx->version_major = VA_MAJOR_VERSION;
         ctx->version_minor = VA_MINOR_VERSION;
-        ctx->max_profiles = 7 + h264_profiles.size() + (vp8_exposed ? 1 : 0) + (vp9_exposed ? 1 : 0) + (mpeg2_exposed ? 1 : 0) + (mpeg4_exposed ? 2 : 0) + (p012_exposed ? 1 : 0);
+        ctx->max_profiles = 8 + h264_profiles.size() + (vp8_exposed ? 1 : 0) + (vp9_exposed ? 1 : 0) + (mpeg2_exposed ? 1 : 0) + (mpeg4_exposed ? 2 : 0) + (p012_exposed ? 1 : 0);
         ctx->max_entrypoints = 2;
         ctx->max_attributes = config_types.size();
         ctx->max_image_formats = 4 + (p012_exposed ? 1 : 0);

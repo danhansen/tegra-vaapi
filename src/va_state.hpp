@@ -10,6 +10,7 @@
 #include "va_vp8.hpp"
 #include "va_vp9.hpp"
 #include "va_vp9_encode.hpp"
+#include "va_jpeg_encode.hpp"
 
 #include <va/va_backend.h>
 
@@ -153,6 +154,7 @@ struct Picture {
     std::optional<H264EncodeInput> h264_encode;
     std::optional<HevcEncodeInput> hevc_encode;
     std::optional<Vp9EncodeInput> vp9_encode;
+    std::optional<JpegEncodeInput> jpeg_encode;
     std::optional<VAEncSequenceParameterBufferVP9> vp9_encode_sequence;
     std::optional<VAEncSequenceParameterBufferHEVC> hevc_encode_sequence;
     std::optional<VAEncSequenceParameterBufferH264> encode_sequence;
@@ -177,6 +179,7 @@ struct Picture {
         h264_encode.reset();
         hevc_encode.reset();
         vp9_encode.reset();
+        jpeg_encode.reset();
         retained.clear();
     }
 };
@@ -217,6 +220,7 @@ public:
     std::shared_ptr<DrmDevice> device;
     const bool h264_available;
     const bool encode_available;
+    const bool jpeg_available;
     // These two fields are protected by the libva callback admission lock.
     unsigned calls = 0;
     bool closing = false;
@@ -225,6 +229,7 @@ public:
     VAStatus enqueue_encode(Picture &picture);
     VAStatus enqueue_hevc_encode(Picture &picture);
     VAStatus enqueue_vp9_encode(Picture &picture);
+    VAStatus enqueue_jpeg_encode(Picture &picture);
     VAStatus wait_coded(Buffer &buffer, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
     VAStatus retain_decode_references(Picture &picture);
     VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
@@ -262,7 +267,7 @@ private:
     struct Encode {
         std::shared_ptr<EncodeSession> session;
         std::shared_ptr<Buffer> coded;
-        std::variant<NvencIdrParameters, HevcEncodeParameters, Vp9EncodeParameters> parameters;
+        std::variant<NvencIdrParameters, HevcEncodeParameters, Vp9EncodeParameters, JpegEncodeParameters> parameters;
         std::shared_ptr<Surface> reference;
     };
     struct Job {

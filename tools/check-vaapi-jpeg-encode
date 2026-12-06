@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR VA_CLIENT FFMPEG OBSERVER SDK_CAPTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+client=$(realpath -- "$2")
+ffmpeg=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+reference=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$client" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+run_traced()
+{
+    local name=$1 cursor status=0
+    shift
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" "$@" \
+        > "$name.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
+        exit 1
+    fi
+    if ((status)); then tail -40 "$name.log" >&2; exit "$status"; fi
+}
+for size in 320x240 854x480; do
+    width=${size%x*}
+    height=${size#*x}
+    name="$out/$size-client"
+    run_traced "$name" "$client" "$node" "$width" "$height" "$reference/$size.nv12" "$name.jpg"
+    test "$("$tools/count-engine-submits" 0xc0 "$name.drm.log")" -eq 1
+    cmp "$name.jpg" "$reference/$size-buffer-90.jpg"
+
+    "$ffmpeg" -nostdin -v error -f lavfi -i "testsrc2=size=$size:rate=24" \
+        -vf scale=out_range=full -frames:v 4 -pix_fmt nv12 -f rawvideo "$out/$size.nv12"
+    for huffman in 1 0; do
+        name="$out/$size-stock-$huffman"
+        run_traced "$name" "$ffmpeg" -nostdin -hide_banner -loglevel verbose -xerror \
+            -init_hw_device "vaapi=jpeg:$node" -filter_hw_device jpeg -f rawvideo -pixel_format nv12 \
+            -video_size "$size" -framerate 24 -color_range pc -i "$out/$size.nv12" \
+            -vf hwupload -c:v mjpeg_vaapi -global_quality 90 -color_range pc -jfif 1 -huffman "$huffman" \
+            -frames:v 4 -f mjpeg "$name.mjpg"
+        test "$("$tools/count-engine-submits" 0xc0 "$name.drm.log")" -eq 4
+        "$ffmpeg" -nostdin -v error -xerror -c:v mjpeg -i "$name.mjpg" -pix_fmt yuvj420p -f rawvideo "$name.yuv"
+        test "$(wc -c < "$name.yuv")" -eq "$((width * height * 3 / 2 * 4))"
+    done
+    cmp "$out/$size-stock-1.yuv" "$out/$size-stock-0.yuv"
+    python3 - "$out/$size-stock-1.mjpg" "$out/$size-stock-0.mjpg" "$out/$size-mixed.mjpg" <<'PY'
+from pathlib import Path
+import sys
+
+full, abbreviated, mixed = map(Path, sys.argv[1:])
+def frames(path, has_dht):
+    images = path.read_bytes().split(b"\xff\xd8")[1:]
+    if len(images) != 4:
+        raise SystemExit(f"{path}: incorrect JPEG picture count")
+    for image in images:
+        pos = 0
+        markers = set()
+        while pos < len(image) - 1:
+            if image[pos] != 0xff or pos + 4 > len(image):
+                raise SystemExit("invalid JPEG marker")
+            marker = image[pos + 1]
+            markers.add(marker)
+            if marker == 0xda:
+                break
+            length = int.from_bytes(image[pos + 2:pos + 4], "big")
+            if length < 2 or pos + 2 + length > len(image):
+                raise SystemExit("invalid JPEG marker length")
+            pos += 2 + length
+        if not {0xe0, 0xdb, 0xc0, 0xda}.issubset(markers) or (0xc4 in markers) != has_dht or not image.endswith(b"\xff\xd9"):
+            raise SystemExit("unexpected JPEG marker set")
+    return images
+ordinary = frames(full, True)
+short = frames(abbreviated, False)
+mixed.write_bytes(b"".join(b"\xff\xd8" + picture for picture in ordinary[:1] + short[1:]))
+PY
+    "$ffmpeg" -nostdin -v error -xerror -c:v mjpeg -i "$out/$size-mixed.mjpg" -pix_fmt yuvj420p -f rawvideo "$out/$size-mixed.yuv"
+    cmp "$out/$size-mixed.yuv" "$out/$size-stock-1.yuv"
+    sha256sum "$out/$size-client.jpg" "$out/$size-stock-1.mjpg" "$out/$size-stock-0.mjpg" "$out/$size-mixed.mjpg" >> "$out/manifest.txt"
+    printf '%s JPEG client matches SDK; stock full and abbreviated MJPEG decode identically\n' "$size"
+done

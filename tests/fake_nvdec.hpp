@@ -140,6 +140,10 @@ private:
             return 0;
         case DRM_IOCTL_TEGRA_CHANNEL_OPEN: {
             auto &value = *static_cast<drm_tegra_channel_open *>(data);
+            if (value.host1x_class == 0xc0) {
+                errno = ENODEV;
+                return -1;
+            }
             CHECK(value.host1x_class == 0xf0 || value.host1x_class == 0x21 || value.host1x_class == 0x5d);
             value.context = ++next_channel_;
             channels_[value.context] = value.host1x_class;
