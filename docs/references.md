@@ -778,3 +778,22 @@ execution and post-fence capture on the native path remain to be exercised.
 All 15 host tests passed, and the observer capture test passed with ASan and
 UBSan. The logs and the initial failing syscall trace are retained with the
 guarded runs.
+
+Reproduce the comparisons from the archived inputs with the checkout's
+`tools/check-native-keyframe-capture.py`. Set `native` to the archive's
+`final` directory, `vp8` to `vp8-offline-20261206T004947Z/verified`,
+and `vp9` to the 320×240 VP9 reference run's `capture` directory.
+
+```sh
+tools/check-native-keyframe-capture.py \
+    --vp8-trace "$native/vp8.drm.log" --vp8-ivf "$vp8/fixtures/vendor.ivf" \
+    --vp8-setup "$vp8/final-vp8-gate/vendor.setup" --vp8-seed "$vp8/seed.bin" \
+    --vp9-trace "$native/vp9.drm.log" --vp9-vendor "$vp9/vp9-8.drm.log" \
+    --vp9-manifest "$vp9/validated-keyframes.json"
+```
+
+The retained result is `final/native-keyframe-comparisons.json`. The verifier
+checks exact snapshot sizes and ties each payload to its gather method and
+relocation. `final/native-keyframe-negative.log` records rejection of seven
+mutations, including mismatched bindings, shortened padding, and a successful
+ioctl result contradicting the blocked submission.

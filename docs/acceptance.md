@@ -41,7 +41,11 @@ DMA-BUF identities. For native VP8 setup diagnostics, use
 Capture the setup, bounded stream and history ranges, and entropy seed before
 submission. For live runs, compare the selected writable ranges only after
 verified completion. In dry runs, deny Tegra submission ioctls and require every
-post-submit payload to be unavailable.
+post-submit payload to be unavailable. Use `tools/check-native-keyframe-capture.py`
+on the retained single-key-picture native traces to check the captured bytes and
+emit their hashes. The checker expects one observer-blocked submission and all
+expected post-submit records marked unavailable. Use the inherited
+`tools/block-tegra-submits.py` guard when generating fresh dry-run traces.
 
 ## Decode inventory
 
