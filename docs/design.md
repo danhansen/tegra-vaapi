@@ -182,6 +182,34 @@ when they complete. For VP9, a skipped picture invalidates the
 prediction chain even when a later picture only names unaffected
 slots. A known completed error permits key-frame recovery.
 
+## VP8 packet and firmware setup
+
+VP8 separates its uncompressed tag from the arithmetic-coded
+control partition. The parser bounds the control partition before
+reading its segmentation, loop-filter, quantizer and refresh fields.
+It uses the token count to read the external 24-bit length table
+and bounds each partition, including the last partition whose
+length is implicit. Keep the original bytes and size words when
+constructing the firmware input. Its byte zero is the start of
+the control partition, following a 10-byte key or 3-byte inter
+prefix. The VA slice's first partition count describes the control
+bytes remaining after VA client parsing. It cannot supply the
+complete control partition length from the packet tag.
+[VP8 packet specification](https://datatracker.ietf.org/doc/html/rfc6386) · [Libva VP8 slice interface](https://github.com/intel/libva/blob/master/va/va_dec_vp8.h)
+
+The C5B0 setup prototype packs a 192-byte picture record from the
+public struct and the published Tegra example. The candidate
+transport binds GOLDEN, ALTREF, LAST and current in that physical
+order. For the next logical reference map, apply the ALTREF
+copy before the GOLDEN copy, then refresh the signalled slots
+with the current picture. Keep the old logical references alive
+until the picture finishes successfully. Hidden pictures update
+reference state and suppress presentation. Use a persistent
+19,200-byte probability workspace with a 1,228-byte initial seed
+and separate history of 512 bytes per macroblock column. The
+Tegra194 relocation and writeback behavior remains to be measured.
+[Published Tegra VP8 implementation](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328565.html) · [libvpx reference commits](https://github.com/webmproject/libvpx/blob/main/vp8/decoder/onyxd_if.c#L204-L239)
+
 ## Implementation order
 
 1. Record the MMAPI traces and map public ABI declarations to observed values. Inventory the local kernel, engine classes and firmware. Establish a minimal direct job on both codec engines using generated inputs.

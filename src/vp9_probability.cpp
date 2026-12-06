@@ -1,5 +1,5 @@
 #include "vp9_probability.hpp"
-#include "vp9_bool.hpp"
+#include "vpx_bool.hpp"
 #include "vp9_header.hpp"
 
 #include <algorithm>
@@ -67,7 +67,7 @@ void pack_motion(Vp9ProbabilityTable &table)
     }
 }
 
-unsigned subexp(Vp9BoolDecoder &bits)
+unsigned subexp(VpxBoolDecoder &bits)
 {
     if (!bits.read())
         return bits.literal(4);
@@ -101,7 +101,7 @@ unsigned recenter(unsigned value, unsigned center)
     return center + value / 2;
 }
 
-void update(Vp9BoolDecoder &bits, std::byte &probability)
+void update(VpxBoolDecoder &bits, std::byte &probability)
 {
     if (!bits.read(252))
         return;
@@ -171,7 +171,7 @@ const Vp9ProbabilityTable &default_context()
     return table;
 }
 
-void update_motion(Vp9BoolDecoder &bits, Vp9ProbabilityTable &table, bool high_precision)
+void update_motion(VpxBoolDecoder &bits, Vp9ProbabilityTable &table, bool high_precision)
 {
     const auto visit = [&](unsigned start, unsigned count) {
         for (unsigned i = 0; i < count; ++i)
@@ -198,7 +198,7 @@ void update_motion(Vp9BoolDecoder &bits, Vp9ProbabilityTable &table, bool high_p
         }
 }
 
-void update_inter(Vp9BoolDecoder &bits, const Vp9Frame &frame, Vp9ForwardProbabilities &result)
+void update_inter(VpxBoolDecoder &bits, const Vp9Frame &frame, Vp9ForwardProbabilities &result)
 {
     auto &table = result.table;
     const auto visit = [&](unsigned start, unsigned count) {
@@ -408,7 +408,7 @@ Vp9ForwardProbabilities read_forward_header(const std::vector<std::byte> &packet
         table[903 + i] = static_cast<std::byte>(frame.segmented ? frame.segment_tree[i] : 0);
     for (unsigned i = 0; i < frame.segment_pred.size(); ++i)
         table[910 + i] = static_cast<std::byte>(frame.segmented ? frame.segment_pred[i] : 0);
-    Vp9BoolDecoder bits(packet, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
+    VpxBoolDecoder bits(packet, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
     bits.read(); // The parser validated the Boolean marker and transform mode.
     if (frame.quantizer || frame.y_dc || frame.uv_dc || frame.uv_ac) {
         const auto literal = bits.literal(2);
@@ -425,7 +425,7 @@ Vp9ForwardProbabilities read_forward_header(const std::vector<std::byte> &packet
         update(bits, table[skip + i]);
     if (!frame.is_intra())
         update_inter(bits, frame, result);
-    bits.finish();
+    bits.finish_vp9_header();
     return result;
 }
 

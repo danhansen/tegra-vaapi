@@ -1,5 +1,5 @@
 #include "vp9_header.hpp"
-#include "vp9_bool.hpp"
+#include "vpx_bool.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -55,7 +55,7 @@ private:
 
 unsigned read_transform_mode(const std::vector<std::byte> &bytes, const Vp9Frame &frame)
 {
-    Vp9BoolDecoder bools(bytes, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
+    VpxBoolDecoder bools(bytes, frame.header_bytes, frame.header_bytes + frame.compressed_bytes);
     if (bools.read())
         throw std::invalid_argument("invalid VP9 compressed header marker");
     if (!frame.quantizer && !frame.y_dc && !frame.uv_dc && !frame.uv_ac)

@@ -1,3 +1,4 @@
+#include "ivf.hpp"
 #include "nvdec_vp9.hpp"
 #include "vp9_header.hpp"
 #include "vp9_probability.hpp"
@@ -10,14 +11,6 @@
 #include <stdexcept>
 
 namespace {
-std::uint32_t packet_size(const std::array<unsigned char, 12> &header)
-{
-    std::uint32_t size = 0;
-    for (unsigned i = 0; i < 4; ++i)
-        size |= std::uint32_t(header[i]) << (8 * i);
-    return size;
-}
-
 void write_bytes(const std::byte *bytes, std::size_t size)
 {
     std::cout.write(reinterpret_cast<const char *>(bytes), size);
@@ -53,13 +46,7 @@ struct Hardware {
 int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr,
          const std::vector<std::byte> *rejected_packet = nullptr, bool dump_setup = false)
 {
-    std::ifstream stream(path, std::ios::binary);
-    std::array<char, 32> container{};
-    stream.read(container.data(), container.size());
-    if (!stream || std::string_view(container.data(), 8) != std::string_view("DKIF\0\0\x20\0", 8) ||
-        std::string_view(container.data() + 8, 4) != "VP90")
-        throw std::invalid_argument("expected an IVF VP9 file with a 32-byte header");
-
+    tegra::tools::IvfInput stream(path, "VP90");
     tegra::Vp9ForwardContexts contexts;
     tegra::Vp9ReferenceMap references{};
     std::optional<tegra::Vp9Frame> previous;
@@ -87,15 +74,8 @@ int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr
         }
         previous = std::move(frame);
     };
-    while (stream.peek() != std::char_traits<char>::eof()) {
-        std::array<unsigned char, 12> header{};
-        stream.read(reinterpret_cast<char *>(header.data()), header.size());
-        const auto size = packet_size(header);
-        if (!stream || !size || size > (1U << 26))
-            throw std::invalid_argument("invalid IVF packet header");
-        std::vector<std::byte> bytes(size);
-        if (!stream.read(reinterpret_cast<char *>(bytes.data()), bytes.size()))
-            throw std::invalid_argument("truncated IVF packet");
+    std::vector<std::byte> bytes;
+    while (stream.read(bytes)) {
         if (hardware) {
             for (const auto &picture : hardware->decoder.decode(bytes))
                 hardware->write_picture(picture);
@@ -123,7 +103,7 @@ int dump(const char *path, Hardware *hardware, std::ifstream *counters = nullptr
         }
         ++frames;
     }
-    if (!stream.eof() || !frames)
+    if (!frames)
         throw std::invalid_argument("could not read VP9 frames from IVF");
     if (counters && (counters->peek() != std::char_traits<char>::eof() || !counters->eof()))
         throw std::invalid_argument("VP9 counter file has extra data or a read error");

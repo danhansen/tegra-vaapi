@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    printf 'usage: %s ARCHIVED_VP8_MKV NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+archived=$(realpath -- "$1")
+out=$(realpath -m -- "$2")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+ffmpeg -version > "$out/ffmpeg.version"
+ffmpeg -nostdin -v error -xerror -i "$archived" -frames:v 12 -map 0:v:0 -c copy -f ivf "$out/vendor.ivf"
+
+base=(-nostdin -v error -xerror -f lavfi -i testsrc2=size=320x240:rate=24
+      -c:v libvpx -deadline good -threads:v 1)
+for slices in 1 2 4 8; do
+    ffmpeg "${base[@]}" -frames:v 12 -cpu-used 3 -g 12 -b:v 240k -slices:v "$slices" \
+        -f ivf "$out/tokens-$slices.ivf"
+done
+ffmpeg "${base[@]}" -frames:v 12 -cpu-used 3 -g 12 -b:v 240k -slices:v 4 \
+    -vf 'addroi=x=0:y=0:w=128:h=96:qoffset=-1/5' -f ivf "$out/segmented.ivf"
+
+alternate=(-frames:v 48 -cpu-used 2 -g 60 -b:v 220k -lag-in-frames 25 -auto-alt-ref 1 -slices:v 4
+           -passlogfile "$out/alternate-pass")
+ffmpeg "${base[@]}" "${alternate[@]}" -pass 1 -f null -
+ffmpeg "${base[@]}" "${alternate[@]}" -pass 2 "$out/alternate-source.mkv"
+# The hidden pictures can share timestamps with presented pictures. Use
+# unique container timestamps when remuxing to IVF without changing packets.
+ffmpeg -nostdin -v error -xerror -i "$out/alternate-source.mkv" -map 0:v:0 -c copy \
+    -bsf:v 'setts=dts=N:pts=N' -f ivf "$out/alternate.ivf"
+sha256sum "$out/"*.ivf > "$out/fixture.sha256"

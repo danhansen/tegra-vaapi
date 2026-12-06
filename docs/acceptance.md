@@ -58,6 +58,15 @@ qualification. Keep compressed-header-only VA inputs, fragments,
 resolution changes, incompatible slot generations, and failed
 dependencies in the broader acceptance matrix.
 
+The VP8 offline gate checks 1, 2, 4 and 8 token partitions,
+segmentation, hidden alternate references and malformed partition
+framing. It compares quantizer, visibility and refresh flags with
+independent libvpx controls and verifies the candidate setup bytes.
+After NVDEC recovery, capture the same vendor streams on Xavier,
+including writable probability and history regions, and compare
+a new direct decode with the retained software pixels before
+publishing a VA profile.
+
 ## Encode inventory
 
 | Family | Coverage required |

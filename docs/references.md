@@ -670,3 +670,35 @@ passes another 100 runs under each sanitizer build. The libva
 configuration check opens the AArch64 module and submits no
 NVDEC or VIC jobs. Hardware concurrency and recovery remain
 separate acceptance checks.
+
+### VP8 packet, entropy seed and setup evidence
+
+The archived 1280×720 VP8 clip contains one key and eleven
+inter pictures with one token partition per picture. Native
+FFmpeg and libvpx decodes both match the retained Xavier vendor
+output exactly. The vendor key's first partition is 4,508 bytes
+and the candidate firmware payload is 49,574 bytes. The first
+inter picture has 967 and 2,236 bytes respectively.
+
+`vp8-offline-20261206T004947Z/verified/` records 123 coded
+pictures and 120 presentations across seven streams. The
+offline gate covers all four partition counts, ROI-driven
+segmentation and three hidden alternate-reference pictures.
+It checks the quantizer, visibility and refresh mask against
+libvpx decoder controls, each encoded token length against
+its packet bytes, and both software outputs byte for byte.
+Malformed cases include an oversized token length, a truncated
+length table, a missing final partition and a partial IVF
+packet tag. All twelve host tests pass. The AArch64 parser
+and setup probe build, and the 24 segmented VP9 offline setup
+and probability records still match the vendor captures.
+
+The initial VP8 probability seed is imported from pinned
+libvpx tables and serialized with the public Tegra layout.
+Its SHA-256 is
+`d3d48e32ef906e45938497304b27e3640e27f2d964b02dfb620d682ac95e10f3`.
+For reproducibility, build `tools/vp8-libvpx-oracle.c` with
+libvpx development headers matching the runtime or the retained
+v1.17.0 headers. Use `tools/generate-vp8-fixtures` followed by
+`tools/check-vp8-offline.py`. No independent VP8 NVDEC command
+was submitted and no local Xavier VP8 gather is yet available.
