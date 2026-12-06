@@ -129,7 +129,7 @@ void make_intra_tables(std::byte *data, unsigned me, unsigned md, unsigned quant
     set_u16(data, quant + 82, 0x156);
 }
 
-void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes,
+void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes, unsigned chroma_pitch,
                 const NvencIdrParameters &parameters, unsigned idr_pic_id, unsigned frame)
 {
     const auto &headers = parameters.headers;
@@ -140,11 +140,13 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     set_le(data, 0, 0xc5b70006); // NVENC 7.0 picture ABI.
     for (const unsigned surface : {0x04, 0x24, 0x44}) {
         set_le(data, surface, (16 * width_mb(layout) - 1) | ((16 * height_mb(layout) - 1) << 16));
-        set_le(data, surface + 4, layout.stride | (layout.stride << 16));
+        set_le(data, surface + 4, layout.stride | (chroma_pitch << 16));
         set_le(data, surface + 28, 2); // Xavier GOB layout from the reference trace.
     }
     // This firmware writes slice data. Level signalling lives in the SPS.
-    set_le(data, 0x64, headers.profile_idc | (1U << 16) | (headers.poc_type << 18) |
+    const bool lossless = headers.lossless_444();
+    const unsigned chroma = lossless ? (1U << 31) | (3U << 16) : 1U << 16;
+    set_le(data, 0x64, headers.profile_idc | chroma | (headers.poc_type << 18) |
                        ((headers.frame_number_bits - 4) << 20) |
                        ((headers.poc_bits - 4) << 24) | (1U << 28));
     set_le(data, 0x68, (unsigned(headers.cabac()) << 8) |
@@ -152,20 +154,26 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
                        ((static_cast<unsigned>(static_cast<int>(headers.initial_qp) - 26) & 63) << 21));
     set_le(data, 0x6c, (unsigned(headers.deblocking) << 6) | (unsigned(headers.transform8x8) << 7));
     // Constant QP uses the I entry of the public PPS/RC controls.
-    set_le(data, 0x70, 2 | ((frame ? qp : 28U) << 8) | (30U << 16) | (qp << 24));
-    set_le(data, 0x74, 51U << 24);
-    set_le(data, 0x78, 0x03063333);
-    set_le(data, 0x7c, 286);
-    set_le(data, 0x80, 307);
-    set_le(data, 0x84, 256);
+    if (lossless) {
+        // The traced lossless setup disables rate control and leaves all QPs zero.
+        set_le(data, 0x70, 2);
+        set_le(data, 0x78, 0x03060000);
+    } else {
+        set_le(data, 0x70, 2 | ((frame ? qp : 28U) << 8) | (30U << 16) | (qp << 24));
+        set_le(data, 0x74, 51U << 24);
+        set_le(data, 0x78, 0x03063333);
+        set_le(data, 0x7c, 286);
+        set_le(data, 0x80, 307);
+        set_le(data, 0x84, 256);
+        set_le(data, 0x94, 1'000'000);
+        set_le(data, 0xa4, 7);
+        set_le(data, 0xa8, 0x6aa);
+        set_le(data, 0xb0, 0x8a);
+    }
     set_le(data, 0x88, 24U << 8);
     set_le(data, 0x8c, 2'560'000);
     set_le(data, 0x90, 2'560'000);
-    set_le(data, 0x94, 1'000'000);
     set_le(data, 0xa0, 8);
-    set_le(data, 0xa4, 7);
-    set_le(data, 0xa8, 0x6aa);
-    set_le(data, 0xb0, 0x8a);
     set_le(data, 0xb8, 0x10000);
     set_le(data, 0xbc, 0x10200);
 
@@ -197,7 +205,7 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     set_le(data, 0x1a8, (frame ? 0U : 3U << 2) | (1U << 4) | (unsigned(headers.cabac()) << 7));
     set_le(data, 0x1b4, 128); // Slice status follows the picture status.
 
-    make_intra_tables(data, me_table, md_table, quant_table, headers.transform8x8, headers.cabac());
+    make_intra_tables(data, me_table, md_table, quant_table, headers.transform8x8, headers.cabac() || lossless);
     set_le(data, slice_table, sizes.macroblocks | (qp << 19));
     set_le(data, slice_table + 8, (1U << 8) | (51U << 16));
     if (frame)
@@ -242,26 +250,30 @@ struct NvencH264::Workspace {
     std::array<std::unique_ptr<Buffer>, 2> me;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device,
-              const std::shared_ptr<const EngineChannel> &channel, const BlockLinear420 &layout)
+              const std::shared_ptr<const EngineChannel> &channel, const BlockLinear420 &layout,
+              std::size_t capacity, std::size_t uv_offset)
         : sizes(layout), config(device, channel, 2 * page, read), status(device, channel, page, write),
           packet(device, channel, align(sizes.packet_capacity, page), write),
           history(device, channel, align(sizes.history, page), write),
           rate_control(device, channel, page, write),
           colocated(device, channel, sizes.colocated, write),
-          tiled(std::make_shared<GemBuffer>(device, NvencH264::reconstruction_size(layout)))
+          tiled(std::make_shared<GemBuffer>(device, capacity))
     {
         // VIC writes the visible rectangle. Initialize coded padding once
         // so the encoder can also read the last partial macroblocks.
         const auto cpu = tiled->map_cpu();
-        std::fill_n(cpu.data(), layout.uv_offset, std::byte{16});
-        std::fill_n(cpu.data() + layout.uv_offset, tiled->size() - layout.uv_offset, std::byte{128});
+        std::fill_n(cpu.data(), uv_offset, std::byte{16});
+        std::fill_n(cpu.data() + uv_offset, tiled->size() - uv_offset, std::byte{128});
     }
 };
 
-NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height)
+NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, bool lossless_444)
     : device_(std::move(device)), channel_(open_encoder(device_)), sync_(device_->ioctl()),
       layout_(input_layout(width, height)),
-      workspace_(std::make_unique<Workspace>(device_, channel_, layout_))
+      layout_444_(lossless_444 ? std::optional{lossless_layout(width, height)} : std::nullopt),
+      workspace_(std::make_unique<Workspace>(device_, channel_, layout_,
+          layout_444_ ? reconstruction_size(*layout_444_) : reconstruction_size(layout_),
+          layout_444_ ? layout_444_->uv_offset : layout_.uv_offset))
 {
     if (sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVENC syncpoint is outside the supported gather range");
@@ -288,8 +300,23 @@ std::size_t NvencH264::reconstruction_size(const BlockLinear420 &layout)
     return layout.uv_offset + plane_bytes(layout.stride, align(layout.height, 16) / 2);
 }
 
+BlockLinear444 NvencH264::lossless_layout(unsigned width, unsigned height)
+{
+    if (!valid_extent(width, height))
+        throw std::invalid_argument("unsupported Xavier NVENC dimensions");
+    const auto coded_width = align(width, 16), coded_height = align(height, 16);
+    const auto pitch = align(coded_width, 64);
+    return {coded_width, coded_height, pitch, 2 * coded_width, 1,
+            plane_bytes(pitch, coded_height), Pixel444::nv24};
+}
+
+std::size_t NvencH264::reconstruction_size(const BlockLinear444 &layout)
+{
+    return layout.uv_offset + plane_bytes(layout.chroma_stride, layout.height);
+}
+
 NvencH264Result NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                             Nv12Layout source_layout,
+                                             NvencH264Source source_layout,
                                              const NvencIdrParameters &parameters,
                                              std::shared_ptr<GemBuffer> reconstruction)
 {
@@ -297,7 +324,7 @@ NvencH264Result NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> sou
 }
 
 NvencH264Result NvencH264::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                          Nv12Layout source_layout,
+                                          NvencH264Source source_layout,
                                           const NvencIdrParameters &parameters,
                                           std::shared_ptr<GemBuffer> reconstruction)
 {
@@ -305,19 +332,29 @@ NvencH264Result NvencH264::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> sourc
 }
 
 NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                        Nv12Layout source_layout,
+                                        NvencH264Source source_layout,
                                         const NvencIdrParameters &parameters,
                                         std::shared_ptr<GemBuffer> reconstruction, bool predicted)
 {
     const auto &layout = layout_;
     const auto &sizes = workspace_->sizes;
     const auto &headers = parameters.headers;
-    if (!source || source_layout.width < layout.width || source_layout.height < layout.height ||
-        source_layout.width > 16 * width_mb(layout) || source_layout.height > 16 * height_mb(layout) ||
+    const auto *full = std::get_if<Linear444>(&source_layout);
+    const auto *subsampled = std::get_if<Nv12Layout>(&source_layout);
+    if (!source || headers.lossless_444() != bool(layout_444_) || bool(full) != bool(layout_444_) ||
+        (full && (full->width != layout_444_->width || full->height != layout_444_->height ||
+                  full->format != Pixel444::nv24 || !headers.transform8x8 || parameters.qp)) ||
+        (subsampled && (subsampled->width < layout.width || subsampled->height < layout.height ||
+                        subsampled->width > 16 * width_mb(layout) || subsampled->height > 16 * height_mb(layout) ||
+                        !parameters.qp || parameters.qp > 51)) ||
         headers.width != layout.width || headers.height != layout.height ||
-        parameters.qp < 1 || parameters.qp > 51 ||
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
         throw std::invalid_argument("picture is outside the qualified H.264 encode configuration");
+    const auto extent = layout_444_ ? reconstruction_size(*layout_444_) : reconstruction_size(layout);
+    const auto y_bytes = layout_444_ ? layout_444_->luma_size() : layout.luma_size();
+    const auto uv_bytes = layout_444_ ? layout_444_->chroma_size() : layout.chroma_size();
+    const auto uv_offset = layout_444_ ? layout_444_->uv_offset : layout.uv_offset;
+    const auto uv_pitch = layout_444_ ? layout_444_->chroma_stride : layout.stride;
     auto header_bytes = h264_headers(headers, parameters.packed);
     std::vector<std::byte> output;
     if (!predicted) {
@@ -356,10 +393,10 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     auto &memory = *workspace_;
     if (!reconstruction) {
         if (!memory.private_reconstruction)
-            memory.private_reconstruction = std::make_shared<GemBuffer>(device_, reconstruction_size(layout));
+            memory.private_reconstruction = std::make_shared<GemBuffer>(device_, extent);
         reconstruction = memory.private_reconstruction;
     }
-    if (reconstruction == source || reconstruction->size() < reconstruction_size(layout))
+    if (reconstruction == source || reconstruction->size() < extent)
         throw std::invalid_argument("invalid H.264 reconstructed surface");
     auto reconstruction_use = reconstruction->access_.reserve();
     auto reconstructed = std::make_unique<ChannelMapping>(channel_, reconstruction, write);
@@ -378,12 +415,15 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     }
     if (memory.tiled->poisoned())
         throw std::logic_error("NVENC upload backing has an unresolved operation");
-    vic.tile_420(std::move(source), source_layout, memory.tiled, layout,
-                 VicRect{0, 0, layout.width - 1, layout.height - 1});
+    if (full)
+        vic.tile_444(std::move(source), *full, memory.tiled, *layout_444_);
+    else
+        vic.tile_420(std::move(source), *subsampled, memory.tiled, layout,
+                     VicRect{0, 0, layout.width - 1, layout.height - 1});
     auto input_use = memory.tiled->access_.reserve();
     auto input = std::make_unique<ChannelMapping>(channel_, memory.tiled, read);
     memory.status.fill(std::byte{0});
-    make_setup(memory.config, layout, sizes, parameters, idr, frame);
+    make_setup(memory.config, layout, sizes, uv_pitch, parameters, idr, frame);
 
     tegra::Gather gather(64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
@@ -395,20 +435,20 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     address(gather, 0x71c, memory.packet);
     address(gather, 0x720, memory.history);
     address(gather, 0x724, memory.rate_control);
-    address(gather, 0x734, input->range(0, layout.luma_size()), sector);
-    const auto chroma = input->range(layout.uv_offset, layout.chroma_size());
+    address(gather, 0x734, input->range(0, y_bytes), sector);
+    const auto chroma = input->range(uv_offset, uv_bytes);
     address(gather, 0x740, chroma, sector);
     address(gather, 0x744, chroma, sector);
     if (reference) {
         address(gather, 0x738, *memory.me[(frame - 1) & 1]);
         address(gather, 0x73c, *memory.me[frame & 1]);
-        address(gather, 0x400, reference->range(0, layout.luma_size()), sector);
-        address(gather, 0x440, reference->range(layout.uv_offset, layout.chroma_size()), sector);
+        address(gather, 0x400, reference->range(0, y_bytes), sector);
+        address(gather, 0x440, reference->range(uv_offset, uv_bytes), sector);
         address(gather, 0x728, frame & 1 ? memory.colocated : *memory.second_colocated);
     }
     address(gather, 0x72c, frame & 1 ? *memory.second_colocated : memory.colocated);
-    address(gather, 0x730, reconstructed->range(0, layout.luma_size()), sector);
-    address(gather, 0x74c, reconstructed->range(layout.uv_offset, layout.chroma_size()), sector);
+    address(gather, 0x730, reconstructed->range(0, y_bytes), sector);
+    address(gather, 0x74c, reconstructed->range(uv_offset, uv_bytes), sector);
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync_.id());
@@ -458,7 +498,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     // The qualified Xavier path reports low status word 2 for valid output.
     if (index != index_ || (code != 0 && code != 2) || type_and_slices != (predicted ? 0x10000U : 0x10003U) ||
         bits % 8 || bits / 8 < 5 || start || end != bits / 8 || end > sizes.packet_capacity ||
-        intra + inter != sizes.macroblocks || (!predicted && inter) || average_qp > 51)
+        intra + inter != sizes.macroblocks || (!predicted && inter) || average_qp > 51 || (full && average_qp))
         throw std::runtime_error("invalid NVENC packet status (index " + std::to_string(index) +
                                  ", status " + std::to_string(code) + ", bits " + std::to_string(bits) + ")");
 

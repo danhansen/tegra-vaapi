@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG HEADER_FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+native=$(realpath -- "$3")
+headers=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
+{
+    uname -r
+    "$native" -version
+    "$headers" -version
+    sha256sum "$probe" "$observer" "$native" "$headers"
+} > "$out/manifest.txt"
+
+for size in 320x240 854x480; do
+    name="$out/$size"
+    ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=$size:rate=24" \
+        -frames:v 8 -pix_fmt nv24 -f rawvideo "$name.input"
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    status=0
+    timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
+        "$probe" "$node" "$name.h264" --geometry "${size%x*}" "${size#*x}" 40 --lossless-444 \
+        "$name.input" --ip "$name.reconstructed" > "$name.probe.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
+        exit 1
+    fi
+    if ((status)); then
+        cat "$name.probe.log" >&2
+        exit "$status"
+    fi
+    "$native" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$name.h264" \
+        -pix_fmt nv24 -f rawvideo "$name.software"
+    cmp "$name.input" "$name.reconstructed"
+    cmp "$name.input" "$name.software"
+    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 8
+    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 16
+    "$headers" -nostdin -hide_banner -v info -xerror -i "$name.h264" -c copy -bsf:v trace_headers \
+        -f null - > "$name.headers.log" 2>&1
+    python3 - "$name.headers.log" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+lines = Path(sys.argv[1]).read_text()
+for field, expected in (
+    ('profile_idc', {244}), ('constraint_set3_flag', {0}), ('chroma_format_idc', {3}),
+    ('qpprime_y_zero_transform_bypass_flag', {1}), ('entropy_coding_mode_flag', {0}),
+    ('slice_qp_delta', {-26}),
+):
+    values = {int(x) for x in re.findall(rf' {field} +[01]+ = (-?\d+)', lines)}
+    if values != expected:
+        raise SystemExit(f'{field}: expected {expected}, found {values}')
+types = [int(x) for x in re.findall(r' slice_type +[01]+ = (\d+)', lines)]
+if types != [2] + [0] * 7:
+    raise SystemExit(f'expected one I and seven P slices, found {types}')
+PY
+    sha256sum "$name.input" "$name.h264" "$name.reconstructed" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
+    printf '%s lossless AVC source, NVENC reconstruction and software decode match across eight pictures\n' "$size"
+done

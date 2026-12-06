@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <mutex>
+#include <variant>
 #include <vector>
 
 namespace tegra {
@@ -24,10 +25,12 @@ struct NvencH264Result {
     unsigned intra_macroblocks, inter_macroblocks, average_qp;
 };
 
+using NvencH264Source = std::variant<Nv12Layout, Linear444>;
+
 class NvencH264 {
 public:
     explicit NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width = 320,
-                       unsigned height = 240);
+                       unsigned height = 240, bool lossless_444 = false);
     ~NvencH264();
 
     static constexpr unsigned min_width = 320, max_width = 1920;
@@ -37,25 +40,28 @@ public:
     static constexpr unsigned max_ip_frames = 128;
     static bool valid_extent(unsigned width, unsigned height);
     static BlockLinear420 input_layout(unsigned width = 320, unsigned height = 240);
+    static BlockLinear444 lossless_layout(unsigned width, unsigned height);
     static std::size_t reconstruction_size(const BlockLinear420 &layout);
+    static std::size_t reconstruction_size(const BlockLinear444 &layout);
     NvencH264Result encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                      Nv12Layout source_layout,
+                                      NvencH264Source source_layout,
                                       const NvencIdrParameters &parameters = {},
                                       std::shared_ptr<GemBuffer> reconstruction = {});
     NvencH264Result encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                    Nv12Layout source_layout,
+                                    NvencH264Source source_layout,
                                     const NvencIdrParameters &parameters,
                                     std::shared_ptr<GemBuffer> reconstruction);
 
 private:
     NvencH264Result encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                  Nv12Layout source_layout, const NvencIdrParameters &parameters,
+                                  NvencH264Source source_layout, const NvencIdrParameters &parameters,
                                   std::shared_ptr<GemBuffer> reconstruction, bool predicted);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint sync_;
     const BlockLinear420 layout_;
+    const std::optional<BlockLinear444> layout_444_;
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<ChannelMapping> pending_input_, pending_reconstruction_, pending_reference_;
     std::mutex mutex_;

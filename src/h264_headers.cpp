@@ -86,7 +86,9 @@ void validate_h264_headers(const H264Headers &headers)
     const auto width = headers.width;
     const auto height = headers.height;
     if (!width || !height || width > 4096 || height > 4096 || (width | height) % 2 ||
-        (!headers.baseline() && headers.profile_idc != 77 && !headers.high()) || ((headers.transform8x8 || headers.constrained_high) && !headers.high()) ||
+        (!headers.baseline() && headers.profile_idc != 77 && !headers.extended_syntax()) ||
+        (headers.transform8x8 && !headers.extended_syntax()) ||
+        (headers.constrained_high && !headers.high()) ||
         !headers.level || headers.level > 62 || (headers.poc_type != 0 && headers.poc_type != 2) ||
         headers.frame_number_bits < 4 ||
         headers.frame_number_bits > 16 || headers.poc_bits < 4 || headers.poc_bits > 16 ||
@@ -106,8 +108,8 @@ std::vector<std::byte> h264_headers(const H264Headers &headers)
     const auto height = headers.height;
     const auto mb_width = (width + 15) / 16;
     const auto mb_height = (height + 15) / 16;
-    const auto right = (mb_width * 16 - width) / 2;
-    const auto bottom = (mb_height * 16 - height) / 2;
+    const auto right = (mb_width * 16 - width) / headers.crop_unit();
+    const auto bottom = (mb_height * 16 - height) / headers.crop_unit();
     std::vector<std::byte> output;
     Rbsp sps;
     sps.bits(headers.profile_idc, 8);
@@ -115,11 +117,13 @@ std::vector<std::byte> h264_headers(const H264Headers &headers)
     sps.bits(headers.baseline() ? 0x40 : headers.constrained_high ? 0x0c : 0, 8);
     sps.bits(headers.level, 8);
     sps.ue(0); // SPS ID.
-    if (headers.high()) {
-        sps.ue(1);     // Chroma format 4:2:0.
+    if (headers.extended_syntax()) {
+        sps.ue(headers.lossless_444() ? 3 : 1);
+        if (headers.lossless_444())
+            sps.bit(false); // Code all colour components together.
         sps.ue(0);     // 8-bit luma.
         sps.ue(0);     // 8-bit chroma.
-        sps.bit(false); // No transform bypass.
+        sps.bit(headers.lossless_444()); // Transform bypass at QP zero.
         sps.bit(false); // Default scaling lists.
     }
     sps.ue(headers.frame_number_bits - 4);
@@ -160,7 +164,7 @@ std::vector<std::byte> h264_headers(const H264Headers &headers)
     pps.bit(headers.deblocking);
     pps.bit(false); // Constrained intra prediction.
     pps.bit(false); // Redundant pictures.
-    if (headers.high()) {
+    if (headers.extended_syntax()) {
         pps.bit(headers.transform8x8);
         pps.bit(false); // Default scaling lists.
         pps.se(0);      // Second chroma QP offset.

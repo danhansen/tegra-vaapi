@@ -150,9 +150,14 @@ void validate_sps(const std::vector<std::byte> &nal, H264Headers expected)
     if (expected.constrained_high)
         require((constraints & 0x0c) == 0x0c, "packed H.264 SPS omits Constrained High flags");
     require(bits.read(8) == expected.level && bits.ue() == 0, "packed H.264 SPS level or ID differs from VA");
-    if (expected.high())
-        require(bits.ue() == 1 && bits.ue() == 0 && bits.ue() == 0 && bits.read(2) == 0,
-                "unsupported packed H.264 High sample layout or scaling matrix");
+    if (expected.extended_syntax()) {
+        require(bits.ue() == (expected.lossless_444() ? 3U : 1U),
+                "unsupported packed H.264 chroma format");
+        if (expected.lossless_444())
+            require(bits.read(1) == 0, "unsupported packed H.264 separate colour planes");
+        require(bits.ue() == 0 && bits.ue() == 0 && bits.read(1) == unsigned(expected.lossless_444()) &&
+                bits.read(1) == 0, "unsupported packed H.264 bit depth, transform bypass or scaling matrix");
+    }
     require(bits.ue() + 4 == expected.frame_number_bits && bits.ue() == expected.poc_type,
             "packed H.264 frame or POC syntax differs from VA");
     if (expected.poc_type == 0)
@@ -170,7 +175,8 @@ void validate_sps(const std::vector<std::byte> &nal, H264Headers expected)
         require(!bits.ue(), "unsupported packed H.264 top crop");
         bottom = bits.ue();
     }
-    require(right * 2 == coded_width - expected.width && bottom * 2 == coded_height - expected.height,
+    require(right * expected.crop_unit() == coded_width - expected.width &&
+            bottom * expected.crop_unit() == coded_height - expected.height,
             "packed H.264 crop differs from VA");
     if (bits.read(1))
         read_vui(bits, expected);
@@ -190,7 +196,7 @@ void validate_pps(const std::vector<std::byte> &nal, const H264Headers &expected
     require(bits.read(1) == unsigned(expected.deblocking) && bits.read(2) == 0,
             "packed H.264 filtering or redundant picture syntax differs from VA");
     if (bits.more_rbsp())
-        require(expected.high() && bits.read(1) == unsigned(expected.transform8x8) &&
+        require(expected.extended_syntax() && bits.read(1) == unsigned(expected.transform8x8) &&
                 bits.read(1) == 0 && bits.se() == 0, "unsupported packed H.264 High PPS extension");
     else
         require(!expected.transform8x8, "missing packed H.264 8x8 transform flag");

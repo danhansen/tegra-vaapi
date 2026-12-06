@@ -494,3 +494,29 @@ Raw captures and independent frame hashes are under
 in the host's recognize-backend checkout. The SDK runs qualify the
 reference input and hardware configuration. The direct and VA paths
 require separate qualification.
+
+### AVC lossless 4:4:4 encoder evidence
+
+The Xavier SDK accepted NV24 and encoded eight pictures at 320×240
+and 854×480, split evenly across engine classes 0x21 and 0x22.
+Independent software decode matched every source sample. The
+captured setup selects chroma IDC 3 and transform bypass in word
+0x64, clears the CABAC bit and rate-control QPs, and retains the
+ordinary 0x002 block-layout word. All three AVC surface descriptors
+use a chroma byte pitch equal to twice the macroblock-aligned
+width. For 854×480 that is 1728 bytes, with an 896-byte luma pitch.
+The submit binds the interleaved UV plane at both source methods,
+as in AVC 4:2:0.
+
+The direct encoder uses engine class 0x21 and writes High 4:4:4
+Predictive SPS/PPS with transform bypass and CAVLC at QP zero.
+Its I/P stream leaves constraint set 3 clear. The SDK trace sets
+that intra-only constraint even though the SDK emits P slices.
+One-sample conformance crop units retain the exact visible 4:4:4
+dimensions. Both direct reconstructions and software-decoded
+streams matched their NV24 input at both tested sizes.
+
+Reference inputs, raw firmware captures, slice-header logs and
+hashes are stored under
+`state/vaapi-tegra-review/nvenc-avc-444-lossless-20261206T042131Z`
+in the host's recognize-backend checkout.

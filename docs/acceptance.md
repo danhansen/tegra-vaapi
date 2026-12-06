@@ -186,6 +186,13 @@ and reconstructions. Run `va-h264-packed-xavier DRM_NODE
 the application-provided constraint flags, and independently
 decode the resulting IDR and P picture.
 
+Run `tools/check-nvenc-h264-lossless` for direct AVC High 4:4:4
+Predictive. Verify one I and seven P pictures, profile 244, CAVLC,
+QP zero and transform bypass at 320×240 and cropped 854×480. The
+NV24 source, NVENC reconstruction and independent software decode
+must match byte for byte. VA-API profile negotiation and encoding
+require a separate client test.
+
 Run `tools/capture-nvenc-hevc-444` with the instrumented SDK
 `video_encode` binary that accepts NV24 and P410, the Xavier MMAPI
 libraries, and an FFmpeg binary with the native HEVC decoder. Pass a new
