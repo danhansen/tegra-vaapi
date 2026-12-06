@@ -28,7 +28,7 @@ families** and all four listed encode families.
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. The experimental build verifies Main and High CQP B pictures through cropped and full 4K, and High B pictures at 4K60 in CBR and VBR. Lossless 4:4:4 has a separate geometry and codec gate. |
 | HEVC encode | Default I/P, experimental B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
-| VP9 encode | Default | Profile 0 NV12 I/P at 320×240 and 854×480. The coded surface bounds extend to 896×512. Wider shapes, other rate modes, and the hardware's published 4K extent need qualification. |
+| VP9 encode | Default | Profile 0 NV12 I/P at fixed Q index 80 through 3840×2160. Coded height can reach 2176. Other rate modes still need qualification. |
 
 MPEG-1, MPEG-2 and VC-1 have additional evidence outside the six
 decode families in this count. MPEG-2 Main uses the experimental
@@ -837,3 +837,12 @@ For each encode test use a software decoder to confirm independent playback, fra
 - Verify every required combination with tool output and a results manifest. Any uncovered cases remain in the matrix until exercised or classified with evidence.
 
 Classify each unavailable case by the lowest proven limiting layer. Distinguish silicon or firmware limitations, kernel exposure, VA-API representation, FFmpeg negotiation, incomplete driver translation and missing fixtures. A row that is absent from the driver's advertised capabilities proves only what this driver exposes.
+
+For VP9 CQP at larger resolutions, use `tools/capture-nvenc-vp9`
+with 1024×768, 1280×720, 1920×1080 and 3840×2160 fixtures,
+then run `tools/check-nvenc-vp9-keyframe --ip` and
+`tools/check-vaapi-vp9-encode` with those sizes. Verify the SDK
+geometry and probability seed, guard the VIC upload, and compare
+the hardware and software reconstructions. Require two four-picture
+GOPs and exact visible dimensions in every stream. Exercise the VA encode
+entry point via the libva client and stock FFmpeg.

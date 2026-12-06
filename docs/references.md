@@ -2851,5 +2851,23 @@ The ME buffers at 0x738 and 0x73c match page-rounded
 Edge and mode-data allocations match page-rounded 320 and
 5376 bytes per superblock. The coded extent, luma pitch and
 history also follow the existing superblock-aligned layout.
-These are vendor observations. Independent VP9 encode at the
-wider sizes still needs guard, output and reconstruction checks.
+These observations determine the independent workspace sizes.
+
+The SDK rounds the declared edge-buffer length at 0x328 to
+256 bytes. Additional captures at 2560×1440 and 3200×1800
+in `nvenc-vp9-count-width-20261206/` identify the 14-bit
+superblock-derived field at 0xa00. Those boundary cases and
+the initial four wider cases match the independent setup with
+submissions blocked, after accounting for the SDK's chosen
+rate and quantizer fields. The probability seed and guarded
+VIC geometry match the vendor.
+
+`nvenc-vp9-wide-20261206/` records live direct NV12 CQP,
+libva-client, and stock FFmpeg runs at all four wider sizes.
+Every direct and libva-client reconstruction matches software
+byte for byte in display order. Stock FFmpeg decodes every
+picture in the two four-picture GOPs at each visible size.
+The direct inter-picture scratch allocations match the SDK.
+The VA coded bounds are 3840×2176. The existing 320×240
+and 854×480 cases and all 22 host tests pass. No tested run
+logged a media fault.

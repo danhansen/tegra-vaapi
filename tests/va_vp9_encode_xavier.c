@@ -64,7 +64,7 @@ int main(int argc, char **argv)
 {
     CHECK(argc == 7);
     const unsigned width = atoi(argv[2]), height = atoi(argv[3]);
-    CHECK((width == 320 && height == 240) || (width == 854 && height == 480));
+    CHECK(width >= 320 && width <= 3840 && height >= 240 && height <= 2160 && (width | height) % 2 == 0);
     const struct geometry g = {width, height, (width + 63) & ~63U, (height + 63) & ~63U};
     FILE *input = fopen(argv[4], "rb"), *stream = fopen(argv[5], "wb"), *raw = fopen(argv[6], "wb");
     CHECK(input && stream && raw);

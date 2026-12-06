@@ -32,17 +32,18 @@ unsigned ceil_log2(unsigned value)
 }
 
 struct Geometry {
-    unsigned width, height, sb, luma, chroma, capacity, history, motion;
+    unsigned width, height, sb, luma, chroma, capacity, history, motion, me;
 };
 
 Geometry geometry(unsigned width, unsigned height)
 {
-    // The first direct submission uses the two verified workspace geometries.
     if (!NvencVp9::supports_extent(width, height))
         throw std::invalid_argument("unqualified Xavier VP9 encode dimensions");
     const unsigned w = align(width, 64), h = align(height, 64);
+    const auto mb_rows_with_border = h / 16 + 1;
     return {w, h, w * h / 4096, align(w * h, plane_alignment), align(w * h / 2, plane_alignment),
-            3 * w * h, 192 * (w / 16) * (h / 16 + 1), w == 320 ? 8192U : 32768U};
+            3 * w * h, 192 * (w / 16) * mb_rows_with_border, align(w * mb_rows_with_border, page),
+            align(align(w / 16 + 1, 16) * mb_rows_with_border, page)};
 }
 
 void put(NvencVp9Setup &setup, unsigned offset, unsigned value)
@@ -146,11 +147,12 @@ static NvencVp9Setup picture_setup(unsigned width, unsigned height, unsigned fra
     for (unsigned offset = 0x2f4; offset <= 0x310; offset += 4)
         put(data, offset, 0x78da);
     put(data, 0x324, g.capacity);
-    put(data, 0x328, 320 * g.sb);
+    put(data, 0x328, align(320 * g.sb, 256));
     put(data, 0x32c, 1024 * g.sb);
     put(data, 0x330, 1024 * g.sb);
     put(data, 0x400, (quantizer << 17) | (4 * g.sb));
-    put(data, 0xa00, 12 * g.sb << 16);
+    // Xavier stores this superblock-derived count in a packed 14-bit field.
+    put(data, 0xa00, ((12 * g.sb) & 0x3fffU) << 16);
 
     // Key-picture search, mode decision and quantization table controls.
     constexpr std::pair<unsigned, unsigned> tables[] = {
@@ -221,7 +223,7 @@ struct NvencVp9::Workspace {
           counters(device, channel, 16384), probabilities(device, channel, page, read),
           edge(device, channel, align(320 * geom.sb, page)),
           segments_a(device, channel, 1024 * geom.sb), segments_b(device, channel, 1024 * geom.sb),
-          mode_data(device, channel, align(5376 * geom.sb, page)), me_a(device, channel, page), me_b(device, channel, page)
+          mode_data(device, channel, align(5376 * geom.sb, page)), me_a(device, channel, geom.me), me_b(device, channel, geom.me)
     {
         if (sync.id() >= 1024)
             throw std::invalid_argument("incompatible Xavier VP9 encode syncpoint");
@@ -236,7 +238,8 @@ NvencVp9::~NvencVp9() = default;
 
 bool NvencVp9::supports_extent(unsigned width, unsigned height)
 {
-    return (width == 320 && height == 240) || (width == 854 && height == 480);
+    return width >= min_width && width <= max_width && height >= min_height && height <= max_height &&
+           (width | height) % 2 == 0;
 }
 
 NvencVp9Picture NvencVp9::encode_keyframe(Vic42 &vic, std::shared_ptr<GemBuffer> source,

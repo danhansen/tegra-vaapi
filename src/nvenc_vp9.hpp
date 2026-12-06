@@ -10,7 +10,7 @@ namespace tegra {
 
 using NvencVp9Setup = std::array<std::byte, 4096>;
 
-// The first verified mode uses NV12 and one visible Profile 0 keyframe.
+// Build the encoder setup for a visible NV12 Profile 0 key picture.
 NvencVp9Setup nvenc_vp9_key_setup(unsigned width, unsigned height);
 
 struct NvencVp9Picture {
@@ -24,6 +24,8 @@ public:
     explicit NvencVp9(std::shared_ptr<const DrmDevice> device);
     ~NvencVp9();
 
+    static constexpr unsigned min_width = 320, min_height = 240;
+    static constexpr unsigned max_width = 3840, max_height = 2160, max_coded_height = 2176;
     static bool supports_extent(unsigned width, unsigned height);
 
     NvencVp9Picture encode_keyframe(Vic42 &vic, std::shared_ptr<GemBuffer> source,

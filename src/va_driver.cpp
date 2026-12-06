@@ -571,8 +571,8 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
         attribute(VASurfaceAttribMinWidth, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_width : encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg4 ? NvdecMpeg2::mpeg4_min_width : mpeg2 ? NvdecMpeg2::min_width : vp9 ? NvdecVp9::min_width : vp8 ? NvdecVp8::min_width : vc1 ? vc1_min_width : decode ? h264_min_width : 16),
         attribute(VASurfaceAttribMinHeight, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_height : encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg4 ? NvdecMpeg2::mpeg4_min_height : mpeg2 ? NvdecMpeg2::min_height : vp9 ? NvdecVp9::min_height : vp8 ? NvdecVp8::min_height : vc1 ? vc1_min_height : decode ? h264_min_height : 16),
-        attribute(VASurfaceAttribMaxWidth, get, jpeg ? jpeg_max_extent : vp9_encode ? 896 : encode && hevc ? NvencHevc::max_width(hevc_444) : encode ? NvencH264::max_width(h264_lossless) : hevc ? (hevc_uhd ? NvdecHevc::max_width : NvdecHevc::narrow_max_width) : vp9 ? NvdecVp9::max_width : vp8 ? NvdecVp8::max_width : mpeg4 || mpeg2 ? NvdecMpeg2::max_width : vc1 ? vc1_max_width : decode ? (mvc ? h264_narrow_max_width : h264_max_width) : max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, jpeg ? jpeg_max_extent : vp9_encode ? 512 : encode && hevc ? NvencHevc::max_coded_height(hevc_444) : encode ? NvencH264::max_coded_height(h264_lossless) : hevc ? (hevc_uhd ? NvdecHevc::max_coded_height : NvdecHevc::narrow_max_height) : vp9 ? NvdecVp9::max_height : vp8 ? NvdecVp8::max_height : mpeg4 || mpeg2 ? NvdecMpeg2::max_height : vc1 ? vc1_max_height : decode ? (mvc ? h264_narrow_max_height : h264_max_height) : max_extent),
+        attribute(VASurfaceAttribMaxWidth, get, jpeg ? jpeg_max_extent : vp9_encode ? NvencVp9::max_width : encode && hevc ? NvencHevc::max_width(hevc_444) : encode ? NvencH264::max_width(h264_lossless) : hevc ? (hevc_uhd ? NvdecHevc::max_width : NvdecHevc::narrow_max_width) : vp9 ? NvdecVp9::max_width : vp8 ? NvdecVp8::max_width : mpeg4 || mpeg2 ? NvdecMpeg2::max_width : vc1 ? vc1_max_width : decode ? (mvc ? h264_narrow_max_width : h264_max_width) : max_extent),
+        attribute(VASurfaceAttribMaxHeight, get, jpeg ? jpeg_max_extent : vp9_encode ? NvencVp9::max_coded_height : encode && hevc ? NvencHevc::max_coded_height(hevc_444) : encode ? NvencH264::max_coded_height(h264_lossless) : hevc ? (hevc_uhd ? NvdecHevc::max_coded_height : NvdecHevc::narrow_max_height) : vp9 ? NvdecVp9::max_height : vp8 ? NvdecVp8::max_height : mpeg4 || mpeg2 ? NvdecMpeg2::max_height : vc1 ? vc1_max_height : decode ? (mvc ? h264_narrow_max_height : h264_max_height) : max_extent),
     };
     constexpr std::array<SurfaceFormat, 8> candidates{
         Pixel420::nv12, Pixel420::p010, Pixel420::p012, Pixel444::nv24, Pixel444::p410,
@@ -700,8 +700,8 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         const bool hevc = encode ? hevc_profile(selected->profile) : hevc_decode_profile(selected->profile);
         const bool vp9_encode = encode && selected->profile == VAProfileVP9Profile0;
-        if (vp9_encode && !NvencVp9::supports_extent(width, height) &&
-            !((width == 320 && height == 256) || (width == 896 && height == 512)))
+        if (vp9_encode && !NvencVp9::supports_extent(width,
+                height == static_cast<int>(NvencVp9::max_coded_height) ? NvencVp9::max_height : unsigned(height)))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         const bool h264_lossless = selected->profile == h264_high444_profile;
         if (encode && !hevc && !vp9_encode && (width < static_cast<int>(NvencH264::min_width) ||
