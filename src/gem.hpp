@@ -5,9 +5,15 @@
 
 #include <atomic>
 #include <cstddef>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <utility>
 
 namespace tegra {
+
+class GemBuffer;
 
 class DrmDevice {
 public:
@@ -27,6 +33,15 @@ private:
     Ioctl ioctl_;
     const bool allow_nvmap_ = true;
     mutable std::atomic<bool> prefer_nvmap_{false};
+
+    using PrimeIdentity = std::pair<std::uint64_t, std::uint64_t>;
+    struct PrimeEntry {
+        std::weak_ptr<GemBuffer> buffer;
+        const GemBuffer *owner = nullptr;
+        std::uint32_t handle = 0;
+    };
+    mutable std::mutex prime_mutex_;
+    mutable std::map<PrimeIdentity, PrimeEntry> prime_buffers_;
 };
 
 class GemBuffer : public std::enable_shared_from_this<GemBuffer> {
@@ -56,8 +71,13 @@ public:
     bool poisoned() const { return access_.poisoned(); }
     CpuMap map_cpu() { return CpuMap(shared_from_this()); }
     std::size_t size() const { return size_; }
+    static std::shared_ptr<GemBuffer> import_dma_buf(std::shared_ptr<const DrmDevice> device, int fd);
+    // Returns a new close-on-exec descriptor owned by the caller.
+    int export_dma_buf();
 
 private:
+    struct ImportTag {};
+    GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, ImportTag);
     friend class ChannelMapping;
     friend class Vic42;
     friend class NvdecH264;
@@ -74,6 +94,7 @@ private:
     int dma_buf_ = -1;
     void *mapping_ = nullptr;
     BackingAccess access_;
+    std::optional<DrmDevice::PrimeIdentity> prime_identity_;
 };
 
 class EngineChannel {

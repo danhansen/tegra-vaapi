@@ -61,6 +61,13 @@ limit cases and the integrated, concurrency and failure tests.
 | Buffer and sync | Linear NV12 and P010/P012 transfer when exposed, pitch and crop of odd/even sizes as applicable, PRIME import/export plane offsets and modifiers, multibuffer layouts if advertised, CPU cache ownership, finish/error/timeout, no reuse after a watchdog timeout, repeat startup, two simultaneous contexts, independently imported aliases, and VIC/codec workloads. Hold a fake fence pending, queue a second picture and poll with timeout zero before delivering both completions. Simulate a job accepted by the kernel whose submit ioctl reports an error. |
 | Video processing | NV12 scaling and rotations, aspect ratio, crop, padded planes, BT.601/BT.709 and full/limited range. Verify against known patterns. HDR metadata and supported-depth surfaces must survive processing to the CPU tone-map fallback. |
 
+For the GEM PRIME lifetime gate, run `tegra-prime-nv12 DRM_RENDER_NODE`
+under the submit guard and then live on Xavier. Require duplicate
+descriptors to resolve to one backing with a shared CPU reservation.
+Keep the exported descriptors open after dropping the original
+wrappers, reimport them, and check every visible NV12 byte after
+one VIC copy. Retain the PRIME and DMA-BUF synchronization trace.
+
 The host `tegra-nvdec-faults` test checks a successful reference
 followed by an untouched picture status for all three NVDEC codecs.
 It also covers submit failure after possible acceptance, wait timeout,

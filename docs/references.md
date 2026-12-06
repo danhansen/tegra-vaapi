@@ -3024,3 +3024,29 @@ remains a separate test.
 The healthy control in `healthy/` passed all five HLS seek
 and EOF cases and the full 336-picture progressive response.
 The initial AVC parameter sets match the first encoded sample.
+
+### PRIME GEM ownership and linear NV12 copy
+
+`prime-ownership-20261206/` records `tegra-prime-nv12` on
+Xavier. The probe exports the GEM with a close-on-exec DMA-BUF
+descriptor and confirms that both the original descriptor and
+a duplicate import to the same userspace backing. Attempting
+a second CPU reservation through an alias reports busy.
+The descriptor remains usable after the original GEM wrapper
+has been released. Reimported source and destination buffers
+complete a VIC job, and CPU readback matches every visible
+NV12 byte. The blocked run records zero successful VIC jobs.
+The live run records one and no media faults.
+
+The registry keys DMA-BUF identity by device and inode within
+a DRM file. Repeated live imports retain one GEM owner and
+the same reservation state. If a fresh import overtakes the
+final old wrapper's destructor, the registry transfers the
+kernel-handle close responsibility under the same lock.
+The descriptor pins storage separately from VA or GEM object
+lifetime. The syscall trace records the real PRIME calls
+and successful DMA-BUF CPU synchronization.
+[Linux DRM memory management](https://docs.kernel.org/gpu/drm-mm.html)
+
+VA surface descriptor validation, format exposure and external
+plane layouts still require a separate acceptance check.

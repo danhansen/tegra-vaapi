@@ -12,6 +12,7 @@
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace tegra {
@@ -105,6 +106,19 @@ bool import_nvmap(const Ioctl &drm, std::size_t size, std::uint32_t &handle, voi
     mapping = address;
     dma_buf = std::exchange(buffer.dma_buf, -1);
     return true;
+}
+
+struct PrimeFd {
+    int value;
+    ~PrimeFd() { if (value >= 0) close(value); }
+};
+
+auto prime_identity(int fd)
+{
+    struct stat info{};
+    if (fstat(fd, &info) < 0)
+        fail("identify Tegra DMA-buf");
+    return std::pair{static_cast<std::uint64_t>(info.st_dev), static_cast<std::uint64_t>(info.st_ino)};
 }
 
 int sync_cpu(int fd, std::uint64_t phase) noexcept
@@ -204,10 +218,99 @@ GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, 
     }
 }
 
+GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, ImportTag)
+    : device_(std::move(device)), size_(size) {}
+
+std::shared_ptr<GemBuffer> GemBuffer::import_dma_buf(std::shared_ptr<const DrmDevice> device, int fd)
+{
+    PrimeFd owned{fcntl(fd, F_DUPFD_CLOEXEC, 0)};
+    if (owned.value < 0)
+        fail("duplicate Tegra DMA-buf");
+    const auto identity = tegra::prime_identity(owned.value);
+    const auto size = lseek(owned.value, 0, SEEK_END);
+    if (size <= 0 || static_cast<std::uint64_t>(size) > std::numeric_limits<std::size_t>::max())
+        throw std::invalid_argument("invalid Tegra DMA-buf size");
+
+    auto imported = std::shared_ptr<GemBuffer>(new GemBuffer(device, size, ImportTag{}));
+    std::lock_guard lock(device->prime_mutex_);
+    const auto [entry, inserted] = device->prime_buffers_.try_emplace(identity);
+    if (auto existing = entry->second.buffer.lock())
+        return existing;
+
+    const auto &ioctl = device->ioctl();
+    drm_prime_handle prime{};
+    prime.fd = owned.value;
+    if (ioctl(DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime) < 0) {
+        const auto error = errno;
+        if (inserted)
+            device->prime_buffers_.erase(entry);
+        throw std::system_error(error, std::generic_category(), "import Tegra DMA-buf");
+    }
+    auto *mapping = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, owned.value, 0);
+    if (mapping == MAP_FAILED) {
+        const auto error = errno;
+        // A dying alias can still own this handle until it takes prime_mutex_.
+        if (inserted || prime.handle != entry->second.handle)
+            close_handle(ioctl, prime.handle);
+        if (inserted)
+            device->prime_buffers_.erase(entry);
+        throw std::system_error(error, std::generic_category(), "map Tegra DMA-buf");
+    }
+
+    imported->mapping_ = mapping;
+    imported->handle_ = prime.handle;
+    imported->dma_buf_ = std::exchange(owned.value, -1);
+    imported->prime_identity_ = identity;
+    entry->second = {imported, imported.get(), prime.handle};
+    return imported;
+}
+
+int GemBuffer::export_dma_buf()
+{
+    const auto use = access_.reserve();
+    PrimeFd exported{-1};
+    if (dma_buf_ < 0) {
+        drm_prime_handle prime{};
+        prime.handle = handle_;
+        prime.flags = DRM_CLOEXEC | DRM_RDWR;
+        if (device_->ioctl()(DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime) < 0)
+            fail("export Tegra GEM DMA-buf");
+        exported.value = prime.fd;
+    }
+    const auto fd = dma_buf_ >= 0 ? dma_buf_ : exported.value;
+    const auto identity = tegra::prime_identity(fd);
+    PrimeFd caller{fcntl(fd, F_DUPFD_CLOEXEC, 0)};
+    if (caller.value < 0)
+        fail("duplicate exported Tegra DMA-buf");
+    std::lock_guard lock(device_->prime_mutex_);
+    const auto [entry, inserted] = device_->prime_buffers_.try_emplace(identity);
+    if (!inserted && entry->second.owner != this)
+        throw std::logic_error("Tegra GEM DMA-buf already has an alias owner");
+    entry->second = {shared_from_this(), this, handle_};
+    prime_identity_ = identity;
+    if (dma_buf_ < 0)
+        dma_buf_ = std::exchange(exported.value, -1);
+    return std::exchange(caller.value, -1);
+}
+
 GemBuffer::~GemBuffer()
 {
-    munmap(mapping_, size_);
-    close_handle(device_->ioctl(), handle_);
+    if (mapping_)
+        munmap(mapping_, size_);
+    if (handle_) {
+        if (prime_identity_) {
+            std::lock_guard lock(device_->prime_mutex_);
+            const auto entry = device_->prime_buffers_.find(*prime_identity_);
+            const bool transferred = entry != device_->prime_buffers_.end() &&
+                entry->second.owner != this && entry->second.handle == handle_;
+            if (entry != device_->prime_buffers_.end() && entry->second.owner == this)
+                device_->prime_buffers_.erase(entry);
+            if (!transferred)
+                close_handle(device_->ioctl(), handle_);
+        } else {
+            close_handle(device_->ioctl(), handle_);
+        }
+    }
     if (dma_buf_ >= 0)
         close(dma_buf_);
 }
