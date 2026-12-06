@@ -13,6 +13,11 @@ PROFILES = {
     "mpeg4": {2: 0x0001, 3: 0x0001},  # Simple and Advanced Simple/NV12.
     "vp8": {14: 0x0001},
     "vp9": {19: 0x0001, 21: 0x0100},  # VP9 Profile 0/NV12 and Profile 2/P010.
+    "unsupported": {
+        20: 0, 22: 0,              # VP9 Profile 1 and 3.
+        24: 0, 25: 0, 28: 0,       # HEVC Main 422 10/12 and Main 444 12.
+        32: 0,                     # AV1 Profile 0.
+    },
 }
 VLD = 1
 ENC_SLICE = 6
@@ -96,7 +101,7 @@ def configure(driver, device, enabled, codec, p012):
             if enabled and (status or attribute.value != target):
                 raise RuntimeError(f"wrong VA render-target format for profile {profile}")
             if not enabled and status != missing_status:
-                raise RuntimeError(f"default driver accepted profile {profile}")
+                raise RuntimeError(f"driver accepted unsupported profile {profile}")
             config = c_uint()
             status = va.vaCreateConfig(display, profile, VLD, None, 0, byref(config))
             if enabled:
@@ -109,7 +114,7 @@ def configure(driver, device, enabled, codec, p012):
                 finally:
                     va.vaDestroyConfig(display, config)
             elif status != missing_status:
-                raise RuntimeError(f"default driver created profile {profile}")
+                raise RuntimeError(f"driver created unsupported profile {profile}")
     finally:
         if initialized:
             va.vaTerminate(display)
@@ -117,7 +122,10 @@ def configure(driver, device, enabled, codec, p012):
     labels = (name for bit, name in ((0x0001, "NV12"), (0x0100, "P010"), (0x1000, "P012"))
               if any(mask & bit for mask in formats.values()))
     active = "enabled with " + "/".join(labels)
-    print(f"VA {codec.upper()} decode profiles {active if enabled else 'disabled by default'}")
+    if codec == "unsupported":
+        print("VA rejects VP9 Profile 1/3, HEVC Main 422 10/12 and Main 444 12, and AV1 Profile 0")
+    else:
+        print(f"VA {codec.upper()} decode profiles {active if enabled else 'disabled by default'}")
 
 
 def main():
@@ -128,6 +136,8 @@ def main():
     parser.add_argument("--codec", choices=tuple(PROFILES), default="vp9")
     parser.add_argument("--p012", action="store_true", help="expect P012 in the VP9 Profile 2 format mask")
     args = parser.parse_args()
+    if args.codec == "unsupported" and args.expected != "off":
+        parser.error("unsupported profiles can only be checked for absence")
     configure(args.driver_directory, args.device, args.expected == "on", args.codec, args.p012)
 
 

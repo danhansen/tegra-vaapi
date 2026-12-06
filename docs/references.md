@@ -1869,3 +1869,39 @@ against software on the other frames are also present in the
 raw NVIDIA output. The progressive 320×240 vendor gate and
 all host tests passed.
 [FFmpeg's Tegra MPEG-4 setup reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328559.html) · [NVIDIA block-linear sector addressing](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/a/0/8/a0808d84bcb2524b5ee54ddea208b294887cd42e.pdf#page=245)
+
+
+### Validation of unadvertised profiles and real playback fallback
+
+`profile-fallback/` retains the generated source streams, guarded
+libva traces, frame hashes, binary hashes, and isolated Go-VOD
+playback outputs. The tested driver enables Main12, VP9 Profile 0/2
+and the other optional decode profiles. Direct libva queries and
+VLD configuration requests confirm that HEVC Main 422 10/12 and
+Main 444 12, VP9 Profile 1/3 and AV1 Profile 0 remain unavailable.
+
+| Source | FFmpeg behavior with VA-API requested |
+|---|---|
+| HEVC 4:2:2 at 8, 10 and 12 bits | Rejected the VA codec profile and returned 12 software frames per input |
+| HEVC 4:4:4 at 12 bits | Rejected the VA codec profile and returned 12 software frames |
+| VP9 Profile 1 at 8-bit 4:2:2 and 4:4:4 | Selected software directly and returned 12 frames per input |
+| VP9 Profile 3 at 10 and 12-bit 4:2:2 and 4:4:4 | Selected software directly and returned 12 frames per input |
+| AV1 Profile 0 | VA request returned ENOSYS and no frames. An explicit dav1d retry matched libaom on all 12 frames |
+
+Every software output preserved the source pixel format and
+matched the software-only comparison in frame hashes and
+timestamps. None of these guarded requests reached an engine
+submission. The HEVC 4:2:2 outcome complements the actual
+Xavier firmware evidence retained in `hevc-422-L39aF8Vs/`.
+
+The loopback Go-VOD test used a 1280×720 HEVC Main 4:2:2 10
+source with 336 frames and stereo AAC. Its FFmpeg invocation
+requested VA-API and automatically selected software decode.
+HLS seek and EOF tests each returned 48 complete frames per
+requested segment. The progressive rendition decoded all 336
+frames and its initial AVC configuration matched the first
+sample. Rendition traces counted 0 NVDEC, 1458 VIC and 729
+NVENC jobs for HLS, and 0 NVDEC, 672 VIC and 336 NVENC jobs for
+progressive MP4. These results use the pinned Go-VOD candidate
+and an isolated loopback origin.
+[NVIDIA NVDEC codec architecture matrix](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-application-note/index.html)

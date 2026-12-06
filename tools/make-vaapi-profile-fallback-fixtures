@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    printf 'usage: %s FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+out=$(realpath -m -- "$2")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+encode=("$ffmpeg" -nostdin -hide_banner -v error -xerror)
+for format in yuv422p yuv422p10le yuv422p12le yuv444p12le; do
+    "${encode[@]}" -f lavfi -i "testsrc2=size=320x240:rate=24,format=$format" -frames:v 12 -an \
+        -c:v libx265 -threads:v 1 -x265-params pools=1:frame-threads=1:keyint=6:bframes=2:log-level=error \
+        "$out/hevc-$format.mkv"
+done
+for format in yuv422p yuv444p yuv422p10le yuv444p10le yuv422p12le yuv444p12le; do
+    "${encode[@]}" -f lavfi -i "testsrc2=size=320x240:rate=24,format=$format" -frames:v 12 -an \
+        -c:v libvpx-vp9 -threads:v 1 -g 6 -cpu-used 6 -b:v 0 -crf 25 "$out/vp9-$format.mkv"
+done
+"${encode[@]}" -f lavfi -i testsrc2=size=320x240:rate=24 -frames:v 12 -an \
+    -c:v libaom-av1 -threads:v 1 -cpu-used 8 "$out/av1.mkv"
+"${encode[@]}" -f lavfi -i testsrc2=size=1280x720:rate=24,format=yuv422p10le \
+    -f lavfi -i sine=frequency=440:sample_rate=48000 -t 14 -c:v libx265 -preset ultrafast \
+    -threads:v 4 -x265-params pools=4:frame-threads=2:keyint=48:min-keyint=48:bframes=2:scenecut=0:log-level=error \
+    -tag:v hvc1 -c:a aac -ac 2 -movflags +faststart "$out/hevc-main422-10-720.mp4"
+"$ffmpeg" -version > "$out/encoder-version.txt"
+sha256sum "$out"/*.mkv "$out"/*.mp4 > "$out/inputs.sha256"

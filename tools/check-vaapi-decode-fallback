@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 5 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG FFPROBE OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 5 && $# != 7 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG FFPROBE OBSERVER NEW_DISK_OUTPUT_DIR [PROFILE_FIXTURE_DIR HEVC_FFMPEG]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -23,6 +23,7 @@ unset TEGRA_DRM_BUFFERS TEGRA_DRM_TRACE LIBVA_TRACE
 } > "$out/manifest.txt"
 
 base=("$ffmpeg" -nostdin -hide_banner -xerror)
+hash_format=framehash
 frames=12
 generate() {
     local name=$1 expected_codec=$2
@@ -38,7 +39,7 @@ decode() {
     local name=$1 selection=$2
     shift 2
     "${base[@]}" -v verbose -threads 1 "$@" -i "$out/$name.mkv" -map 0:v:0 \
-        -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framehash "$out/$name.$selection.frames"
+        -fps_mode passthrough -c:v rawvideo -threads:v 1 -f "$hash_format" "$out/$name.$selection.frames"
 }
 
 decode_vaapi() {
@@ -49,7 +50,7 @@ decode_vaapi() {
         LIBVA_TRACE="$out/$name.va" "${base[@]}" -v verbose -threads 1 \
         -init_hw_device "vaapi=gate:$node" -hwaccel vaapi -hwaccel_device gate \
         -i "$out/$name.mkv" -map 0:v:0 -fps_mode passthrough -c:v rawvideo -threads:v 1 \
-        -f framehash "$out/$name.vaapi.frames" > "$out/$name.vaapi.log" 2>&1 || rc=$?
+        -f "$hash_format" "$out/$name.vaapi.frames" > "$out/$name.vaapi.log" 2>&1 || rc=$?
     grep -Fq "Trying to open $driver/tegra_direct_drv_video.so" "$out/$name.vaapi.log" || return 1
     grep -Fq 'va_openDriver() returns 0' "$out/$name.vaapi.log" || return 1
     test -s "$trace" || return 1
@@ -64,6 +65,51 @@ check_frames() {
     test "$(awk '!/^#/ && NF { count++ } END { print count+0 }' "$1")" -eq "$frames"
 }
 
+if [[ $# == 7 ]]; then
+    fixtures=$(realpath -- "$6")
+    hevc_ffmpeg=$(realpath -- "$7")
+    "$hevc_ffmpeg" -version >> "$out/manifest.txt"
+    sha256sum "$hevc_ffmpeg" >> "$out/manifest.txt"
+    python3 -I -B "$tools/check-vaapi-vp9-config.py" "$driver" off --device "$node" --codec unsupported \
+        > "$out/profiles.log" 2>&1
+
+    # The minimal HEVC build provides framemd5. Both invocations for a
+    # given fixture use the same binary and output muxer.
+    hash_format=framemd5
+    for row in 'hevc Rext yuv422p' 'hevc Rext yuv422p10le' 'hevc Rext yuv422p12le' 'hevc Rext yuv444p12le' \
+        'vp9 1 yuv422p' 'vp9 1 yuv444p' 'vp9 3 yuv422p10le' 'vp9 3 yuv444p10le' \
+        'vp9 3 yuv422p12le' 'vp9 3 yuv444p12le'; do
+        read -r codec profile pixel_format <<< "$row"
+        name="$codec-$pixel_format"
+        input="$out/$name.mkv"
+        ln -s -- "$fixtures/$name.mkv" "$input"
+        "$ffprobe" -v error -select_streams v:0 -show_entries stream=codec_name,profile,pix_fmt \
+            -of default=noprint_wrappers=1 "$input" > "$out/$name.stream"
+        grep -Fxq "codec_name=$codec" "$out/$name.stream"
+        base=("$ffmpeg" -nostdin -hide_banner -xerror)
+        if [[ $codec == hevc ]]; then
+            grep -Fxq 'profile=Rext' "$out/$name.stream"
+            base=("$hevc_ffmpeg" -nostdin -hide_banner -xerror)
+        else
+            grep -Fxq "profile=Profile $profile" "$out/$name.stream"
+            grep -Fxq "pix_fmt=$pixel_format" "$out/$name.stream"
+        fi
+        decode "$name" software -hwaccel none > "$out/$name.software.log" 2>&1
+        decode_vaapi "$name"
+        test "$(cat "$out/$name.vaapi.exit")" -eq 0
+        if [[ $codec == hevc ]]; then
+            grep -Fq 'not supported for hardware decode.' "$out/$name.vaapi.log"
+            grep -Fq 'Failed setup for format vaapi' "$out/$name.vaapi.log"
+        fi
+        grep -Eq "Video: rawvideo.*[[:space:]]$pixel_format([, (]|$)" "$out/$name.vaapi.log"
+        check_frames "$out/$name.software.frames"
+        cmp "$out/$name.software.frames" "$out/$name.vaapi.frames"
+        printf '%s: %s software frames matched with VA-API requested\n' "$name" "$frames"
+    done
+
+    base=("$ffmpeg" -nostdin -hide_banner -xerror)
+    ln -s -- "$fixtures/av1.mkv" "$out/av1.mkv"
+else
 for format in yuvj420p yuvj422p yuvj444p; do
     generate "mjpeg-$format" mjpeg -c:v mjpeg -pix_fmt "$format"
     grep -Fxq "pix_fmt=$format" "$out/mjpeg-$format.stream"
@@ -91,6 +137,7 @@ for name in mjpeg-yuvj420p mjpeg-yuvj422p mjpeg-yuvj444p mpeg1 mpeg2 mpeg2-inter
     cmp "$out/$name.software.frames" "$out/$name.vaapi.frames"
     printf '%s: %s software frame hashes and timestamps match with VA-API requested\n' "$name" "$frames"
 done
+fi
 
 decode_vaapi av1
 av1_rc=$(cat "$out/av1.vaapi.exit")

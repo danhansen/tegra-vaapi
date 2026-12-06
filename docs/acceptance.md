@@ -351,8 +351,27 @@ small fixtures, verifies the loaded module and the codec rejection, and compares
 frame hashes and timestamps with explicit software decode. FFmpeg selects software
 directly for MPEG-1 on the pinned build. For AV1, require the VA request to fail
 before output and verify an explicit dav1d retry against libaom. This gate covers
-the client's software decode behavior. Hardware implementations and the
-Go-VOD retry path require separate qualification.
+the client's software decode behavior.
+
+Generate the extended matrix with
+`tools/make-vaapi-profile-fallback-fixtures` using a build with
+x265, libvpx VP9 and libaom AV1. Pass the fixture directory and a
+VA-enabled HEVC FFmpeg binary as the optional sixth and seventh
+arguments to `tools/check-vaapi-decode-fallback`. Run on the
+driver with P012 and the other decode options enabled. Require
+HEVC 4:2:2 at 8/10/12 bits, HEVC 4:4:4 at 12 bits, and VP9
+Profile 1/3 at the tested 4:2:2 and 4:4:4 depths to keep their
+software pixel type, timestamps and frame hashes without an
+engine submission. Verify the unavailable libva profiles with
+`vaQueryConfigProfiles`, `vaGetConfigAttributes` and `vaCreateConfig`.
+Verify explicit AV1 software retry against native libaom output.
+
+For the HEVC Main 4:2:2 10 playback fixture, run the loopback
+`tools/check-go-vod-vaapi.py --expect-software-decode` gate on
+both HLS and progressive MP4. Require all requested HLS
+segments and the 336-picture progressive file to decode with
+stereo AAC. Each rendition must submit zero NVDEC jobs and
+use both VIC scaling and NVENC encoding.
 
 ## Encode inventory
 

@@ -244,7 +244,7 @@ def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None):
                    check=True)
 
 
-def verify_engine_traces(output, software, expected):
+def verify_engine_traces(output, software, expected, software_decode=False):
     counter = Path(__file__).with_name("count-engine-submits")
     totals = {"hls": [0, 0, 0], "mp4": [0, 0, 0]}
     for args_path in sorted(output.glob("ffmpeg-*.args.json")):
@@ -262,8 +262,10 @@ def verify_engine_traces(output, software, expected):
     for kind in expected:
         if software and any(totals[kind]):
             raise RuntimeError(f"{kind}: software control submitted hardware jobs")
-        if not software and not all(totals[kind]):
-            raise RuntimeError(f"{kind}: incomplete NVDEC/VIC/NVENC evidence {totals[kind]}")
+        if not software:
+            nvdec, vic, nvenc = totals[kind]
+            if bool(nvdec) == software_decode or not vic or not nvenc:
+                raise RuntimeError(f"{kind}: unexpected NVDEC/VIC/NVENC counts {totals[kind]}")
         print(f"{kind}: NVDEC, VIC and NVENC counts {totals[kind]}")
 
 
@@ -359,9 +361,13 @@ def main():
                       help="explicitly select the qualified Main CQP encoder configuration")
     parser.add_argument("--delay-progressive-moov", action="store_true",
                         help="delay the progressive MP4 header without changing encoder arguments")
+    parser.add_argument("--expect-software-decode", action="store_true",
+                        help="require software input decode with hardware scaling and encoding")
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
     args = parser.parse_args()
     guarded = args.blocked_va or args.va_fallback
+    if args.expect_software_decode and (args.software or guarded):
+        parser.error("software-decode evidence requires live hardware encoding")
     if guarded and args.delay_progressive_moov:
         parser.error("guarded modes require unmodified rendition arguments")
     out = args.output
@@ -497,7 +503,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
     if args.blocked_va:
         verify_blocked_renditions(out, completed)
     else:
-        verify_engine_traces(out, args.software or args.va_fallback, completed)
+        verify_engine_traces(out, args.software or args.va_fallback, completed, args.expect_software_decode)
     if errors:
         raise SystemExit("\n".join(errors))
     if args.va_fallback:
