@@ -46,8 +46,8 @@ class NvdecHevc {
 public:
     NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth,
               unsigned width = 1280, unsigned height = 720, unsigned chroma_format = 1);
-    static constexpr unsigned min_width = 320, max_width = 3840;
-    static constexpr unsigned min_height = 240, max_coded_height = 2176;
+    static constexpr unsigned min_width = 320, max_width = 7680;
+    static constexpr unsigned min_height = 240, max_coded_height = 4352;
     static constexpr unsigned narrow_max_width = 1920, narrow_max_height = 1088;
     static bool valid_extent(unsigned width, unsigned height, bool uhd);
     ~NvdecHevc();

@@ -93,10 +93,17 @@ Display &display(VADriverContextP ctx)
     return *static_cast<Display *>(ctx->pDriverData);
 }
 
-bool valid_size(unsigned width, unsigned height)
+bool valid_size(unsigned width, unsigned height, unsigned max_width = max_extent, unsigned max_height = max_extent)
 {
-    return width >= 16 && height >= 16 && width <= max_extent && height <= max_extent &&
+    return width >= 16 && height >= 16 && width <= max_width && height <= max_height &&
            width % 2 == 0 && height % 2 == 0;
+}
+
+bool valid_storage_size(unsigned width, unsigned height, SurfaceFormat format)
+{
+    if (format == SurfaceFormat{Pixel420::nv12} || format == SurfaceFormat{Pixel420::p010})
+        return valid_size(width, height, NvdecHevc::max_width, NvdecHevc::max_coded_height);
+    return valid_size(width, height);
 }
 
 unsigned fourcc(SurfaceFormat pixels)
@@ -591,7 +598,7 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
     case VA_RT_FORMAT_YUV444_10: pixels = Pixel444::p410; break;
     default: return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     }
-    if (!valid_size(width, height) || !count || !ids || (attr_count && !attrs))
+    if (!valid_storage_size(width, height, pixels) || !count || !ids || (attr_count && !attrs))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     for (unsigned index = 0; index < attr_count; ++index) {
         const auto &attr = attrs[index];
@@ -712,7 +719,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
         }
         // VideoProc can declare no fixed dimensions or render targets.
-        if ((width || height) && !valid_size(width, height))
+        if ((width || height) && !(decode && hevc) && !valid_size(width, height))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if (!id || count < 0 || (count && !targets))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -1060,6 +1067,10 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
         return VA_STATUS_ERROR_INVALID_SURFACE;
     if (source->format != picture->destination->format)
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+    const auto &target = picture->destination->layout;
+    if (!valid_size(source->layout.width, source->layout.height) ||
+        !valid_size(target.width, target.height))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (source == picture->destination || params.num_filters || params.blend_state ||
         params.num_forward_references || params.num_backward_references ||
         params.num_additional_outputs || params.rotation_state != VA_ROTATION_NONE ||
@@ -1186,7 +1197,8 @@ VAStatus create_image(VADriverContextP ctx, VAImageFormat *format, int width, in
     if (!format || !out)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     const auto pixels = pixel_format(format->fourcc);
-    if (!valid_size(width, height) || !pixels || (!p012_exposed && *pixels == SurfaceFormat{Pixel420::p012}))
+    if (!pixels || !valid_storage_size(width, height, *pixels) ||
+        (!p012_exposed && *pixels == SurfaceFormat{Pixel420::p012}))
         return VA_STATUS_ERROR_INVALID_IMAGE_FORMAT;
     const unsigned pitch = width * sample_bytes(*pixels);
     return protect([&] {

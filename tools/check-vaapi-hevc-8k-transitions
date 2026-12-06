@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s DRIVER HEVC_FFMPEG_WITH_SHOWINFO MUXER_FFMPEG OBSERVER 4K_FIXTURES 8K_FIXTURES NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+muxer=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+low=$(realpath -- "$5")
+high=$(realpath -- "$6")
+out=$(realpath -m -- "$7")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$muxer" "$observer" > "$out/manifest.txt"
+native=("$ffmpeg" -nostdin -hide_banner -nostats -v verbose -xerror -threads 1 -r 30)
+output=(-an -fps_mode passthrough -noautoscale -c:v wrapped_avframe -f null -)
+
+for depth in 8 10; do
+    format=nv12
+    if [[ $depth == 10 ]]; then format=p010le; fi
+    stem="$out/$depth"
+    small="$low/3840x2160-$depth.mkv"
+    large="$high/7680x4320-$depth.mkv"
+    sha256sum "$small" "$large" >> "$out/manifest.txt"
+    "$muxer" -nostdin -v error -i "$small" -an -frames:v 6 -c:v copy -bsf:v hevc_mp4toannexb -f hevc "$stem.low.hevc"
+    "$muxer" -nostdin -v error -i "$large" -an -frames:v 6 -c:v copy -bsf:v hevc_mp4toannexb -f hevc "$stem.high.hevc"
+    cat "$stem.low.hevc" "$stem.high.hevc" "$stem.low.hevc" > "$stem.cycle.hevc"
+
+    cursor=$(journalctl -k -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    status=0
+    timeout -k 2 45 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" \
+        "${native[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
+        -f hevc -c:v hevc -i "$stem.cycle.hevc" -vf "hwdownload,format=$format,showinfo" \
+        "${output[@]}" > "$stem.hardware.log" 2>&1 || status=$?
+    journalctl -k --after-cursor "$cursor" --no-pager > "$stem.kernel.log"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel.log"; then
+        cat "$stem.kernel.log" >&2
+        exit 1
+    fi
+    if ((status)); then tail -35 "$stem.hardware.log" >&2; exit "$status"; fi
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 18
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 18
+    test "$(grep -ahc 'vaCreateContext ret = VA_STATUS_SUCCESS' "$stem.va".* |
+         awk '{ sum += $1 } END { print sum }')" -eq 3
+    for part in low high; do
+        "${native[@]}" -f hevc -c:v hevc -i "$stem.$part.hevc" -vf "format=$format,showinfo" \
+            "${output[@]}" > "$stem.$part.software.log" 2>&1
+    done
+
+    python3 -I -B - "$stem" "$format" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+stem, pixel_format = sys.argv[1:]
+
+
+def pictures(suffix):
+    log = Path(stem + suffix).read_text()
+    return re.findall(r'fmt:(\w+) [^\n]+? s:(\d+x\d+) [^\n]+? type:(\w) '
+                      r'checksum:(\w+) plane_checksum:\[([^\]]+)\]', log)
+
+
+low = pictures('.low.software.log')
+high = pictures('.high.software.log')
+for frames, extent in ((low, '3840x2160'), (high, '7680x4320')):
+    if len(frames) != 6 or {frame[:2] for frame in frames} != {(pixel_format, extent)}:
+        raise SystemExit(f'{stem}: software source does not match the expected geometry or picture count')
+    if {frame[2] for frame in frames} != {'I', 'P', 'B'}:
+        raise SystemExit(f'{stem}: software source lacks the intended picture ordering')
+if pictures('.hardware.log') != low + high + low:
+    raise SystemExit(f'{stem}: VA frame order, geometry, or pixel checksums differ')
+PY
+    sha256sum "$stem.cycle.hevc" "$stem.drm.log" "$stem.hardware.log" >> "$out/manifest.txt"
+    printf '%s-bit HEVC matched 18 pictures through 4K, 8K, and back to 4K\n' "$depth"
+done

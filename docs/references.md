@@ -2392,3 +2392,30 @@ MMAPI wrapper returned zero pictures for those two inputs. The
 direct VA driver reproduced all sixteen tiled pictures against
 software. The older 1080p, tiled, and 4:4:4 regressions and all
 20 host tests pass. [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+### HEVC Main and Main10 decoding at 8K
+
+`hevc-decode-8k-20261206T124547Z/` records the vendor captures and
+VA acceptance tests. The six-packet NVIDIA trial reached EOS
+before submitting a picture. The 24-packet clips supply 12
+software-matching vendor output frames at 7680×4320 for each
+profile and record a 141,512,704-byte filter backing. The same
+offset formulas used at 4K match all guarded 8K motion and
+filter offsets, including the 141,509,632-byte slice-edge
+offset. The direct driver allocates 141,529,088 bytes, including
+its existing aligned tail.
+
+At 7680×4320 and cropped 7674×4310, all 48 direct NV12 and P010
+readbacks match the software decoder byte for byte. The two
+4K-to-8K-to-4K streams also match all 36 pictures in display order
+and use three VA contexts per profile. NVIDIA specifies 7680×4320
+at 30 fps for HEVC on Xavier NX.
+[NVIDIA Xavier NX decoder specifications](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html#multimedia)
+
+In the short 12-picture runs in `performance.tsv`, keeping the
+decoded presentation frames on VA surfaces takes 0.224 seconds
+for either profile, with twelve NVDEC jobs and zero VIC jobs.
+The separate CPU readback and frame-hash checks take 5.19 seconds
+for Main and 10.65 seconds for Main10. These measurements include
+process startup. The 4K and NV12 VPP regressions and all 20 host
+tests passed.

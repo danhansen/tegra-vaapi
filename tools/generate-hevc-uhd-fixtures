@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 2 && $# != 4 ]]; then
-    printf 'usage: %s FFMPEG NEW_DISK_OUTPUT_DIR [KVAZAAR_8 KVAZAAR_10]\n' "$0" >&2
+if [[ $# != 2 && $# != 4 && ( $# != 3 || ${3-} != --8k ) ]]; then
+    printf 'usage: %s FFMPEG NEW_DISK_OUTPUT_DIR [--8k | KVAZAAR_8 KVAZAAR_10]\n' "$0" >&2
     exit 2
 fi
 ffmpeg=$(realpath -- "$1")
@@ -9,18 +9,36 @@ out=$(realpath -m -- "$2")
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 common='pools=4:frame-threads=2:ctu=64:min-cu-size=8:amp=0:tskip=0:open-gop=0'
-for size in 2560x1440 3834x2150 3840x2160; do
+sizes=(2560x1440 3834x2150 3840x2160)
+boundary_sizes=(1280x1440 1920x1200 2048x1000 2048x1080 2304x896 2560x720 1920x1160 1920x1168 2056x1080 1344x1664)
+fps=24
+frames=12
+if [[ ${3-} == --8k ]]; then
+    sizes=(7674x4310 7680x4320)
+    boundary_sizes=()
+    fps=30
+    frames=6
+    mkdir -m 700 -- "$out/direct"
+fi
+for size in "${sizes[@]}"; do
     for depth in 8 10; do
         format=yuv420p
         if [[ $depth == 10 ]]; then format=yuv420p10le; fi
         run="$out/$size-$depth"
-        "$ffmpeg" -nostdin -hide_banner -v warning -f lavfi -i "testsrc2=size=$size:rate=24" \
-            -an -frames:v 12 -pix_fmt "$format" -c:v libx265 -preset ultrafast \
+        "$ffmpeg" -nostdin -hide_banner -v warning -f lavfi -i "testsrc2=size=$size:rate=$fps" \
+            -an -frames:v "$frames" -pix_fmt "$format" -c:v libx265 -preset ultrafast \
             -x265-params "$common:weightb=0:keyint=6:min-keyint=6:scenecut=0:bframes=2:b-adapt=0:b-pyramid=0" \
             "$run.mkv" > "$run.log" 2>&1
+        if [[ ${3-} == --8k ]]; then
+            # Provide several GOPs for the vendor wrapper to drain delayed output.
+            "$ffmpeg" -nostdin -v error -stream_loop 3 -i "$run.mkv" \
+                -an -c:v copy -frames:v 24 "$out/extended-$size-$depth.mkv"
+            "$ffmpeg" -nostdin -v error -stream_loop 1 -i "$run.mkv" \
+                -an -c:v copy -frames:v 12 "$out/direct/$size-$depth.mkv"
+        fi
     done
 done
-for size in 1280x1440 1920x1200 2048x1000 2048x1080 2304x896 2560x720 1920x1160 1920x1168 2056x1080 1344x1664; do
+for size in "${boundary_sizes[@]}"; do
     prefix=scratch
     case "$size" in 1920x1160|1920x1168|2056x1080|1344x1664) prefix=threshold ;; esac
     run="$out/$prefix-$size"
@@ -41,4 +59,4 @@ if [[ $# == 4 ]]; then
             --gop 0 --period 4 --ref 1 --threads 8 --owf 1 -o "$out/tiles-$depth.hevc" > "$out/tiles-$depth.log" 2>&1
     done
 fi
-(cd "$out" && find . -maxdepth 1 \( -name '*.mkv' -o -name '*.hevc' \) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+(cd "$out" && find . -maxdepth 2 \( -name '*.mkv' -o -name '*.hevc' \) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)

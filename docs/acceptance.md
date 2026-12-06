@@ -494,7 +494,7 @@ segments and the 336-picture progressive file to decode with
 stereo AAC. Each rendition must submit zero NVDEC jobs and
 use both VIC scaling and NVENC encoding.
 
-## HEVC decode at 4K
+## HEVC decode through 8K
 
 Generate Main and Main10 fixtures with `tools/generate-hevc-uhd-fixtures`.
 Compare the guarded VA setup with a vendor trace using
@@ -507,6 +507,17 @@ aligned-area boundary. Run a 4K stream from NVENC at each depth
 and an independent 4K tiled stream with six slices per picture.
 Count NVDEC and VIC jobs separately and compare visible pixel
 hashes in display order.
+
+Generate 8K fixtures with the `--8k` mode of the same generator.
+Use the extended clips for vendor capture. Match the guarded
+firmware offsets and pitches for Main and Main10, then compare
+12 direct decode and readback pictures with software at
+7680×4320 and 7674×4310. Use the exact-length clips from
+`direct/` so decoder lookahead cannot introduce extra submissions.
+Run `tools/check-vaapi-hevc-8k-transitions` to compare 18 pictures
+per bit depth in display order across a 4K to 8K to 4K cycle.
+Require three VA contexts and one NVDEC job and VIC readback
+per output picture.
 
 ## Encode inventory
 

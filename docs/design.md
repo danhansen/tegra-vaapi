@@ -759,10 +759,12 @@ units. Preserve packed buffering-period and picture-timing SEI in
 the corresponding access unit. If supplied, write the packed access
 unit delimiter before the parameter sets. [NVIDIA NVENC rate-control ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
 
-## HEVC decode geometry at 4K
+## HEVC decode geometry through 8K
 
-Main and Main10 accept a coded extent through 3840×2176.
-Keep the narrower limits for the separate 4:4:4 and Main12 paths.
+Main and Main10 accept a coded extent through 7680×4352.
+The separate 4:4:4 and Main12 paths accept through 1920×1088.
+NV12 and P010 VA surfaces and image readbacks accept the larger
+extent. VA VPP processing is limited to 4096×4096.
 For scratch sizing, round each coded dimension up to 64. The
 motion slots and the first three filter regions use the full
 aligned dimensions. When that area exceeds 2,228,224 luma

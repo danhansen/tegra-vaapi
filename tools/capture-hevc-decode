@@ -57,8 +57,11 @@ for profile in main main10; do
         result=1
     fi
     test "$(grep -c '^[0-9]' "$out/$profile.hevc.framemd5")" -eq "$frames"
-    grep -q 'config.before.*method=0x404 .*data 00' "$out/$profile.drm.log"
-    grep -q 'scaling.before.*method=0x580' "$out/$profile.drm.log"
-    grep -q 'status.after.*method=0x424' "$out/$profile.drm.log"
+    if ! grep -q 'config.before.*method=0x404 .*data 00' "$out/$profile.drm.log" ||
+        ! grep -q 'scaling.before.*method=0x580' "$out/$profile.drm.log" ||
+        ! grep -q 'status.after.*method=0x424' "$out/$profile.drm.log"; then
+        printf '%s vendor trace is missing HEVC submission or completion records\n' "$profile" >&2
+        result=1
+    fi
 done
 exit "$result"
