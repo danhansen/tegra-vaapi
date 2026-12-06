@@ -228,8 +228,13 @@ parity, one NVENC job, two VIC jobs, and an exact match between VIC
 reconstruction and native FFmpeg decode. The gate also checks each
 source component for fidelity. Pass `--ip` to require two
 four-picture GOPs at each size, sequential timestamps, two keyframes,
-and byte-exact reconstruction of all P-frames. Run VA encode
-qualification separately.
+and byte-exact reconstruction of all P-frames. Run
+`tools/check-vaapi-vp9-encode` to qualify VP9 Profile 0 through
+the libva client and stock FFmpeg. The gate verifies eight packets
+and eight NVENC submissions per run, and compares the client's late
+VA reconstruction byte for byte with independent decode. This
+qualification covers NV12 at 320×240 and 854×480, 24 fps, base
+quantizer 80, and one preceding reference.
 
 For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 

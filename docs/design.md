@@ -599,3 +599,27 @@ is published. The direct gate matched native FFmpeg on all 16
 pictures across both geometries and two four-picture GOPs per
 geometry at the fixed base quantizer 80.
 [NVIDIA XBAR sector mapping](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/a/0/8/a0808d84bcb2524b5ee54ddea208b294887cd42e.pdf#page=245) · [Linux DRM Tegra sector layout](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/refs/heads/master/include/uapi/drm/drm_fourcc.h)
+
+### VA-API VP9 Profile 0 encode
+
+The NVENC-backed entrypoint exposes NV12 CQP independently of the
+experimental VP9 decode entries. Its VA context can use the visible
+or 64-pixel-aligned geometry, and the coded buffer cap follows the
+aligned NVENC extent. The submit validates 24 fps when supplied,
+base quantizer 80, one preceding LAST picture, full reference-slot
+refresh, and a single displayed tile. It uses the client's loop
+filter level and the chip's error-resilient motion and probability
+policy. Stock FFmpeg leaves that flag unset. The driver emits it
+because allowing the decoder to use temporal motion context on a
+longer P chain produced divergent reconstruction on the tested
+motion fixture.
+
+The display worker holds the reference surfaces across job
+submission, publishes native luma and chroma after fence completion,
+and keeps the reconstructed GEMs alive after the client destroys the
+context. The acceptance client rejects a request for quantizer 79,
+encodes two four-picture GOPs with each geometry, and reads the
+reconstructions and coded data after context destruction. Stock
+FFmpeg exercises the same encode entrypoint and its own buffer
+negotiation. The independently decoded packets show the requested
+visible dimensions and keyframe cadence.

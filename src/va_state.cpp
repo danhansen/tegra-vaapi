@@ -59,6 +59,8 @@ void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &l
         tiled.mpeg2->detile(vic_, linear, layout, region);
     else if (tiled.hevc_reconstruction)
         tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
+    else if (tiled.vp9_encode_chroma)
+        vic_.detile_planes_420(tiled.pixels, tiled.vp9_encode_chroma, tiled.layout, linear, layout, region);
     else if (surface.format == NvencHevcFormat{Pixel420::p012})
         vic_.detile_p012(tiled.pixels, tiled.layout, linear, p010_layout(layout), region);
     else if (surface.format == NvencHevcFormat{Pixel420::p010})
@@ -394,6 +396,51 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     return result;
 }
 
+VAStatus Display::enqueue_vp9_encode(Picture &picture)
+{
+    const auto &input = *picture.vp9_encode;
+    const auto &sequence = input.sequence ? input.sequence : picture.vp9_encode_sequence;
+    if (!sequence || !input.picture)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const auto &p = *input.picture;
+    const auto coded = buffers.lookup(p.coded_buf);
+    if (!coded || coded->type != VAEncCodedBufferType || coded->owner.lock().get() != &picture)
+        return VA_STATUS_ERROR_INVALID_BUFFER;
+    if (coded->queued || coded->maps || coded->coded_waiters)
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    const auto parameters = input.finish(*sequence);
+    const auto &source = *picture.destination;
+    auto reconstructed = surfaces.lookup(p.reconstructed_frame);
+    auto &session = *picture.encode;
+    const auto align64 = [](unsigned size) { return (size + 63) & ~63U; };
+    if (source.layout.width != parameters.width || source.layout.height != parameters.height ||
+        !reconstructed || reconstructed == picture.destination || reconstructed->format != source.format ||
+        reconstructed->layout.width < parameters.width || reconstructed->layout.height < parameters.height ||
+        reconstructed->layout.width > align64(parameters.width) ||
+        reconstructed->layout.height > align64(parameters.height))
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+
+    std::shared_ptr<Surface> reference;
+    if (!parameters.key) {
+        reference = surfaces.lookup(p.reference_frames[0]);
+        if (!reference || reference == reconstructed || reference == picture.destination ||
+            reference != session.scheduled_reference.lock() || reference->write_epoch != session.reference_epoch ||
+            (!reference->pending && reference->completed_status() != VA_STATUS_SUCCESS))
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        if (session.frame_num >= 255)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    const auto result = queue({picture.destination, reconstructed, std::nullopt, std::nullopt,
+                               Encode{picture.encode, coded, parameters, reference}});
+    if (result == VA_STATUS_SUCCESS) {
+        picture.vp9_encode_sequence = sequence;
+        session.scheduled_reference = reconstructed;
+        session.reference_epoch = reconstructed->write_epoch;
+        session.frame_num = parameters.key ? 0 : session.frame_num + 1;
+    }
+    return result;
+}
+
 VAStatus Display::retain_decode_references(Picture &picture)
 {
     std::vector<VASurfaceID> ids;
@@ -718,6 +765,26 @@ void Display::process()
             try {
                 if (job.decode) {
                     tiled = decode(*job.decode);
+                } else if (job.encode &&
+                           std::holds_alternative<Vp9EncodeParameters>(job.encode->parameters)) {
+                    const auto &encoded = *job.encode;
+                    auto &session = *encoded.session;
+                    const auto &params = std::get<Vp9EncodeParameters>(encoded.parameters);
+                    if (!session.vp9_encoder)
+                        session.vp9_encoder = std::make_unique<NvencVp9>(device);
+                    if (!params.key && (session.needs_idr || !encoded.reference || !encoded.reference->tiled ||
+                        encoded.reference->tiled->pixels != session.vp9_encode_reference.lock()))
+                        throw std::invalid_argument("VP9 encode session requires the previous reconstruction");
+                    const auto &source = *job.source;
+                    auto linear = linear_for_encode(source);
+                    auto output = params.key
+                        ? session.vp9_encoder->encode_keyframe(vic_, linear, source.layout, params.filter)
+                        : session.vp9_encoder->encode_inter(vic_, linear, source.layout, params.filter);
+                    packet = std::move(output.packet);
+                    average_qp = 80;
+                    session.vp9_encode_reference = output.luma;
+                    tiled = TiledSurface{std::move(output.luma), output.layout};
+                    tiled->vp9_encode_chroma = std::move(output.chroma);
                 } else if (job.encode &&
                            std::holds_alternative<HevcEncodeParameters>(job.encode->parameters)) {
                     const auto &encoded = *job.encode;

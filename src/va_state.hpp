@@ -9,6 +9,7 @@
 #include "va_mpeg4.hpp"
 #include "va_vp8.hpp"
 #include "va_vp9.hpp"
+#include "va_vp9_encode.hpp"
 
 #include <va/va_backend.h>
 
@@ -30,6 +31,7 @@ struct TiledSurface {
     std::shared_ptr<const Vp8Decoded> vp8{};
     std::shared_ptr<const Mpeg2Decoded> mpeg2{};
     std::optional<BlockLinear444> avc_444{};
+    std::shared_ptr<GemBuffer> vp9_encode_chroma{};
 
     bool poisoned() const
     {
@@ -39,7 +41,8 @@ struct TiledSurface {
             return vp8->poisoned();
         if (mpeg2)
             return mpeg2->poisoned();
-        return hevc_reconstruction ? hevc_reconstruction->poisoned() : pixels->poisoned();
+        return hevc_reconstruction ? hevc_reconstruction->poisoned() :
+            pixels->poisoned() || (vp9_encode_chroma && vp9_encode_chroma->poisoned());
     }
 };
 
@@ -112,6 +115,8 @@ struct EncodeSession {
     // These fields are used only by the display worker.
     std::unique_ptr<NvencH264> encoder;
     std::unique_ptr<NvencHevc> hevc_encoder;
+    std::unique_ptr<NvencVp9> vp9_encoder;
+    std::weak_ptr<GemBuffer> vp9_encode_reference;
     std::shared_ptr<GemBuffer> encode_upload;
     unsigned hevc_level = 0;
     std::weak_ptr<const NvencHevcSurface> hevc_reference;
@@ -147,6 +152,8 @@ struct Picture {
     std::shared_ptr<EncodeSession> encode;
     std::optional<H264EncodeInput> h264_encode;
     std::optional<HevcEncodeInput> hevc_encode;
+    std::optional<Vp9EncodeInput> vp9_encode;
+    std::optional<VAEncSequenceParameterBufferVP9> vp9_encode_sequence;
     std::optional<VAEncSequenceParameterBufferHEVC> hevc_encode_sequence;
     std::optional<VAEncSequenceParameterBufferH264> encode_sequence;
     H264PackedHeaders encode_headers;
@@ -169,6 +176,7 @@ struct Picture {
         mpeg4.reset();
         h264_encode.reset();
         hevc_encode.reset();
+        vp9_encode.reset();
         retained.clear();
     }
 };
@@ -216,6 +224,7 @@ public:
     VAStatus enqueue(Picture &picture);
     VAStatus enqueue_encode(Picture &picture);
     VAStatus enqueue_hevc_encode(Picture &picture);
+    VAStatus enqueue_vp9_encode(Picture &picture);
     VAStatus wait_coded(Buffer &buffer, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
     VAStatus retain_decode_references(Picture &picture);
     VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
@@ -253,7 +262,7 @@ private:
     struct Encode {
         std::shared_ptr<EncodeSession> session;
         std::shared_ptr<Buffer> coded;
-        std::variant<NvencIdrParameters, HevcEncodeParameters> parameters;
+        std::variant<NvencIdrParameters, HevcEncodeParameters, Vp9EncodeParameters> parameters;
         std::shared_ptr<Surface> reference;
     };
     struct Job {

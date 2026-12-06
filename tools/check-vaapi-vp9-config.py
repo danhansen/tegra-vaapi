@@ -15,7 +15,9 @@ PROFILES = {
     "vp9": {19: 0x0001, 21: 0x0100},  # VP9 Profile 0/NV12 and Profile 2/P010.
 }
 VLD = 1
+ENC_SLICE = 6
 UNSUPPORTED_PROFILE = 0x0C
+UNSUPPORTED_ENTRYPOINT = 0x0D
 INVALID_PARAMETER = 0x12
 
 
@@ -83,13 +85,17 @@ def configure(driver, device, enabled, codec, p012):
         if codec == "vp9" and p012:
             formats[21] |= 0x1000
         for profile, target in formats.items():
-            if (profile in profiles[:count.value]) != enabled:
+            # Profile 0 can still appear for encoding when VLD is disabled.
+            encode = codec == "vp9" and profile == 19 and not va.vaGetConfigAttributes(
+                display, profile, ENC_SLICE, byref(Attribute(0, 0)), 1)
+            missing_status = UNSUPPORTED_ENTRYPOINT if encode else UNSUPPORTED_PROFILE
+            if (profile in profiles[:count.value]) != (enabled or encode):
                 raise RuntimeError(f"unexpected VA exposure for profile {profile}")
             attribute = Attribute(0, 0)  # VAConfigAttribRTFormat.
             status = va.vaGetConfigAttributes(display, profile, VLD, byref(attribute), 1)
             if enabled and (status or attribute.value != target):
                 raise RuntimeError(f"wrong VA render-target format for profile {profile}")
-            if not enabled and status != UNSUPPORTED_PROFILE:
+            if not enabled and status != missing_status:
                 raise RuntimeError(f"default driver accepted profile {profile}")
             config = c_uint()
             status = va.vaCreateConfig(display, profile, VLD, None, 0, byref(config))
@@ -102,7 +108,7 @@ def configure(driver, device, enabled, codec, p012):
                             check_empty_picture(va, display, config, single_format)
                 finally:
                     va.vaDestroyConfig(display, config)
-            elif status != UNSUPPORTED_PROFILE:
+            elif status != missing_status:
                 raise RuntimeError(f"default driver created profile {profile}")
     finally:
         if initialized:
@@ -111,7 +117,7 @@ def configure(driver, device, enabled, codec, p012):
     labels = (name for bit, name in ((0x0001, "NV12"), (0x0100, "P010"), (0x1000, "P012"))
               if any(mask & bit for mask in formats.values()))
     active = "enabled with " + "/".join(labels)
-    print(f"VA {codec.upper()} profiles {active if enabled else 'disabled by default'}")
+    print(f"VA {codec.upper()} decode profiles {active if enabled else 'disabled by default'}")
 
 
 def main():

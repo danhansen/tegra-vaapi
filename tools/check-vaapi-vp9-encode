@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR VA_CLIENT FFMPEG OBSERVER SDK_CAPTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+client=$(realpath -- "$2")
+ffmpeg=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+reference=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$client" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+check_kernel()
+{
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
+        exit 1
+    fi
+    if ((status)); then
+        tail -40 "$name.log" >&2
+        exit "$status"
+    fi
+}
+
+check_stream()
+{
+    "$ffmpeg" -nostdin -hide_banner -loglevel info -xerror -threads 1 -c:v vp9 -i "$name.ivf" \
+        -pix_fmt nv12 -f rawvideo "$name.software" > "$name.decode.log" 2>&1
+    grep -Eq "Video: vp9 [(]Profile 0[)].*, yuv420p[(,].* $size," "$name.decode.log"
+    test "$(wc -c < "$name.software")" -eq "$((width * height * 3 / 2 * 8))"
+    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 8
+    PYTHONDONTWRITEBYTECODE=1 python3 - "$tools" "$name.ivf" <<'PY'
+from pathlib import Path
+import runpy
+import sys
+
+tools, path = map(Path, sys.argv[1:])
+reader = runpy.run_path(str(tools / "check-nvenc-vp9-capture.py"))["read_ivf"]
+*_, frames = reader(path)
+if [timestamp for timestamp, _ in frames] != list(range(8)):
+    raise SystemExit("unexpected VP9 frame timestamps")
+if [bool(packet[0] & 4) for _, packet in frames] != [False, True, True, True] * 2:
+    raise SystemExit("expected two VP9 GOPs of one keyframe and three inter frames")
+if not all(packet[0] & 1 for _, packet in frames):
+    raise SystemExit("VP9 hardware encoder must signal error-resilient context handling")
+PY
+    sha256sum "$name.ivf" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
+}
+
+for size in 320x240 854x480; do
+    width=${size%x*}
+    height=${size#*x}
+    name="$out/client-$size"
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    status=0
+    timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
+        "$client" "$node" "$width" "$height" "$reference/$size.nv12" "$name.ivf" "$name.recon" \
+        > "$name.log" 2>&1 || status=$?
+    check_kernel
+    check_stream
+    cmp "$name.recon" "$name.software"
+    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 16
+    sha256sum "$name.recon" >> "$out/manifest.txt"
+    printf '%s libva reconstruction matched software for all eight VP9 frames\n' "$size"
+
+    name="$out/stock-$size"
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    status=0
+    timeout -k 2 20 env LIBVA_TRACE="$name.va" LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
+        "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -init_hw_device "vaapi=tegra:$node" \
+        -filter_hw_device tegra -f rawvideo -pixel_format nv12 -video_size "$size" -framerate 24 \
+        -i "$reference/$size.nv12" -an -vf hwupload -c:v vp9_vaapi -rc_mode CQP -global_quality 80 \
+        -i_qfactor 1 -i_qoffset 0 -g 4 -bf 0 -refs 1 -loop_filter_level 11 -loop_filter_sharpness 0 \
+        -async_depth 1 -frames:v 8 -f ivf "$name.ivf" > "$name.log" 2>&1 || status=$?
+    check_kernel
+    check_stream
+    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 8
+    printf '%s FFmpeg encoded eight VP9 frames through VA-API\n' "$size"
+done
