@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG_WITH_ZIMG OBSERVER VENDOR_RESULTS TAGGED_HEVC_FIXTURES VA_CLIENT NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+vendor=$(realpath -- "$4")
+fixtures=$(realpath -- "$5")
+client=$(realpath -- "$6")
+out=$(realpath -m -- "$7")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$client" "$fixtures/"{8,10}.hevc > "$out/manifest.sha256"
+
+python3 -I -B - "$out" <<'PY'
+from array import array
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+y = bytes(96 if x < 160 else 144 for x in range(320)) * 240
+u = bytes([48]) * 38400 + bytes([60]) * 38400
+v = bytes([176]) * 38400 + bytes([188]) * 38400
+pattern = y + u + v
+(out / "8.planar").write_bytes(pattern)
+(out / "10.planar").write_bytes(array("H", (sample << 2 for sample in pattern)).tobytes())
+PY
+
+base=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+device=(-init_hw_device "vaapi=color:$node" -filter_hw_device color)
+output=(-an -frames:v 1 -c:v rawvideo -threads:v 1 -f rawvideo)
+run_traced() {
+    local stem=$1 cursor status=0
+    shift
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" "$@" > "$stem.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        return 1
+    fi
+    if (( status != 0 )); then cat "$stem.log" >&2; fi
+    return "$status"
+}
+
+for depth in 8 10; do
+    planar=yuv444p
+    upload=yuv444p
+    if [[ $depth == 10 ]]; then planar=yuv444p10le; upload=xv30le; fi
+    for row in 'pc-tv pc 709 tv 709' 'tv-pc tv 709 pc 709' '601-709 tv 170m tv 709' '709-601 tv 709 tv 170m' \
+               'pc-709-tv-601 pc 709 tv 170m' 'tv-601-pc-709 tv 170m pc 709'; do
+        read -r mode from_range from_matrix to_range to_matrix <<< "$row"
+        stem="$out/$depth-$mode"
+        from_space=smpte170m
+        to_space=smpte170m
+        if [[ $from_matrix == 709 ]]; then from_space=bt709; fi
+        if [[ $to_matrix == 709 ]]; then to_space=bt709; fi
+        input=(-f rawvideo -pixel_format "$planar" -video_size 320x240
+            -color_range "$from_range" -colorspace "$from_space" -i "$out/$depth.planar")
+        oracle="zscale=w=160:h=120:matrixin=$from_matrix:matrix=$to_matrix:rangein=$from_range:range=$to_range:dither=none,format=yuv420p,format=nv12"
+        hardware="format=$upload,hwupload,scale_vaapi=w=160:h=120:format=nv12:out_range=$to_range:out_color_matrix=$to_space,hwdownload,format=nv12"
+        "${base[@]}" "${input[@]}" -vf "$oracle" "${output[@]}" "$stem.software" > "$stem.software.log" 2>&1
+        cmd=("${base[@]}" "${device[@]}" "${input[@]}" -vf "$hardware" "${output[@]}")
+        if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+            env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+            "${cmd[@]}" "$stem.guard.nv12" > "$stem.guard.log" 2>&1; then exit 1; fi
+        grep -q 'submit.return .*blocked=1' "$stem.guard.drm" || { tail -40 "$stem.guard.log" >&2; exit 1; }
+        test "$("$tools/count-engine-submits" 0x5d "$stem.guard.drm")" -eq 0
+        python3 -I -B - "$stem.guard.drm" <<'PY'
+from pathlib import Path
+import struct
+import sys
+
+entry, = (line for line in Path(sys.argv[1]).read_text().splitlines()
+          if "config.before" in line and "method=0x708 " in line and " data " in line)
+words = struct.unpack_from("<2Q", bytes.fromhex(entry.split(" data ", 1)[1]), 0xf0)
+assert words[0] >> 60 == 8 and words[1] >> 63 == 1
+PY
+        run_traced "$stem" "${cmd[@]}" "$stem.nv12"
+        test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 1
+        python3 -I -B - "$stem" "$vendor/$depth-$mode.nv12" <<'PY'
+from pathlib import Path
+import sys
+
+stem = Path(sys.argv[1])
+hardware, software, vendor = (p.read_bytes() for p in (
+    stem.with_suffix(".nv12"), stem.with_suffix(".software"), Path(sys.argv[2])))
+assert len(hardware) == len(software) == len(vendor) == 28800
+planes = []
+for base, rows in ((0, 120), (19200, 60)):
+    middle = [base + y*160 + x for y in range(rows) for x in range(160)
+              if 4 <= x % 80 < 76 and 4 <= y % (rows//2) < rows//2-4]
+    for reference in (software, vendor):
+        planes.append(max(abs(hardware[i]-reference[i]) for i in middle))
+software_peaks, vendor_peaks = planes[::2], planes[1::2]
+if max(software_peaks) > 1:
+    raise ValueError(f"{stem}: incorrect SDR conversion, interior Y/UV errors {software_peaks}")
+print(f"{stem.name}: interior Y/UV errors {software_peaks} against zscale, {vendor_peaks} against NVIDIA")
+PY
+        sha256sum "$stem.nv12" "$stem.software" "$vendor/$depth-$mode.nv12" "$stem.drm" >> "$out/manifest.sha256"
+    done
+done
+
+# These fixtures carry explicit full-range BT.709 metadata.
+scale=scale_vaapi=w=160:h=120:format=nv12:out_range=tv:out_color_matrix=smpte170m,hwdownload,format=nv12
+for depth in 8 10; do
+    upload=yuv444p
+    if [[ $depth == 10 ]]; then upload=xv30le; fi
+    for layout in tiled linear; do
+        stem="$out/hevc-$depth-$layout"
+        input=(-hwaccel vaapi -hwaccel_device color -hwaccel_output_format vaapi)
+        filter="$scale"
+        nvdec=4
+        if [[ $layout == linear ]]; then
+            input=(-hwaccel none)
+            filter="format=$upload,hwupload,$scale"
+            nvdec=0
+        fi
+        run_traced "$stem" "${base[@]}" "${device[@]}" "${input[@]}" -c:v hevc -i "$fixtures/$depth.hevc" \
+            -an -vf "$filter" -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5 "$stem.frames"
+        test "$(grep -c '^[0-9]' "$stem.frames")" -eq 4
+        test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq "$nvdec"
+        test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 4
+    done
+    cmp "$out/hevc-$depth-tiled.frames" "$out/hevc-$depth-linear.frames"
+    sha256sum "$out/hevc-$depth-"*.frames >> "$out/manifest.sha256"
+    printf '%s-bit HEVC 4:4:4: exact color output across tiled and linear sources\n' "$depth"
+done
+
+# A P410 source can use the full 0–1023 range, including the last three levels.
+python3 -I -B - "$out/endpoints.planar" <<'PY'
+from array import array
+from pathlib import Path
+import sys
+
+y = [value for value in (0, 3, 1020, 1023) for _ in range(16)] * 32
+Path(sys.argv[1]).write_bytes(array("H", y + [512] * (64 * 32 * 2)).tobytes())
+PY
+run_traced "$out/endpoints" "${base[@]}" "${device[@]}" -f rawvideo -pixel_format yuv444p10le \
+    -video_size 64x32 -color_range pc -colorspace bt709 -i "$out/endpoints.planar" \
+    -vf format=xv30le,hwupload,scale_vaapi=format=nv12:out_range=tv,hwdownload,format=nv12 \
+    "${output[@]}" "$out/endpoints.nv12"
+test "$("$tools/count-engine-submits" 0x5d "$out/endpoints.drm")" -eq 1
+python3 -I -B - "$out/endpoints.nv12" <<'PY'
+from pathlib import Path
+import sys
+out = Path(sys.argv[1]).read_bytes()
+y = bytes([16] * 16 + [17] * 16 + [234] * 16 + [235] * 16) * 32
+assert out == y + bytes([128] * (64 * 32 // 2))
+print("P410 full-range endpoints convert to the expected limited-range NV12 codes")
+PY
+sha256sum "$out/endpoints.planar" "$out/endpoints.nv12" >> "$out/manifest.sha256"
+
+for depth in 8 10; do
+    stem="$out/$depth-rotated-color"
+    run_traced "$stem" "$client" "$node" "$depth" clock "$stem.nv12" pc709-tv601
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 1
+    python3 -I -B - "$out/$depth-pc-709-tv-601.software" "$stem.nv12" <<'PY'
+from pathlib import Path
+import sys
+
+reference, actual = (Path(p).read_bytes() for p in sys.argv[1:])
+assert len(reference) == len(actual) == 28800
+for base, width, height, stride in ((0, 160, 120, 1), (19200, 80, 60, 2)):
+    for y in range(width):
+        for x in range(height):
+            if not (4 <= x % (height // 2) < height // 2 - 4 and
+                    4 <= y % (width // 2) < width // 2 - 4):
+                continue
+            dst = base + (y * height + x) * stride
+            src = base + ((height - 1 - x) * width + y) * stride
+            assert max(abs(a - b) for a, b in zip(actual[dst:dst+stride], reference[src:src+stride])) <= 1
+PY
+    printf '%s-bit 4:4:4: rotation, matrix and range match software markers in one VIC job\n' "$depth"
+done

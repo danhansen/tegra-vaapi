@@ -3739,3 +3739,29 @@ combinations and produces matching BT.709 output. All 22 host tests,
 the depth conversion matrix and the native rotation regression pass.
 The isolated live tests show no new media faults.
 [libdrm VIC4.2 matrix layout](https://raw.githubusercontent.com/NetBSD/xsrc/trunk/external/mit/libdrm/dist/tests/tegra/vic42.h) · [NVIDIA matrix and range conversion](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/a/0/8/a0808d84bcb2524b5ee54ddea208b294887cd42e.pdf#page=167)
+
+
+### VIC SDR color and range conversion from 4:4:4
+
+`vic-444-color-20261206/qualified-combined/` covers full-to-limited
+and limited-to-full range, both BT.601/BT.709 matrix directions,
+and combined changes at each of two input bit depths. Every
+conversion to NV12 completes in one VIC job. All 12 cases match
+zscale within one code value inside the test patches. The
+guarded configurations show the matrix enable and coefficient
+shift, with Cb before Cr for the 4:4:4 path. The P410 endpoint
+test checks that 0 and 1023 map to 16 and 235.
+
+The separate vendor captures complete on VIC for all 12 cases.
+Their interior samples differ from zscale on this pattern. The
+pixel acceptance uses the independent zscale conversion, and the
+vendor captures provide evidence of hardware support.
+
+The explicitly tagged HEVC sources give byte-identical VIC output
+after hardware decode into tiled input or software decode and
+linear upload. The libva rotation controls also combine clockwise
+rotation, scaling, range conversion and matrix conversion in
+one VIC job at each depth, with interior samples within one
+value of the rotated software reference. All seven NV12 color
+regressions and all 22 host tests pass. The live test windows
+record no new media faults.

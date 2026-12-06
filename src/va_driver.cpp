@@ -1259,7 +1259,8 @@ VAStatus color_transform(const VAProcPipelineParameterBuffer &params, SurfaceFor
     const bool range_change = differs(in.color_range, out.color_range, 0);
     if (!range_change && !matrix_change)
         return VA_STATUS_SUCCESS;
-    if (source != SurfaceFormat{Pixel420::nv12} || target != SurfaceFormat{Pixel420::nv12})
+    if (target != SurfaceFormat{Pixel420::nv12} ||
+        (source != SurfaceFormat{Pixel420::nv12} && !std::holds_alternative<Pixel444>(source)))
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     const auto matrix = [](VAProcColorStandardType standard, unsigned coefficients) -> std::optional<VicMatrix> {
         if (standard == VAProcColorStandardBT601)

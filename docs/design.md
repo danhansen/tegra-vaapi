@@ -886,8 +886,11 @@ NV12 in one job. The decoder-backed path reads the tiled 4:4:4
 planes directly, and the upload path reads their pitch-linear
 equivalents. Source UV pitch is expressed in pairs of samples at
 full luma height. Rotations and mirrors use the vertical chroma
-centering observed in the NVIDIA transform trace. The tested SDR
-operation preserves range and matrix.
+centering observed in the NVIDIA transform trace. An explicit
+SDR request can convert range and BT.601 or BT.709 matrix in the
+same job. The 4:4:4 selectors and NV21 lane arrangement carry Cb
+before Cr in the matrix, and P410 full-range input uses all 1024
+sample levels.
 For scratch sizing, round each coded dimension up to 64. The
 motion slots and the first three filter regions use the full
 aligned dimensions. When that area exceeds 2,228,224 luma

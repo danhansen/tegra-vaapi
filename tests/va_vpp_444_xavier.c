@@ -36,8 +36,9 @@ static void fill(VADisplay va, const VAImage *image, int ten_bit)
 
 int main(int argc, char **argv)
 {
-    if (argc != 5 || (strcmp(argv[2], "8") && strcmp(argv[2], "10"))) {
-        fprintf(stderr, "usage: %s RENDER_NODE 8|10 TRANSFORM OUTPUT_NV12\n", argv[0]);
+    if ((argc != 5 && (argc != 6 || strcmp(argv[5], "pc709-tv601"))) ||
+        (strcmp(argv[2], "8") && strcmp(argv[2], "10"))) {
+        fprintf(stderr, "usage: %s RENDER_NODE 8|10 TRANSFORM OUTPUT_NV12 [pc709-tv601]\n", argv[0]);
         return 2;
     }
     static const struct {
@@ -84,6 +85,12 @@ int main(int argc, char **argv)
     VA(vaDestroyImage(va, source_image.image_id));
 
     VAProcPipelineParameterBuffer params = {.surface = source, .rotation_state = rotation, .mirror_state = mirror};
+    if (argc == 6) {
+        params.surface_color_standard = VAProcColorStandardBT709;
+        params.output_color_standard = VAProcColorStandardBT601;
+        params.input_color_properties.color_range = VA_SOURCE_RANGE_FULL;
+        params.output_color_properties.color_range = VA_SOURCE_RANGE_REDUCED;
+    }
     VABufferID buffer;
     VA(vaCreateBuffer(va, context, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &buffer));
     VA(vaBeginPicture(va, context, output));

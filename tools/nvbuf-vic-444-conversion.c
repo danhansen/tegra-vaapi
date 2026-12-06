@@ -48,7 +48,7 @@ static void fill(NvBufSurface *surface, unsigned bytes)
 int main(int argc, char **argv)
 {
     if ((argc != 3 && argc != 4) || (strcmp(argv[1], "8") && strcmp(argv[1], "10"))) {
-        fprintf(stderr, "usage: %s 8|10 OUTPUT_NV12 [90|180|270|flipx|flipy|transpose|invtranspose]\n", argv[0]);
+        fprintf(stderr, "usage: %s 8|10 OUTPUT_NV12 [90|180|270|flipx|flipy|transpose|invtranspose|pc-tv|tv-pc|601-709|709-601|pc-709-tv-601|tv-601-pc-709]\n", argv[0]);
         return 2;
     }
     static const struct {
@@ -65,6 +65,18 @@ int main(int argc, char **argv)
         {"invtranspose", NvBufSurfTransform_InvTranspose, 1},
     };
     NvBufSurfTransform_Flip operation = NvBufSurfTransform_None;
+    static const struct {
+        const char *name;
+        int input_709, input_full, output_709, output_full;
+    } colors[] = {
+        {"pc-tv", 1, 1, 1, 0},
+        {"tv-pc", 1, 0, 1, 1},
+        {"601-709", 0, 0, 1, 0},
+        {"709-601", 1, 0, 0, 0},
+        {"pc-709-tv-601", 1, 1, 0, 0},
+        {"tv-601-pc-709", 0, 0, 1, 1},
+    };
+    unsigned color = sizeof(colors) / sizeof(colors[0]);
     int transpose = 0;
     if (argc == 4) {
         for (unsigned i = 0; i < sizeof(operations) / sizeof(operations[0]); ++i) {
@@ -74,7 +86,12 @@ int main(int argc, char **argv)
                 break;
             }
         }
-        check(operation != NvBufSurfTransform_None, "parse rotation or mirror");
+        if (operation == NvBufSurfTransform_None) {
+            for (color = 0; color < sizeof(colors) / sizeof(colors[0]); ++color)
+                if (!strcmp(argv[3], colors[color].name))
+                    break;
+            check(color < sizeof(colors) / sizeof(colors[0]), "parse transform or color mode");
+        }
     }
     const int ten_bit = !strcmp(argv[1], "10");
     NvBufSurface *source = NULL, *destination = NULL;
@@ -89,6 +106,21 @@ int main(int argc, char **argv)
     output.width = transpose ? 120 : 160;
     output.height = transpose ? 160 : 120;
     output.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    if (color < sizeof(colors) / sizeof(colors[0])) {
+        if (colors[color].input_709) {
+            if (ten_bit)
+                input.colorFormat = colors[color].input_full ? NVBUF_COLOR_FORMAT_NV24_10LE_709_ER
+                                                            : NVBUF_COLOR_FORMAT_NV24_10LE_709;
+            else
+                input.colorFormat = colors[color].input_full ? NVBUF_COLOR_FORMAT_NV24_709_ER
+                                                            : NVBUF_COLOR_FORMAT_NV24_709;
+        }
+        if (colors[color].output_709)
+            output.colorFormat = colors[color].output_full ? NVBUF_COLOR_FORMAT_NV12_709_ER
+                                                          : NVBUF_COLOR_FORMAT_NV12_709;
+        else if (colors[color].output_full)
+            output.colorFormat = NVBUF_COLOR_FORMAT_NV12_ER;
+    }
     check(NvBufSurfaceCreate(&source, 1, &input) == 0, "allocate source");
     check(NvBufSurfaceCreate(&destination, 1, &output) == 0, "allocate destination");
     fill(source, ten_bit ? 2 : 1);

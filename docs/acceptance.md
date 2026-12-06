@@ -1057,6 +1057,17 @@ For each encode test use a software decoder to confirm independent playback, fra
   Require one VIC submission and exact NV12 samples against the
   appropriate input or software-decoded oracle. Verify both byte pitches
   and pixel selectors with the submit guard.
+- Use `tools/check-vaapi-444-color` for the NV24 and P410 range
+  and BT.601/BT.709 matrix conversions to NV12. Capture the six
+  NVIDIA modes per depth with `tools/nvbuf-vic-444-conversion.c`.
+  Tag the qualified four-picture 4:4:4 HEVC inputs as full-range
+  BT.709 with `hevc_metadata=video_full_range_flag=1:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1`.
+  Require one VIC submission per output and agreement with
+  zscale within one sample value inside the raw test patches.
+  Check the P410 full-range endpoints and exact equality
+  between tiled and linear input. Run the libva client with
+  the clockwise transform and combined color request to
+  verify both operations in one VIC job.
 - Use 8-bit and 12-bit VP9 fixtures with stereo AAC for the loopback
   HLS and progressive gates. Require NVDEC, VIC and NVENC through
   the SDR path at both depths. Use `--expect-software-decode` with the

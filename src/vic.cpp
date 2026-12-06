@@ -177,19 +177,20 @@ static Vic42Config copy_config(VicRect crop, unsigned width, unsigned height, Vi
     return config;
 }
 
-static void write_color_matrix(Vic42Config &config, VicColor color)
+static void write_color_matrix(Vic42Config &config, VicColor color, double input_full_span = 4 * 255,
+                               unsigned cb_lane = 2)
 {
     const auto weights = [](VicMatrix matrix) {
         return matrix == VicMatrix::bt709 ? std::pair{0.2126, 0.0722} : std::pair{0.299, 0.114};
     };
     const auto [kr, kb] = weights(color.input_matrix);
     const auto [out_kr, out_kb] = weights(color.output_matrix);
-    // NV12 code values enter this matrix in 10-bit units.
+    // VIC applies the matrix to 10-bit code values.
     constexpr double full_span = 4 * 255;
     const auto convert = [&](double y, double u, double v) {
-        const auto luma = (y - (color.input_limited ? 64 : 0)) / (color.input_limited ? 876 : full_span);
-        const auto cb = (u - 512) / (color.input_limited ? 896 : full_span);
-        const auto cr = (v - 512) / (color.input_limited ? 896 : full_span);
+        const auto luma = (y - (color.input_limited ? 64 : 0)) / (color.input_limited ? 876 : input_full_span);
+        const auto cb = (u - 512) / (color.input_limited ? 896 : input_full_span);
+        const auto cr = (v - 512) / (color.input_limited ? 896 : input_full_span);
         const auto red = luma + 2 * (1 - kr) * cr;
         const auto blue = luma + 2 * (1 - kb) * cb;
         const auto green = (luma - kr * red - kb * blue) / (1 - kr - kb);
@@ -202,9 +203,8 @@ static void write_color_matrix(Vic42Config &config, VicColor color)
     const auto offset = convert(0, 0, 0);
     const std::array columns{convert(1, 0, 0), convert(0, 1, 0), convert(0, 0, 1)};
     const auto encode = [](double value) { return std::uint64_t(std::llround(value)) & 0xfffff; };
-    // VIC routes NV12 through Y, Cr and Cb lanes. Add half an 8-bit
-    // code value before the output stage truncates its 10-bit result.
-    constexpr std::array<unsigned, 3> lanes{0, 2, 1};
+    // Add half an 8-bit code value before VIC truncates its 10-bit result.
+    const std::array<unsigned, 3> lanes{0, cb_lane, 3 - cb_lane};
     for (unsigned column = 0; column < 4; ++column) {
         std::uint64_t word = column == 0 ? 8ULL << 60 : column == 1 ? 1ULL << 63 : 0;
         for (unsigned row = 0; row < 3; ++row) {
@@ -588,6 +588,10 @@ static Vic42Config config_444_to_nv12(Linear444 source, const Linear420View &des
                                             source.width, source.height));
     write_le(config, 0xd8, plane_geometry(source.stride / bytes, source.height,
                                          source.chroma_stride / (2 * bytes), source.height));
+    // The 4:4:4 selectors and NV21 output route Y, Cb, Cr in that order.
+    if (transform.color)
+        write_color_matrix(config, *transform.color, source.format == Pixel444::p410 ? 1023 : 4 * 255,
+                           /*cb_lane=*/1);
     return config;
 }
 
