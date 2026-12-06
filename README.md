@@ -16,14 +16,16 @@ ctest --test-dir build --output-on-failure
 
 On Tegra194, run `tegra-vic-probe` from the build directory to test direct processing. Run `tools/check-vaapi-vpp build NEW_DISK_OUTPUT_DIR` to test the module through stock FFmpeg. The check uses a scoped driver path and generated NV12 inputs. It does not install the driver. The separate `tests/va_vpp_xavier.c` client links against libva and libva-drm and verifies queued surface lifetimes.
 
-The default build exposes AVC, HEVC, VC-1 and baseline JPEG decode.
+The default build exposes AVC, HEVC, VP9 Profile 0/2, VC-1 and
+baseline JPEG decode. VP9 Profile 2 and HEVC Main12 include P012
+readback.
 It also exposes AVC, HEVC, VP9 Profile 0 and baseline JPEG encode,
 plus VIC video processing. AVC Main/High and HEVC Main/Main10
 encode support up to two B-pictures between anchors. Set
 `TEGRA_EXPERIMENTAL_H264_B=OFF` or `TEGRA_EXPERIMENTAL_HEVC_B=OFF`
 at CMake configuration time to disable reordered encode for that codec.
-Optional builds expose the qualified MPEG-2, MPEG-4 Part 2, VP8, VP9
-and 12-bit decode paths. VP9 bitrate control requires the matching
+Optional builds expose MPEG-2 Main, MPEG-4 Part 2 and VP8 decode.
+VP9 bitrate control requires the matching
 libvpx RTC build. See the [acceptance plan](docs/acceptance.md#xavier-nx-capability-audit)
 for the profile and operating limits and the qualified cases.
 

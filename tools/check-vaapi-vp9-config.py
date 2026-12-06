@@ -125,7 +125,7 @@ def configure(driver, device, enabled, codec, p012):
     if codec == "unsupported":
         print("VA rejects VP9 Profile 1/3, HEVC Main 422 10/12 and Main 444 12, and AV1 Profile 0")
     else:
-        print(f"VA {codec.upper()} decode profiles {active if enabled else 'disabled by default'}")
+        print(f"VA {codec.upper()} decode profiles {active if enabled else 'disabled'}")
 
 
 def main():

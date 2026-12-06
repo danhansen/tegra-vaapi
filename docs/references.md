@@ -3252,3 +3252,29 @@ and SPS omit timing information, and there are no SEI NAL units.
 Those samples establish a vendor reference with rate control and no
 explicit stream HRD model. The new driver's existing VUI timing and
 rate-control checks cover a separate requirement.
+
+### Default VP9 and 12-bit decode
+
+`default-vp9-20261206/` records a default ARM64 build with VP9
+Profile 0/2 and P012 enabled, plus a stock FFmpeg 9.0.2 binary
+built from `tools/build-go-vod-test-ffmpeg`. All 26 advertised
+profile and entrypoint bounds pass under the submit guard. VP9
+Profile 1/3, HEVC Main 4:2:2 10/12 and Main 4:4:4 12, and AV1
+remain unavailable. All 22 host tests pass.
+
+With VP9 enabled and P012 disabled, stock FFmpeg requested VA for
+the 12-bit Profile 2 fixture and returned an error on its first
+picture. The guarded attempt delivered zero frames and no engine
+submissions. Enabling P012 also exposes the separately qualified
+HEVC Main12 decode path. VP9 and HEVC then each match 12 software
+frames at P012 precision. The VP9 8- and 10-bit repeated-reference
+clips each deliver 50 byte-exact presentations from 52 NVDEC jobs.
+All three VP9 depths pass a 24-picture inter-frame resize test with
+three VA contexts and byte-identical samples and timestamps.
+
+The loopback Go-VOD results use VP9 MP4 inputs with 336 pictures and
+stereo AAC. The 8-bit HLS and progressive renditions use all three
+hardware engines. The 12-bit rendition selects software decode for
+conversion to 8-bit SDR and keeps VIC and NVENC. Both depths pass
+HLS seeking and EOF and complete progressive playback with valid AVC
+headers. No live test reports a new media-engine fault.
