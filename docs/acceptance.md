@@ -26,7 +26,7 @@ families** and all four listed encode families.
 | VP9 decode | Experimental, with P012 separately enabled | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Experimental | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. The experimental build verifies Main and High CQP B pictures through cropped and full 4K, and High B pictures at 4K60 in CBR and VBR. Lossless 4:4:4 has a separate geometry and codec gate. |
-| HEVC encode | Default I/P, experimental B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 320×240 in CQP, CBR and VBR. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
+| HEVC encode | Default I/P, experimental B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P at 320×240 and 854×480. The coded surface bounds extend to 896×512. Wider shapes, other rate modes, and the hardware's published 4K extent need qualification. |
 
@@ -665,7 +665,15 @@ VBV. Verify the captured rate setup, continuity of the fenced
 state, SPS timing, IDR cadence, and software frame count.
 Use 750,000 bit/s CBR and VBR at 397,500 bit/s with a
 750,000 bit/s peak. Require the average to be within 15% of
-the requested target. Wider B-picture resolutions remain open.
+the requested target.
+
+Run the same rate gate with the 3840×2160 SDK reference and
+60 fps. Use 96 pictures at 20 Mbit/s CBR and 240 pictures at
+16 Mbit/s VBR with a 32 Mbit/s peak. Check 48 and 120
+disposable B pictures, respectively. Compare the padded VIC
+upload against the I/P control with hardware submission blocked.
+Run the native gate at `3834x2150 10 --b` and compare every
+visible reconstruction with software using per-picture digests.
 
 For H.264 4K encode, check the full-size High and cropped Main
 NVIDIA traces before running `tools/check-nvenc-h264-uhd`.

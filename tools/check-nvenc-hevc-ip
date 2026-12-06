@@ -25,8 +25,7 @@ if [[ $# == 6 ]]; then
     sizes=("$5")
     depths=("$6")
 fi
-if (( reordered )); then
-    if [[ $# == 6 && $5 != 320x240 ]]; then exit 2; fi
+if (( reordered && $# == 4 )); then
     sizes=(320x240)
 fi
 mkdir -m 700 -- "$out" "$out/tmp"
@@ -79,18 +78,30 @@ for size in "${sizes[@]}"; do
             exit 1
         fi
         if (( rc )); then cat "$name.probe.log" >&2; exit "$rc"; fi
+        software_format=rawvideo
+        if (( width * height > 1920 * 1080 )); then software_format=framemd5; fi
         "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
-            -pix_fmt "$format" -f rawvideo "$name.software"
+            -pix_fmt "$format" -f "$software_format" "$name.software"
         ffmpeg -nostdin -hide_banner -v info -xerror -i "$name.hevc" -c copy -bsf:v trace_headers \
             -f null - > "$name.headers.log" 2>&1
         test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
         test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$((2 * frames))"
         test "$(grep -Ec 'HEVC [PB] .* inter_cells=[1-9][0-9]*$' "$name.probe.log")" -eq "$((frames - 2))"
         test "$(wc -c < "$name.linear")" -eq "$((frame_bytes * frames))"
-        cmp "$name.linear" "$name.software"
+        if [[ $software_format == framemd5 ]]; then
+            ffmpeg -nostdin -v error -xerror -f rawvideo -pixel_format "$format" -video_size "$size" \
+                -i "$name.linear" -pix_fmt "$format" -c:v rawvideo -threads:v 1 -f framemd5 "$name.reconstruction.md5"
+            grep -Fxq "#dimensions 0: $size" "$name.software"
+            test "$(grep -c '^[0-9]' "$name.software")" -eq "$frames"
+            cmp <(awk -F, '/^[0-9]/{print $6}' "$name.reconstruction.md5") \
+                <(awk -F, '/^[0-9]/{print $6}' "$name.software")
+        else
+            cmp "$name.linear" "$name.software"
+        fi
 
         python3 - "$name" "$width" "$depth" "$gop" "$frame_bytes" "$reordered" <<'PY'
 from pathlib import Path
+from mmap import mmap, ACCESS_READ
 import re
 from struct import unpack_from
 import sys
@@ -134,7 +145,8 @@ for field, expected in fields.items():
 
 # Qualify the moving input as well as the reconstruction. If stale pixels
 # were uploaded, one of the other frames' marker positions would fit better.
-decoded = base.with_suffix(".software").read_bytes()
+with base.with_suffix(".linear").open("rb") as reconstruction:
+    decoded = mmap(reconstruction.fileno(), 0, access=ACCESS_READ)
 points = [(x, y) for y in (39, 47, 55, 63, 67) for x in range(19, 118)]
 patterns = []
 for frame in range(frames):
@@ -155,8 +167,13 @@ for frame in range(frames):
         raise SystemExit(f"{base}: decoded picture {frame} does not uniquely match its input marker")
 PY
         "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$name.second.hevc" \
-            -pix_fmt "$format" -f rawvideo "$name.second.software"
-        tail -c "$((frame_bytes * gop))" "$name.software" | cmp - "$name.second.software"
+            -pix_fmt "$format" -f "$software_format" "$name.second.software"
+        if [[ $software_format == framemd5 ]]; then
+            cmp <(awk -F, '/^[0-9]/{print $6}' "$name.software" | tail -n "$gop") \
+                <(awk -F, '/^[0-9]/{print $6}' "$name.second.software")
+        else
+            tail -c "$((frame_bytes * gop))" "$name.software" | cmp - "$name.second.software"
+        fi
         sha256sum "$name.hevc" "$name.linear" "$name.software" "$name.drm.log" \
             "$name.headers.log" "$name.second.hevc" >> "$out/manifest.txt"
         printf '%s %s-bit two GOPs match native software, including standalone second GOP\n' "$size" "$depth"

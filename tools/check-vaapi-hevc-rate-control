@@ -48,9 +48,11 @@ for codec in hevc hevc10; do
         *) exit 2 ;;
     esac
     if [[ ${7-} == --b ]]; then
-        [[ $size == 320x240 ]] || exit 2
-        loops=30
-        timeout_seconds=60
+        case "$size" in
+            320x240) loops=30; timeout_seconds=60 ;;
+            3840x2160) loops=15 ;;
+            *) exit 2 ;;
+        esac
     fi
     input="$reference/$codec/source.$format"
     sha256sum "$input" "$reference/$codec/cases.txt" >> "$out/manifest.txt"
@@ -58,14 +60,14 @@ for codec in hevc hevc10; do
         run="$out/$codec-$name"
         frames=96
         if [[ $size == 3840x2160 && $mode == vbr ]]; then frames=240; fi
-        if [[ ${7-} == --b ]]; then frames=480; fi
+        if [[ ${7-} == --b && $size == 320x240 ]]; then frames=480; fi
         cmd=("$ffmpeg" -nostdin -v verbose -xerror -init_hw_device "vaapi=tegra:$node"
              -filter_hw_device tegra -f rawvideo -pix_fmt "$format" -video_size "$size" -framerate "$fps"
              -stream_loop "$loops" -i "$input" -vf hwupload -an -c:v hevc_vaapi -profile:v "$profile" -level:v "$level"
              -rc_mode "${mode^^}" "${prediction[@]}" -refs 1 -b:v "$target" -maxrate:v "$peak" -bufsize:v "$vbv"
              -rc_init_occupancy "$((vbv / 10))" -async_depth 1)
         if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
-            env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+            env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 TEGRA_DRM_BUFFERS=1 \
             "${cmd[@]}" -frames:v 1 -f hevc "$run.guard.hevc" > "$run.guard.log" 2>&1; then
             printf '%s encoded with submits blocked\n' "$name" >&2
             exit 1

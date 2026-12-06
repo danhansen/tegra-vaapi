@@ -2803,3 +2803,32 @@ no hardware work. The live runs show no new media faults.
 All 22 host tests, four I/P CBR and VBR controls, the four
 stock VA CQP B-picture controls, and both native CQP
 reconstruction checks also passed after the rate change.
+
+### HEVC B pictures at UHD
+
+`hevc-b-4k-20261206/vendor/` holds the SDK Main and Main10
+rate references. The retained SDK `video_encode_sp` tool
+uses `--sp -l main5.1 -fps 60 1 -ifi 8 -idri 8 -nbf 2`,
+with matching rate and VBV arguments. It uses the same
+previously qualified 4K60 NV12 and P010 inputs. The first
+guarded VA upload in `geometry-guard/` matches the working
+I/P configuration byte for byte for each bit depth.
+
+Stock VA-API at 3840×2160 and 60 fps passes in Main and Main10.
+The 96-picture CBR runs contain 48 B pictures each and average
+21,475,800 and 21,595,560 bit/s against a 20,000,000 target.
+The 240-picture VBR runs contain 120 B pictures each and average
+17,821,814 and 17,856,884 bit/s against a 16,000,000 target.
+The firmware rate setup matches the corresponding vendor
+captures. The verifier checks our zero-centered VBR Bavg seed
+and state continuity across submissions. All outputs independently
+decode with the correct dimensions, timing and IDR cadence.
+The logs and digests are in `hevc-b-4k-20261206/va-rate/`.
+
+The native 3834×2150 Main10 CQP test passes with eight B
+pictures across two GOPs. All visible hardware reconstruction
+digests match software, including independent playback from
+the second IDR. This gate keeps per-picture digests of software
+output at UHD to avoid a second full-resolution raw video file.
+No new media faults appeared in the guarded or live runs.
+All 22 host tests pass.

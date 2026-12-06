@@ -645,7 +645,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw std::logic_error("HEVC encoder requires a new session after a failed submission");
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("HEVC encoder picture index exhausted");
-    if (reordered && (ip_period < 2 || ip_period > 3 || width_ != 320 || height_ != 240 ||
+    if (reordered && (ip_period < 2 || ip_period > 3 ||
                       work.layout.full_chroma() || order->poc > 255 || (!predicted && order->poc)))
         throw std::invalid_argument("unsupported reordered HEVC picture configuration");
     if (predicted && (!index_ || work.anchor_poc == 255 || work.ip_period != ip_period ||
