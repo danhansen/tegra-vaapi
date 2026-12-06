@@ -7,10 +7,15 @@
 
 namespace tegra::va {
 
+enum class Vc1Field { none, first, second };
+
 struct Vc1DecodeData {
     Vc1Picture picture;
-    std::vector<std::byte> annex_b;
+    std::vector<std::byte> stream;
     std::array<VASurfaceID, 2> references;
+    Vc1Field field;
+    bool top_field_first;
+    std::vector<std::byte> second_field;
     std::uint64_t id = 0;
 };
 
@@ -19,6 +24,7 @@ public:
     explicit Vc1Input(Vc1Profile profile) : profile_(profile) {}
     VAStatus append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes);
     std::array<VASurfaceID, 2> references() const;
+    bool is_second_p_field() const;
     Vc1DecodeData finish(unsigned width, unsigned height);
 
 private:

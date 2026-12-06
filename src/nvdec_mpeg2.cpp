@@ -241,6 +241,35 @@ Mpeg2Decoded NvdecMpeg2::decode(const Vc1Picture &picture, const std::vector<std
                           {forward, backward});
 }
 
+Mpeg2Decoded NvdecMpeg2::decode_fields(const Vc1Picture &picture, const std::vector<std::byte> &first,
+                                      const std::vector<std::byte> &second,
+                                      const Mpeg2Decoded *forward, const Mpeg2Decoded *backward)
+{
+    const auto limit = max_vc1_payload_bytes(picture.width, picture.height);
+    if (!picture.interlace || picture.profile != Vc1Profile::advanced ||
+        first.size() < 5 || first.size() > limit || second.size() > limit ||
+        (first[4] & std::byte{0xc0}) != std::byte{0xc0})
+        throw std::invalid_argument("invalid VC-1 field pair");
+    const auto layout = progressive_layout(picture.width, picture.height, 1);
+    const auto first_stream = vc1_frame_stream(first, picture.profile);
+    const auto second_stream = vc1_frame_stream(second, picture.profile, true);
+    const auto first_setup = vc1_picture_setup(picture, first_stream, layout.stride);
+    const auto second_setup = vc1_picture_setup(picture, second_stream, layout.stride);
+
+    constexpr auto version = MpegVersion::vc1_advanced;
+    const std::array<const Mpeg2Decoded *, 2> refs{forward, backward};
+    std::lock_guard lock(mutex_);
+    auto half = submit_picture(version, picture.type, layout, first_setup, first_stream.bytes,
+                               first_stream.offsets, refs);
+    try {
+        return submit_picture(version, picture.type, layout, second_setup, second_stream.bytes,
+                              second_stream.offsets, refs, std::move(half.backing_));
+    } catch (...) {
+        needs_intra_ = true;
+        throw;
+    }
+}
+
 Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, const BlockLinear420 &layout,
                                        const Mpeg2FirmwareSetup &setup, const std::vector<std::byte> &stream,
                                        const std::vector<std::uint32_t> &offsets,

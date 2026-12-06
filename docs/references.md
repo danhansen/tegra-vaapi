@@ -1641,3 +1641,30 @@ HEVC picture structure supplies temporal reference lists. The
 NVIDIA Xavier forum also records the absence of an MV-HEVC
 software implementation for this platform.
 [NVIDIA Xavier MV-HEVC discussion](https://forums.developer.nvidia.com/t/hevc-multiview-coding-on-xavier-nx/180551) · [Public NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+
+### Interlaced VC-1 Advanced through VA-API on Xavier
+
+`vc1-field-Ov4KKPar/` retains the original FATE clips, access units,
+software references, vendor capture, guarded and live driver traces,
+and acceptance outputs. The R36.5.2 NVIDIA OMX trace shows separate
+NVDEC jobs for the 0x0d frame and 0x0c second-field payloads. Both
+initial jobs reported 1,350 macroblocks with zero errors. OMX
+exported two images before its userspace process crashed. The
+direct and VA runs use the native FFmpeg decoder as the pixel
+oracle.
+
+| Fixture | Size | NVDEC jobs | VIC jobs | Output frames matching software |
+|---|---|---:|---:|---:|
+| SA10143.vc1, direct | 720×480 | 60 | 30 | 30 |
+| SA10143.vc1, VA | 720×480 | 60 | 30 | 30 |
+| ilaced_twomv.vc1, VA | 1920×1080 | 19 | 13 | 13 |
+
+All captured firmware statuses on the direct and VA runs had
+zero macroblock, firmware and slice errors. The mixed fixture
+switched between frame and field coding within one VA context.
+A trial that decoded only the first twelve packets drained its
+last reference ahead of a B picture present in packet thirteen.
+The complete clip comparison accounts for output reordering.
+The progressive Advanced gate also passed all 135 pictures.
+[SA10143](https://fate-suite.ffmpeg.org/vc1/SA10143.vc1) · [ilaced_twomv](https://fate-suite.ffmpeg.org/vc1/ilaced_twomv.vc1) · [Published Tegra VC-1 decode reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328560.html)

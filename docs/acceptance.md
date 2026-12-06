@@ -103,8 +103,17 @@ Use `tools/check-vaapi-vc1-main` for the progressive Main fixtures.
 Require an exact native software comparison for SMM0015 and an exact
 NVIDIA OMX comparison for SMM0005. Check output and hardware counts
 for both. Compare SMM0005 against software as a separate check and
-record the known B-picture differences. Test Simple and Advanced
-interlaced streams separately.
+record the known B-picture differences. Test Simple separately.
+
+Run `tools/check-vaapi-vc1` with `--interlaced` on FATE's
+SA10143.vc1 and ilaced_twomv.vc1. Require 60 successful NVDEC
+submissions for the 30 field pairs in SA10143 and 19 submissions
+for the seven frame pictures and six field pairs in ilaced_twomv.
+Require one VIC readback per displayed picture and byte-exact
+visible NV12 against native software for both complete clips.
+The direct SA10143 probe must also match those 30 pictures after
+drain. Verify both field jobs return zero firmware errors and
+check kernel logs.
 
 Use `tools/check-vaapi-hevc-base-view` with the two-layer 1280×720
 MV-HEVC Annex B fixture. Keep the views distinct in the native

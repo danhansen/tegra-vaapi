@@ -57,6 +57,10 @@ public:
                                const Mpeg2Picture &second, const Mpeg2SliceStream &second_stream,
                                const Mpeg2Decoded *forward = nullptr, const Mpeg2Decoded *backward = nullptr);
 
+    Mpeg2Decoded decode_fields(const Vc1Picture &picture, const std::vector<std::byte> &first,
+                               const std::vector<std::byte> &second,
+                               const Mpeg2Decoded *forward = nullptr, const Mpeg2Decoded *backward = nullptr);
+
 private:
     Mpeg2Decoded submit_picture(MpegVersion version, unsigned type, const BlockLinear420 &layout,
                                 const Mpeg2FirmwareSetup &setup, const std::vector<std::byte> &stream,

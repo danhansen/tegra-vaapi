@@ -159,7 +159,7 @@ struct DecodeReference {
 };
 
 struct PendingField {
-    std::variant<H264DecodeData, Mpeg2DecodeData> data;
+    std::variant<H264DecodeData, Mpeg2DecodeData, Vc1DecodeData> data;
     std::shared_ptr<Surface> destination;
     std::vector<DecodeReference> references;
 };
@@ -321,7 +321,7 @@ private:
         std::optional<Encode> encode;
     };
     VAStatus queue(Job job);
-    VAStatus reserve_field(Picture &picture, std::variant<H264DecodeData, Mpeg2DecodeData> data);
+    VAStatus reserve_field(Picture &picture, decltype(PendingField::data) data);
     void process();
     TiledSurface decode(const Decode &job);
     template<class Data>

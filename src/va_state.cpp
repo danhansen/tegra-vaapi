@@ -567,6 +567,10 @@ VAStatus Display::retain_decode_references(Picture &picture)
         if (picture.mpeg2 && picture.mpeg2->is_second_p_field() && previous &&
             first->destination == picture.destination && previous->picture.type == 1)
             return VA_STATUS_SUCCESS;
+        const auto *vc1_first = first ? std::get_if<Vc1DecodeData>(&first->data) : nullptr;
+        if (picture.vc1 && picture.vc1->is_second_p_field() && vc1_first &&
+            first->destination == picture.destination && vc1_first->picture.type == 1)
+            return VA_STATUS_SUCCESS;
         const auto refs = picture.mpeg2 ? picture.mpeg2->references() :
             picture.mpeg4 ? picture.mpeg4->references() : picture.vc1->references();
         for (const auto id : refs)
@@ -589,7 +593,7 @@ VAStatus Display::retain_decode_references(Picture &picture)
     return VA_STATUS_SUCCESS;
 }
 
-VAStatus Display::reserve_field(Picture &picture, std::variant<H264DecodeData, Mpeg2DecodeData> data)
+VAStatus Display::reserve_field(Picture &picture, decltype(PendingField::data) data)
 {
     const auto &destination = picture.destination;
     if (destination->cpu_busy ||
@@ -745,7 +749,45 @@ VAStatus Display::enqueue_mpeg4(Picture &picture, Mpeg4DecodeData data)
 
 VAStatus Display::enqueue_vc1(Picture &picture, Vc1DecodeData data)
 {
-    return enqueue_referenced(picture, std::move(data));
+    const auto &destination = picture.destination;
+    const auto &pending = picture.field;
+    if (surfaces.lookup(picture.destination_id) != destination)
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    if (destination->awaiting_field() && destination->pending_field.lock() != pending)
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    if (data.field == Vc1Field::none) {
+        picture.field.reset();
+        if (data.picture.type != 1 && data.references[0] == VA_INVALID_SURFACE)
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        return enqueue_referenced(picture, std::move(data));
+    }
+    if (data.field == Vc1Field::first)
+        return reserve_field(picture, std::move(data));
+
+    auto *first = pending ? std::get_if<Vc1DecodeData>(&pending->data) : nullptr;
+    if (!first || pending->destination != destination || first->top_field_first != data.top_field_first)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const auto pair_type = (std::to_integer<unsigned>(first->stream[4]) >> 3) & 7;
+    const auto first_type = pair_type >= 4 ? 3 : 1 + (pair_type >> 1);
+    const auto second_type = pair_type >= 4 ? 3 : 1 + (pair_type & 1);
+    if (pair_type > 4 || first->picture.type != first_type || data.picture.type != second_type)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    if (first_type == second_type) {
+        if (picture.retained.size() != pending->references.size() ||
+            first->references != data.references)
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        for (std::size_t index = 0; index < picture.retained.size(); ++index) {
+            const auto &second = picture.retained[index];
+            const auto &previous = pending->references[index];
+            if (second.surface != previous.surface || second.identity != previous.identity)
+                return VA_STATUS_ERROR_INVALID_SURFACE;
+        }
+    }
+    auto pair = std::move(*first);
+    pair.second_field = std::move(data.stream);
+    picture.retained = std::move(pending->references);
+    picture.field.reset();
+    return enqueue_referenced(picture, std::move(pair));
 }
 
 TiledSurface Display::decode(const Decode &job)
@@ -782,8 +824,12 @@ TiledSurface Display::decode(const Decode &job)
             if (mpeg4)
                 return session.mpeg2->decode(mpeg4->picture, mpeg4->vop.data(), mpeg4->vop.size(),
                                              anchors[0], anchors[1]);
-            if (vc1)
-                return session.mpeg2->decode(vc1->picture, vc1->annex_b, anchors[0], anchors[1]);
+            if (vc1) {
+                if (!vc1->second_field.empty())
+                    return session.mpeg2->decode_fields(vc1->picture, vc1->stream, vc1->second_field,
+                                                        anchors[0], anchors[1]);
+                return session.mpeg2->decode(vc1->picture, vc1->stream, anchors[0], anchors[1]);
+            }
             if (mpeg2->second_field) {
                 const auto &[second, stream] = *mpeg2->second_field;
                 return session.mpeg2->decode_fields(mpeg2->picture, mpeg2->stream, second, stream,

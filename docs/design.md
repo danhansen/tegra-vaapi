@@ -439,12 +439,12 @@ both. Reject incomplete pairs, partial slices and separate chroma matrices
 before submitting a job. Trim a trailing MPEG-2 sequence-end code from the
 last slice before adding the firmware end records.
 
-## VC-1 Advanced and Main frame pictures
+## VC-1 Advanced and Main
 
 VC-1 uses the same three surface bindings and anchor lifetime as
 the MPEG transport. Submit codec application 2 with its own
 picture structure, slice offsets, motion data, history, histogram,
-and picture scratch buffers. Use progressive block-linear NV12
+and picture scratch buffers. Use woven block-linear NV12
 with 64-byte pitch alignment and a two-GOB block height. Program the first
 coded byte after a four-byte alignment word. Slice offsets are
 relative to the coded payload. Send one frame start code, preserve
@@ -462,8 +462,20 @@ firmware profile value. WMV3 packets are container-delimited and
 can contain byte sequences that would look like Advanced start
 codes. Frame their raw payloads without rescanning for slices.
 A Main/Advanced change requires a new I picture and workspace.
-Simple, field coding, and range remapping have separate
-qualification requirements.
+
+Advanced interlaced sequences can submit frame-coded pictures or
+two separately coded fields. For field coding, hold the first
+VA field and its reference generations without submitting or
+publishing a surface. The second field must match the destination,
+field order and field types in the coded first header. Submit the
+two fields in order under one decoder lock. Both write into the
+same woven allocation. The first starts with marker 0x0d and the
+second with 0x0c. Firmware reports a full-frame macroblock count
+for each field job. The completed pair produces one VIC readback.
+An I/P pair can predict its second field from the first in the
+shared destination. A failed second job invalidates the pair and
+requires an intra restart. Simple, BI field pairs and range
+remapping have separate qualification requirements.
 [VC-1 VA buffer interface](https://intel.github.io/libva/va_8h_source.html) · [NVIDIA VC-1 picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
 
 ## MPEG-4 Part 2 picture submission

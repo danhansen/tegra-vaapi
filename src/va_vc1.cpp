@@ -9,14 +9,27 @@ namespace {
 
 constexpr auto invalid = VA_STATUS_ERROR_INVALID_PARAMETER;
 
+constexpr unsigned field_interlace = 2;
+
 unsigned mb_height(const VAPictureParameterBufferVC1 &picture)
 {
+    if (picture.picture_fields.bits.frame_coding_mode == field_interlace)
+        return (picture.coded_height + 31U) / 32;
     return (picture.coded_height + 15U) / 16;
 }
 
 unsigned picture_type(const VAPictureParameterBufferVC1 &picture)
 {
     const auto type = picture.picture_fields.bits.picture_type;
+    if (picture.picture_fields.bits.frame_coding_mode == field_interlace) {
+        // FPTYPE enumerates field pairs. FFmpeg uses the homogeneous pair
+        // values for the type of each individually submitted field.
+        if (type < 4) {
+            const auto bit = picture.picture_fields.bits.is_first_field ? 1 : 0;
+            return 1 + ((type >> bit) & 1);
+        }
+        return 3;
+    }
     return type == 4 ? 2 : type + 1;
 }
 
@@ -32,13 +45,15 @@ VAStatus Vc1Input::append(VABufferType type, unsigned element_size, const std::v
         const auto &s = p.sequence_fields.bits;
         const auto &f = p.picture_fields.bits;
         const auto expected_profile = static_cast<unsigned>(profile_);
-        if (!vc1_extent(p.coded_width, p.coded_height) || s.profile != expected_profile || s.interlace ||
-            s.rangered || p.range_reduction_frame || p.range_mapping_fields.value || f.frame_coding_mode ||
-            p.picture_resolution_index ||
-            (f.picture_type > 2 && f.picture_type != 4) ||
+        const bool field = f.frame_coding_mode == field_interlace;
+        if (!vc1_extent(p.coded_width, p.coded_height) || s.profile != expected_profile ||
+            (s.interlace && profile_ != Vc1Profile::advanced) ||
+            f.frame_coding_mode > field_interlace || (f.frame_coding_mode && !s.interlace) ||
+            s.rangered || p.range_reduction_frame || p.range_mapping_fields.value || p.picture_resolution_index ||
+            (field ? f.picture_type > 4 : (f.picture_type > 2 && f.picture_type != 4)) ||
             p.inloop_decoded_picture != VA_INVALID_SURFACE)
             return invalid;
-        if ((picture_type(p) >= 2 && p.forward_reference_picture == VA_INVALID_SURFACE) ||
+        if ((picture_type(p) >= 2 && !is_second_p_field() && p.forward_reference_picture == VA_INVALID_SURFACE) ||
             (picture_type(p) == 3 && p.backward_reference_picture == VA_INVALID_SURFACE))
             return VA_STATUS_ERROR_INVALID_SURFACE;
         return VA_STATUS_SUCCESS;
@@ -83,7 +98,9 @@ VAStatus Vc1Input::append_slices(const std::vector<std::byte> &bytes)
             slice.macroblock_offset > std::uint64_t(size) * 8 || row >= mb_height(*parameters_) ||
             (last_row_ ? profile_ != Vc1Profile::advanced || row <= *last_row_ : row != 0))
             return invalid;
-        const auto nal = last_row_ ? std::byte{0x0b} : std::byte{0x0d};
+        const auto &picture = parameters_->picture_fields.bits;
+        const bool second = picture.frame_coding_mode == field_interlace && !picture.is_first_field;
+        const auto nal = last_row_ ? std::byte{0x0b} : second ? std::byte{0x0c} : std::byte{0x0d};
         const auto start = bytes.begin() + offset;
         if (profile_ == Vc1Profile::advanced && size >= 4 && start[0] == std::byte{0} && start[1] == std::byte{0} && start[2] == std::byte{1}) {
             if (start[3] != nal || size == 4)
@@ -105,6 +122,13 @@ std::array<VASurfaceID, 2> Vc1Input::references() const
     const auto type = picture_type(p);
     return {type >= 2 ? p.forward_reference_picture : VA_INVALID_SURFACE,
             type == 3 ? p.backward_reference_picture : VA_INVALID_SURFACE};
+}
+
+bool Vc1Input::is_second_p_field() const
+{
+    const auto &p = parameters_.value();
+    return p.picture_fields.bits.frame_coding_mode == field_interlace &&
+           !p.picture_fields.bits.is_first_field && picture_type(p) == 2;
 }
 
 Vc1DecodeData Vc1Input::finish(unsigned width, unsigned height)
@@ -136,7 +160,18 @@ Vc1DecodeData Vc1Input::finish(unsigned width, unsigned height)
     picture.vstransform = p.transform_fields.bits.variable_sized_transform_flag;
     picture.loopfilter = p.entrypoint_fields.bits.loopfilter;
     picture.fastuvmc = p.fast_uvmc_flag;
-    return {picture, std::move(annex_b_), references()};
+    picture.interlace = s.interlace;
+    picture.extended_dmv = p.mv_fields.bits.extended_dmv_flag;
+    const auto &f = p.picture_fields.bits;
+    const auto field = f.frame_coding_mode != field_interlace ? Vc1Field::none
+        : f.is_first_field ? Vc1Field::first : Vc1Field::second;
+    if (field != Vc1Field::second && picture.interlace) {
+        const auto lead = std::to_integer<unsigned>(annex_b_[4]) >> 6;
+        const auto mode = lead < 2 ? 0U : lead == 2 ? 1U : field_interlace;
+        if (mode != f.frame_coding_mode)
+            throw std::invalid_argument("VC-1 coding mode disagrees with the bitstream");
+    }
+    return {picture, std::move(annex_b_), references(), field, bool(f.top_field_first), {}};
 }
 
 } // namespace tegra::va

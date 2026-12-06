@@ -7,6 +7,7 @@
 namespace {
 
 constexpr std::array prefix{std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0x0d}};
+constexpr std::array field_prefix{std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0x0c}};
 
 std::vector<std::byte> frame(const char *path)
 {
@@ -50,8 +51,8 @@ tegra::Vc1Picture parameters(const std::vector<std::byte> &data)
 
 int main(int argc, char **argv)
 {
-    if (argc != 14) {
-        std::cerr << "usage: " << argv[0] << " DRM_NODE SA00040_00.au ... SA00040_11.au\n";
+    if (argc < 3) {
+        std::cerr << "usage: " << argv[0] << " DRM_NODE ACCESS_UNIT ...\n";
         return 2;
     }
     try {
@@ -62,6 +63,26 @@ int main(int argc, char **argv)
         tegra::tools::MpegPlayback playback(argv[1]);
         for (int index = 2; index < argc; ++index) {
             const auto data = frame(argv[index]);
+            const auto field = std::search(data.begin() + 4, data.end(), field_prefix.begin(), field_prefix.end());
+            if (field != data.end()) {
+                tegra::Vc1Picture picture;
+                picture.width = 720;
+                picture.height = 480;
+                picture.interlace = true;
+                picture.pulldown = true;
+                picture.refdist = true;
+                picture.overlap = true;
+                picture.vstransform = true;
+                picture.loopfilter = true;
+                const auto pair_type = (std::to_integer<unsigned>(data[4]) >> 3) & 7;
+                picture.type = pair_type >= 4 ? 3 : pair_type >= 2 ? 2 : 1;
+                playback.picture(picture.width, picture.height, picture.type,
+                    [&](auto &decoder, auto forward, auto backward) {
+                        return decoder.decode_fields(picture, {data.begin(), field}, {field, data.end()},
+                                                     forward, backward);
+                    });
+                continue;
+            }
             const auto picture = parameters(data);
             playback.picture(picture.width, picture.height, picture.type,
                 [&](auto &decoder, auto forward, auto backward) {
