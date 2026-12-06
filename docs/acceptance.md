@@ -1043,6 +1043,17 @@ For each encode test use a software decoder to confirm independent playback, fra
   HLS and progressive gates. Require NVDEC, VIC and NVENC through
   the SDR path at both depths. Use `--expect-software-decode` with the
   previous module as a software-decode control for the 12-bit fixture.
+- For HEVC Main12, package the cropped 1920×1088 Main12 fixture with
+  `tools/make-go-vod-main12-fixture` and run `tools/check-go-vod-vaapi.py
+  --drm-trace-only` against the resulting 1080p MP4. Require 48 frames in
+  each requested HLS segment, 336 progressive frames and stereo AAC.
+  Require 336 NVDEC, 672 VIC and 336 NVENC jobs for progressive playback.
+  On the 12-picture source, compare
+  `scale_vaapi=w=854:h=480:format=nv12,hwdownload,format=nv12` with
+  VA decode against the same filter chain preceded by
+  `format=p012le,hwupload` with native software decode. Require equal
+  visible frame hashes in display order and one VIC job per output
+  in both paths.
 - Test MPEG-2 Main and MPEG-4 Advanced Simple with 336 pictures and
   stereo AAC through HLS and progressive. Require NVDEC, VIC and NVENC.
   Use `--drm-trace-only` when verbose libva buffer dumps are unnecessary.

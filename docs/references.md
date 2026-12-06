@@ -3506,6 +3506,29 @@ seconds with hardware decode. The requests finish at 4.72 and 6.07
 seconds, respectively. The hardware path provides engine offload.
 The single pair leaves throughput under other loads unmeasured.
 
+### Main12 playback with VIC downscale and NV12 output
+
+`hevc-main12-govod-20261206/` records the 1080p Main12 SDR clip
+with stereo AAC and its isolated Go-VOD loopback renditions. The
+fixture builder repeats the qualified 1088-line coded clip with a
+1080-line conformance crop. Explicit half-second input durations
+give all seven two-second intervals 48 pictures. The checked-in
+builder recreates the exact tested MP4.
+
+At 480p, all five requested HLS segments return 48 decodable AVC
+frames with stereo AAC, including backward and forward seeks and
+the final segment. Progressive MP4 returns all 336 frames with
+matching initial AVC SPS/PPS and stereo AAC. That rendition traces
+336 NVDEC, 672 VIC and 336 NVENC jobs. Its FFmpeg arguments select
+VA decode and NV12 scaling. The kernel window records no new media
+fault.
+
+The scaled 854×480 NV12 outputs match byte for byte and in display
+order when VIC receives tiled P012 from NVDEC or linear P012 from
+native software decode and upload. Both versions use exactly 12
+VIC jobs for the 12-picture source. Only the tiled version has
+12 NVDEC jobs. Frame digests and traces are in `scale/`.
+
 ### P012 DMA-BUF sharing
 
 `prime-p012-20261206/layouts/` records guarded and live P012 imports,
