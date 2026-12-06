@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG CAPTURE_ROOT NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+native=$(realpath -- "$3")
+reference=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+{
+    uname -r
+    "$native" -version
+    sha256sum "$probe" "$observer" "$native" "$reference"/{hevc,hevc10}/cases.txt
+} > "$out/manifest.txt"
+printf 'profile\tcase\tframes\ttarget_bps\tpeak_bps\tdirect_bps\tvendor_bps\n' > "$out/results.tsv"
+
+for codec in hevc hevc10; do
+    depth=8
+    format=nv12
+    if [[ $codec == hevc10 ]]; then
+        depth=10
+        format=p010le
+    fi
+    input="$reference/$codec/source.$format"
+    sha256sum "$input" >> "$out/manifest.txt"
+    while read -r name mode target peak vbv fps; do
+        run="$out/$codec-$name"
+        cursor=$(journalctl -k -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        status=0
+        timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
+            "$probe" "$node" "$run.hevc" 320 240 "$depth" 25 "$run" 96 24 \
+            --rate-control "$mode" "$target" "$peak" "$vbv" "$fps" "$input" > "$run.log" 2>&1 || status=$?
+        journalctl -k --after-cursor "$cursor" --no-pager > "$run.kernel"
+        if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run.kernel"; then
+            cat "$run.kernel" >&2
+            exit 1
+        fi
+        if (( status != 0 )); then
+            cat "$run.log" >&2
+            exit "$status"
+        fi
+        "$native" -nostdin -v info -xerror -c:v hevc -i "$run.hevc" -vf showinfo \
+            -an -c:v rawvideo -threads:v 1 -pix_fmt "$format" -f rawvideo "$run.software" 2> "$run.decode.log"
+        cmp "$run.linear" "$run.software"
+        test "$(grep -c 'iskey:' "$run.decode.log")" -eq 96
+        test "$(grep 'iskey:' "$run.decode.log" | sed -n 's/.* n: *\([0-9]*\).*iskey:1.*/\1/p' | paste -sd,)" = '0,24,48,72'
+        jobs0=$("$tools/count-engine-submits" 0x21 "$run.drm.log")
+        jobs1=$("$tools/count-engine-submits" 0x22 "$run.drm.log")
+        test "$((jobs0 + jobs1))" -eq 96
+        vendor="$reference/$codec/$name/video.hevc"
+        direct_bps=$(($(stat -c '%s' "$run.hevc") * 8 * fps / 96))
+        vendor_bps=$(($(stat -c '%s' "$vendor") * 8 * fps / 96))
+        awk -v target="$target" -v actual="$direct_bps" 'BEGIN {
+            if (actual * 100 < target * 85 || actual * 100 > target * 115)
+                exit 1
+        }'
+        test "$(sed -n 's/.*average QP \([0-9]*\).*/\1/p' "$run.log" | sort -u | wc -l)" -gt 1
+        sha256sum "$run.hevc" "$run.linear" "$run.software" "$vendor" >> "$out/manifest.txt"
+        rm -- "$run.software"
+        printf '%s\t%s\t96\t%s\t%s\t%s\t%s\n' "$codec" "$name" "$target" "$peak" "$direct_bps" "$vendor_bps" | tee -a "$out/results.tsv"
+    done < "$reference/$codec/cases.txt"
+done

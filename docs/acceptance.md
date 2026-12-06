@@ -538,6 +538,17 @@ to check queued reconfiguration and explicit reset. The trace must
 retain the preceding state after an unchanged request and reseed
 with the updated fullness after each change or reset.
 
+Capture the NVIDIA HEVC 4:2:0 Main and Main10 CBR and VBR sequences
+with `tools/capture-nvenc-rate-control` using `hevc` and `hevc10`.
+Run `tools/check-nvenc-hevc-rate-control` with both capture directories
+under one root. Check 96 outputs and exactly 96 encoder submits per
+sequence, with IDRs at 0, 24, 48 and 72. Require byte-exact agreement
+between hardware reconstruction and software decode, varying QP and
+a four-GOP clip average within 15 percent of the target. The report
+also gives the NVIDIA encoder's average for the same clip and settings.
+These tests qualify native NVENC submission at 320×240. HEVC VA-API
+negotiation, parameter updates and stream HRD need separate tests.
+
 Run `tools/check-nvenc-h264-lossless` for direct AVC High 4:4:4
 Predictive. Verify one I and seven P pictures, profile 244, CAVLC,
 QP zero and transform bypass at 320×240 and cropped 854×480. The

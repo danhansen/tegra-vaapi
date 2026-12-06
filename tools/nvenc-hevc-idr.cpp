@@ -57,8 +57,9 @@ void fill_444(tegra::GemBuffer &source, tegra::Linear444 layout, unsigned frame)
 
 int main(int argc, char **argv)
 {
-    if (argc < 7 || argc > 11) {
-        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10|nv24|p410} QP [RECONSTRUCTION_PREFIX [FRAME_COUNT [GOP [--retain]]]]\n", argv[0]);
+    if (argc < 7 || (argc > 11 && argc != 17)) {
+        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10|nv24|p410} QP [RECONSTRUCTION_PREFIX [FRAME_COUNT [GOP [--retain]]]]\n"
+                     "       Replace --retain with --rate-control cbr|vbr TARGET PEAK VBV FPS INPUT for raw 4:2:0.\n", argv[0]);
         return 2;
     }
     try {
@@ -68,6 +69,7 @@ int main(int argc, char **argv)
             throw std::runtime_error("this probe requires Tegra194");
         const bool inspect_reconstruction = argc >= 8;
         const bool check_lifetime = argc == 11;
+        const bool rate_control = argc == 17;
         if (check_lifetime && std::string_view(argv[10]) != "--retain")
             throw std::invalid_argument("unknown reconstruction lifetime option");
         const auto frames = argc >= 9 ? number(argv[8]) : 1U;
@@ -83,12 +85,26 @@ int main(int argc, char **argv)
             throw std::invalid_argument("bit depth must be 8 or 10");
         if (full_chroma && check_lifetime)
             throw std::invalid_argument("retained 4:4:4 readback is not implemented in this probe");
+        std::optional<tegra::NvencRateControl> rate;
+        std::ifstream input;
+        if (rate_control) {
+            const std::string_view mode_option(argv[11]);
+            const auto fps = number(argv[15]);
+            if (full_chroma || std::string_view(argv[10]) != "--rate-control" ||
+                (mode_option != "cbr" && mode_option != "vbr") || !fps || fps > 240)
+                throw std::invalid_argument("invalid HEVC rate-control arguments");
+            rate = tegra::NvencRateControl{mode_option == "cbr" ? tegra::NvencRateMode::cbr : tegra::NvencRateMode::vbr,
+                number(argv[12]), number(argv[13]), number(argv[14]), fps * 256, gop};
+            input.open(argv[16], std::ios::binary);
+            if (!input)
+                throw std::runtime_error("could not open probe input");
+        }
         auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
         tegra::Vic42 vic(device);
         const tegra::NvencHevcFormat format = full_chroma ?
             tegra::NvencHevcFormat{depth == 10 ? tegra::Pixel444::p410 : tegra::Pixel444::nv24} :
             tegra::NvencHevcFormat{depth == 10 ? tegra::Pixel420::p010 : tegra::Pixel420::nv12};
-        auto encoder = std::make_unique<tegra::NvencHevc>(device, width, height, format);
+        auto encoder = std::make_unique<tegra::NvencHevc>(device, width, height, format, 153, rate);
         const auto layout = full_chroma ? tegra::Nv12Layout{} : encoder->source_layout();
         std::vector<std::shared_ptr<const tegra::NvencHevcSurface>> retained;
         auto source = std::make_shared<tegra::GemBuffer>(device,
@@ -100,7 +116,19 @@ int main(int argc, char **argv)
         if (!coded || (inspect_reconstruction && !linear))
             throw std::runtime_error("could not open probe output");
         for (unsigned frame = 0; frame < frames; ++frame) {
-            if (full_chroma) {
+            if (rate) {
+                auto pixels = source->map_cpu();
+                const unsigned row_bytes = width * (depth == 10 ? 2 : 1);
+                std::fill_n(pixels.data(), layout.size(), std::byte{0});
+                for (unsigned plane = 0; plane < 2; ++plane) {
+                    const unsigned offset = plane ? layout.stride * layout.height : 0;
+                    for (unsigned y = 0; y < height / (plane + 1); ++y) {
+                        auto *row = pixels.data() + offset + y * layout.stride;
+                        if (!input.read(reinterpret_cast<char *>(row), row_bytes))
+                            throw std::runtime_error("short HEVC rate-control input");
+                    }
+                }
+            } else if (full_chroma) {
                 fill_444(*source, encoder->source_layout_444(), frame);
             } else {
                 auto pixels = source->map_cpu();
@@ -145,15 +173,16 @@ int main(int argc, char **argv)
                 if (!rejected)
                     throw std::runtime_error("undersized HEVC input was accepted");
             }
-            const auto picture = idr ? encoder->encode_idr(vic, source, qp) : encoder->encode_p(vic, source, qp);
+            const auto picture_qp = rate ? (idr ? 25U : 28U) : qp;
+            const auto picture = idr ? encoder->encode_idr(vic, source, picture_qp) : encoder->encode_p(vic, source, picture_qp);
             write_bytes(coded, picture.packet);
             if (check_lifetime && frame < 4)
                 retained.push_back(picture.reconstruction);
             if (inspect_reconstruction)
                 write_bytes(linear, encoder->download_reconstruction(vic, picture.reconstruction));
-            std::printf("wrote %zu bytes for %u-bit %ux%u HEVC %s at requested QP %u"
+            std::printf("wrote %zu bytes for %u-bit %ux%u HEVC %s at requested QP %u, average QP %u"
                         " intra_cells=%" PRIu64 " inter_cells=%" PRIu64 "\n",
-                        picture.packet.size(), depth, width, height, idr ? "IDR" : "P", qp,
+                        picture.packet.size(), depth, width, height, idr ? "IDR" : "P", picture_qp, picture.average_qp,
                         picture.intra_cells, picture.inter_cells);
         }
         if (inspect_reconstruction) {

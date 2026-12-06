@@ -759,6 +759,24 @@ units. Preserve packed buffering-period and picture-timing SEI in
 the corresponding access unit. If supplied, write the packed access
 unit delimiter before the parameter sets. [NVIDIA NVENC rate-control ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
 
+## HEVC rate control
+
+Xavier uses RC modes 17 and 18 for HEVC 4:2:0 Main and Main10. The
+picture setup uses Q8 bits per coded luma pixel per picture for the
+target and peak. Normalize by the 32×32 CTB-padded extent and the
+configured frame rate. CBR leaves the target field zero and sets
+the peak to the requested bitrate. NAL and VCL CPB limits are both
+supplied in bits. Initial fullness defaults to one tenth of the CPB
+and is stored in Q4 bits in each of the two fullness fields.
+
+The writable state belongs to the encoder instance and survives
+all IDRs. The first submission seeds the measured HEVC complexity
+history, the GOP period and prior QP. For VBR, initialize Bavg at the
+published ABI's zero center. The vendor library used a positive seed
+in the captures. With a zero seed, the same four-GOP clips landed
+closer to the requested bitrate. The native probe emits its normal
+parameter sets without rate-derived HRD timing.
+
 ## Native GEM diagnostics
 
 The DRM observer snapshots an exported DMA-BUF through an observer-owned

@@ -470,7 +470,7 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
         }
         if (method == 0x718)
             select_after(fd, context, method, reloc, &status->status, 0, 64, 0);
-        if (enc_rate_capture && method == 0x724 && codec == 1) {
+        if (enc_rate_capture && method == 0x724 && (codec == 1 || codec == 3)) {
             record_mapping_payload(id, fd, context, method, reloc, "nvenc.rc.before", 512, 1);
             select_after(fd, context, method, reloc, &status->enc_rate, 0, 512, 1);
         }

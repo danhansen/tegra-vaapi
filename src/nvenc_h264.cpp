@@ -135,7 +135,7 @@ std::optional<NvencH264RateControl> validate_rate(std::optional<NvencH264RateCon
     if (rate) {
         if (lossless)
             throw std::invalid_argument("rate control is unavailable for lossless H.264");
-        rate->validate();
+        rate->validate(NvencH264::max_ip_frames);
     }
     return rate;
 }
@@ -335,30 +335,6 @@ struct NvencH264::Workspace {
         std::fill_n(cpu.data() + uv_offset, tiled->size() - uv_offset, std::byte{128});
     }
 };
-
-void NvencH264RateControl::validate() const
-{
-    const unsigned maximum = max_qp ? max_qp : 51U;
-    if ((mode != NvencH264RateMode::vbr && mode != NvencH264RateMode::cbr) ||
-        !target_bps || target_bps > peak_bps || peak_bps > 120'000'000 ||
-        !buffer_bits || buffer_bits > std::numeric_limits<int>::max() / 16U ||
-        (initial_fullness && *initial_fullness > buffer_bits) ||
-        fps_256 < 256 || fps_256 > 240U * 256 ||
-        !intra_period || intra_period > NvencH264::max_ip_frames ||
-        min_qp > maximum || maximum > 51 ||
-        (initial_qp && (initial_qp < min_qp || initial_qp > maximum)) ||
-        (mode == NvencH264RateMode::cbr && target_bps != peak_bps))
-        throw std::invalid_argument("invalid Xavier H.264 rate control");
-}
-
-bool NvencH264RateControl::operator==(const NvencH264RateControl &other) const
-{
-    return std::tie(mode, target_bps, peak_bps, buffer_bits, fps_256, intra_period,
-                    initial_fullness, initial_qp, min_qp, max_qp) ==
-           std::tie(other.mode, other.target_bps, other.peak_bps, other.buffer_bits,
-                    other.fps_256, other.intra_period, other.initial_fullness,
-                    other.initial_qp, other.min_qp, other.max_qp);
-}
 
 NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, bool lossless_444,
                      std::optional<NvencH264RateControl> rate)

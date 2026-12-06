@@ -1,5 +1,6 @@
 #pragma once
 
+#include "nvenc_rate_control.hpp"
 #include "vic.hpp"
 
 #include <variant>
@@ -55,7 +56,7 @@ struct NvencHevcResult {
 class NvencHevc {
 public:
     NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, NvencHevcFormat format,
-              unsigned level = 153);
+              unsigned level = 153, std::optional<NvencRateControl> rate = std::nullopt);
     ~NvencHevc();
 
     static bool valid_extent(unsigned width, unsigned height);
@@ -76,6 +77,7 @@ private:
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint sync_;
     const unsigned width_, height_, level_;
+    const std::optional<NvencRateControl> rate_;
     std::unique_ptr<Workspace> work_;
     std::mutex mutex_;
     unsigned index_ = 0;

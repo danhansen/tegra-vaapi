@@ -1,6 +1,7 @@
 #pragma once
 
 #include "h264_packed.hpp"
+#include "nvenc_rate_control.hpp"
 #include "vic.hpp"
 
 #include <memory>
@@ -10,18 +11,8 @@
 
 namespace tegra {
 
-enum class NvencH264RateMode { vbr = 17, cbr = 18 };
-
-struct NvencH264RateControl {
-    NvencH264RateMode mode;
-    unsigned target_bps, peak_bps, buffer_bits, fps_256, intra_period;
-    std::optional<unsigned> initial_fullness{};
-    unsigned initial_qp = 0, min_qp = 0, max_qp = 0;
-
-    void validate() const;
-    bool operator==(const NvencH264RateControl &other) const;
-    bool operator!=(const NvencH264RateControl &other) const { return !(*this == other); }
-};
+using NvencH264RateMode = NvencRateMode;
+using NvencH264RateControl = NvencRateControl;
 
 // Progressive H.264 picture parameters.
 struct NvencIdrParameters {

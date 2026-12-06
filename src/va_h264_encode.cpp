@@ -277,7 +277,7 @@ NvencH264RateControl h264_rate_control(unsigned rc_mode, const VAEncSequencePara
                                                        : std::nullopt,
         rate.initial_qp, rate.min_qp, rate.max_qp,
     };
-    control.validate();
+    control.validate(NvencH264::max_ip_frames);
     return control;
 }
 

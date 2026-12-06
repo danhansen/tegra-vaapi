@@ -206,7 +206,59 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     return output;
 }
 
-void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsigned qp, unsigned frame)
+void initialize_rate(Buffer &state, const NvencRateControl &rate)
+{
+    const auto mapped = state.backing->map_cpu();
+    auto *data = mapped.data();
+    std::fill_n(data, state.backing->size(), std::byte{0});
+    const auto fullness = rate.initial_fullness.value_or(rate.buffer_bits / 10) * 16U;
+    put(data, 0, fullness); // NAL CPB fullness in Q4 bits.
+    put(data, 4, fullness); // VCL CPB fullness.
+    constexpr std::array complexity{24U, 0U, 19U};
+    for (unsigned type = 0; type < complexity.size(); ++type) {
+        put(data, 0x08 + type * 4, complexity[type]);
+        for (unsigned sample = 0; sample < 3; ++sample)
+            put(data, 0x14 + (type * 3 + sample) * 4, complexity[type]);
+    }
+    put(data, 0x38, (rate.intra_period - 1) * 16);
+    // Use the published NVENC zero-centered VBR Bavg initialization.
+    put(data, 0x50, 256);
+    put(data, 0x54, std::clamp(rate.initial_qp ? rate.initial_qp : 26U,
+                               rate.min_qp ? rate.min_qp : 1U, rate.max_qp ? rate.max_qp : 51U));
+}
+
+void setup_rate(std::byte *data, const Layout &layout, const NvencRateControl &rate)
+{
+    const bool cbr = rate.mode == NvencRateMode::cbr;
+    const auto pixels = layout.ctbs * 1024ULL;
+    const auto per_picture = [&](unsigned bitrate) {
+        return static_cast<unsigned>(bitrate * 65536ULL / (pixels * rate.fps_256));
+    };
+    const auto min_qp = rate.min_qp ? rate.min_qp : 1U;
+    const auto max_qp = rate.max_qp ? rate.max_qp : 51U;
+    const auto seed = [&](unsigned qp) {
+        return std::clamp(rate.initial_qp ? rate.initial_qp : qp, min_qp, max_qp);
+    };
+    put(data, 0x74, 2 | (seed(28) << 8) | (seed(23) << 16) | (seed(25) << 24));
+    put(data, 0x78, min_qp * 0x010101 | (max_qp << 24));
+    put(data, 0x7c, 0x03060000 | max_qp * 0x0101);
+    put(data, 0x80, cbr ? 268 : 286);
+    put(data, 0x84, cbr ? 377 : 317);
+    put(data, 0x8c, rate.fps_256);
+    put(data, 0x90, rate.buffer_bits);
+    put(data, 0x94, rate.buffer_bits);
+    put(data, 0x98, rate.peak_bps);
+    put(data, 0x9c, rate.buffer_bits);
+    put(data, 0xa0, rate.peak_bps);
+    put(data, 0xa4, rate.intra_period);
+    put(data, 0xa8, rate.intra_period - 1);
+    put(data, 0xac, static_cast<unsigned>(rate.buffer_bits * 256ULL / (pixels * 10)));
+    put(data, 0xb0, cbr ? 0 : per_picture(rate.target_bps));
+    put(data, 0xb4, per_picture(rate.peak_bps));
+}
+
+void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsigned qp, unsigned frame,
+                   const std::optional<NvencRateControl> &rate)
 {
     std::fill_n(data, size, std::byte{0});
     put(data, 0, 0xc5b70006);
@@ -233,6 +285,8 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
         put(data, field.first, field.second);
     put(data, 0xac, 64000 / layout.ctbs);
     put(data, 0xb4, 10416 / layout.ctbs);
+    if (rate)
+        setup_rate(data, layout, *rate);
     std::fill_n(data + 0xd4, 16, std::byte{0xfe}); // No L0 or L1 entries.
     std::fill_n(data + 0xe4, 144, std::byte{0xff}); // Unused temporal distances and scales.
     put(data, 0x17c, layout.ctbs);
@@ -380,9 +434,9 @@ bool NvencHevc::valid_level(unsigned level, unsigned width, unsigned height, uns
 }
 
 NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, NvencHevcFormat format,
-                     unsigned level)
+                     unsigned level, std::optional<NvencRateControl> rate)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0x21)),
-      sync_(device_->ioctl()), width_(width), height_(height), level_(level)
+      sync_(device_->ioctl()), width_(width), height_(height), level_(level), rate_(std::move(rate))
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
@@ -390,7 +444,14 @@ NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, un
         throw std::invalid_argument("NVENC channel does not match the qualified Xavier ABI");
     if (!valid_level(level, width, height))
         throw std::invalid_argument("unsupported HEVC Main tier level");
+    if (rate_) {
+        rate_->validate(256);
+        if (std::holds_alternative<Pixel444>(format))
+            throw std::invalid_argument("rate control requires 4:2:0 HEVC");
+    }
     work_ = std::make_unique<Workspace>(device_, channel_, make_layout(width, height, format));
+    if (rate_)
+        initialize_rate(work_->rate, *rate_);
 }
 
 NvencHevc::~NvencHevc() = default;
@@ -526,7 +587,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     }
     {
         const auto mapped = work.setup.backing->map_cpu();
-        setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, frame);
+        setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, frame, rate_);
         const auto status = work.status.backing->map_cpu();
         std::fill_n(status.data(), 144, std::byte{0});
     }
@@ -539,7 +600,8 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         reference_uv.emplace(reference->uv.backing->access_.reserve());
     }
     Gather gather(predicted ? 56 : 44);
-    method(gather, 0x700, 0x1903); // CQP, output reconstruction, slice status and timer.
+    // RC mode, output reconstruction, slice status and timer.
+    method(gather, 0x700, 0x1903 | (rate_ ? static_cast<unsigned>(rate_->mode) << 24 : 0U));
     method(gather, 0x704, index_);
     method(gather, 0x200, 3); // HEVC application.
     bind(gather, 0x710, work.setup.range());
