@@ -86,15 +86,7 @@ for trace in "$out"/*.drm.log; do
 done
 if [[ -n "${TEGRA_DRM_BUFFERS:-}" ]]; then
     script_dir=$(dirname "$(realpath -- "$0")")
-    python3 "$script_dir/summarize-payloads.py" "$out" > "$out/payload-summary.json"
-    jq -e '
-        all(.[] | to_entries[];
-            .key != "unknown" and
-            (.value."config.before.unavailable" // 0) == 0 and
-            (.value."status.after.unavailable" // 0) == 0 and
-            (.value."status.after.no_completion" // 0) == 0 and
-            .value."config.before" == .value.jobs and
-            (if .key == "VIC" then (.value."status.after" // 0) == 0
-             else .value."status.after" == .value.jobs end))' "$out/payload-summary.json" >/dev/null
+    python3 -I -B "$script_dir/summarize-payloads.py" --require-complete "$out" \
+        > "$out/payload-summary.json"
 fi
 printf 'Verified reference captures in %s\n' "$out"

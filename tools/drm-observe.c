@@ -46,6 +46,22 @@ static atomic_int fail_first_gem;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
 
+// Parse decimal dimensions without depending on glibc's C23 scanf ABI.
+static int read_dimension(const char **cursor, char delimiter, unsigned *value)
+{
+    const char *p = *cursor;
+    unsigned number = 0;
+    if (*p < '0' || *p > '9')
+        return 0;
+    while (*p >= '0' && *p <= '9' && number <= 16384)
+        number = 10 * number + (unsigned)(*p++ - '0');
+    if (number > 16384 || *p != delimiter)
+        return 0;
+    *value = number;
+    *cursor = delimiter ? p + 1 : p;
+    return 1;
+}
+
 static void initialize(void)
 {
     real_ioctl = dlsym(RTLD_NEXT, "ioctl");
@@ -79,11 +95,11 @@ static void initialize(void)
     nvmap_capture = getenv("TEGRA_DRM_NVMAP") != NULL;
     const char *rows = getenv("TEGRA_DRM_VIC_GUARD_ROWS");
     unsigned stride, height, coded_height;
-    char trailing;
     if (block_submit && rows && strlen(rows) < 24 &&
-        sscanf(rows, "%6u:%6u:%6u%c", &stride, &height, &coded_height, &trailing) == 3 &&
-        stride && stride <= 16384 && height >= 2 && height % 2 == 0 &&
-        coded_height >= height && coded_height <= 16384 && coded_height % 2 == 0) {
+        read_dimension(&rows, ':', &stride) && read_dimension(&rows, ':', &height) &&
+        read_dimension(&rows, '\0', &coded_height) &&
+        stride && height >= 2 && height % 2 == 0 &&
+        coded_height >= height && coded_height % 2 == 0) {
         vic_guard_stride = stride;
         vic_guard_height = height;
         vic_guard_coded_height = coded_height;

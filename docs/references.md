@@ -79,7 +79,7 @@ The reviewed result is recorded in `drm-20261205T172616Z/direct-vic42-reviewed.l
 
 The firmware snapshot run `payloads-20261205T174848Z` contains 92 setup snapshots and 52 status snapshots, with no unreadable payload. Attribution was subsequently strengthened by retaining each mapping's DMA-BUF export, checking outstanding overlapping statuses, and logging the raw submit return before the diagnostic completion wait. Both H.264 workloads and the HEVC Main10 workload passed the stricter per-job checks in `payloads-20261205T175205Z` and `payloads-20261205T175247Z`. Each encoder run returned exactly eight pictures, split across the two encoder classes with the low status word matching the picture index. Each setup begins with `0xc5b70006`, which the NVIDIA headers identify as the NVENC 7.0 structure family. [NVIDIA NVENC ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
 
-The stricter whole-workload check is still open. Each HEVC decode run produced 12 frame hashes identical to software, but each trace had one NVDEC1 gather whose prefix did not contain all expected named methods. The first run lacked an attributable setup snapshot for that job. The second lacked an attributable status snapshot. Preserve both traces and keep the completeness gate failing for this case. Investigate the missing methods at the ioctl boundary before treating all decoder payloads as accounted for. The serialized status capture deliberately changes scheduling and is unsuitable for measuring vendor submission latency. Use the original observer pass for timing.
+The initial stricter whole-workload check failed. Each HEVC decode run produced 12 frame hashes identical to software, but each trace had one NVDEC1 gather whose prefix did not contain all expected named methods. The first run lacked an attributable setup snapshot for that job. The second lacked an attributable status snapshot. Both incomplete runs remain archived. The [whole-workload recapture](#complete-vendor-reference-recaptures) accounts for all decoder payloads in three later runs. The serialized status capture deliberately changes scheduling and is unsuitable for measuring vendor submission latency. Use the original observer pass for timing.
 
 ## First libva frontend and H.264 reference coverage
 
@@ -143,7 +143,7 @@ In `va-cropped-b-and-allocations-20261205T193612Z/`, upstream FFmpeg decoded and
 
 ## First direct NVENC encode
 
-The synthetic vendor runs in `nvenc-setup-tables-20261205T195954Z/` captured the complete 8 KiB H.264 setup, including its slice, motion, mode-decision, and quantization tables. The first picture has 47 gather words, 11 relocations, and one completion increment. The vendor maps separate 128 KiB input luma and UV objects, with both chroma methods pointing to the same UV object, and uses separate reconstructed luma and UV objects. The bitstream GEM is 233,472 bytes with 230,400 declared usable. The vendor H.264 output and its packet sizes repeated. This capture still has an incomplete HEVC VIC setup attribution, so the whole-capture gate remains open. [Public C5B7 methods](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/clc5b7.h)
+The synthetic vendor runs in `nvenc-setup-tables-20261205T195954Z/` captured the complete 8 KiB H.264 setup, including its slice, motion, mode-decision, and quantization tables. The first picture has 47 gather words, 11 relocations, and one completion increment. The vendor maps separate 128 KiB input luma and UV objects, with both chroma methods pointing to the same UV object, and uses separate reconstructed luma and UV objects. The bitstream GEM is 233,472 bytes with 230,400 declared usable. The vendor H.264 output and its packet sizes repeated. This capture has an incomplete HEVC VIC setup attribution. See the later [whole-workload recapture](#complete-vendor-reference-recaptures). [Public C5B7 methods](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/clc5b7.h)
 
 The first independently generated CQP setup timed out after DRM accepted submission. The host1x watchdog saw the ready threshold unchanged. The vendor encoder subsequently completed eight frames. A digest-pinned replay of the synthetic IDR setup produced a valid 69-byte IDR directly through the public DRM submission interface. Changing only the encoder method to constant QP produced 57 bytes. That isolated support for CQP and the direct path before qualifying independently constructed setup tables. The two diagnostic traces are in `frontend-7b49701/` and `frontend-f07335b/`. The retained probe generates its own setup and headers.
 
@@ -3863,3 +3863,33 @@ hashes and timestamps in display order, with 24 NVDEC jobs and
 24 VIC readbacks per fixture. The live runs record no new media
 faults. The unweighted control matches 12 Main12 P012 frames.
 All 22 host tests pass.
+
+
+### Complete vendor reference recaptures
+
+`vendor-whole-capture-20261206/` retains three complete passes of
+`TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 tools/capture-reference`
+with the original pinned MMAPI image and fixture. Each pass captures
+92 jobs across H.264 baseline, H.264 forced IDR, HEVC Main10 encode
+and HEVC decode. The capture includes 24 encoder jobs, 28 decoder
+jobs split evenly across the two NVDEC engines, and 40 VIC jobs.
+All three passes match all 12 HEVC output checksums against the
+native software decoder and satisfy the frame count, pixel format
+and keyframe checks for all three encodes. The kernel window
+contains no new media faults.
+
+The checker requires one setup per job, one fenced status per
+codec job, and a successful submit for both codec and VIC jobs.
+It identifies the affected trace, engine and job if attribution
+fails. Moving a valid NVENC setup from one job to another retains
+the totals for that engine but fails the new check for both jobs.
+
+The preceding `compatible/` attempt captured all 24 submitted
+NVDEC jobs but missed one H.264 baseline VIC setup. VIC job 204
+returned success and its captured gather had a run of zero words
+over the setup method, even though the relocation was present.
+The fragment is preserved. The cause of sporadic zero words in
+the observer's view remains unresolved. The decimal dimension
+parser keeps the rebuilt observer loadable with the pinned
+container's glibc and still passes all six submit-blocked H.264
+geometry checks, including the cropped source and padding samples.
