@@ -22,40 +22,43 @@ enum { width = 320, height = 240 };
 
 #include "va_prime_fixture.h"
 
-static uint16_t sample(unsigned x, unsigned y, unsigned plane, int high)
+static uint16_t sample(unsigned x, unsigned y, unsigned plane, unsigned depth)
 {
     uint16_t base = (plane ? 96 : 32) + ((x * 7 + y * 13) % 96);
-    return high ? (base * 4 + ((x + y) % 4)) << 6 : base;
+    if (depth == 8)
+        return base;
+    const unsigned factor = 1U << (depth - 8);
+    return (base * factor + (x + y) % factor) << (16 - depth);
 }
 
-static void pixels(unsigned char *base, unsigned pitch, unsigned plane, int high, int write_pixels)
+static void pixels(unsigned char *base, unsigned pitch, unsigned plane, unsigned depth, int write_pixels)
 {
     for (unsigned y = 0; y < ((unsigned)height >> plane); ++y)
         for (unsigned x = 0; x < width; ++x) {
-            const uint16_t expected = sample(x, y, plane, high);
-            unsigned char *p = base + y * pitch + x * (high ? 2 : 1);
+            const uint16_t expected = sample(x, y, plane, depth);
+            unsigned char *p = base + y * pitch + x * (depth == 8 ? 1 : 2);
             if (write_pixels) {
                 *p = expected & 255;
-                if (high)
+                if (depth != 8)
                     p[1] = expected >> 8;
             } else {
                 CHECK(*p == (expected & 255));
-                if (high)
+                if (depth != 8)
                     CHECK(p[1] == expected >> 8);
             }
         }
 }
 
-static void check_tiled(const unsigned char *base, unsigned pitch, unsigned plane, int high, unsigned bh)
+static void check_tiled(const unsigned char *base, unsigned pitch, unsigned plane, unsigned depth, unsigned bh)
 {
-    const unsigned bytes = high ? 2 : 1;
+    const unsigned bytes = depth == 8 ? 1 : 2;
     for (unsigned y = 0; y < ((unsigned)height >> plane); ++y)
         for (unsigned x = 0; x < width; ++x) {
-            const uint16_t expected = sample(x, y, plane, high);
+            const uint16_t expected = sample(x, y, plane, depth);
             const unsigned char *p = base + prime_fixture_tiled_byte(x * bytes, y, pitch, bh);
-            if (p[0] != (expected & 255) || (high && p[1] != expected >> 8)) {
+            if (p[0] != (expected & 255) || (depth != 8 && p[1] != expected >> 8)) {
                 fprintf(stderr, "Unexpected tiled sample at plane %u (%u,%u), got %u, expected %u\n",
-                        plane, x, y, high ? p[0] | p[1] << 8 : p[0], expected);
+                        plane, x, y, depth == 8 ? p[0] : p[0] | p[1] << 8, expected);
                 exit(1);
             }
         }
@@ -74,9 +77,11 @@ int main(int argc, char **argv)
     const int tiled = seed_tiled || (argc >= 4 && !strcmp(argv[3], "--tiled"));
     const unsigned block_height = argc == 5 ? strtoul(argv[4], NULL, 10) : 2;
     CHECK(argc <= 5 && (argc != 5 || tiled));
-    CHECK((argc == 3 || split || tiled) && (!strcmp(argv[2], "8") || !strcmp(argv[2], "10")));
-    const int high = !strcmp(argv[2], "10");
-    const unsigned format = high ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
+    CHECK(argc == 3 || split || tiled);
+    const unsigned depth = strtoul(argv[2], NULL, 10);
+    CHECK(depth == 8 || depth == 10 || depth == 12);
+    const unsigned format = depth == 8 ? VA_RT_FORMAT_YUV420
+        : depth == 10 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420_12;
     int fd = open(argv[1], O_RDWR | O_CLOEXEC);
     CHECK(fd >= 0);
     VADisplay va = vaGetDisplayDRM(fd);
@@ -129,9 +134,9 @@ int main(int argc, char **argv)
     const unsigned stride = out.layers[0].pitch[0], uv_stride = out.layers[0].pitch[1];
     out.num_layers = 2;
     out.layers[0].num_planes = 1;
-    out.layers[0].drm_format = high ? DRM_FORMAT_R16 : DRM_FORMAT_R8;
+    out.layers[0].drm_format = depth == 8 ? DRM_FORMAT_R8 : DRM_FORMAT_R16;
     out.layers[1].num_planes = 1;
-    out.layers[1].drm_format = high ? DRM_FORMAT_GR1616 : DRM_FORMAT_GR88;
+    out.layers[1].drm_format = depth == 8 ? DRM_FORMAT_GR88 : DRM_FORMAT_GR1616;
     out.layers[1].offset[0] = out_uv;
     out.layers[1].pitch[0] = uv_stride;
     out.layers[1].object_index[0] = split;
@@ -141,16 +146,16 @@ int main(int argc, char **argv)
         unsigned char *map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, in_fd, 0);
         CHECK(map != MAP_FAILED);
         cpu_sync(in_fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
-        const unsigned bytes = high ? 2 : 1;
+        const unsigned bytes = depth == 8 ? 1 : 2;
         const unsigned bh = in.objects[0].drm_format_modifier & 15;
         for (unsigned plane = 0; plane < 2; ++plane)
             for (unsigned y = 0; y < ((unsigned)height >> plane); ++y)
                 for (unsigned x = 0; x < width; ++x) {
-                    const uint16_t value = sample(x, y, plane, high);
+                    const uint16_t value = sample(x, y, plane, depth);
                     const size_t offset = in.layers[0].offset[plane] + prime_fixture_tiled_byte(x * bytes, y, in.layers[0].pitch[plane], bh);
                     CHECK(offset + bytes <= size);
                     map[offset] = value & 255;
-                    if (high)
+                    if (depth != 8)
                         map[offset + 1] = value >> 8;
                 }
         cpu_sync(in_fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
@@ -170,7 +175,7 @@ int main(int argc, char **argv)
     void *map;
     VA(vaMapBuffer(va, image.buf, &map));
     for (unsigned plane = 0; plane < 2; ++plane)
-        pixels((unsigned char *)map + image.offsets[plane], image.pitches[plane], plane, high, 1);
+        pixels((unsigned char *)map + image.offsets[plane], image.pitches[plane], plane, depth, 1);
     VA(vaUnmapBuffer(va, image.buf));
     if (!seed_tiled)
         VA(vaPutImage(va, source, image.image_id, 0, 0, width, height, 0, 0, width, height));
@@ -216,7 +221,7 @@ int main(int argc, char **argv)
     VA(vaGetImage(va, dest, 0, 0, width, height, image.image_id));
     VA(vaMapBuffer(va, image.buf, &map));
     for (unsigned plane = 0; plane < 2; ++plane)
-        pixels((unsigned char *)map + image.offsets[plane], image.pitches[plane], plane, high, 0);
+        pixels((unsigned char *)map + image.offsets[plane], image.pitches[plane], plane, depth, 0);
     VA(vaUnmapBuffer(va, image.buf));
     VA(vaDestroyImage(va, image.image_id));
     VA(vaDestroySurfaces(va, &source, 1));
@@ -234,15 +239,15 @@ int main(int argc, char **argv)
         cpu_sync(exported, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
         unsigned char *base = (unsigned char *)map + actual.layers[plane].offset[0];
         if (tiled)
-            check_tiled(base, actual.layers[plane].pitch[0], plane, high, actual.objects[object].drm_format_modifier & 15);
+            check_tiled(base, actual.layers[plane].pitch[0], plane, depth, actual.objects[object].drm_format_modifier & 15);
         else
-            pixels(base, actual.layers[plane].pitch[0], plane, high, 0);
+            pixels(base, actual.layers[plane].pitch[0], plane, depth, 0);
         cpu_sync(exported, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
         CHECK(munmap(map, size) == 0);
     }
     for (unsigned i = 0; i < actual.num_objects; ++i)
         close(actual.objects[i].fd);
     printf("%s %s import, VIC copy, image readback and export lifetime agree byte for byte.\n",
-           high ? "P010" : "NV12", tiled ? "block-linear" : split ? "split" : "shared");
+           depth == 8 ? "NV12" : depth == 10 ? "P010" : "P012", tiled ? "block-linear" : split ? "split" : "shared");
     return 0;
 }

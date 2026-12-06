@@ -3373,3 +3373,22 @@ First media arrives at 2.45 seconds with software decode and 2.98
 seconds with hardware decode. The requests finish at 4.72 and 6.07
 seconds, respectively. The hardware path provides engine offload.
 The single pair leaves throughput under other loads unmeasured.
+
+### P012 DMA-BUF sharing
+
+`prime-p012-20261206/layouts/` records guarded and live P012 imports,
+VIC copies and re-exports. Single-object, split-plane and Xavier
+block-linear storage all match software-generated 12-bit samples,
+including bits below P010 precision. The linear cases use independent
+plane offsets or pitches. The tiled controls check the physical DMA-BUF
+bytes with a CPU swizzle after VA teardown.
+
+The VP9 and HEVC cases in `codec/` stream the P012 bytes into SHA-256.
+For each codec, stock FFmpeg maps 12 linear exports and a test client
+reads 12 pictures from each caller-imported single, split and tiled
+layout. Each stream matches its software oracle. The HEVC native
+allocation case maps all 12 frames directly with zero VIC jobs and
+checks retained DMA-BUFs after VA surface IDs are reused. The guarded
+runs prevent submission and the live kernel logs show no media faults.
+The normal NV12/P010 mapping and all six VIC depth reduction cases
+pass along with all 22 host tests.

@@ -112,6 +112,9 @@ public:
                    std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
                    std::optional<VicRect> source_region = std::nullopt);
 
+    void tile_p012(std::shared_ptr<GemBuffer> source, P012Layout source_layout,
+                    std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout);
+
     void detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                     std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
                     std::optional<VicRect> source_region = std::nullopt);

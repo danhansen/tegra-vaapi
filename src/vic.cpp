@@ -394,6 +394,15 @@ void Vic42::tile_p010(std::shared_ptr<GemBuffer> source, P010Layout source_layou
          std::move(destination), destination_layout, source_region);
 }
 
+void Vic42::tile_p012(std::shared_ptr<GemBuffer> source, P012Layout source_layout,
+                      std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout)
+{
+    source_layout.size();
+    if (destination_layout.format != Pixel420::p012 || destination_layout.vu_order)
+        throw std::invalid_argument("P012 upload requires a tiled P012 destination");
+    tile(std::move(source), source_layout.storage(), std::move(destination), destination_layout, std::nullopt);
+}
+
 void Vic42::tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                  std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
                  std::optional<VicRect> source_region)
@@ -404,8 +413,9 @@ void Vic42::tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
     const auto chroma = destination_layout.chroma_size();
     const Nv12Layout tiled{destination_layout.width, destination_layout.height, destination_layout.stride};
     auto config = linear_420_config(source_layout, tiled, destination_layout.format, destination_layout.format, source_region);
-    const auto format = destination_layout.format == Pixel420::p010 ? p010 :
-        (destination_layout.vu_order ? nv21 : nv12) | centered_chroma;
+    const auto format = destination_layout.format == Pixel420::nv12
+        ? (destination_layout.vu_order ? nv21 : nv12) | centered_chroma
+        : vic_format(destination_layout.format);
     write_le(config, 0x20, surface_geometry(format | block_linear |
              (destination_layout.block_height << 15), tiled.width, tiled.height));
     submit(config, {std::move(destination), luma, chroma, destination_layout.uv_offset,

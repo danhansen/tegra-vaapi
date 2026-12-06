@@ -45,7 +45,7 @@ VAStatus vaCreateSurfaces(VADisplay va, unsigned format, unsigned width, unsigne
     const char *targets = getenv("VA_PRIME_TEST_TARGETS");
     if (!targets)
         return real_create_surfaces(va, format, width, height, surfaces, count, attrs, attr_count);
-    CHECK((format == VA_RT_FORMAT_YUV420 || format == VA_RT_FORMAT_YUV420_10) && count);
+    CHECK((format == VA_RT_FORMAT_YUV420 || format == VA_RT_FORMAT_YUV420_10 || format == VA_RT_FORMAT_YUV420_12) && count);
     const int split = !strcmp(targets, "split");
     const int tiled = !strcmp(targets, "tiled");
     const int bh = allocated_height(targets);
@@ -86,8 +86,8 @@ static uint64_t read_tiled_export(const VADRMPRIMESurfaceDescriptor *desc, FILE 
     CHECK(desc->num_objects == 1 && desc->num_layers == 2);
     const unsigned bh = desc->objects[0].drm_format_modifier & 15;
     const unsigned mask = (8U << bh) - 1;
-    CHECK(desc->fourcc == VA_FOURCC_NV12 || desc->fourcc == VA_FOURCC_P010);
-    const unsigned bytes = desc->width * (desc->fourcc == VA_FOURCC_P010 ? 2 : 1);
+    CHECK(desc->fourcc == VA_FOURCC_NV12 || desc->fourcc == VA_FOURCC_P010 || desc->fourcc == VA_FOURCC_P012);
+    const unsigned bytes = desc->width * (desc->fourcc == VA_FOURCC_NV12 ? 1 : 2);
     const int fd = desc->objects[0].fd;
     const size_t size = desc->objects[0].size;
     const unsigned char *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
@@ -169,7 +169,8 @@ VAStatus vaGetImage(VADisplay va, VASurfaceID id, int x, int y, unsigned width, 
     if (status != VA_STATUS_SUCCESS)
         return status;
     // The test consumes the actual export without routing it back through VA.
-    unsigned sample = desc.fourcc == VA_FOURCC_NV12 ? 1 : desc.fourcc == VA_FOURCC_P010 ? 2 : 0;
+    unsigned sample = desc.fourcc == VA_FOURCC_NV12 ? 1
+        : (desc.fourcc == VA_FOURCC_P010 || desc.fourcc == VA_FOURCC_P012) ? 2 : 0;
     const char *targets = getenv("VA_PRIME_TEST_TARGETS");
     const unsigned objects = targets && !strcmp(targets, "split") ? 2 : 1;
     const int tiled = targets && !strcmp(targets, "tiled");

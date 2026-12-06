@@ -55,7 +55,7 @@ static inline VADRMPRIMESurfaceDescriptor prime_fixture_tiled_layout(VADisplay v
 {
     // Allocate enough storage for GOB-rounded plane heights and a plane gap.
     VADRMPRIMESurfaceDescriptor desc = prime_fixture_object(va, format, width, height + 64);
-    const unsigned pitch = (width * (format == VA_RT_FORMAT_YUV420_10 ? 2 : 1) + 63) & ~63U;
+    const unsigned pitch = (width * (format == VA_RT_FORMAT_YUV420 ? 1 : 2) + 63) & ~63U;
     CHECK(block_height <= 5);
     const unsigned lines = 8U << block_height;
     const unsigned luma = pitch * ((height + lines - 1) & ~(lines - 1));

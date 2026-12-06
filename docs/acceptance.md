@@ -116,6 +116,13 @@ its bytes after the application reuses IDs and tears down VA. Repeat
 with `VA_PRIME_TEST_TARGETS=allocated-copy` to request a mismatched
 GOB height and require the two VIC jobs per frame for conversion.
 
+At 12 bits, run the image and VIC fixture in single, split, tiled and
+tiled-seeded modes. Check that the four low padding bits and all
+significant P012 bits survive export. Repeat VP9 and HEVC decode using
+caller-owned single, split and tiled destinations, and compare software
+hashes for every frame. Pass `--p012` to
+`tools/check-vaapi-prime-hwmap` to qualify the stock FFmpeg path.
+
 For codec PRIME2 export, run the HEVC SDK test at each depth with
 `--prime-recon`. Export a completed reconstruction as read-only,
 then submit another IDR into that surface. Compare the original

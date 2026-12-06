@@ -50,7 +50,7 @@ lifetimes as native GEM buffers. A CPU mapping begins and ends
 DMA-buf CPU access while it holds the reservation. A failed end
 poisons the backing so another job cannot submit it. [Linux DMA-buf CPU access](https://docs.kernel.org/driver-api/dma-buf.html) · [NVIDIA NvBufSurface tags](https://docs.nvidia.com/jetson/archives/r35.6.0/ApiReference/group__ds__aaa.html)
 
-For linear NV12 and P010 PRIME2 imports, resolve each plane through
+For linear NV12, P010 and P012 PRIME2 imports, resolve each plane through
 its descriptor's object index. Check byte pitches and offsets against
 the corresponding object's size. Two-object surfaces retain both
 GEM references and each plane's own byte pitch. The VIC mappings
@@ -84,7 +84,7 @@ VIC when converting between this storage and pitch-linear staging.
 Internal reference buffers and DRM PRIME2 objects keep independent
 lifetimes. [Linux DRM modifier definitions](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/master/include/uapi/drm/drm_fourcc.h)
 
-A caller allocating driver-owned NV12 or P010 surfaces may opt into
+A caller allocating driver-owned NV12, P010 or P012 surfaces may opt into
 native storage with `VASurfaceAttribDRMFormatModifiers`. The driver
 selects a supported modifier from each surface's list. When an AVC
 or HEVC decode produces a fresh GEM with matching visible geometry,

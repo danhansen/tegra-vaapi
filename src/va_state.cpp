@@ -129,7 +129,9 @@ std::shared_ptr<GemBuffer> Display::store_native(const Surface &surface, const s
     const auto &native = *surface.native_layout;
     auto destination = surface.sharing == Surface::Sharing::native_allocation
         ? allocate_native(native) : surface.backing;
-    if (native.format == Pixel420::p010)
+    if (native.format == Pixel420::p012)
+        vic_.tile_p012(linear, p010_layout(surface.layout), destination, native);
+    else if (native.format == Pixel420::p010)
         vic_.tile_p010(linear, p010_layout(surface.layout), destination, native);
     else
         vic_.tile_420(linear, surface.layout, destination, native);
@@ -1500,11 +1502,9 @@ void Display::process()
                         detile(TiledSurface{source.backing, *source.native_layout}, source.format, output, target, region);
                     } else if (source.tiled && !source.backing) {
                         detile(source, output, target, region);
-                    } else if (source.format == SurfaceFormat{Pixel420::p010}) {
-                        vic_.blit_p010(source.backing, p010_layout(source.layout), output,
-                                      p010_layout(target), region);
                     } else {
-                        vic_.blit_nv12(source.backing, source.layout, output, target, job.source_region);
+                        const auto pixels = std::get<Pixel420>(source.format);
+                        vic_.blit_linear_420(source.linear_view(source.backing), {target, output}, pixels, pixels, region);
                     }
                 }
                 // AVC and HEVC decode give each picture its own GEM. Keep

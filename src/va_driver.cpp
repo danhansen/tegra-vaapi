@@ -323,7 +323,7 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
 {
     if (type == VAConfigAttribRTFormat) {
         if (entrypoint == VAEntrypointVideoProc)
-            return VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10;
+            return VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10 | (p012_exposed ? VA_RT_FORMAT_YUV420_12 : 0);
         if (profile == VAProfileJPEGBaseline && entrypoint == VAEntrypointVLD)
             return VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV444 | VA_RT_FORMAT_YUV400;
         if (profile == VAProfileHEVCMain444 || profile == h264_high444_profile)
@@ -575,7 +575,7 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     const bool mpeg4 = mpeg4_profile(config->profile);
     const bool mvc = config->profile == VAProfileH264StereoHigh;
     const bool vc1 = vc1_profile(config->profile);
-    const bool prime_layouts = config->formats & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10);
+    const bool prime_layouts = config->formats & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV420_12);
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA |
             (prime_layouts ? VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 : 0)),
@@ -609,9 +609,10 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     return VA_STATUS_SUCCESS;
 }
 
-bool prime_linear_format(SurfaceFormat format)
+bool prime_420_format(SurfaceFormat format)
 {
-    return format == SurfaceFormat{Pixel420::nv12} || format == SurfaceFormat{Pixel420::p010};
+    // The VA and DRM fourcc values match for these three semiplanar formats.
+    return std::holds_alternative<Pixel420>(format);
 }
 
 constexpr std::uint64_t xavier_block_linear(unsigned block_height)
@@ -627,8 +628,7 @@ void import_prime_surface(Surface &surface, const std::shared_ptr<const DrmDevic
     const auto width = surface.layout.width;
     const auto height = surface.layout.height;
     const bool nv12 = format == SurfaceFormat{Pixel420::nv12};
-    const unsigned drm_format = nv12 ? DRM_FORMAT_NV12 : DRM_FORMAT_P010;
-    if (!prime_linear_format(format) || metadata.fourcc != fourcc(format) ||
+    if (!prime_420_format(format) || metadata.fourcc != fourcc(format) ||
         metadata.width != width || metadata.height != height ||
         (metadata.num_objects != 1 && metadata.num_objects != 2) ||
         (metadata.num_layers != 1 && metadata.num_layers != 2))
@@ -640,7 +640,7 @@ void import_prime_surface(Surface &surface, const std::shared_ptr<const DrmDevic
     if (separate ? (y.num_planes != 1 || uv.num_planes != 1 ||
                     y.drm_format != (nv12 ? DRM_FORMAT_R8 : DRM_FORMAT_R16) ||
                     uv.drm_format != (nv12 ? DRM_FORMAT_GR88 : DRM_FORMAT_GR1616)) :
-                   (y.num_planes != 2 || y.drm_format != drm_format))
+                   (y.num_planes != 2 || y.drm_format != fourcc(format)))
         throw std::invalid_argument("invalid PRIME2 plane formats");
     const auto yi = y.object_index[0];
     const auto uvi = uv.object_index[uv_plane];
@@ -779,7 +779,7 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
                     const auto last = list.modifiers + list.num_modifiers;
                     const auto selected = std::find_if(list.modifiers, last, [&](std::uint64_t value) {
                         const unsigned bh = value & 15;
-                        return value == DRM_FORMAT_MOD_LINEAR || (prime_linear_format(pixels) &&
+                        return value == DRM_FORMAT_MOD_LINEAR || (prime_420_format(pixels) &&
                             bh <= 5 && value == xavier_block_linear(bh));
                     });
                     if (selected == last)
@@ -819,7 +819,7 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         auto &state = display(ctx);
         std::unique_lock lock(state.mutex);
         const auto surface = state.surfaces.lookup(id);
-        if (!surface || !prime_linear_format(surface->format))
+        if (!surface || !prime_420_format(surface->format))
             return VA_STATUS_ERROR_INVALID_SURFACE;
         const auto status = state.wait(*surface, lock, VA_TIMEOUT_INFINITE);
         if (status != VA_STATUS_SUCCESS)
@@ -884,8 +884,7 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         auto &y = result.layers[0];
         auto &uv = result.layers[separate ? 1 : 0];
         const unsigned uv_plane = separate ? 0 : 1;
-        y.drm_format = separate ? (nv12 ? DRM_FORMAT_R8 : DRM_FORMAT_R16) :
-                                  (nv12 ? DRM_FORMAT_NV12 : DRM_FORMAT_P010);
+        y.drm_format = separate ? (nv12 ? DRM_FORMAT_R8 : DRM_FORMAT_R16) : result.fourcc;
         y.num_planes = separate ? 1 : 2;
         if (separate) {
             uv.drm_format = nv12 ? DRM_FORMAT_GR88 : DRM_FORMAT_GR1616;

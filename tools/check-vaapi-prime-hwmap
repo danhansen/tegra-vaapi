@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 7 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER AVC_INPUT HEVC_MAIN10_INPUT EXPECTED_FRAMES NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 7 && ( $# != 8 || $8 != --p012 ) ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER AVC_INPUT HEVC_INPUT EXPECTED_FRAMES NEW_DISK_OUTPUT_DIR [--p012]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -11,6 +11,8 @@ avc=$(realpath -- "$4")
 hevc=$(realpath -- "$5")
 frames=$6
 out=$(realpath -m -- "$7")
+hevc_format=p010le
+if [[ ${8:-} == --p012 ]]; then hevc_format=p012le; fi
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 [[ $frames =~ ^[1-9][0-9]*$ ]]
@@ -24,7 +26,7 @@ unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS TEGRA_DRM_FAIL_FIRST_GEM
 } > "$out/manifest.txt"
 
 for codec in h264 hevc; do
-    if [[ $codec == h264 ]]; then input=$avc; format=nv12; else input=$hevc; format=p010le; fi
+    if [[ $codec == h264 ]]; then input=$avc; format=nv12; else input=$hevc; format=$hevc_format; fi
     name="$out/$codec"
     common=(-nostdin -hide_banner -v error -xerror)
     stream=(-threads 1 -c:v "$codec" -i "$input" -map 0:v:0 -an)

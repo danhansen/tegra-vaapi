@@ -30,7 +30,7 @@ resolution change. VP9 bitrate control requires the matching
 libvpx RTC build. See the [acceptance plan](docs/acceptance.md#xavier-nx-capability-audit)
 for the profile and operating limits and the qualified cases.
 
-The module supports PRIME2 import and export for NV12 and P010,
+The module supports PRIME2 import and export for NV12, P010 and P012,
 including separate linear plane objects and single-object Xavier
 block-linear layouts. Read-only decoder export can share the actual
 AVC or HEVC decoder buffer when the caller opts into a matching

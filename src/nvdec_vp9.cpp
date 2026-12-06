@@ -208,9 +208,11 @@ void Vp9Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destinatio
                         std::optional<VicRect> region) const
 {
     if (layout.format == Pixel420::p012)
-        vic.detile_p012(pixels_, layout, destination, {target.width, target.height, target.stride}, region);
+        vic.detile_p012(pixels_, layout, destination,
+                        {target.width, target.height, target.stride, target.luma_offset, target.chroma_offset}, region);
     else if (layout.format == Pixel420::p010)
-        vic.detile_p010(pixels_, layout, destination, {target.width, target.height, target.stride}, region);
+        vic.detile_p010(pixels_, layout, destination,
+                        {target.width, target.height, target.stride, target.luma_offset, target.chroma_offset}, region);
     else
         vic.detile_420(pixels_, layout, destination, target, region);
 }
