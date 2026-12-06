@@ -11,7 +11,8 @@ namespace tegra {
 class DrmDevice {
 public:
     explicit DrmDevice(const char *path);
-    explicit DrmDevice(int fd);
+    // A supplied transport can simulate ioctls while fd backs the CPU maps.
+    explicit DrmDevice(int fd, Ioctl transport = {});
     ~DrmDevice();
     DrmDevice(const DrmDevice &) = delete;
     DrmDevice &operator=(const DrmDevice &) = delete;

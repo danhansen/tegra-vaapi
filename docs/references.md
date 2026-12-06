@@ -606,3 +606,31 @@ control. The current VA path supports complete packet input at
 the three measured coded geometries. It does not yet translate
 VA submissions that omit the uncompressed header or require
 padded VA surface extents.
+
+### NVDEC completion and HEVC status hardening
+
+H.264, HEVC and VP9 check the cleared C5B0 status record after
+a successful syncpoint wait. If all 56 bytes remain zero, the
+decoder leaves the job unresolved and poisons its participating
+reference backings. The experimental VP9 path previously discarded
+its pending workspace in this case. HEVC also checks the common
+macroblock-error word before publishing its output or refreshing
+its reference slots. The word was zero in all 24 retained clean
+Main/Main10 vendor reports.
+
+The test transport simulates submit returning EFAULT after possible
+kernel acceptance, a wait timeout, and a successful wait with an
+entirely untouched status. The H.264, HEVC and VP9 predictive cases
+verify that references become inaccessible and job mappings are
+retained until decoder teardown. HEVC rejects a report whose only
+error is a nonzero macroblock-error word. VP9 rejects invalid block
+counts even when firmware writes a statistic and verifies fresh-key
+recovery after a completed, reported error.
+
+`frontend-nvdec-status-20261206T003104Z/verified/` contains the
+normal and sanitizer logs and AArch64 artifacts. All ten host tests
+pass normally, with ASan and UBSan, and with a separate TSan build.
+The sanitizer builds use the existing bunnybox cross-build container
+for its native GCC runtimes. The 24 segmented VP9 offline comparisons
+also pass. These runs submit no Xavier decode jobs and do not identify
+the root cause of the earlier hardware fault.

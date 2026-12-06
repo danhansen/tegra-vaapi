@@ -1,4 +1,5 @@
 #include "nvdec_hevc.hpp"
+#include "nvdec_status.hpp"
 #include "hevc_slice.hpp"
 
 #include <algorithm>
@@ -56,14 +57,6 @@ void put(std::byte *bytes, unsigned offset, unsigned value)
 {
     for (unsigned b = 0; b < 4; ++b)
         bytes[offset + b] = static_cast<std::byte>(value >> (b * 8));
-}
-
-unsigned get(const std::byte *bytes, unsigned offset)
-{
-    unsigned value = 0;
-    for (unsigned b = 0; b < 4; ++b)
-        value |= std::to_integer<unsigned>(bytes[offset + b]) << (b * 8);
-    return value;
 }
 
 void method(Gather &gather, unsigned reg, unsigned value)
@@ -332,27 +325,31 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     // Pin writable surfaces through completion. Never reuse scratch or an
     // output from an ambiguous or failed firmware submission in this session.
     pending_ = std::move(output);
+    NvdecStatus report{};
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit NVDEC HEVC picture");
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("NVDEC HEVC picture timed out");
+        const auto status = work.status.pixels->map_cpu();
+        report = NvdecStatus::read(status.data());
+        report.require_writeback();
     } catch (...) {
         for (auto &reservation : reference_uses)
             reservation.poison();
         throw;
     }
 
-    const auto report = work.status.pixels->map_cpu();
-    const auto error = get(report.data(), 12);
-    const auto intra = get(report.data(), 16);
-    const auto inter = get(report.data(), 20);
-    const auto slice_error = get(report.data(), 52);
-    if (error || slice_error || (picture.idr && inter) ||
+    const auto intra = report.intra_blocks;
+    const auto inter = report.inter_blocks;
+    if (report.failed() || (picture.idr && inter) ||
         std::uint64_t(intra) + inter != (sequence.width / 8) * (sequence.height / 8))
         throw std::runtime_error("NVDEC HEVC status: intra=" + std::to_string(intra) +
-                                 " inter=" + std::to_string(inter) + " error=" +
-                                 std::to_string(error) + " slice_error=" + std::to_string(slice_error));
+                                 " inter=" + std::to_string(inter) +
+                                 " mb_errors=" + std::to_string(report.macroblock_errors) +
+                                 " error=" + std::to_string(report.error) +
+                                 " slice_error=" + std::to_string(report.slice_error) +
+                                 " cycles=" + std::to_string(report.cycles));
     slots_.commit(plan);
     auto completed = std::move(pending_);
     if (picture.reference)

@@ -35,7 +35,8 @@ DrmDevice::DrmDevice(const char *path)
     verify_device();
 }
 
-DrmDevice::DrmDevice(int fd) : fd_(fcntl(fd, F_DUPFD_CLOEXEC, 0))
+DrmDevice::DrmDevice(int fd, Ioctl transport)
+    : fd_(fcntl(fd, F_DUPFD_CLOEXEC, 0)), ioctl_(std::move(transport))
 {
     if (fd_ < 0)
         fail("duplicate libva DRM device");
@@ -45,7 +46,8 @@ DrmDevice::DrmDevice(int fd) : fd_(fcntl(fd, F_DUPFD_CLOEXEC, 0))
 void DrmDevice::verify_device()
 {
     try {
-        ioctl_ = system_ioctl(fd_);
+        if (!ioctl_)
+            ioctl_ = system_ioctl(fd_);
         char name[32]{};
         drm_version version{};
         version.name = name;

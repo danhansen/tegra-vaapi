@@ -74,6 +74,28 @@ Allocate and map a replacement before changing the committed slot. Keep it alive
 
 A VA reconstruction surface will retain the facade for its own picture generation. A queued reader must also retain that facade until its VIC job finishes. Use the coded extent for full reconstruction readback and the explicit visible rectangle when cropping. Main10 uses independent luma and chroma pitches in its native backing. A linear target still has standard P010 packing.
 
+## NVDEC completion evidence
+
+Each NVDEC submission clears its private 56-byte status record
+before queuing the job. A successful Host1x wait and an entirely
+unwritten status record leave the job unresolved. H.264, HEVC and
+VP9 keep their pending buffers and mappings through context
+teardown, poison any participating references, and reject further
+submission in that decoder. Once a status write is observed, the
+codec's count, macroblock error, firmware error and slice error
+checks determine whether the result can be published. A written
+error report does not authorize publication or reference refresh.
+VP9 can discard the broken prediction chain and recover with an
+independently initialized intra picture after a completed error.
+
+The syncpoint threshold remains a wrapping 32-bit counter. Kernel
+job cleanup releases its own mapping references independently of
+userspace's handle lifetimes. The fake DRM regression injects
+ambiguous acceptance and timeout before firmware status arrives,
+as well as a reached threshold with an empty status record. It
+checks the behavior of the normal C++ decoder entry points.
+[Linux Tegra submit and job release](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/tegra/submit.c) · [Host1x syncpoint wait](https://github.com/torvalds/linux/blob/master/drivers/gpu/host1x/syncpt.c)
+
 ## HEVC state required for inter pictures
 
 The first HEVC transport uses one dedicated decode context and retains a common filter object and 17 colocated-motion slots. The filter offsets refer to one address space and must be checked with their complete spans. Publish output only after the HEVC-specific counters and firmware status pass. A failed or ambiguous submission prevents this session from reusing scratch. The validated P010 NVDEC and VIC bindings distinguish the firmware stride in samples from the byte extent of the GEM planes.

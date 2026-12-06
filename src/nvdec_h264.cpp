@@ -1,4 +1,5 @@
 #include "nvdec_h264.hpp"
+#include "nvdec_status.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -51,14 +52,6 @@ void store(std::byte *out, unsigned offset, std::uint32_t value)
 {
     for (unsigned index = 0; index < 4; ++index)
         out[offset + index] = static_cast<std::byte>(value >> (index * 8));
-}
-
-unsigned load(const std::byte *data, unsigned offset)
-{
-    unsigned value = 0;
-    for (unsigned index = 0; index < 4; ++index)
-        value |= std::to_integer<unsigned>(data[offset + index]) << (index * 8);
-    return value;
 }
 
 void validate(const H264SliceStream &stream, const H264Picture &picture)
@@ -334,11 +327,15 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     // All storage is private and retained on ambiguity. Publish only the
     // completed, verified output backing after the OP_DONE increment.
     pending_ = std::move(job);
+    NvdecStatus report{};
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit NVDEC H.264 picture");
         if (!syncpoint_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("NVDEC H.264 completion timed out");
+        const auto status = workspace.status.buffer->map_cpu();
+        report = NvdecStatus::read(status.data());
+        report.require_writeback();
     } catch (...) {
         for (auto &reservation : reference_uses)
             reservation.poison();
@@ -349,17 +346,13 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
     // Do not clear pending until status is accepted. A failed picture may
     // have changed the destination COLOC slot, so this session cannot
     // continue with the previous reference state.
-    const auto status = workspace.status.buffer->map_cpu();
-    const auto macroblocks = load(status.data(), 0);
-    const auto mb_errors = load(status.data(), 4);
-    const auto firmware_error = load(status.data(), 12);
-    const auto slice_error = load(status.data(), 52);
     const auto expected = h264_macroblocks(layout_.width) * h264_macroblocks(layout_.height);
-    if (macroblocks != expected || mb_errors || firmware_error || slice_error)
-        throw std::runtime_error("NVDEC H.264 status: macroblocks=" + std::to_string(macroblocks) +
-                                 " mb_errors=" + std::to_string(mb_errors) +
-                                 " firmware_error=" + std::to_string(firmware_error) +
-                                 " slice_error=" + std::to_string(slice_error));
+    if (report.macroblocks != expected || report.failed())
+        throw std::runtime_error("NVDEC H.264 status: macroblocks=" + std::to_string(report.macroblocks) +
+                                 " mb_errors=" + std::to_string(report.macroblock_errors) +
+                                 " firmware_error=" + std::to_string(report.error) +
+                                 " slice_error=" + std::to_string(report.slice_error) +
+                                 " cycles=" + std::to_string(report.cycles));
     auto done = std::move(pending_);
     slots_.commit(plan);
     auto &slot_pixels = slot_pixels_[plan.destination()];
@@ -372,7 +365,7 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
         const auto bytes = colocated_slot_bytes(layout_);
         motion(map.data() + plan.destination() * bytes, bytes);
     }
-    return {done->pixels.buffer, layout_, macroblocks};
+    return {done->pixels.buffer, layout_, report.macroblocks};
 }
 
 }  // namespace tegra

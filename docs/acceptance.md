@@ -16,6 +16,14 @@ Run against Tegra194 on the target kernel. Use stock libva and an FFmpeg build w
 | Buffer and sync | Linear NV12 and P010/P012 transfer when exposed, pitch and crop of odd/even sizes as applicable, PRIME import/export plane offsets and modifiers, multibuffer layouts if advertised, CPU cache ownership, finish/error/timeout, no reuse after a watchdog timeout, repeat startup, two simultaneous contexts, independently imported aliases, and VIC/codec workloads. Hold a fake fence pending, queue a second picture and poll with timeout zero before delivering both completions. Simulate a job accepted by the kernel whose submit ioctl reports an error. |
 | Video processing | NV12 scaling and rotations, aspect ratio, crop, padded planes, BT.601/BT.709 and full/limited range. Verify against known patterns. HDR metadata and supported-depth surfaces must survive processing to the CPU tone-map fallback. |
 
+The host `tegra-nvdec-faults` test checks a successful reference
+followed by an untouched picture status for all three NVDEC codecs.
+It also covers submit failure after possible acceptance, wait timeout,
+a written macroblock error, and a report with statistics but no valid
+block counts. The fake ioctl transport uses shared CPU mappings and
+checks that an ambiguous job's mappings stay live, its references
+are poisoned, and a later attempt submits no new work.
+
 ## Decode inventory
 
 | Family | Coverage required |
@@ -29,17 +37,6 @@ Run against Tegra194 on the target kernel. Use stock libva and an FFmpeg build w
 
 Decode acceptance checks include actual pixel depth, frame count, expected output extent/range, sample checksums or accepted differences, and correct presentation order after seeks and changes. For an unsupported profile or a midstream failure, verify a deterministic error and successful playback through the general fallback where applicable.
 
-## Encode inventory
-
-| Family | Coverage required |
-|---|---|
-| H.264 | Baseline/Main/High for combinations exposed. Verify IDR cadence, forced IDR on the intended frame, SPS/PPS and signaled profile and level, P/B-frame and reference limits, rate-control modes, boundaries of accepted size and odd-size padding. Test full-range input and limited-range output samples. |
-| HEVC | Main and Main10, including P010 luma step fixture with decoder-side precision checks. Test 4:4:4 and 12-bit cases individually and record rejection or qualified support. |
-| VP8/VP9 and JPEG | Exercise each availability claim from the board inventory, with an explicit VP9 encode test and confirmed engine class for JPEG. For JPEG cover chroma and quality controls and verify frame-to-frame table behavior for MJPEG output where available. |
-| AV1 and remaining formats | Verify capability response and application fallback on unsupported combinations. Do not infer encode support from working decode. |
-
-For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
-
 The VP9 VA gate builds with `-DTEGRA_EXPERIMENTAL_VP9=ON`.
 Run `tools/check-vaapi-vp9-config.py` against both builds, then
 `tools/check-vaapi-vp9` on isolated complete-frame IVF fixtures
@@ -50,6 +47,17 @@ Run the segmented and intra-only cases after direct transport
 qualification. Keep compressed-header-only VA inputs, fragments,
 resolution changes, incompatible slot generations, and failed
 dependencies in the broader acceptance matrix.
+
+## Encode inventory
+
+| Family | Coverage required |
+|---|---|
+| H.264 | Baseline/Main/High for combinations exposed. Verify IDR cadence, forced IDR on the intended frame, SPS/PPS and signaled profile and level, P/B-frame and reference limits, rate-control modes, boundaries of accepted size and odd-size padding. Test full-range input and limited-range output samples. |
+| HEVC | Main and Main10, including P010 luma step fixture with decoder-side precision checks. Test 4:4:4 and 12-bit cases individually and record rejection or qualified support. |
+| VP8/VP9 and JPEG | Exercise each availability claim from the board inventory, with an explicit VP9 encode test and confirmed engine class for JPEG. For JPEG cover chroma and quality controls and verify frame-to-frame table behavior for MJPEG output where available. |
+| AV1 and remaining formats | Verify capability response and application fallback on unsupported combinations. Do not infer encode support from working decode. |
+
+For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 
 ## Integrated behavior
 

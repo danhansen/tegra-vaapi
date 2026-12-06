@@ -1,4 +1,5 @@
 #include "nvdec_vp9.hpp"
+#include "nvdec_status.hpp"
 #include "vp9_header.hpp"
 #include "vp9_probability.hpp"
 
@@ -86,14 +87,6 @@ void put(std::byte *data, unsigned offset, unsigned bytes, unsigned value)
 {
     for (unsigned i = 0; i < bytes; ++i)
         data[offset + i] = static_cast<std::byte>(value >> (8 * i));
-}
-
-unsigned word(const std::byte *data, unsigned offset)
-{
-    unsigned value = 0;
-    for (unsigned i = 0; i < 4; ++i)
-        value |= std::to_integer<unsigned>(data[offset + i]) << (8 * i);
-    return value;
 }
 
 void method(Gather &gather, unsigned reg, unsigned value)
@@ -484,29 +477,31 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     if (replacement)
         work_ = std::move(replacement);
     pending_ = std::move(output);
+    NvdecStatus report{};
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit NVDEC VP9 picture");
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("NVDEC VP9 picture completion timed out");
+        const auto status = work.status.pixels->map_cpu();
+        report = NvdecStatus::read(status.data());
+        report.require_writeback();
     } catch (...) {
         for (auto &reservation : reference_uses)
             reservation.poison();
         throw;
     }
-    unsigned intra, inter;
+    const auto intra = report.intra_blocks;
+    const auto inter = report.inter_blocks;
     try {
-        const auto status = work.status.pixels->map_cpu();
-        intra = word(status.data(), 16);
-        inter = word(status.data(), 20);
-        const auto error = word(status.data(), 12);
-        const auto slice_error = word(status.data(), 52);
         const auto blocks = std::uint64_t(intra) + inter;
         const auto visible_blocks = ((geometry.width + 7) / 8) * ((geometry.height + 7) / 8);
-        if (word(status.data(), 4) || error || slice_error || (frame.is_intra() && inter) ||
+        if (report.failed() || (frame.is_intra() && inter) ||
             blocks < visible_blocks || blocks > geometry.sb_count * 64)
-            throw std::runtime_error("invalid NVDEC VP9 picture status: error=" + std::to_string(error) +
-                                     " slice_error=" + std::to_string(slice_error) +
+            throw std::runtime_error("invalid NVDEC VP9 picture status: error=" + std::to_string(report.error) +
+                                     " mb_errors=" + std::to_string(report.macroblock_errors) +
+                                     " slice_error=" + std::to_string(report.slice_error) +
+                                     " cycles=" + std::to_string(report.cycles) +
                                      " intra=" + std::to_string(intra) + " inter=" + std::to_string(inter));
         if (!frame.frame_parallel && frame.refresh_context) {
             Vp9EntropyCounts counts;
@@ -517,7 +512,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
             state.contexts.commit(frame, probabilities);
         }
     } catch (...) {
-        // The fence completed. Drop the broken prediction chain and let a
+        // The completed job wrote status. Drop the broken prediction chain and let a
         // new independent intra picture allocate clean scratch.
         pending_.reset();
         work_.reset();
