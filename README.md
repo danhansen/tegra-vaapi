@@ -38,6 +38,25 @@ AVC or HEVC decoder buffer when the caller opts into a matching
 native modifier. Ordinary FFmpeg `hwdownload` and unmodified
 Go-VOD playback have separate hardware acceptance tests.
 
+## Install the VA module
+
+Use the target system's libva headers for the driver build. The
+`Runtime` install component places `tegra_direct_drv_video.so` under
+`${CMAKE_INSTALL_LIBDIR}/dri`. For an isolated install on Xavier:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib
+cmake --build build --target tegra_direct_drv_video
+cmake --install build --prefix "$PWD/build/install" --component Runtime
+LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$PWD/build/install/lib/dri" \
+  vainfo --display drm --device /dev/dri/renderD128
+```
+
+Set `CMAKE_INSTALL_LIBDIR` at configure time for the target's directory
+layout. Image builds can set `DESTDIR` when installing with a target
+prefix such as `/usr`. The module exports its libva initialization
+symbol and keeps its statically linked libvpx RTC symbols local.
+
 Run `tools/check-h264-direct BUILD/tegra-nvdec-idr FIXTURE_DIR VENDOR_TRACE_DIR NEW_DISK_OUTPUT_DIR`
 for the direct H.264 decode comparison. Use the pinned native software
 decoder as the oracle, including for reordered frames.

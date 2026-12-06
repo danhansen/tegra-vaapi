@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 && ( $# != 7 || $7 != --rtc ) ]]; then
+    printf 'usage: %s INSTALLED_DRIVER_DIR VA_CAPABILITIES FFMPEG OBSERVER MAIN12_FIXTURE NEW_DISK_OUTPUT_DIR [--rtc]\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+module="$driver/tegra_direct_drv_video.so"
+capabilities=$(realpath -- "$2")
+ffmpeg=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+fixture=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$module" "$capabilities" "$ffmpeg" "$observer" "$fixture" > "$out/manifest.sha256"
+
+nm -D --defined-only "$module" > "$out/exports.txt"
+exports=$(awk '{ print $NF }' "$out/exports.txt")
+if [[ ! $exports =~ ^__vaDriverInit_[0-9]+_[0-9]+$ ]]; then
+    printf 'Unexpected exports from the installed module:\n%s\n' "$exports" >&2
+    exit 1
+fi
+readelf -d "$module" > "$out/dynamic.txt"
+if grep -Eq '\((RPATH|RUNPATH)\)|Shared library: \[libvpx' "$out/dynamic.txt"; then
+    printf 'Unexpected runtime search path or shared libvpx dependency\n' >&2
+    exit 1
+fi
+
+env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+    env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/bounds.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+    "$capabilities" "$node" --check-bounds > "$out/bounds.tsv" 2> "$out/bounds.log"
+grep -Fq "Trying to open $module" "$out/bounds.log"
+if grep -q 'submit.begin' "$out/bounds.drm"; then exit 1; fi
+test "$(grep -c 'VAProfile.*VAEntrypoint' "$out/bounds.tsv")" -eq 29
+rate_mask=0x10
+if [[ ${7:-} == --rtc ]]; then rate_mask=0x16; fi
+test "$(awk -F '\t' '$2=="VAProfileVP9Profile0" && $3=="VAEntrypointEncSlice" {print $9}' "$out/bounds.tsv")" = "$rate_mask"
+
+base=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5)
+cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+test -n "$cursor"
+status=0
+timeout -k 2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/decode.drm" \
+    "${base[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
+    -c:v hevc -i "$fixture" -vf hwdownload,format=p012le "${output[@]}" "$out/decode.frames" \
+    > "$out/decode.log" 2>&1 || status=$?
+journalctl -k -b --after-cursor "$cursor" --no-pager > "$out/kernel.log"
+if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then
+    cat "$out/kernel.log" >&2
+    exit 1
+fi
+if (( status != 0 )); then tail -35 "$out/decode.log" >&2; exit "$status"; fi
+grep -Fq "Trying to open $module" "$out/decode.log"
+test "$(grep -c '^[0-9]' "$out/decode.frames")" -eq 12
+test "$("$tools/count-engine-submits" 0xf0 "$out/decode.drm")" -eq 12
+test "$("$tools/count-engine-submits" 0x5d "$out/decode.drm")" -eq 12
+"${base[@]}" -hwaccel none -c:v hevc -i "$fixture" -pix_fmt p012le \
+    "${output[@]}" "$out/software.frames" > "$out/software.log" 2>&1
+cmp "$out/decode.frames" "$out/software.frames"
+printf '%s: one public libva symbol, 29 capability pairs, VP9 rate mask %s, and 12 exact P012 frames\n' "$module" "$rate_mask"

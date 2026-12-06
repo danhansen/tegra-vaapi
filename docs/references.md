@@ -3818,3 +3818,29 @@ in the fused and separate pipelines. Against the software
 rotate-then-bilinear-scale reference, average PSNR is 35.18 dB
 for fused and 32.73 dB for separate on this clip. The test windows
 record no new media faults.
+
+
+### Staged ARM64 installs and driver symbol isolation
+
+`cmake-install-20261206/` records a clean host build and two fresh
+ARM64 builds. CMake stages the default module under `/usr/lib/dri`
+and the RTC module under an alternate `/opt/tegra/lib64/dri` prefix.
+For each, the runtime component installs a single shared object.
+The module exports one libva initialization symbol. The loader
+logs identify the staged paths, and the dynamic tables have no
+build-tree search path or shared libvpx dependency. Both expose
+29 capability pairs and decode all 12 Main12 frames with exact
+P012 pixels. All 22 host tests pass.
+[libva driver loading and ABI lookup](https://raw.githubusercontent.com/intel/libva/master/va/va.c) · [CMake installation directories](https://cmake.org/cmake/help/latest/module/GNUInstallDirs.html)
+
+With the installed RTC module, the stock FFmpeg process loads
+the system `libvpx.so.12` and successfully encodes 480 pictures
+each in VP9 CBR and VBR. The averages are 509,834 bit/s against
+500,000 and 301,270 bit/s against 300,000. Fenced firmware and
+stream quantizers agree. The module's own RTC symbols remain
+local to its shared object.
+
+Go-VOD also loads the staged RTC module for the fused portrait
+test. Its 336 decoded progressive frames match the previously
+qualified output byte for byte, with 336 NVDEC, 672 VIC and 336
+NVENC jobs. The live test windows show no new media faults.
