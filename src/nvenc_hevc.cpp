@@ -530,18 +530,21 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
     return visible;
 }
 
-NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
+NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
+                                     const std::optional<NvencRateControl> &rate, bool reset_rate)
 {
-    return encode(vic, std::move(source), qp, false);
+    return encode(vic, std::move(source), qp, false, rate, reset_rate);
 }
 
-NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp)
+NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
+                                     const std::optional<NvencRateControl> &rate, bool reset_rate)
 {
-    return encode(vic, std::move(source), qp, true);
+    return encode(vic, std::move(source), qp, true, rate, reset_rate);
 }
 
 NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                        unsigned qp, bool predicted)
+                                        unsigned qp, bool predicted,
+                               const std::optional<NvencRateControl> &update, bool reset_rate)
 {
     if (qp > 51)
         throw std::invalid_argument("invalid HEVC constant QP");
@@ -556,6 +559,12 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const unsigned frame = predicted ? work.frame + 1 : 0;
     const unsigned target = frame & 1;
     const auto &layout = work.layout;
+    if (update) {
+        update->validate(256);
+        if (layout.full_chroma())
+            throw std::invalid_argument("rate control requires 4:2:0 HEVC");
+    }
+    const auto &rate = update ? update : rate_;
     auto &slot = work.recon[target];
     std::unique_ptr<Workspace::Reconstruction> replacement;
     // Weak expiry prevents an old picture from being locked after we decide
@@ -587,7 +596,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     }
     {
         const auto mapped = work.setup.backing->map_cpu();
-        setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, frame, rate_);
+        setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, frame, rate);
         const auto status = work.status.backing->map_cpu();
         std::fill_n(status.data(), 144, std::byte{0});
     }
@@ -601,7 +610,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     }
     Gather gather(predicted ? 56 : 44);
     // RC mode, output reconstruction, slice status and timer.
-    method(gather, 0x700, 0x1903 | (rate_ ? static_cast<unsigned>(rate_->mode) << 24 : 0U));
+    method(gather, 0x700, 0x1903 | (rate ? static_cast<unsigned>(rate->mode) << 24 : 0U));
     method(gather, 0x704, index_);
     method(gather, 0x200, 3); // HEVC application.
     bind(gather, 0x710, work.setup.range());
@@ -638,6 +647,8 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
     submit.syncpt.id = sync_.id();
     submit.syncpt.increments = 1;
+    if (rate && (rate != rate_ || reset_rate))
+        initialize_rate(work.rate, *rate);
     failed_ = true;
     work.pending = std::move(replacement);
     try {
@@ -690,6 +701,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         slot = std::move(work.pending);
     ++index_;
     work.frame = frame;
+    rate_ = rate;
     failed_ = false;
     return {std::move(result), coded_cells, inter_cells, average_qp, std::move(published)};
 }

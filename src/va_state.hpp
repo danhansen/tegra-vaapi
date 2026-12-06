@@ -206,8 +206,8 @@ struct Picture {
     H264PackedHeaders encode_headers;
     std::vector<std::byte> encode_header_bytes;
     std::optional<std::uint32_t> encode_frame_rate;
-    std::optional<VAEncMiscParameterRateControl> h264_rate;
-    std::optional<VAEncMiscParameterHRD> h264_hrd;
+    std::optional<VAEncMiscParameterRateControl> encode_rate;
+    std::optional<VAEncMiscParameterHRD> encode_hrd;
     std::vector<DecodeReference> retained;
 
     void reset()

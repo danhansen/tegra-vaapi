@@ -546,8 +546,17 @@ sequence, with IDRs at 0, 24, 48 and 72. Require byte-exact agreement
 between hardware reconstruction and software decode, varying QP and
 a four-GOP clip average within 15 percent of the target. The report
 also gives the NVIDIA encoder's average for the same clip and settings.
-These tests qualify native NVENC submission at 320×240. HEVC VA-API
-negotiation, parameter updates and stream HRD need separate tests.
+Run `tools/check-vaapi-hevc-rate-control` on the same inputs with
+stock FFmpeg. Check CBR and VBR negotiation, 96 successful VIC and
+NVENC submissions, software decode and IDR cadence. Compare the
+firmware rate fields with the corresponding NVIDIA captures and
+verify that every submission inherits the previous fenced state,
+including across IDRs. Separately run `va-hevc-encode-xavier` with
+`--rate-reset` for both bit depths under the fenced RC observer and
+compare the coded reconstruction with software decode. Pass the trace
+to `tools/check-hevc-rate-trace.py --reset` to verify changed settings,
+unchanged settings, and explicit resets within a GOP. HEVC stream HRD
+signaling needs separate qualification.
 
 Run `tools/check-nvenc-h264-lossless` for direct AVC High 4:4:4
 Predictive. Verify one I and seven P pictures, profile 244, CAVLC,

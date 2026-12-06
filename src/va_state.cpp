@@ -364,8 +364,8 @@ VAStatus Display::enqueue_encode(Picture &picture)
     auto &session = *picture.encode;
     auto parameters = input.finish(*seq, picture.profile, session.coded_width, session.coded_height,
                                    picture.encode_frame_rate, picture.packed_headers, picture.encode_headers);
-    const auto &rate = input.rate_control ? input.rate_control : picture.h264_rate;
-    const auto &hrd = input.hrd ? input.hrd : picture.h264_hrd;
+    const auto &rate = input.rate_control ? input.rate_control : picture.encode_rate;
+    const auto &hrd = input.hrd ? input.hrd : picture.encode_hrd;
     if (session.rc_mode == VA_RC_CBR || session.rc_mode == VA_RC_VBR) {
         VAEncMiscParameterRateControl fallback{};
         fallback.bits_per_second = seq->bits_per_second;
@@ -406,8 +406,8 @@ VAStatus Display::enqueue_encode(Picture &picture)
                                Encode{picture.encode, coded, std::move(parameters), reference}});
     if (result == VA_STATUS_SUCCESS) {
         picture.encode_sequence = seq;
-        picture.h264_rate = rate;
-        picture.h264_hrd = hrd;
+        picture.encode_rate = rate;
+        picture.encode_hrd = hrd;
         picture.encode_headers = std::move(headers);
         picture.encode_header_bytes = std::move(effective);
         if (input.frame_rate)
@@ -434,8 +434,20 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     const auto &source = *picture.destination;
     auto reconstructed = surfaces.lookup(input.picture->decoded_curr_pic.picture_id);
     auto &session = *picture.encode;
-    const auto parameters = input.finish(*sequence, source.hevc_format(), source.layout.width,
-                                         source.layout.height, picture.encode_frame_rate.value_or(0));
+    const auto frame_rate = input.frame_rate.value_or(picture.encode_frame_rate.value_or(0));
+    auto parameters = input.finish(*sequence, source.hevc_format(), source.layout.width,
+                                   source.layout.height, frame_rate);
+    const auto &rate = input.rate_control ? input.rate_control : picture.encode_rate;
+    const auto &hrd = input.hrd ? input.hrd : picture.encode_hrd;
+    if (session.rc_mode == VA_RC_CBR || session.rc_mode == VA_RC_VBR) {
+        if (source.full_chroma())
+            return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+        VAEncMiscParameterRateControl fallback{};
+        fallback.bits_per_second = sequence->bits_per_second;
+        fallback.target_percentage = 100;
+        parameters.rate = hevc_rate_control(session.rc_mode, *sequence, frame_rate, rate ? *rate : fallback, hrd);
+        parameters.reset_rate = input.rate_control && input.rate_control->rc_flags.bits.reset;
+    }
     const auto align32 = [](unsigned extent) { return (extent + 31) & ~31U; };
     if (!reconstructed || reconstructed == picture.destination || reconstructed->format != source.format ||
         reconstructed->layout.width < source.layout.width || reconstructed->layout.height < source.layout.height ||
@@ -456,6 +468,8 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
                                Encode{picture.encode, coded, parameters, reference}});
     if (result == VA_STATUS_SUCCESS) {
         picture.hevc_encode_sequence = sequence;
+        picture.encode_rate = rate;
+        picture.encode_hrd = hrd;
         if (input.frame_rate)
             picture.encode_frame_rate = input.frame_rate;
         session.scheduled_reference = reconstructed;
@@ -1206,8 +1220,9 @@ void Display::process()
                     auto linear = source.full_chroma()
                         ? pad_444_source(source, encoder.source_layout_444(), session.encode_upload)
                         : pad_hevc_source(source, encoder.source_layout(), session.encode_upload);
-                    auto picture = encoded.reference ? encoder.encode_p(vic_, linear, params.qp)
-                                                     : encoder.encode_idr(vic_, linear, params.qp);
+                    auto picture = encoded.reference
+                        ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate)
+                        : encoder.encode_idr(vic_, linear, params.qp, params.rate, params.reset_rate);
                     packet = std::move(picture.packet);
                     average_qp = picture.average_qp;
                     session.hevc_reference = picture.reconstruction;

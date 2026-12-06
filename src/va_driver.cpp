@@ -353,7 +353,8 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
         }
         switch (type) {
         case VAConfigAttribRateControl:
-            return h264_profile(profile) ? VA_RC_CQP | VA_RC_CBR | VA_RC_VBR : VA_RC_CQP;
+            return h264_profile(profile) || profile == VAProfileHEVCMain || profile == VAProfileHEVCMain10
+                ? VA_RC_CQP | VA_RC_CBR | VA_RC_VBR : VA_RC_CQP;
         case VAConfigAttribEncMaxRefFrames: return 1;
         case VAConfigAttribEncPackedHeaders:
             if (h264_profile(profile))

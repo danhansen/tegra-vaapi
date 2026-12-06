@@ -9,6 +9,8 @@ namespace tegra::va {
 
 struct HevcEncodeParameters {
     unsigned width, height, level, qp, poc;
+    std::optional<NvencRateControl> rate{};
+    bool reset_rate = false;
 };
 
 struct HevcEncodeInput {
@@ -16,10 +18,16 @@ struct HevcEncodeInput {
     std::optional<VAEncPictureParameterBufferHEVC> picture;
     std::optional<VAEncSliceParameterBufferHEVC> slice;
     std::optional<std::uint32_t> frame_rate;
+    std::optional<VAEncMiscParameterRateControl> rate_control;
+    std::optional<VAEncMiscParameterHRD> hrd;
 
     VAStatus append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes);
     HevcEncodeParameters finish(const VAEncSequenceParameterBufferHEVC &seq, NvencHevcFormat format,
                                 unsigned width, unsigned height, unsigned previous_rate) const;
 };
+
+NvencRateControl hevc_rate_control(unsigned mode, const VAEncSequenceParameterBufferHEVC &sequence,
+                                  unsigned frame_rate, const VAEncMiscParameterRateControl &rate,
+                                  const std::optional<VAEncMiscParameterHRD> &hrd);
 
 }  // namespace tegra::va

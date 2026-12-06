@@ -22,7 +22,7 @@ struct geometry {
 
 static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VASurfaceID recon,
                        VASurfaceID ref, VABufferID coded, unsigned frame, struct geometry g,
-                       unsigned level, unsigned tier, unsigned rate)
+                       unsigned level, unsigned tier, unsigned rate, int rate_update)
 {
     VAEncSequenceParameterBufferHEVC sequence = {
         .general_profile_idc = g.full_chroma ? 4 : g.depth == 10 ? 2 : 1, .general_level_idc = level, .general_tier_flag = tier,
@@ -69,15 +69,34 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
         VAEncMiscParameterType type;
         VAEncMiscParameterFrameRate value;
     } misc = {VAEncMiscParameterTypeFrameRate, {.framerate = rate}};
-    VABufferID params[4];
+    VABufferID params[6];
+    unsigned count = 4;
     VA(vaCreateBuffer(va, context, VAEncSequenceParameterBufferType, sizeof(sequence), 1, &sequence, &params[0]));
     VA(vaCreateBuffer(va, context, VAEncPictureParameterBufferType, sizeof(picture), 1, &picture, &params[1]));
     VA(vaCreateBuffer(va, context, VAEncSliceParameterBufferType, sizeof(slice), 1, &slice, &params[2]));
     VA(vaCreateBuffer(va, context, VAEncMiscParameterBufferType, sizeof(misc), 1, &misc, &params[3]));
+    if (rate_update && frame != 1) {
+        struct {
+            VAEncMiscParameterType type;
+            VAEncMiscParameterRateControl value;
+        } rc = {VAEncMiscParameterTypeRateControl, {
+            .bits_per_second = frame ? 350000 : 250000, .target_percentage = 100,
+        }};
+        rc.value.rc_flags.bits.reset = frame == 3;
+        struct {
+            VAEncMiscParameterType type;
+            VAEncMiscParameterHRD value;
+        } hrd = {VAEncMiscParameterTypeHRD, {
+            .buffer_size = frame ? 700000 : 500000,
+            .initial_buffer_fullness = frame ? 70000 : 50000,
+        }};
+        VA(vaCreateBuffer(va, context, VAEncMiscParameterBufferType, sizeof(rc), 1, &rc, &params[count++]));
+        VA(vaCreateBuffer(va, context, VAEncMiscParameterBufferType, sizeof(hrd), 1, &hrd, &params[count++]));
+    }
     VA(vaBeginPicture(va, context, source));
-    VA(vaRenderPicture(va, context, params, 4));
+    VA(vaRenderPicture(va, context, params, count));
     const VAStatus result = vaEndPicture(va, context);
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < count; ++i)
         VA(vaDestroyBuffer(va, params[i]));
     return result;
 }
@@ -129,10 +148,11 @@ static void write_444(FILE *raw, const unsigned char *data, const VAImage *image
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 5 || argc == 7);
+    const int update = argc == 6 && !strcmp(argv[5], "--rate-reset");
+    CHECK(argc == 5 || argc == 7 || update);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
-    CHECK(depth == 8 || depth == 10);
+    CHECK((depth == 8 || depth == 10) && (!update || !full));
     const unsigned width = argc == 7 ? atoi(argv[5]) : 320;
     const unsigned height = argc == 7 ? atoi(argv[6]) : 240;
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
@@ -149,9 +169,9 @@ int main(int argc, char **argv)
     VADisplay va = vaGetDisplayDRM(fd);
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
-    VAConfigAttrib cqp = {.type = VAConfigAttribRateControl, .value = VA_RC_CQP};
+    VAConfigAttrib rc = {.type = VAConfigAttribRateControl, .value = update ? VA_RC_CBR : VA_RC_CQP};
     VAConfigID cfg;
-    VA(vaCreateConfig(va, profile, VAEntrypointEncSlice, &cqp, 1, &cfg));
+    VA(vaCreateConfig(va, profile, VAEntrypointEncSlice, &rc, 1, &cfg));
     if (full) {
         VAEntrypoint entries[8];
         int count;
@@ -180,11 +200,11 @@ int main(int argc, char **argv)
     VABufferID coded[frames];
     for (unsigned i = 0; i < frames; ++i)
         VA(vaCreateBuffer(va, ctx, VAEncCodedBufferType, 3 * coded_width * coded_height + 65536, 1, NULL, &coded[i]));
-    CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, g, 30, 0, 24) ==
+    CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, g, 30, 0, 24, update) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
-    CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, g, 60, 0, 60) ==
+    CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, g, 60, 0, 60, update) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
-    CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, g, 60, 1, 24) ==
+    CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, g, 60, 1, 24, update) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
     CHECK(vaSyncBuffer(va, coded[0], 0) == VA_STATUS_ERROR_INVALID_BUFFER);
     for (unsigned frame = 0; frame < frames; ++frame) {
@@ -209,7 +229,7 @@ int main(int argc, char **argv)
         VA(vaUnmapBuffer(va, input.buf));
         VA(vaPutImage(va, source, input.image_id, 0, 0, width, height, 0, 0, width, height));
         VA(submit(va, ctx, source, recon[frame], frame ? recon[frame - 1] : VA_INVALID_SURFACE,
-                  coded[frame], frame, g, 120, 0, 24));
+                  coded[frame], frame, g, 120, 0, 24, update));
     }
     VA(vaDestroyContext(va, ctx));
     VA(vaDestroySurfaces(va, &source, 1));

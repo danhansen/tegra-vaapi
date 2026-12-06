@@ -770,8 +770,11 @@ supplied in bits. Initial fullness defaults to one tenth of the CPB
 and is stored in Q4 bits in each of the two fullness fields.
 
 The writable state belongs to the encoder instance and survives
-all IDRs. The first submission seeds the measured HEVC complexity
-history, the GOP period and prior QP. For VBR, initialize Bavg at the
+ordinary IDRs. Each VA job carries a snapshot of the effective
+rate settings. The worker reseeds the process buffer before a
+submission if the settings changed or the client set the VA reset
+flag. Initialization seeds the measured HEVC complexity history,
+the GOP period and prior QP. For VBR, initialize Bavg at the
 published ABI's zero center. The vendor library used a positive seed
 in the captures. With a zero seed, the same four-GOP clips landed
 closer to the requested bitrate. The native probe emits its normal

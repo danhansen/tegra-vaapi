@@ -1,4 +1,5 @@
 #include "va_hevc_encode.hpp"
+#include "va_rate_control.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -13,6 +14,17 @@ VAStatus copy_record(std::optional<T> &record, unsigned size, const std::vector<
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     record.emplace();
     std::memcpy(&*record, bytes.data(), sizeof(T));
+    return VA_STATUS_SUCCESS;
+}
+
+template<class T>
+VAStatus copy_misc(std::optional<T> &record, const std::vector<std::byte> &bytes)
+{
+    constexpr auto offset = sizeof(VAEncMiscParameterBuffer);
+    if (record || bytes.size() != offset + sizeof(T))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    record.emplace();
+    std::memcpy(&*record, bytes.data() + offset, sizeof(T));
     return VA_STATUS_SUCCESS;
 }
 
@@ -36,6 +48,10 @@ VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::ve
         if (bytes.size() < sizeof(misc) || size != bytes.size())
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         std::memcpy(&misc, bytes.data(), sizeof(misc));
+        if (misc == VAEncMiscParameterTypeRateControl)
+            return copy_misc(rate_control, bytes);
+        if (misc == VAEncMiscParameterTypeHRD)
+            return copy_misc(hrd, bytes);
         if (misc != VAEncMiscParameterTypeFrameRate)
             return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
         VAEncMiscParameterFrameRate rate{};
@@ -112,6 +128,14 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
             throw std::invalid_argument("HEVC encoder accepts only the immediately preceding reference");
     }
     return {width, height, seq.general_level_idc, unsigned(qp), unsigned(poc)};
+}
+
+NvencRateControl hevc_rate_control(unsigned mode, const VAEncSequenceParameterBufferHEVC &sequence,
+                                  unsigned frame_rate, const VAEncMiscParameterRateControl &rate,
+                                  const std::optional<VAEncMiscParameterHRD> &hrd)
+{
+    const auto fps_256 = frame_rate ? (frame_rate & 0xffffU) * 256U / std::max(1U, frame_rate >> 16) : 24U * 256;
+    return va_rate_control(mode, sequence.intra_period, 256, fps_256, rate, hrd);
 }
 
 }  // namespace tegra::va

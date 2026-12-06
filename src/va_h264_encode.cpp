@@ -1,8 +1,8 @@
 #include "va_h264_encode.hpp"
+#include "va_rate_control.hpp"
 
 #include <algorithm>
 #include <cstring>
-#include <limits>
 #include <stdexcept>
 
 namespace tegra::va {
@@ -254,31 +254,9 @@ NvencH264RateControl h264_rate_control(unsigned rc_mode, const VAEncSequencePara
                                       const H264Headers &headers, const VAEncMiscParameterRateControl &rate,
                                       const std::optional<VAEncMiscParameterHRD> &hrd)
 {
-    const bool cbr = rc_mode == VA_RC_CBR;
-    // FFmpeg explicitly disables per-macroblock control. The native modes
-    // adjust QP per row. The quality factors apply to other VA modes.
-    constexpr unsigned supported_flags = 1U | (2U << 3);
-    if ((!cbr && (!rate.target_percentage || rate.target_percentage > 100)) || rate.basic_unit_size ||
-        (rate.rc_flags.value & ~supported_flags) || rate.target_frame_size)
-        throw std::invalid_argument("unsupported VA H.264 rate-control parameters");
-    const auto target = cbr ? rate.bits_per_second :
-        static_cast<unsigned>(std::uint64_t(rate.bits_per_second) * rate.target_percentage / 100);
-    const auto window = std::uint64_t(target) * rate.window_size / 1000;
-    const auto buffer = hrd && hrd->buffer_size ? hrd->buffer_size :
-        (window ? window : 2ULL * rate.bits_per_second);
     const auto &vui = headers.vui;
     const auto fps_256 = vui && vui->timing ? std::uint64_t(vui->scale) * 128 / vui->tick : 24U * 256;
-    if (buffer > std::numeric_limits<unsigned>::max() || fps_256 > std::numeric_limits<unsigned>::max())
-        throw std::invalid_argument("VA H.264 rate-control parameters overflow the firmware record");
-    NvencH264RateControl control{
-        cbr ? NvencH264RateMode::cbr : NvencH264RateMode::vbr,
-        target, rate.bits_per_second, static_cast<unsigned>(buffer), static_cast<unsigned>(fps_256),
-        sequence.intra_period, hrd && hrd->buffer_size ? std::optional<unsigned>{hrd->initial_buffer_fullness}
-                                                       : std::nullopt,
-        rate.initial_qp, rate.min_qp, rate.max_qp,
-    };
-    control.validate(NvencH264::max_ip_frames);
-    return control;
+    return va_rate_control(rc_mode, sequence.intra_period, NvencH264::max_ip_frames, fps_256, rate, hrd);
 }
 
 }  // namespace tegra::va

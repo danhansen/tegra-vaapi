@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG OBSERVER CAPTURE_ROOT NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+native=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+reference=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$observer"
+} > "$out/manifest.txt"
+printf 'profile\tcase\tframes\ttarget_bps\tpeak_bps\tactual_bps\n' > "$out/results.tsv"
+
+for codec in hevc hevc10; do
+    format=nv12
+    profile=main
+    if [[ $codec == hevc10 ]]; then
+        format=p010le
+        profile=main10
+    fi
+    input="$reference/$codec/source.$format"
+    sha256sum "$input" "$reference/$codec/cases.txt" >> "$out/manifest.txt"
+    while read -r name mode target peak vbv fps; do
+        run="$out/$codec-$name"
+        cmd=("$ffmpeg" -nostdin -v verbose -xerror -init_hw_device "vaapi=tegra:$node"
+             -filter_hw_device tegra -f rawvideo -pix_fmt "$format" -video_size 320x240 -framerate "$fps"
+             -i "$input" -vf hwupload -an -c:v hevc_vaapi -profile:v "$profile" -level:v 3.1
+             -rc_mode "${mode^^}" -g 24 -bf 0 -refs 1 -b:v "$target" -maxrate:v "$peak" -bufsize:v "$vbv"
+             -rc_init_occupancy "$((vbv / 10))" -async_depth 1)
+        if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+            env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+            "${cmd[@]}" -frames:v 1 -f hevc "$run.guard.hevc" > "$run.guard.log" 2>&1; then
+            printf '%s encoded with submits blocked\n' "$name" >&2
+            exit 1
+        fi
+        grep -q 'submit.return .*blocked=1' "$run.guard.drm" || { tail -30 "$run.guard.log" >&2; exit 1; }
+        cursor=$(journalctl -k -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        status=0
+        timeout -k 2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm" LIBVA_TRACE="$run.va" \
+            TEGRA_DRM_NVENC_SETUP=1 TEGRA_DRM_NVENC_RC=1 TEGRA_DRM_BUFFERS=1 \
+            "${cmd[@]}" -f hevc "$run.hevc" > "$run.log" 2>&1 || status=$?
+        journalctl -k --after-cursor "$cursor" --no-pager > "$run.kernel"
+        if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run.kernel"; then
+            cat "$run.kernel" >&2
+            exit 1
+        fi
+        if (( status != 0 )); then
+            tail -35 "$run.log" >&2
+            exit "$status"
+        fi
+
+        "$native" -nostdin -v info -xerror -c:v hevc -i "$run.hevc" -vf showinfo \
+            -f framemd5 "$run.framemd5" 2> "$run.decode.log"
+        test "$(grep -c '^[0-9]' "$run.framemd5")" -eq 96
+        test "$(grep 'iskey:' "$run.decode.log" | sed -n 's/.* n: *\([0-9]*\).*iskey:1.*/\1/p' | paste -sd,)" = '0,24,48,72'
+        test "$("$tools/count-engine-submits" 0x21 "$run.drm")" -eq 96
+        test "$("$tools/count-engine-submits" 0x5d "$run.drm")" -eq 96
+        python3 -I -B "$tools/check-hevc-rate-trace.py" \
+            "$run.drm" "$reference/$codec/$name/vendor.drm.log" "$mode"
+        actual=$(($(stat -c '%s' "$run.hevc") * 8 * fps / 96))
+        awk -v target="$target" -v actual="$actual" 'BEGIN {
+            if (actual * 100 < target * 85 || actual * 100 > target * 115)
+                exit 1
+        }'
+        sha256sum "$run.hevc" "$run.framemd5" "$run.drm" >> "$out/manifest.txt"
+        printf '%s\t%s\t96\t%s\t%s\t%s\n' "$profile" "$name" "$target" "$peak" "$actual" | tee -a "$out/results.tsv"
+    done < "$reference/$codec/cases.txt"
+done
