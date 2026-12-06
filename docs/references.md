@@ -2400,6 +2400,29 @@ including IDRs. Against a 1 Mbit/s target, CBR averages 1,079,066 to
 two-B CBR runs match the NVIDIA rate fields. The board test windows
 contain no new media faults.
 
+### HEVC 4:4:4 at the 1080p encode ceiling
+
+`hevc444-1080-20261206/qualified/` records stock FFmpeg VA encode
+and decode of 8-bit and 10-bit 4:4:4 at 1920×1080 and 24 fps. CQP,
+CBR and VBR each encode an eight-picture GOP with four B pictures.
+The traces confirm the selected NVENC rate mode, eight NVENC jobs,
+eight NVDEC jobs and eight VIC jobs on each side of the roundtrip.
+The Level 4 headers signal a coded height of 1088 with eight lines
+cropped. All 48 visible-frame hashes match native software decode in
+display order. The blocked controls submit no work and the live
+windows show no new media faults. The direct probe separately
+reconstructs eight CQP pictures at each depth, including B pictures,
+with exact pixels against the software decoder. The original raw
+stream hashes and losslessly compressed reconstructions are in
+`hevc444-1080-20261206/reconstruction/`.
+
+The same driver passes context bound checks for all 29 advertised
+profile and entrypoint pairs. Both 4:4:4 encode and decode profiles
+report 1920×1088 as the upper context bound and reject larger
+contexts. The encode limit is 1080 visible lines. The eight-frame
+trials verify both geometry and rate-mode selection. The 240-frame
+bitrate measurements above use 320×240.
+
 ### HEVC Main and Main10 at 3840×2160
 
 `hevc-rate-control/uhd-20261206T120027Z/` contains matching NVIDIA

@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+native=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$ffmpeg" -version
+    "$native" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$observer"
+} > "$out/manifest.txt"
+
+guarded() {
+    local stem=$1 engine=$2
+    shift 2
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "$@" -frames:v 1 -f null - > "$stem.log" 2>&1; then
+        printf '%s unexpectedly completed with submits blocked\n' "$stem" >&2
+        return 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$stem.drm"
+    test "$("$tools/count-engine-submits" "$engine" "$stem.drm")" -eq 0
+}
+
+live() {
+    local stem=$1 cursor status=0
+    shift
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 45 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
+        "$@" > "$stem.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        return 1
+    fi
+    if (( status != 0 )); then tail -40 "$stem.log" >&2; fi
+    return "$status"
+}
+
+for format in yuv444p xv30le; do
+    depth_offset=0
+    if [[ $format == xv30le ]]; then depth_offset=2; fi
+    for mode in CQP CBR VBR; do
+        stem="$out/$format-$mode"
+        case "$mode" in
+            CQP) firmware_rate=00; rate=(-qp 17 -i_qfactor 1 -i_qoffset 0 -b_qfactor 1 -b_qoffset 0) ;;
+            CBR) firmware_rate=12; rate=(-b:v 4M -maxrate:v 4M -bufsize:v 8M -rc_init_occupancy 800000) ;;
+            VBR) firmware_rate=11; rate=(-b:v 4M -maxrate:v 8M -bufsize:v 16M -rc_init_occupancy 1600000) ;;
+        esac
+        encode=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -init_hw_device "vaapi=tegra:$node"
+            -filter_hw_device tegra -f lavfi -i "testsrc2=size=1920x1080:rate=24,format=$format"
+            -an -vf hwupload -c:v hevc_vaapi -profile:v rext -level:v 4 -g 8 -bf 2 -b_depth 1
+            -refs 1 -rc_mode "$mode" "${rate[@]}" -async_depth 1)
+        guarded "$stem.guard-encode" 0x21 "${encode[@]}"
+        live "$stem.encode" "${encode[@]}" -frames:v 8 -f hevc "$stem.hevc"
+        test "$("$tools/count-engine-submits" 0x21 "$stem.encode.drm")" -eq 8
+        test "$("$tools/count-engine-submits" 0x5d "$stem.encode.drm")" -eq 8
+        test "$(grep -Ec " gather .*10100002 000001c0 ${firmware_rate}[[:xdigit:]]{6}( |$)" "$stem.encode.drm")" -eq 8
+        "$ffmpeg" -nostdin -hide_banner -v info -xerror -i "$stem.hevc" -c copy -bsf:v trace_headers \
+            -f null - > "$stem.headers" 2>&1
+        for field in general_profile_idc=4 general_level_idc=120 chroma_format_idc=3 \
+            pic_width_in_luma_samples=1920 pic_height_in_luma_samples=1088 conf_win_bottom_offset=8 \
+            "bit_depth_luma_minus8=$depth_offset" "bit_depth_chroma_minus8=$depth_offset"; do
+            grep -Eq " ${field%=*} +[01]+ = ${field#*=}$" "$stem.headers"
+        done
+        slices=$(awk '/slice_type +[01]+ = [012]$/ { print $NF }' "$stem.headers" | paste -sd,)
+        test "$slices" = 2,1,0,0,1,0,0,1
+
+        decode=("$native" -nostdin -hide_banner -v verbose -xerror -threads 1 -hwaccel vaapi
+            -hwaccel_output_format vaapi -hwaccel_device "$node" -c:v hevc -i "$stem.hevc"
+            -vf "hwdownload,format=$format" -fps_mode passthrough)
+        guarded "$stem.guard-decode" 0xf0 "${decode[@]}"
+        live "$stem.decode" "${decode[@]}" -f framemd5 "$stem.va.frames"
+        test "$("$tools/count-engine-submits" 0xf0 "$stem.decode.drm")" -eq 8
+        test "$("$tools/count-engine-submits" 0x5d "$stem.decode.drm")" -eq 8
+        "$native" -nostdin -v error -xerror -threads 1 -c:v hevc -i "$stem.hevc" -pix_fmt "$format" \
+            -fps_mode passthrough -f framemd5 "$stem.software.frames"
+        grep -Fxq '#dimensions 0: 1920x1080' "$stem.va.frames"
+        test "$(grep -c '^[0-9]' "$stem.va.frames")" -eq 8
+        cmp "$stem.software.frames" "$stem.va.frames"
+        sha256sum "$stem.hevc" "$stem.headers" "$stem.va.frames" "$stem.software.frames" \
+            "$stem.encode.drm" "$stem.decode.drm" >> "$out/manifest.txt"
+        printf '1920x1080 %s %s: eight exact decoded pictures, including four B pictures\n' "$format" "$mode"
+    done
+done

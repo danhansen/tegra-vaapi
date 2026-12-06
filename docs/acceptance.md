@@ -20,13 +20,13 @@ families** and all four listed encode families.
 | Direction and family | Build exposure | Representative board evidence and scope |
 |---|---|---|
 | AVC decode | Default | Constrained Baseline, Main and High through 4K. MBAFF, PAFF and MVC have separate tests within their narrower limits. |
-| HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 | Main and Main10 match software through 8K. The 4:4:4 and Main12 cases have separate lower-resolution evidence. |
+| HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 | Main and Main10 match software through 8K. Main 4:4:4 and Main 4:4:4 10 match through 1080p at a 1088-line coded height. Main12 has separate lower-resolution evidence. |
 | JPEG decode | Default | NVJPG baseline and mixed-header MJPEG. Tests include grayscale, 4:2:0, 4:2:2 and 4:4:4 and account for IDCT rounding. |
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Default | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. Main and High CQP B pictures pass at cropped and full 4K. High also passes 4K60 CBR and VBR with B pictures. Lossless 4:4:4 has a separate geometry and codec gate. |
-| HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles pass CQP, CBR and VBR, including B-picture GOPs. |
+| HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. Main 4:4:4 and Main 4:4:4 10 pass CQP, CBR and VBR through 1080p, including B-picture GOPs. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. CBR and VBR through 4K30 pass in builds linked with libvpx RTC. |
 
@@ -953,6 +953,14 @@ B pictures, run CBR and VBR with the preceding 1 Mbit/s target and
 `-g 8 -b_depth 1` with `-bf 1` and `-bf 2`. Require 240 decoded
 frames per run, with 90 or 120 B pictures respectively, fenced rate
 state continuity and average bitrate within 15%.
+
+Run `tools/check-vaapi-hevc-444-roundtrip` at 1920×1080 for both
+4:4:4 depths and all three rate modes. Level 4 must signal 1920×1088
+coded luma and crop eight lines. Each eight-picture GOP must contain
+four B pictures, use the requested firmware rate mode, and decode
+with one NVDEC job and one VIC readback per picture. The complete
+visible-frame hashes must match software in display order. Check
+1920×1088 context bounds under the submit guard.
 
 Run `tools/capture-nvenc-vp9` with the instrumented SDK sample,
 the matching Xavier userspace libraries, and the observer. Run
