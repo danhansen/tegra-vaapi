@@ -33,11 +33,14 @@ public:
     static constexpr unsigned min_width = 320, min_height = 240;
     static constexpr unsigned max_width = 1920, max_height = 1080;
     static bool supports_extent(unsigned width, unsigned height);
-    static constexpr unsigned mpeg4_width = 320, mpeg4_height = 240;
+    static constexpr unsigned mpeg4_min_width = 160, mpeg4_min_height = 120;
     static bool supports_mpeg4_extent(unsigned width, unsigned height)
     {
-        return width == mpeg4_width && height == mpeg4_height;
+        return width >= mpeg4_min_width && width <= max_width &&
+               height >= mpeg4_min_height && height <= max_height &&
+               width % 2 == 0 && height % 2 == 0;
     }
+    static std::size_t max_mpeg4_payload_bytes(unsigned width, unsigned height);
     static unsigned max_slices(unsigned width, unsigned height);
     static std::size_t max_payload_bytes(unsigned width, unsigned height);
     static std::size_t max_vc1_payload_bytes(unsigned width, unsigned height);

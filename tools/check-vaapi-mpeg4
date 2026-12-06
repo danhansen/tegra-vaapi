@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 6 || ( $6 != dry && $6 != live ) ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER CAPTURE_DIR NEW_DISK_OUTPUT_DIR dry|live\n' "$0" >&2
+if [[ $# != 6 || ( $6 != dry && $6 != live && $6 != software ) ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER CAPTURE_DIR NEW_DISK_OUTPUT_DIR dry|live|software\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -42,12 +42,23 @@ for fixture in mpeg4-simple mpeg4-asp; do
     fi
     timeout -k 2 35 "${observe[@]}" "${decode[@]}" -i "$capture/$fixture.mkv" -an -vf hwdownload,format=nv12 \
         -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$stem.nv12" > "$stem.log" 2>&1
-    test "$(stat -c %s "$stem.nv12")" -eq 1382400
+    extent=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$capture/$fixture.mkv")
+    [[ $extent =~ ^[1-9][0-9]*x[1-9][0-9]*$ ]]
+    width=${extent%x*}
+    height=${extent#*x}
+    test "$(stat -c %s "$stem.nv12")" -eq "$((width * height * 3 / 2 * 12))"
     test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 12
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 12
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
              awk '{sum += $1} END {print sum}')" -eq 12
-    cmp "$stem.nv12" "$capture/$fixture.hardware"
-    sha256sum "$stem.nv12" "$capture/$fixture.hardware" "$stem.drm.log" >> "$out/manifest.txt"
-    printf '%s: 12 MPEG-4 VA pictures matched the vendor in display order\n' "$fixture"
+    if [[ $mode == software ]]; then
+        reference="$capture/$fixture.software"
+        python3 -I -B "$tools/check-mpeg2-pixels.py" "$stem.nv12" "$reference" "$extent" --mpeg4 > "$stem.pixels.json"
+        printf '%s: 12 MPEG-4 VA pictures verified against software in display order\n' "$fixture"
+    else
+        reference="$capture/$fixture.hardware"
+        cmp "$stem.nv12" "$reference"
+        printf '%s: 12 MPEG-4 VA pictures matched the vendor in display order\n' "$fixture"
+    fi
+    sha256sum "$stem.nv12" "$reference" "$stem.drm.log" >> "$out/manifest.txt"
 done

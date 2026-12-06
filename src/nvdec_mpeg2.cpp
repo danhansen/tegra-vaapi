@@ -173,6 +173,11 @@ std::size_t NvdecMpeg2::max_payload_bytes(unsigned width, unsigned height)
     return supports_extent(width, height) ? stream_buffer_size(width, height) - page - mpeg2_eos_bytes : 0;
 }
 
+std::size_t NvdecMpeg2::max_mpeg4_payload_bytes(unsigned width, unsigned height)
+{
+    return supports_mpeg4_extent(width, height) ? stream_buffer_size(width, height) - page - mpeg2_eos_bytes : 0;
+}
+
 std::size_t NvdecMpeg2::max_vc1_payload_bytes(unsigned width, unsigned height)
 {
     return vc1_extent(width, height) ? stream_buffer_size(width, height) - page - 4 - mpeg2_eos_bytes : 0;
@@ -240,7 +245,7 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg4Picture &picture, const std::byte *vo
                                const Mpeg2Decoded *forward, const Mpeg2Decoded *backward)
 {
     if (!supports_mpeg4_extent(picture.width, picture.height) ||
-        vop_size > max_payload_bytes(picture.width, picture.height))
+        vop_size > max_mpeg4_payload_bytes(picture.width, picture.height))
         throw std::invalid_argument("MPEG-4 VOP exceeds the qualified progressive transport layout");
     const auto layout = progressive_layout(picture.width, picture.height);
     const auto stream = mpeg4_vop_stream(vop, vop_size);

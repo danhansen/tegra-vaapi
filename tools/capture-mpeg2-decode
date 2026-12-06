@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# -lt 5 || $# -gt 6 || ( $# == 6 && $6 != --mpeg1 && $6 != --mpeg4 && ! $6 =~ ^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$ ) ]]; then
-    printf 'usage: %s OBSERVER IMAGE VENDOR_FFMPEG NVMPI_LIB_DIR NEW_DISK_OUTPUT_DIR [PROGRESSIVE_SIZE|--mpeg1|--mpeg4]\n' "$0" >&2
+size_pattern='^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$'
+if [[ $# -lt 5 || $# -gt 7 ||
+      ( $# == 6 && $6 != --mpeg1 && $6 != --mpeg4 && ! $6 =~ $size_pattern ) ||
+      ( $# == 7 && ( $6 != --mpeg4 || ! $7 =~ $size_pattern ) ) ]]; then
+    printf 'usage: %s OBSERVER IMAGE VENDOR_FFMPEG NVMPI_LIB_DIR NEW_DISK_OUTPUT_DIR [PROGRESSIVE_SIZE|--mpeg1|--mpeg4 [SIZE]]\n' "$0" >&2
     exit 2
 fi
 observer=$(realpath -- "$1")
@@ -29,6 +32,7 @@ elif [[ ${6:-} == --mpeg4 ]]; then
     elementary_flags=(-bsf:v dump_extra=freq=keyframe)
     vendor_decoder=mpeg4_nvmpi
     modes=(mpeg4-simple mpeg4-asp)
+    size=${7:-$size}
 elif [[ $# == 6 ]]; then
     size=$6
     modes=(progressive)

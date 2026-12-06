@@ -286,6 +286,16 @@ native VOP header reconstruction to preserve the macroblock bits
 and the firmware setup to match the direct path. Check B-picture
 output across a whole-second timestamp boundary.
 
+For MPEG-4 geometry coverage, pass a size after `--mpeg4` to
+`tools/capture-mpeg2-decode` and run `tools/check-vaapi-mpeg4` in
+`dry` and `software` modes at 160×120, 322×242, 854×480 and
+1920×1080. Require the visible extent and twelve output pictures
+through both Simple and Advanced Simple, one successful VA decode
+and VIC readback per picture, a peak pixel error of at most six
+code values, and worst frame-plane mean error of at most 0.25
+against native software. Keep the original exact 320×240 vendor
+comparison as a regression.
+
 Capture the 1280×720 Main12 and Profile 2 12-bit references with
 `tools/capture-p012-decode` and the pinned P012-capable vendor build.
 Verify native first commands under the submit guard, then compare

@@ -509,6 +509,15 @@ the woven backing once and keep it out of the reference set.
 
 ## MPEG-4 Part 2 picture submission
 
+For progressive 4:2:0 MPEG-4 Part 2, accept even geometries from
+160×120 through 1920×1080. The VA context and the VOP parameters
+use the visible extent. Firmware setup uses coded dimensions
+rounded to macroblocks and the aligned storage pitch. VIC crops
+the padded reconstruction to the visible extent. Compute the
+compressed input capacity from that same validated geometry.
+The board-qualified native path uses GOB_16 for both profiles
+throughout the tested range.
+
 The firmware takes a complete VOP with its start code and two eight-byte
 sequence-end records. The layer header supplies visible geometry, time
 increment width, resynchronization mode and quantization matrices. It

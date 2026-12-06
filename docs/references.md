@@ -1783,3 +1783,32 @@ It matches the R36.5.2 NVIDIA OMX output byte for byte.
 The host test also decodes a BI after an I, rejects it as
 a P-picture reference, then decodes successfully using the I.
 [VC-1 specification](https://pub.smpte.org/doc/st421/20060224-pub/st0421-2006.pdf) · [FATE conformance sources](https://fate-suite.ffmpeg.org/vc1/)
+
+
+### MPEG-4 Part 2 geometry from 160×120 to 1920×1080
+
+`mpeg4-geometry/` retains the input streams, VA traces, native
+software pixels, NVIDIA-path captures and comparison logs.
+The 6 fps geometry matrix uses the same 12-picture I/P and
+I/P/B patterns at 160×120, 176×144, 320×240, 322×242,
+352×288, 640×360, 720×480, 854×480, 1280×720 and 1920×1080.
+All 240 pictures reached NVDEC and VIC and retained the declared
+visible extent. The lowest per-frame PSNR against native software
+was 60.38 dB. The current driver advertises this even-dimension
+range when the experimental MPEG-4 build option is enabled.
+
+The separate 24 fps endpoint and crop gates use
+`tools/capture-mpeg2-decode --mpeg4 SIZE`. The pinned NVMPi
+path completed every fixture at 160×120, 322×242, 854×480 and
+1920×1080, but its exported pixels diverged substantially from
+native software, with average PSNR from 16.65 to 28.73 dB in this
+sample. At 160×120 its recorded setup selected GOB_8 while the
+direct path uses GOB_16. The traces do not establish the cause
+of every vendor discrepancy. The VA path passes the separate
+software-oracle check at those sizes with at most three
+code values of pixel error and a worst frame-plane mean of
+0.212. The direct reader and VA readback match byte for byte
+at 160×120 Simple, 322×242 Advanced Simple and 1920×1080
+Advanced Simple. The original 320×240 NVMPi comparison
+remains byte-exact.
+[NVIDIA Xavier NX decode features](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html)

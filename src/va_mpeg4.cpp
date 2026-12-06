@@ -116,7 +116,7 @@ VAStatus Mpeg4Input::append(VABufferType type, unsigned element_size, const std:
         const auto offset = static_cast<std::size_t>(slice_->slice_data_offset);
         const auto size = static_cast<std::size_t>(slice_->slice_data_size);
         if (!size || offset > bytes.size() || size > bytes.size() - offset ||
-            size > NvdecMpeg2::max_payload_bytes(parameters_->vop_width, parameters_->vop_height))
+            size > NvdecMpeg2::max_mpeg4_payload_bytes(parameters_->vop_width, parameters_->vop_height))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         payload_.assign(bytes.begin() + offset, bytes.begin() + offset + size);
         return VA_STATUS_SUCCESS;
@@ -181,7 +181,7 @@ Mpeg4DecodeData Mpeg4Input::finish(unsigned width, unsigned height) const
     }
 
     auto coded = make_vop(picture, *slice_, vop.intra_dc_vlc_thr, payload_);
-    if (coded.size() > NvdecMpeg2::max_payload_bytes(width, height))
+    if (coded.size() > NvdecMpeg2::max_mpeg4_payload_bytes(width, height))
         throw std::invalid_argument("VA MPEG-4 VOP exceeds the transport buffer");
     return {picture, std::move(coded), references()};
 }
