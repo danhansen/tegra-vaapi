@@ -415,7 +415,7 @@ struct NvencH264::Workspace {
             const auto input = source->map_cpu();
             const auto output = padded_input->map_cpu();
             for (unsigned plane = 0; plane < 2; ++plane) {
-                const auto *from = input.data() + plane * source_layout.stride * source_layout.height;
+                const auto *from = input.data() + (plane ? source_layout.uv_offset() : source_layout.luma_offset);
                 auto *to = output.data() + plane * linear.stride * linear.height;
                 for (unsigned row = 0; row < (visible.height >> plane); ++row)
                     std::copy_n(from + row * source_layout.stride, visible.width, to + row * linear.stride);

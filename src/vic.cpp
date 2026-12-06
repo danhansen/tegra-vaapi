@@ -132,14 +132,18 @@ std::size_t Nv12Layout::size() const
     if (!width || !height || width > stride || height > extent_limit ||
         stride > extent_limit || stride % 256 != 0 || width % 2 || height % 2)
         throw std::invalid_argument("invalid pitch-linear VIC NV12 layout");
-    return std::size_t(stride) * height * 3 / 2;
+    if ((luma_offset | chroma_offset) % 256 || luma_offset > UINT32_MAX || chroma_offset > UINT32_MAX ||
+        (chroma_offset && chroma_offset < luma_offset + luma_size()) ||
+        uv_offset() + luma_size() / 2 > UINT32_MAX)
+        throw std::invalid_argument("invalid pitch-linear VIC plane offsets");
+    return uv_offset() + luma_size() / 2;
 }
 
 std::size_t P010Layout::size() const
 {
     if (!width || width > stride / 2)
         throw std::invalid_argument("invalid pitch-linear VIC P010 stride");
-    return Nv12Layout{width, height, stride}.size();
+    return storage().size();
 }
 
 static Vic42Config copy_config(VicRect crop, unsigned width, unsigned height)
@@ -292,6 +296,12 @@ void Vic42::fill(std::shared_ptr<GemBuffer> destination, ArgbLayout layout, VicR
     submit(vic42_fill_config(layout, rect, argb), {std::move(destination), layout.size()}, {});
 }
 
+Vic42::Planes Vic42::linear_planes(std::shared_ptr<GemBuffer> buffer, Nv12Layout layout)
+{
+    return {std::move(buffer), layout.luma_size(), layout.luma_size() / 2, layout.uv_offset(), 0, {},
+            layout.luma_offset};
+}
+
 void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                        std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
                        std::optional<VicRect> source_region, std::optional<VicRect> destination_region)
@@ -300,10 +310,8 @@ void Vic42::blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layou
     destination_layout.size();
     const auto config = linear_420_config(source_layout, destination_layout, source_region,
                                           Pixel420::nv12, destination_region);
-    const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
-    const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
-    submit(config, {std::move(destination), destination_luma, destination_luma / 2},
-           {std::move(source), source_luma, source_luma / 2});
+    submit(config, linear_planes(std::move(destination), destination_layout),
+           linear_planes(std::move(source), source_layout));
 }
 
 void Vic42::blit_p010(std::shared_ptr<GemBuffer> source, P010Layout source_layout,
@@ -312,14 +320,10 @@ void Vic42::blit_p010(std::shared_ptr<GemBuffer> source, P010Layout source_layou
 {
     source_layout.size();
     destination_layout.size();
-    const auto config = linear_420_config(
-        {source_layout.width, source_layout.height, source_layout.stride},
-        {destination_layout.width, destination_layout.height, destination_layout.stride},
-        source_region, Pixel420::p010, destination_region);
-    const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
-    const auto destination_luma = std::size_t(destination_layout.stride) * destination_layout.height;
-    submit(config, {std::move(destination), destination_luma, destination_luma / 2},
-           {std::move(source), source_luma, source_luma / 2});
+    const auto config = linear_420_config(source_layout.storage(), destination_layout.storage(),
+                                         source_region, Pixel420::p010, destination_region);
+    submit(config, linear_planes(std::move(destination), destination_layout.storage()),
+           linear_planes(std::move(source), source_layout.storage()));
 }
 
 void Vic42::tile_420(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
@@ -339,7 +343,7 @@ void Vic42::tile_p010(std::shared_ptr<GemBuffer> source, P010Layout source_layou
     source_layout.size();
     if (destination_layout.format != Pixel420::p010 || destination_layout.vu_order)
         throw std::invalid_argument("P010 upload requires a tiled P010 destination");
-    tile(std::move(source), {source_layout.width, source_layout.height, source_layout.stride},
+    tile(std::move(source), source_layout.storage(),
          std::move(destination), destination_layout, source_region);
 }
 
@@ -357,10 +361,9 @@ void Vic42::tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
         (destination_layout.vu_order ? 68 : nv12) | centered_chroma;
     write_le(config, 0x20, surface_geometry(format | block_linear |
              (destination_layout.block_height << 15), tiled.width, tiled.height));
-    const auto source_luma = std::size_t(source_layout.stride) * source_layout.height;
     submit(config, {std::move(destination), luma, chroma, destination_layout.uv_offset,
                     DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT},
-           {std::move(source), source_luma, source_luma / 2});
+           linear_planes(std::move(source), source_layout));
 }
 
 void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
@@ -379,7 +382,7 @@ void Vic42::detile_p010(std::shared_ptr<GemBuffer> source, BlockLinear420 source
     if (source_layout.format != Pixel420::p010)
         throw std::invalid_argument("P010 readback requires a tiled P010 source");
     detile(std::move(source), {}, source_layout, std::move(destination),
-           {destination_layout.width, destination_layout.height, destination_layout.stride}, source_region);
+           destination_layout.storage(), source_region);
 }
 
 void Vic42::detile_p012(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
@@ -389,7 +392,7 @@ void Vic42::detile_p012(std::shared_ptr<GemBuffer> source, BlockLinear420 source
     if (source_layout.format != Pixel420::p012)
         throw std::invalid_argument("P012 readback requires a tiled P012 source");
     detile(std::move(source), {}, source_layout, std::move(destination),
-           {destination_layout.width, destination_layout.height, destination_layout.stride}, source_region);
+           destination_layout.storage(), source_region);
 }
 
 void Vic42::detile_planes_420(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
@@ -425,8 +428,7 @@ void Vic42::detile(std::shared_ptr<GemBuffer> source, std::shared_ptr<GemBuffer>
     write_le(config, 0xd8, plane_geometry(source_layout.stride / sample_bytes, source_layout.height,
              source_layout.uv_stride() / (2 * sample_bytes), source_layout.height / 2));
 
-    const auto output_luma = std::size_t(destination_layout.stride) * destination_layout.height;
-    submit(config, {std::move(destination), output_luma, output_luma / 2},
+    submit(config, linear_planes(std::move(destination), destination_layout),
            {std::move(source), luma, chroma, source_layout.uv_offset,
             DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT, std::move(separate_chroma)});
 }
@@ -530,12 +532,12 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     write_method(gather, control, (vic42_config_size / 16) << 16);
     write_address(gather, config_offset, config_map_.range(0, config.size()));
     write_address(gather, filter_offset, filter_map_.range(0, filters_->size()));
-    write_address(gather, output_luma, target->range(0, destination.luma), destination.relocation_flags);
+    write_address(gather, output_luma, target->range(destination.luma_offset, destination.luma), destination.relocation_flags);
     if (destination.chroma)
         write_address(gather, output_chroma, target->range(destination.uv(), destination.chroma),
                       destination.relocation_flags);
     if (input) {
-        write_address(gather, input_luma, input->range(0, source.luma), source.relocation_flags);
+        write_address(gather, input_luma, input->range(source.luma_offset, source.luma), source.relocation_flags);
         if (source.chroma) {
             const auto &uv_mapping = chroma ? *chroma : *input;
             write_address(gather, input_chroma, uv_mapping.range(source.uv(), source.chroma),

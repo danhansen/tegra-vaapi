@@ -15,11 +15,16 @@ struct ArgbLayout {
 
 struct Nv12Layout {
     std::uint32_t width, height, stride;
+    std::size_t luma_offset = 0, chroma_offset = 0;
+    std::size_t luma_size() const { return std::size_t(stride) * height; }
+    std::size_t uv_offset() const { return chroma_offset ? chroma_offset : luma_offset + luma_size(); }
     std::size_t size() const;
 };
 
 struct P010Layout {
     std::uint32_t width, height, stride; // Stride in bytes.
+    std::size_t luma_offset = 0, chroma_offset = 0;
+    Nv12Layout storage() const { return {width, height, stride, luma_offset, chroma_offset}; }
     std::size_t size() const;
 };
 
@@ -134,10 +139,12 @@ private:
         std::size_t chroma_offset = 0;
         std::uint32_t relocation_flags = 0;
         std::shared_ptr<GemBuffer> separate_chroma{};
+        std::size_t luma_offset = 0;
 
-        std::size_t uv() const { return separate_chroma ? 0 : chroma_offset ? chroma_offset : luma; }
-        std::size_t extent() const { return chroma && !separate_chroma ? uv() + chroma : luma; }
+        std::size_t uv() const { return separate_chroma ? 0 : chroma_offset ? chroma_offset : luma_offset + luma; }
+        std::size_t extent() const { return chroma && !separate_chroma ? uv() + chroma : luma_offset + luma; }
     };
+    static Planes linear_planes(std::shared_ptr<GemBuffer> buffer, Nv12Layout layout);
     void submit(const Vic42Config &config, const Planes &destination, const Planes &source);
 
     std::mutex mutex_;

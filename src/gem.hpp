@@ -71,7 +71,8 @@ public:
     bool poisoned() const { return access_.poisoned(); }
     CpuMap map_cpu() { return CpuMap(shared_from_this()); }
     std::size_t size() const { return size_; }
-    static std::shared_ptr<GemBuffer> import_dma_buf(std::shared_ptr<const DrmDevice> device, int fd);
+    static std::shared_ptr<GemBuffer> import_dma_buf(std::shared_ptr<const DrmDevice> device, int fd,
+                                                       std::size_t minimum_size = 0);
     // Returns a new close-on-exec descriptor owned by the caller.
     int export_dma_buf();
 

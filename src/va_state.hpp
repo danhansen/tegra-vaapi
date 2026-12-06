@@ -82,6 +82,7 @@ struct Surface {
         return {layout.width, layout.height, layout.stride, 2 * layout.stride, std::get<Pixel444>(format)};
     }
     std::shared_ptr<GemBuffer> backing;
+    bool prime_shared = false;
     std::optional<TiledSurface> tiled;
     H264Slots::PictureId scheduled = 0, resident = 0;
     std::weak_ptr<DecodeSession> scheduled_owner;

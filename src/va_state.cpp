@@ -10,7 +10,7 @@ namespace tegra::va {
 namespace {
 P010Layout p010_layout(Nv12Layout layout)
 {
-    return {layout.width, layout.height, layout.stride};
+    return {layout.width, layout.height, layout.stride, layout.luma_offset, layout.chroma_offset};
 }
 
 void copy_jpeg_plane(const std::shared_ptr<GemBuffer> &plane, unsigned pitch, unsigned width, unsigned height,
@@ -129,7 +129,8 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
 {
     auto linear = linear_for_encode(source);
     const auto visible = source.layout;
-    if (visible.width == coded.width && visible.height == coded.height && visible.stride == coded.stride)
+    if (visible.width == coded.width && visible.height == coded.height && visible.stride == coded.stride &&
+        !visible.luma_offset && !visible.chroma_offset)
         return linear;
     if (!staging)
         staging = allocate(coded);
@@ -155,7 +156,8 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
         const auto unit = sample << plane;
         const unsigned first_row = visible_bytes == coded_bytes ? src_height : 0;
         for (unsigned y = first_row; y < dst_height; ++y) {
-            const auto *from = input.data() + (plane * visible.height + std::min(y, src_height - 1)) * visible.stride;
+            const auto offset = plane ? visible.uv_offset() : visible.luma_offset;
+            const auto *from = input.data() + offset + std::min(y, src_height - 1) * visible.stride;
             auto *to = output.data() + (plane * coded.height + y) * coded.stride;
             if (y >= src_height)
                 std::memcpy(to, from, visible_bytes);
@@ -311,9 +313,12 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
     if (!linear)
         linear = allocate(surface.layout);
     const auto map = linear->map_cpu();
-    for (unsigned row = 0; row < surface.layout.height * 3 / 2; ++row)
-        std::memcpy(image.bytes.data() + row * row_bytes,
-                    map.data() + row * surface.layout.stride, row_bytes);
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        const auto offset = plane ? surface.layout.uv_offset() : surface.layout.luma_offset;
+        for (unsigned row = 0; row < (surface.layout.height >> plane); ++row)
+            std::memcpy(image.bytes.data() + (plane * surface.layout.height + row) * row_bytes,
+                        map.data() + offset + row * surface.layout.stride, row_bytes);
+    }
 }
 
 VAStatus Display::queue(Job job)
@@ -322,6 +327,8 @@ VAStatus Display::queue(Job job)
         return VA_STATUS_ERROR_HW_BUSY;
     if (job.destination && job.destination->awaiting_field())
         return VA_STATUS_ERROR_SURFACE_BUSY;
+    if (job.destination && job.destination->prime_shared && (job.decode || job.encode))
+        return VA_STATUS_ERROR_INVALID_SURFACE;
     if (job.source && (job.source->field_incomplete ||
                        (!job.source->pending && job.source->completed_status() != VA_STATUS_SUCCESS)))
         return VA_STATUS_ERROR_OPERATION_FAILED;
@@ -1391,8 +1398,11 @@ void Display::process()
                     tiled = std::move(reconstructed);
                 } else {
                     output = job.destination->backing;
-                    if (!output || output->poisoned())
+                    if (!output || output->poisoned()) {
+                        if (job.destination->prime_shared)
+                            throw std::runtime_error("DMA-BUF destination has unresolved work");
                         output = allocate(job.destination->layout);
+                    }
                     const auto &source = *job.source;
                     const auto target = job.destination->layout;
                     const auto region = job.source_region.value_or(

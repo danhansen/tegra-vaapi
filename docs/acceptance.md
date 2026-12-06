@@ -68,6 +68,15 @@ Keep the exported descriptors open after dropping the original
 wrappers, reimport them, and check every visible NV12 byte after
 one VIC copy. Retain the PRIME and DMA-BUF synchronization trace.
 
+For the linear VA PRIME2 gate, build `tests/va_prime_xavier.c`
+against libva and libva-drm. Run it at 8 and 10 bits under
+the submit guard and then live. Require one VIC copy between
+imported surfaces with nonzero plane offsets. Check malformed
+descriptor rejection, image readback, and external readback after
+surface and display teardown. Compare `tests/va_hevc_encode_xavier.c`
+with and without `--prime` at each depth. Require matching
+bitstreams and reconstructions from imported and native sources.
+
 The host `tegra-nvdec-faults` test checks a successful reference
 followed by an untouched picture status for all three NVDEC codecs.
 It also covers submit failure after possible acceptance, wait timeout,

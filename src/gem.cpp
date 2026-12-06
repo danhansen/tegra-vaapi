@@ -221,14 +221,16 @@ GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, 
 GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, ImportTag)
     : device_(std::move(device)), size_(size) {}
 
-std::shared_ptr<GemBuffer> GemBuffer::import_dma_buf(std::shared_ptr<const DrmDevice> device, int fd)
+std::shared_ptr<GemBuffer> GemBuffer::import_dma_buf(std::shared_ptr<const DrmDevice> device, int fd,
+                                                        std::size_t minimum_size)
 {
     PrimeFd owned{fcntl(fd, F_DUPFD_CLOEXEC, 0)};
     if (owned.value < 0)
         fail("duplicate Tegra DMA-buf");
     const auto identity = tegra::prime_identity(owned.value);
     const auto size = lseek(owned.value, 0, SEEK_END);
-    if (size <= 0 || static_cast<std::uint64_t>(size) > std::numeric_limits<std::size_t>::max())
+    if (size <= 0 || static_cast<std::uint64_t>(size) > std::numeric_limits<std::size_t>::max() ||
+        static_cast<std::uint64_t>(size) < minimum_size)
         throw std::invalid_argument("invalid Tegra DMA-buf size");
 
     auto imported = std::shared_ptr<GemBuffer>(new GemBuffer(device, size, ImportTag{}));

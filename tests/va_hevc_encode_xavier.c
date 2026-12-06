@@ -13,6 +13,8 @@
 #define VA(x) do { VAStatus s_ = (x); if (s_ != VA_STATUS_SUCCESS) { \
     fprintf(stderr, "%s: %s\n", #x, vaErrorStr(s_)); exit(1); } } while (0)
 
+#include "va_prime_fixture.h"
+
 enum { frames = 4 };
 
 struct geometry {
@@ -149,10 +151,11 @@ static void write_444(FILE *raw, const unsigned char *data, const VAImage *image
 int main(int argc, char **argv)
 {
     const int update = argc == 6 && !strcmp(argv[5], "--rate-reset");
-    CHECK(argc == 5 || argc == 7 || update);
+    const int prime = argc == 6 && !strcmp(argv[5], "--prime");
+    CHECK(argc == 5 || argc == 7 || update || prime);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
-    CHECK((depth == 8 || depth == 10) && (!update || !full));
+    CHECK((depth == 8 || depth == 10) && (!(update || prime) || !full));
     const unsigned width = argc == 7 ? atoi(argv[5]) : 320;
     const unsigned height = argc == 7 ? atoi(argv[6]) : 240;
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
@@ -191,7 +194,13 @@ int main(int argc, char **argv)
         CHECK(matches == 1);
     }
     VASurfaceID source, recon[frames];
-    VA(vaCreateSurfaces(va, rt, width, height, &source, 1, NULL, 0));
+    if (prime) {
+        VADRMPRIMESurfaceDescriptor input = prime_fixture_object(va, rt, width, height);
+        VA(prime_fixture_import(va, rt, &input, &source));
+        close(input.objects[0].fd);
+    } else {
+        VA(vaCreateSurfaces(va, rt, width, height, &source, 1, NULL, 0));
+    }
     VA(vaCreateSurfaces(va, rt, coded_width, coded_height, recon, frames, NULL, 0));
     VAContextID ctx;
     VA(vaCreateContext(va, cfg, coded_width, coded_height, VA_PROGRESSIVE, recon, frames, &ctx));

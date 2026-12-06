@@ -3048,5 +3048,32 @@ lifetime. The syscall trace records the real PRIME calls
 and successful DMA-BUF CPU synchronization.
 [Linux DRM memory management](https://docs.kernel.org/gpu/drm-mm.html)
 
-VA surface descriptor validation, format exposure and external
-plane layouts still require a separate acceptance check.
+This validates the GEM layer underneath VA surface descriptors.
+
+### Linear VA PRIME2 surfaces
+
+`prime-va-20261206/` records linear NV12 and P010 PRIME2
+surface import and export through stock libva. The tests use
+nonzero luma and chroma offsets and one object with a common
+VIC-aligned pitch. One surface uses a composed descriptor and
+the other uses separate Y and UV layers. Import validates
+format, modifier, pitch, plane ranges, descriptor size and
+physical object size. The probe rejects malformed offsets,
+unsupported modifiers and overstated object sizes. It closes
+the descriptors supplied to import before using the VA surfaces.
+
+The guarded cases submit no hardware work. Each live case
+performs one VIC copy and returns exactly the expected pixels
+both through `vaGetImage` and by CPU mapping the exported
+DMA-BUF after surface and display teardown. The HEVC client
+also passes four pictures at each depth with `--prime`.
+The encoded bitstreams and reconstructed pixels match the
+native VA input case byte for byte. The H.264 I/P and P010
+VPP regression gates pass. The older `steps.mkv` decode
+rejection reproduces with the preceding driver and the new
+driver. The accepted `steps-qp4.mkv` fixture passes with both.
+
+The exposed PRIME2 path covers linear source and VideoProc
+surfaces. Writes keep the original shared backing. Separately
+allocated planes, block-linear descriptors, and exporting
+tiled codec destinations still need independent qualification.

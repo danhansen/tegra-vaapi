@@ -7,6 +7,13 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <unistd.h>
+
+#if __has_include(<drm_fourcc.h>)
+#include <drm_fourcc.h>
+#else
+#include <drm/drm_fourcc.h>
+#endif
 
 namespace tegra::va {
 namespace {
@@ -569,7 +576,9 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     const bool mvc = config->profile == VAProfileH264StereoHigh;
     const bool vc1 = vc1_profile(config->profile);
     const VASurfaceAttrib available[] = {
-        attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA),
+        attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA |
+            (!decode && (config->formats & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10))
+                ? VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 : 0)),
         attribute(VASurfaceAttribMinWidth, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_width : encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg4 ? NvdecMpeg2::mpeg4_min_width : mpeg2 ? NvdecMpeg2::min_width : vp9 ? NvdecVp9::min_width : vp8 ? NvdecVp8::min_width : vc1 ? vc1_min_width : decode ? h264_min_width : 16),
         attribute(VASurfaceAttribMinHeight, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_height : encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg4 ? NvdecMpeg2::mpeg4_min_height : mpeg2 ? NvdecMpeg2::min_height : vp9 ? NvdecVp9::min_height : vp8 ? NvdecVp8::min_height : vc1 ? vc1_min_height : decode ? h264_min_height : 16),
         attribute(VASurfaceAttribMaxWidth, get, jpeg ? jpeg_max_extent : vp9_encode ? NvencVp9::max_width : encode && hevc ? NvencHevc::max_width(hevc_444) : encode ? NvencH264::max_width(h264_lossless) : hevc ? (hevc_uhd ? NvdecHevc::max_width : NvdecHevc::narrow_max_width) : vp9 ? NvdecVp9::max_width : vp8 ? NvdecVp8::max_width : mpeg4 || mpeg2 ? NvdecMpeg2::max_width : vc1 ? vc1_max_width : decode ? (mvc ? h264_narrow_max_width : h264_max_width) : max_extent),
@@ -594,6 +603,40 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     return VA_STATUS_SUCCESS;
 }
 
+bool prime_linear_format(SurfaceFormat format)
+{
+    return format == SurfaceFormat{Pixel420::nv12} || format == SurfaceFormat{Pixel420::p010};
+}
+
+Nv12Layout prime_layout(const VADRMPRIMESurfaceDescriptor &metadata, SurfaceFormat format,
+                        unsigned width, unsigned height)
+{
+    const bool nv12 = format == SurfaceFormat{Pixel420::nv12};
+    const unsigned drm_format = nv12 ? DRM_FORMAT_NV12 : DRM_FORMAT_P010;
+    if (!prime_linear_format(format) || metadata.fourcc != fourcc(format) ||
+        metadata.width != width || metadata.height != height || metadata.num_objects != 1 ||
+        metadata.objects[0].drm_format_modifier != DRM_FORMAT_MOD_LINEAR ||
+        (metadata.num_layers != 1 && metadata.num_layers != 2))
+        throw std::invalid_argument("unsupported linear PRIME2 surface descriptor");
+    const auto &y = metadata.layers[0];
+    const bool separate = metadata.num_layers == 2;
+    const auto &uv = metadata.layers[separate ? 1 : 0];
+    const unsigned uv_plane = separate ? 0 : 1;
+    if (separate ? (y.num_planes != 1 || uv.num_planes != 1 ||
+                    y.drm_format != (nv12 ? DRM_FORMAT_R8 : DRM_FORMAT_R16) ||
+                    uv.drm_format != (nv12 ? DRM_FORMAT_GR88 : DRM_FORMAT_GR1616)) :
+                   (y.num_planes != 2 || y.drm_format != drm_format))
+        throw std::invalid_argument("invalid PRIME2 plane formats");
+    if (y.object_index[0] || uv.object_index[uv_plane] || y.pitch[0] != uv.pitch[uv_plane] ||
+        y.pitch[0] < width * sample_bytes(format) || !uv.offset[uv_plane])
+        throw std::invalid_argument("invalid PRIME2 plane offsets or pitches");
+
+    const Nv12Layout layout{width, height, y.pitch[0], y.offset[0], uv.offset[uv_plane]};
+    if (layout.size() > metadata.objects[0].size)
+        throw std::invalid_argument("PRIME2 planes exceed the described object");
+    return layout;
+}
+
 VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, unsigned height,
                          VASurfaceID *ids, unsigned count, VASurfaceAttrib *attrs, unsigned attr_count)
 {
@@ -614,10 +657,19 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
     }
     if (!valid_storage_size(width, height, pixels) || !count || !ids || (attr_count && !attrs))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
+    unsigned memory = VA_SURFACE_ATTRIB_MEM_TYPE_VA;
+    bool memory_set = false;
+    const VADRMPRIMESurfaceDescriptor *external = nullptr;
     for (unsigned index = 0; index < attr_count; ++index) {
         const auto &attr = attrs[index];
         if (!(attr.flags & VA_SURFACE_ATTRIB_SETTABLE))
             continue;
+        if (attr.type == VASurfaceAttribExternalBufferDescriptor) {
+            if (external || attr.value.type != VAGenericValueTypePointer || !attr.value.value.p)
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            external = static_cast<const VADRMPRIMESurfaceDescriptor *>(attr.value.value.p);
+            continue;
+        }
         if (attr.value.type != VAGenericValueTypeInteger)
             return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
         if (attr.type == VASurfaceAttribPixelFormat) {
@@ -627,12 +679,22 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
                 continue;
             }
         }
-        if (attr.type == VASurfaceAttribMemoryType && attr.value.value.i == VA_SURFACE_ATTRIB_MEM_TYPE_VA)
+        if (attr.type == VASurfaceAttribMemoryType) {
+            if (memory_set)
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            memory = attr.value.value.i;
+            memory_set = true;
             continue;
+        }
         if (attr.type == VASurfaceAttribUsageHint)
             continue;
         return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
     }
+    const bool import = memory == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
+    if (memory != VA_SURFACE_ATTRIB_MEM_TYPE_VA && !import)
+        return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+    if (import != bool(external))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
 
     return protect([&] {
         auto &state = display(ctx);
@@ -643,6 +705,15 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
                 auto surface = std::make_shared<Surface>();
                 surface->layout = layout;
                 surface->format = pixels;
+                if (import) {
+                    const auto &metadata = external[created];
+                    surface->layout = prime_layout(metadata, pixels, width, height);
+                    const auto &object = metadata.objects[0];
+                    surface->backing = GemBuffer::import_dma_buf(state.device, object.fd, object.size);
+                    if (surface->backing->size() < surface->layout.size())
+                        throw std::invalid_argument("PRIME2 planes exceed the existing GEM mapping");
+                    surface->prime_shared = true;
+                }
                 ids[created] = state.surfaces.insert(std::move(surface));
             }
         } catch (...) {
@@ -650,6 +721,84 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
                 state.surfaces.remove(ids[--created]);
             throw;
         }
+        return VA_STATUS_SUCCESS;
+    });
+}
+
+VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, uint32_t flags, void *description)
+{
+    if (memory != VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2)
+        return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+    constexpr unsigned layer_flags = VA_EXPORT_SURFACE_SEPARATE_LAYERS | VA_EXPORT_SURFACE_COMPOSED_LAYERS;
+    if (!description || (flags & ~(layer_flags | VA_EXPORT_SURFACE_READ_WRITE)) ||
+        (flags & layer_flags) == layer_flags)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+
+    return protect([&] {
+        auto &state = display(ctx);
+        std::unique_lock lock(state.mutex);
+        const auto surface = state.surfaces.lookup(id);
+        if (!surface || !prime_linear_format(surface->format))
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        const auto status = state.wait(*surface, lock, VA_TIMEOUT_INFINITE);
+        if (status != VA_STATUS_SUCCESS)
+            return status;
+        if (surface->tiled)
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+
+        const auto layout = surface->layout;
+        auto backing = surface->backing;
+        surface->cpu_busy = true;
+        const auto shared = surface->prime_shared;
+        surface->prime_shared = true;
+        lock.unlock();
+        int fd = -1;
+        off_t size = 0;
+        try {
+            if (!backing)
+                backing = state.allocate(layout);
+            fd = backing->export_dma_buf();
+            size = lseek(fd, 0, SEEK_END);
+            if (size <= 0 || std::uint64_t(size) > UINT32_MAX)
+                throw std::invalid_argument("invalid exported PRIME2 object size");
+        } catch (...) {
+            if (fd >= 0)
+                close(fd);
+            lock.lock();
+            surface->prime_shared = shared;
+            surface->cpu_busy = false;
+            state.completed_cpu_access();
+            throw;
+        }
+        lock.lock();
+        surface->backing = std::move(backing);
+        surface->cpu_busy = false;
+        state.completed_cpu_access();
+
+        VADRMPRIMESurfaceDescriptor result{};
+        result.fourcc = fourcc(surface->format);
+        result.width = layout.width;
+        result.height = layout.height;
+        result.num_objects = 1;
+        result.objects[0] = {fd, static_cast<uint32_t>(size), DRM_FORMAT_MOD_LINEAR};
+        const bool nv12 = surface->format == SurfaceFormat{Pixel420::nv12};
+        const bool separate = flags & VA_EXPORT_SURFACE_SEPARATE_LAYERS;
+        result.num_layers = separate ? 2 : 1;
+        auto &y = result.layers[0];
+        auto &uv = result.layers[separate ? 1 : 0];
+        const unsigned uv_plane = separate ? 0 : 1;
+        y.drm_format = separate ? (nv12 ? DRM_FORMAT_R8 : DRM_FORMAT_R16) :
+                                  (nv12 ? DRM_FORMAT_NV12 : DRM_FORMAT_P010);
+        y.num_planes = separate ? 1 : 2;
+        if (separate) {
+            uv.drm_format = nv12 ? DRM_FORMAT_GR88 : DRM_FORMAT_GR1616;
+            uv.num_planes = 1;
+        }
+        y.offset[0] = layout.luma_offset;
+        y.pitch[0] = layout.stride;
+        uv.offset[uv_plane] = layout.uv_offset();
+        uv.pitch[uv_plane] = layout.stride;
+        std::memcpy(description, &result, sizeof(result));
         return VA_STATUS_SUCCESS;
     });
 }
@@ -928,6 +1077,8 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     if (!destination || !(picture->formats & rt_format(destination->format)))
         return VA_STATUS_ERROR_INVALID_SURFACE;
+    if (picture->decode && destination->prime_shared)
+        return VA_STATUS_ERROR_INVALID_SURFACE;
     if (picture->active || (picture->decode &&
         (destination->layout.width != picture->decode->width ||
          destination->layout.height != picture->decode->height)))
@@ -1119,7 +1270,9 @@ VAStatus end_picture(VADriverContextP ctx, VAContextID id)
             return VA_STATUS_ERROR_INVALID_CONTEXT;
         VAStatus result = VA_STATUS_ERROR_INVALID_PARAMETER;
         try {
-            if (picture->h264)
+            if (picture->decode && picture->destination && picture->destination->prime_shared)
+                result = VA_STATUS_ERROR_INVALID_SURFACE;
+            else if (picture->h264)
                 result = state.enqueue_h264(*picture, picture->h264->finish(picture->destination_id,
                                           picture->destination->layout));
             else if (picture->hevc)
@@ -1325,12 +1478,18 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
                 linear = state.transfer_444(*surface, *image, upload);
             } else if (upload) {
                 linear = surface->backing;
-                if (!linear || linear->poisoned())
+                if (!linear || linear->poisoned()) {
+                    if (surface->prime_shared)
+                        throw std::runtime_error("DMA-BUF upload target has unresolved work");
                     linear = state.allocate(surface->layout);
+                }
                 const auto map = linear->map_cpu();
-                for (unsigned row = 0; row < height * 3 / 2; ++row)
-                    std::memcpy(map.data() + row * surface->layout.stride,
-                                image->buffer->bytes.data() + row * row_bytes, row_bytes);
+                for (unsigned plane = 0; plane < 2; ++plane) {
+                    const auto offset = plane ? surface->layout.uv_offset() : surface->layout.luma_offset;
+                    for (unsigned row = 0; row < (height >> plane); ++row)
+                        std::memcpy(map.data() + offset + row * surface->layout.stride,
+                            image->buffer->bytes.data() + (plane * height + row) * row_bytes, row_bytes);
+                }
             } else {
                 state.download_image(*surface, *image->buffer, row_bytes);
             }
@@ -1458,6 +1617,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         table.vaEndPicture = Guard<end_picture>::call;
         table.vaSyncSurface = Guard<sync_surface>::call;
         table.vaSyncSurface2 = Guard<sync_surface2>::call;
+        table.vaExportSurfaceHandle = Guard<export_surface>::call;
         table.vaQuerySurfaceStatus = Guard<surface_status>::call;
         table.vaQuerySurfaceError = unsupported;
         table.vaPutSurface = unsupported;

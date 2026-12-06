@@ -98,8 +98,8 @@ std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv
     }
     {
         const auto pixels = input->map_cpu();
-        copy_plane(pixels.data(), source.stride, source.width, source.height, luma, pitch, height, 1);
-        copy_plane(pixels.data() + source.stride * source.height, source.stride, source.width,
+        copy_plane(pixels.data() + source.luma_offset, source.stride, source.width, source.height, luma, pitch, height, 1);
+        copy_plane(pixels.data() + source.uv_offset(), source.stride, source.width,
                    source.height / 2, chroma, pitch, height / 2, 2);
     }
 
