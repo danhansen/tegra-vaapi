@@ -825,3 +825,21 @@ the observer block. The `both-maps/` traces record both segment bindings
 with the final observer. The segment maps and other post-submit snapshots
 are unavailable in those traces. Fenced vendor and native map captures
 still require live NVDEC.
+
+### FFmpeg software fallback on unadvertised input profiles
+
+`va-decode-fallback-20261206T014003Z/` retains the generated inputs, pinned
+FFmpeg 9.0.2 and driver hashes, libva and DRM logs, and per-frame hashes.
+With the Tegra module loaded and VA-API requested, FFmpeg rejected the
+tested MJPEG 4:2:0, 4:2:2 and 4:4:4, progressive and interlaced MPEG-2
+Main, and MPEG-4 SP and ASP profiles during format setup. Each request
+continued in software and matched all 12 reference frames and timestamps.
+The MPEG-1 fixture selected software without a VA format setup attempt
+and also matched all 12 reference frames.
+
+The same explicit VA-API request selected FFmpeg's AV1 decoder, which
+failed format setup, exited with ENOSYS, and emitted zero frames. An
+explicit dav1d retry produced 12 frames identical to libaom. The diagnostics
+recorded zero Tegra submit attempts in every case. These results qualify
+the tested FFmpeg software paths. They leave Go-VOD retry behavior
+and the corresponding hardware codec cases open.

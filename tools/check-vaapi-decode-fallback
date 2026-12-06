@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG FFPROBE OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+ffprobe=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_TRACE LIBVA_TRACE
+
+{
+    uname -r
+    "$ffmpeg" -version
+    "$ffprobe" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$ffprobe" "$observer"
+} > "$out/manifest.txt"
+
+base=("$ffmpeg" -nostdin -hide_banner -xerror)
+frames=12
+generate() {
+    local name=$1 expected_codec=$2
+    shift 2
+    "${base[@]}" -v error -f lavfi -i testsrc2=size=160x96:rate=24 -frames:v "$frames" \
+        -an -threads:v 1 "$@" "$out/$name.mkv"
+    "$ffprobe" -v error -select_streams v:0 -show_entries stream=codec_name,profile,pix_fmt,field_order,width,height \
+        -of default=noprint_wrappers=1 "$out/$name.mkv" > "$out/$name.stream"
+    grep -Fxq "codec_name=$expected_codec" "$out/$name.stream"
+}
+
+decode() {
+    local name=$1 selection=$2
+    shift 2
+    "${base[@]}" -v verbose -threads 1 "$@" -i "$out/$name.mkv" -map 0:v:0 \
+        -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framehash "$out/$name.$selection.frames"
+}
+
+decode_vaapi() {
+    local name=$1
+    local trace="$out/$name.drm.log" rc=0
+    timeout -k 2 30 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$trace" TEGRA_DRM_BLOCK_SUBMIT=1 \
+        LIBVA_TRACE="$out/$name.va" "${base[@]}" -v verbose -threads 1 \
+        -init_hw_device "vaapi=gate:$node" -hwaccel vaapi -hwaccel_device gate \
+        -i "$out/$name.mkv" -map 0:v:0 -fps_mode passthrough -c:v rawvideo -threads:v 1 \
+        -f framehash "$out/$name.vaapi.frames" > "$out/$name.vaapi.log" 2>&1 || rc=$?
+    grep -Fq "Trying to open $driver/tegra_direct_drv_video.so" "$out/$name.vaapi.log" || return 1
+    grep -Fq 'va_openDriver() returns 0' "$out/$name.vaapi.log" || return 1
+    test -s "$trace" || return 1
+    if grep -Eq ' submit\.begin | ioctl\.end request=0x[[:xdigit:]]*64(48|54) ' "$trace"; then
+        printf '%s unexpectedly attempted hardware submission\n' "$name" >&2
+        return 1
+    fi
+    printf '%s\n' "$rc" > "$out/$name.vaapi.exit"
+}
+
+check_frames() {
+    test "$(awk '!/^#/ && NF { count++ } END { print count+0 }' "$1")" -eq "$frames"
+}
+
+for format in yuvj420p yuvj422p yuvj444p; do
+    generate "mjpeg-$format" mjpeg -c:v mjpeg -pix_fmt "$format"
+    grep -Fxq "pix_fmt=$format" "$out/mjpeg-$format.stream"
+done
+generate mpeg1 mpeg1video -c:v mpeg1video
+generate mpeg2 mpeg2video -c:v mpeg2video -bf 2
+generate mpeg2-interlaced mpeg2video -c:v mpeg2video -vf setfield=tff -flags +ildct+ilme
+grep -Eq '^field_order=(tt|tb)$' "$out/mpeg2-interlaced.stream"
+generate mpeg4-sp mpeg4 -c:v mpeg4
+generate mpeg4-asp mpeg4 -c:v mpeg4 -bf 2
+grep -Fxq 'profile=Simple Profile' "$out/mpeg4-sp.stream"
+grep -Fxq 'profile=Advanced Simple Profile' "$out/mpeg4-asp.stream"
+generate av1 av1 -c:v libaom-av1 -cpu-used 8
+
+for name in mjpeg-yuvj420p mjpeg-yuvj422p mjpeg-yuvj444p mpeg1 mpeg2 mpeg2-interlaced mpeg4-sp mpeg4-asp; do
+    decode "$name" software -hwaccel none > "$out/$name.software.log" 2>&1
+    decode_vaapi "$name"
+    test "$(cat "$out/$name.vaapi.exit")" -eq 0
+    if [[ $name != mpeg1 ]]; then
+        codec=$(sed -n 's/^codec_name=//p' "$out/$name.stream")
+        grep -Fq "No support for codec $codec profile " "$out/$name.vaapi.log"
+        grep -Fq 'Failed setup for format vaapi' "$out/$name.vaapi.log"
+    fi
+    check_frames "$out/$name.software.frames"
+    cmp "$out/$name.software.frames" "$out/$name.vaapi.frames"
+    printf '%s: %s software frame hashes and timestamps match with VA-API requested\n' "$name" "$frames"
+done
+
+decode_vaapi av1
+av1_rc=$(cat "$out/av1.vaapi.exit")
+# FFmpeg returns AVERROR(ENOSYS), exposed as 218 in the shell.
+test "$av1_rc" -eq 218
+grep -Fq 'No support for codec av1 profile ' "$out/av1.vaapi.log"
+grep -Fq 'Failed setup for format vaapi' "$out/av1.vaapi.log"
+grep -Fq 'Error submitting packet to decoder: Function not implemented' "$out/av1.vaapi.log"
+if [[ -s $out/av1.vaapi.frames ]] && grep -Eq '^[[:space:]]*[[:digit:]]+,' "$out/av1.vaapi.frames"; then
+    printf 'unexpected decoded frames from the failed AV1 hardware request\n' >&2
+    exit 1
+fi
+decode av1 dav1d -hwaccel none -c:v libdav1d > "$out/av1.dav1d.log" 2>&1
+decode av1 aom -hwaccel none -c:v libaom-av1 > "$out/av1.aom.log" 2>&1
+check_frames "$out/av1.dav1d.frames"
+cmp "$out/av1.dav1d.frames" "$out/av1.aom.frames"
+printf 'av1: VA-API was rejected, explicit software retry matched %s libaom frames\n' "$frames"
+sha256sum "$out"/*.mkv "$out"/*.frames >> "$out/manifest.txt"

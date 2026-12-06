@@ -94,6 +94,15 @@ in dry mode to verify stock FFmpeg's prefix-free input with
 transmission blocked. Live mode must pass exact pixels and
 engine counts after the direct decoder qualifies.
 
+Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
+to test unadvertised profiles without submitting engine work. The gate generates
+small fixtures, verifies the loaded module and the codec rejection, and compares
+frame hashes and timestamps with explicit software decode. FFmpeg selects software
+directly for MPEG-1 on the pinned build. For AV1, require the VA request to fail
+before output and verify an explicit dav1d retry against libaom. This gate covers
+the client's software decode behavior. Hardware implementations and the
+Go-VOD retry path require separate qualification.
+
 ## Encode inventory
 
 | Family | Coverage required |
