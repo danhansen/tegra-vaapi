@@ -868,3 +868,73 @@ video decode is failing. Startup acceptance needs to confirm that
 actual video output is available before publishing a successful response.
 A failure after publishing video still needs a visibly failed response,
 and automatic fallback is a separate requirement.
+
+### Post-reboot VP9 and VP8 qualification
+
+`vp9-recovery-20261206T021722Z/` records the new boot ID, retained
+binaries and inputs, engine traces, pixel outputs, and per-run
+kernel logs. The previously passing 320×240 plain VP9 key decoded
+exactly after reboot, with one NVDEC and one VIC job. The corrected
+segmented 8-bit and 10-bit keys each then passed the same checks.
+Neither generated a new kernel fault.
+
+At each depth, all 12 pictures in the segmented sequence and all
+36 pictures in the segmented/plain/segmented reset sequence match
+the native software oracle byte for byte. The traces record one
+NVDEC and one VIC job per direct picture. In
+`segment-map-reuse.json`, both segment regions have fenced snapshots.
+The read map stays byte-identical through each fence. The first
+update and the temporal update write a nonzero map, and future
+segmented pictures bind and read the last committed output. The
+segmented key after the unsegmented sequence starts with a zeroed
+read map. The stock FFmpeg VA test also matched all 12 presentations
+per depth and verified 12 successful VA EndPicture and NVDEC jobs.
+This qualifies the corrected submission on these fixtures. The
+observed mapping-permission difference and reboot leave the
+original fault cause unproven.
+
+The direct VP8 gate in `vp8-suite/direct-*/` passed seven fixtures
+at 320×240 and 1280×720, including the retained vendor clip, all
+four token-partition counts, segmentation and alternate references.
+There were 123 coded pictures and 120 presentations. Each visible
+NV12 image matched the software reference and each hidden reference
+added an NVDEC job without a readback. The one-picture stock VA
+check also matched the 1280×720 software key exactly.
+All seven fixtures subsequently passed the stock FFmpeg VA gate with
+the expected NVDEC counts and the same 120 byte-identical presentations.
+This includes the three hidden alternate-reference pictures, final
+drain, and keyframe and inter-picture segmentation in the retained
+fixtures. The AArch64 module still exposes VP8 and VP9 only on the
+experimental build options.
+
+The VP9 VA reset gate matched all 36 presentations at both depths.
+The alternate-reference and show-existing gate matched all 50
+presentations at each depth with exactly 52 NVDEC jobs. It used the
+retained split-packet fixtures and verified the expected VA
+EndPicture success count. The post-reboot kernel logs for these
+isolated functional runs show no new faults.
+
+### Go-VOD progressive video startup correction
+
+Go-VOD branch `danhansen/va-progressive-startup`, commit `15888c7`,
+waits for the first complete MP4 fragment containing video before
+committing HTTP 200. The startup reader resolves the video track and
+checks that its first declared sample has a nonzero size and falls
+inside a complete media data box. The wait follows the request
+context and has a 30-second startup deadline and a 32 MiB buffered
+prefix limit. These limits apply before the response commits. A
+later FFmpeg failure aborts the response after process cleanup.
+
+`govod-va-startup-final-20261206T022116Z/` contains the final candidate
+binary hash, loopback logs, FFmpeg arguments and DRM traces. The
+guarded run reached blocked H.264 NVDEC jobs, returned empty HTTP 408
+on repeated HLS requests, and returned empty HTTP 500 on progressive
+MP4. The software control produced all five playable HLS responses
+and all 336 progressive video frames. The accelerated progressive
+control produced all 336 frames with 336 NVDEC, 672 VIC and 336 NVENC
+jobs. Its first media box arrived at 2.676 seconds, and the initial AVC
+configuration matched the first encoded sample. The Go tests and
+focused progressive race tests passed on bunnybox.
+
+This change is in the isolated Go-VOD worktree. The automatic plain
+VA-API retry policy remains open.
