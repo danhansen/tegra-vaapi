@@ -18,6 +18,7 @@ struct HevcDecodeData {
 struct HevcInput {
     std::optional<VAPictureParameterBufferHEVC> parameters;
     std::optional<VAIQMatrixBufferHEVC> iq_matrix;
+    std::optional<VAPictureParameterBufferHEVCRext> range_extension;
     std::vector<VASliceParameterBufferHEVC> pending, slices;
     std::vector<std::byte> stream;
 

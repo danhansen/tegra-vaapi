@@ -62,11 +62,17 @@ VAStatus HevcInput::append(VABufferType type, unsigned element_size, const std::
         if (parameters || read_record(extension, element_size, bytes) != VA_STATUS_SUCCESS)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         const auto &rext = extension->rext;
+        const auto &flags = rext.range_extension_pic_fields.bits;
         if ((extension->base.bit_depth_luma_minus8 != 4 && extension->base.pic_fields.bits.chroma_format_idc != 3) ||
-            rext.range_extension_pic_fields.value || rext.log2_max_transform_skip_block_size_minus2 ||
+            flags.extended_precision_processing_flag || flags.cabac_bypass_alignment_enabled_flag ||
+            flags.chroma_qp_offset_list_enabled_flag || flags.reserved ||
+            rext.log2_max_transform_skip_block_size_minus2 >
+                extension->base.log2_diff_max_min_transform_block_size +
+                extension->base.log2_min_transform_block_size_minus2 ||
             rext.log2_sao_offset_scale_luma || rext.log2_sao_offset_scale_chroma ||
             extension->scc.screen_content_pic_fields.value || extension->scc.predictor_palette_size)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
+        range_extension = rext;
         parameters = extension->base;
         return VA_STATUS_SUCCESS;
     }
@@ -257,6 +263,18 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
                                    f.pcm_loop_filter_disabled_flag != 0};
     }
     seq.transform_skip = f.transform_skip_enabled_flag;
+    if (range_extension) {
+        const auto &flags = range_extension->range_extension_pic_fields.bits;
+        seq.rext.rotate_transform_skip = flags.transform_skip_rotation_enabled_flag;
+        seq.rext.transform_skip_context = flags.transform_skip_context_enabled_flag;
+        seq.rext.implicit_rdpcm = flags.implicit_rdpcm_enabled_flag;
+        seq.rext.explicit_rdpcm = flags.explicit_rdpcm_enabled_flag;
+        seq.rext.disable_intra_smoothing = flags.intra_smoothing_disabled_flag;
+        seq.rext.high_precision_offsets = flags.high_precision_offsets_enabled_flag;
+        seq.rext.persistent_rice = flags.persistent_rice_adaptation_enabled_flag;
+        seq.rext.cross_component_prediction = flags.cross_component_prediction_enabled_flag;
+        seq.rext.log2_max_transform_skip = 2U + range_extension->log2_max_transform_skip_block_size_minus2;
+    }
     seq.deblocking_override = h.deblocking_filter_override_enabled_flag;
     seq.beta_offset_div2 = p.pps_beta_offset_div2;
     seq.tc_offset_div2 = p.pps_tc_offset_div2;

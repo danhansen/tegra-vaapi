@@ -34,6 +34,14 @@ struct HevcSequence {
         bool disable_filter;
     };
     std::optional<Pcm> pcm;
+    struct RangeExtension {
+        bool rotate_transform_skip = false, transform_skip_context = false;
+        bool implicit_rdpcm = false, explicit_rdpcm = false;
+        bool disable_intra_smoothing = false, high_precision_offsets = false;
+        bool persistent_rice = false, cross_component_prediction = false;
+        unsigned log2_max_transform_skip = 2;
+    };
+    RangeExtension rext;
     struct ScalingLists {
         std::uint8_t dc16[6], dc32[2], reserved[8]{};
         std::uint8_t matrix4[6][16], matrix8[6][64], matrix16[6][64], matrix32[2][64];

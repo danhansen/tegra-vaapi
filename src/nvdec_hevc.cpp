@@ -100,6 +100,9 @@ void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice
                   p.pcm->min_cb < std::min(5U, p.min_cb) || p.pcm->min_cb > p.pcm->max_cb ||
                   p.pcm->max_cb > std::min(5U, p.max_cb)))
         throw std::invalid_argument("unsupported HEVC PCM settings");
+    if (p.rext.log2_max_transform_skip < 2 || p.rext.log2_max_transform_skip > p.max_tb ||
+        (p.rext.cross_component_prediction && p.chroma_format != 3))
+        throw std::invalid_argument("unsupported HEVC Range Extensions settings");
     if (picture.idr != slice.idr || picture.cra != slice.cra || picture.reference != slice.reference ||
         (picture.idr ? picture.poc != 0 || !picture.references.empty()
                      : picture.references.size() > slice.short_term.size() + slice.long_term.size() ||
@@ -157,7 +160,12 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
     put(out, 0xb8, slice.skip_bits);
     // Xavier reference setup uses these extra above-region offsets even
     // for ordinary 4:2:0 picture data.
-    put(out, 0xe0, 2);
+    const auto &rext = p.rext;
+    put(out, 0xdc, unsigned(rext.rotate_transform_skip) | (unsigned(rext.transform_skip_context) << 1) |
+                   (unsigned(rext.implicit_rdpcm) << 3) | (unsigned(rext.explicit_rdpcm) << 4) |
+                   (unsigned(rext.disable_intra_smoothing) << 6) | (unsigned(rext.high_precision_offsets) << 7) |
+                   (unsigned(rext.persistent_rice) << 8));
+    put(out, 0xe0, rext.log2_max_transform_skip | (unsigned(rext.cross_component_prediction) << 4));
     put(out, 0xf0, scratch.filter_above / 256);
     put(out, 0xf4, scratch.sao_above / 256);
     put(out, 0xf8, 1U << 16); // Firmware error-recovery start position.

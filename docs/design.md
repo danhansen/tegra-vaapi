@@ -944,6 +944,20 @@ the feature is enabled. When it is disabled, the flag tells
 firmware to bypass the table.
 [libva inverse quantization matrices](https://intel.github.io/libva/structVAIQMatrixBufferHEVC.html) · [Tegra scaling-list buffer layout](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328553.html)
 
+## HEVC Range Extensions picture controls
+
+Keep the VA Range Extensions parameters with the active
+picture. The SPS word at `0xdc` carries transform-skip
+rotation and context, implicit and explicit residual DPCM,
+intra smoothing disable, high-precision offsets and persistent
+Rice adaptation. The PPS word at `0xe0` carries the actual
+log-two transform-skip block size and cross-component
+prediction. NVDEC consumes the coded slice data. The supported
+controls do not require rewriting slice syntax. Extended
+precision processing, CABAC bypass alignment, scaled SAO
+and CU chroma QP adjustment are separate acceptance items.
+[libva HEVC Range Extensions parameters](https://github.com/intel/libva/blob/master/va/va_dec_hevc.h) · [Tegra NVDEC Range Extensions setup layout](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328553.html)
+
 ## HEVC decode filter and PCM controls
 
 Carry the PPS filter defaults in NVDEC's picture setup. The

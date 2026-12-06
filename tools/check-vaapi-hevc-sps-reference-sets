@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--deblocking|--small|--scaling]\n' "$0" >&2
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--deblocking|--small|--scaling|--rext]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -29,6 +29,9 @@ case ${6:-} in
     --scaling)
         cases=('SLIST_A_Sony_4 65' 'switch-main10 48 p010le' 'custom-main12 12 p012le'
                'custom-main444 12 yuv444p' 'custom-main444-10 12 xv30le')
+        ;;
+    --rext)
+        cases=('QMATRIX_A_RExt_Sony_1 20 yuv444p 1280x720')
         ;;
     *) printf 'unknown test group: %s\n' "$6" >&2; exit 2 ;;
 esac

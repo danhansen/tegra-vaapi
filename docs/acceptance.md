@@ -835,6 +835,19 @@ For firmware inspection, enable `TEGRA_DRM_BUFFERS=1` and
 `TEGRA_DRM_HEVC_SETUP=1` on a short SLIST_A decode.
 [FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
 
+## HEVC Range Extensions
+
+Run `tools/check-vaapi-hevc-sps-reference-sets --rext` with
+`QMATRIX_A_RExt_Sony_1.bit` from FATE. Require 20 NVDEC
+jobs, 20 VIC readbacks and an exact native 1280×720 planar
+4:4:4 frame and timing match with checksum verification
+enabled in the software decoder. Compare setup words
+`0xdc` and `0xe0` with the NVIDIA trace from the same
+stream. Run the scaling-list test group on the same staged
+module to verify the default and custom matrices in the
+other advertised profiles.
+[FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
+
 ## Encode inventory
 
 | Family | Coverage required |

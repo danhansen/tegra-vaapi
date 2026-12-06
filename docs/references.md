@@ -4033,5 +4033,24 @@ hardware frames and both guarded software fallbacks. All 22
 host tests pass and the kernel windows contain no media faults.
 
 QMATRIX_A also uses Range Extensions transform-skip rotation
-and implicit residual DPCM. That fixture remains open while
-the corresponding Range Extensions features are unimplemented.
+and residual DPCM. It now passes the
+[Range Extensions conformance gate](#hevc-range-extensions-conformance).
+
+
+### HEVC Range Extensions conformance
+
+`hevc-range-extensions-20261206/` records the R36 NVIDIA
+capture and the direct VA decode of QMATRIX_A. All 20 vendor
+and direct setup pairs contain `0x19b` at `0xdc` and
+`0x15` at `0xe0`. These encode transform-skip rotation
+and context, both residual DPCM modes, high-precision
+offsets, persistent Rice adaptation, a 32×32 transform-skip
+limit and cross-component prediction.
+[Tegra NVDEC Range Extensions setup layout](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328553.html)
+
+All 20 native 4:4:4 output pictures match software pixels and
+timing. Each picture has one NVDEC submit and one VIC
+readback. All 149 scaling-list regression frames and 22
+host tests pass. The live test windows record no media
+faults. NVIDIA's capture provides the setup reference, and
+native FFmpeg provides the full-chroma pixel reference.
