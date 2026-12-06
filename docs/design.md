@@ -910,7 +910,10 @@ picture-level Cb and Cr quantizer offsets use separate signed
 bytes with a range of −12 to +12. Slice
 reference ordering is still checked against the default short-term
 lists. The NVENC-produced streams exercise the AMP, transform-skip,
-CABAC-init, and PPS fields together.
+CABAC-init, and PPS fields together. The PPS flags for weighted P
+and B prediction occupy bits 1 and 2 of the setup word at
+`0x6c`. NVDEC reads the weighting tables from the submitted
+slice data.
 
 ## HEVC encode geometry at 4K
 

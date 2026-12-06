@@ -19,6 +19,7 @@ struct HevcSequence {
     unsigned qp_delta_depth = 1, parallel_merge_log2 = 2;
     bool sao = true, temporal_mvp = true, smooth_intra = true;
     bool sign_data_hiding = true, qp_delta = true, weighted_pred = true;
+    bool weighted_bipred = false;
     bool entropy_sync = true, loop_filter_across_slices = true;
     unsigned chroma_format = 1;
     bool amp = false, transform_skip = false, deblocking_control = false;

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER WEIGHTED_HEVC_FIXTURES NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$fixtures/"*.mkv > "$out/manifest.sha256"
+
+common=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5)
+for row in 'main nv12' 'main10 p010le' 'main12 p012le' 'main444-8 yuv444p' 'main444-10 xv30le' 'main10-both p010le 1'; do
+    read -r profile format weighted_p <<< "$row"
+    weighted_p=${weighted_p:-0}
+    stem="$out/$profile"
+    input="$fixtures/$profile.mkv"
+    headers="$fixtures/$profile.headers"
+    grep -Eq 'weighted_bipred_flag +[01]+ = 1$' "$headers"
+    grep -Eq "weighted_pred_flag +[01]+ = $weighted_p$" "$headers"
+    grep -Eq 'luma_weight_l[01]_flag\[[0-9]+\] +[01]+ = 1$' "$headers"
+    grep -Eq 'chroma_weight_l[01]_flag\[[0-9]+\] +[01]+ = 1$' "$headers"
+    hardware=("${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi
+        -c:v hevc -i "$input" -vf "hwdownload,format=$format")
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm" TEGRA_DRM_BUFFERS=1 \
+        TEGRA_DRM_HEVC_SETUP=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "${hardware[@]}" -frames:v 1 -f null - > "$stem.guard.log" 2>&1; then
+        exit 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$stem.guard.drm" || { tail -30 "$stem.guard.log" >&2; exit 1; }
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm")" -eq 0
+    python3 -I -B - "$stem.guard.drm" "$weighted_p" <<'PY'
+from pathlib import Path
+import sys
+row, = (s for s in Path(sys.argv[1]).read_text().splitlines()
+        if " config.before " in s and "method=0x404 " in s and " data " in s)
+picture = bytes.fromhex(row.split(" data ", 1)[1])
+flags = 4 | (int(sys.argv[2]) << 1)
+if picture[0x6c] & 6 != flags:
+    raise ValueError("unexpected weighting flags in the guarded firmware setup")
+PY
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    status=0
+    timeout -k 2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
+        "${hardware[@]}" "${output[@]}" "$stem.va.frames" > "$stem.va.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        exit 1
+    fi
+    if (( status != 0 )); then tail -35 "$stem.va.log" >&2; exit "$status"; fi
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 24
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 24
+    "${common[@]}" -hwaccel none -c:v hevc -i "$input" -pix_fmt "$format" "${output[@]}" "$stem.software.frames" \
+        > "$stem.software.log" 2>&1
+    test "$(grep -c '^[0-9]' "$stem.va.frames")" -eq 24
+    cmp "$stem.software.frames" "$stem.va.frames"
+    sha256sum "$input" "$headers" "$stem.va.frames" "$stem.software.frames" "$stem.drm" >> "$out/manifest.sha256"
+    printf '%s: all 24 weighted-B fixture frames match native software in display order\n' "$profile"
+done

@@ -3844,3 +3844,22 @@ Go-VOD also loads the staged RTC module for the fused portrait
 test. Its 336 decoded progressive frames match the previously
 qualified output byte for byte, with 336 NVDEC, 672 VIC and 336
 NVENC jobs. The live test windows show no new media faults.
+
+
+### HEVC weighted B-picture decode
+
+`hevc-weighted-b-20261206/` records the reference capture, fixtures
+and staged-driver results. In `vendor/`, all 24 Main10 setup
+records from NVIDIA's V4L2 decoder set bit 2 and clear bit 1 of
+the word at `0x6c`. The previous driver returned invalid
+parameter at EndPicture before attempting a submission on the
+same Main10 test fixture used with the candidate.
+[NVIDIA NVDEC picture layout](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvdec_drv.h) · [x265 weighted B prediction](https://x265.readthedocs.io/en/master/cli.html#cmdoption-weightb)
+
+In `qualified/`, guarded setup captures verify the B flag in
+all six cases and both flags in the combined Main10 case.
+All 144 hardware-decoded pictures match native FFmpeg pixel
+hashes and timestamps in display order, with 24 NVDEC jobs and
+24 VIC readbacks per fixture. The live runs record no new media
+faults. The unweighted control matches 12 Main12 P012 frames.
+All 22 host tests pass.

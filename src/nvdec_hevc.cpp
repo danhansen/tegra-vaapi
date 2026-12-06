@@ -124,7 +124,8 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
                    (unsigned(p.transform_skip) << 23) | (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
     put(out, 0x68, static_cast<std::uint8_t>(p.cb_qp_offset) |
                    (unsigned(static_cast<std::uint8_t>(p.cr_qp_offset)) << 8));
-    put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(!p.tiles.widths.empty()) << 4) |
+    put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(p.weighted_bipred) << 2) |
+                   (unsigned(!p.tiles.widths.empty()) << 4) |
                    (unsigned(p.entropy_sync) << 5) | (p.tiles.widths.size() << 6) | (p.tiles.heights.size() << 11) |
                    (unsigned(p.loop_filter_across_tiles) << 16) | (unsigned(p.loop_filter_across_slices) << 17) | (unsigned(p.deblocking_control) << 18) |
                    (unsigned(p.deblocking_disabled) << 20) | (unsigned(p.list_modification) << 21) |

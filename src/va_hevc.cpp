@@ -167,7 +167,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
         (f.chroma_format_idc != 1 && (!full_chroma || p.bit_depth_luma_minus8 == 4)) ||
         f.separate_colour_plane_flag || f.pcm_enabled_flag || f.scaling_list_enabled_flag ||
-        f.constrained_intra_pred_flag || f.weighted_bipred_flag || f.transquant_bypass_enabled_flag ||
+        f.constrained_intra_pred_flag || f.transquant_bypass_enabled_flag ||
         f.pcm_loop_filter_disabled_flag ||
         h.long_term_ref_pics_present_flag || h.output_flag_present_flag ||
         h.pps_slice_chroma_qp_offsets_present_flag || h.deblocking_filter_override_enabled_flag ||
@@ -202,6 +202,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     seq.sign_data_hiding = f.sign_data_hiding_enabled_flag;
     seq.qp_delta = f.cu_qp_delta_enabled_flag;
     seq.weighted_pred = f.weighted_pred_flag;
+    seq.weighted_bipred = f.weighted_bipred_flag;
     seq.entropy_sync = f.entropy_coding_sync_enabled_flag;
     seq.loop_filter_across_slices = f.pps_loop_filter_across_slices_enabled_flag;
     seq.chroma_format = f.chroma_format_idc;

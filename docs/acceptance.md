@@ -717,6 +717,18 @@ Require identical frame hashes. Recheck cropped 8K, the 4K to 8K
 to 4K cycle and the mixed NV12/P010 readback test on one display.
 The size cycle should allocate once for 4K and once for 8K.
 
+## HEVC weighted B-picture decode
+
+Generate fixtures with `tools/generate-hevc-weighted-b-fixtures` for
+Main, Main10, Main12, Main 4:4:4 and Main 4:4:4 10, plus Main10
+with weighted P and B slices in the same stream. The bitstream
+headers must show active luma and chroma weights in B slices.
+Run `tools/check-vaapi-hevc-weighted-b` against the staged driver.
+The guarded pass checks the two PPS weighting bits with engine
+submissions blocked. The live pass requires 24 NVDEC jobs and
+24 VIC readbacks per fixture, exact frame hashes and timestamps in
+display order against native software, and no new media faults.
+
 ## Encode inventory
 
 | Family | Coverage required |
