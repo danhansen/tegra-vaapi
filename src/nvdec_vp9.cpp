@@ -69,7 +69,7 @@ bool within_storage(const Vp9ReferenceGeometry &picture, const Vp9ReferenceGeome
 }
 
 void validate_picture(const Vp9Frame &frame, const Vp9ReferenceMap &references,
-                      const Vp9ReferenceGeometry &storage, const Vp9Frame *previous)
+                      const Vp9ReferenceGeometry &storage)
 {
     if (frame.display_reference)
         return;
@@ -82,8 +82,6 @@ void validate_picture(const Vp9Frame &frame, const Vp9ReferenceMap &references,
     for (const auto index : frame.references)
         if (!within_storage(references[index], storage))
             throw std::invalid_argument("VP9 reference extent is outside the observed transport");
-    if (frame.segmented && previous && !same_extent(current, vp9_reference_geometry(*previous)))
-        throw std::invalid_argument("VP9 segmentation across an inter resize is unqualified");
 }
 
 struct Buffer {
@@ -304,7 +302,7 @@ Vp9Decoded NvdecVp9::decode_coded(const std::vector<std::byte> &packet,
     auto frame = parse_vp9_frame(packet, state_->geometry, previous);
     if (frame.display_reference)
         throw std::invalid_argument("a VA VP9 decode job must contain a coded picture");
-    validate_picture(frame, state_->geometry, work_ ? work_->storage : Vp9ReferenceGeometry{}, previous);
+    validate_picture(frame, state_->geometry, work_ ? work_->storage : Vp9ReferenceGeometry{});
     check_header(frame);
 
     if (!frame.is_intra())
@@ -351,7 +349,7 @@ std::vector<Vp9Decoded> NvdecVp9::decode(const std::vector<std::byte> &packet)
     };
     if (slices.size() == 1 && slices.front().bytes == packet.size()) {
         auto frame = parse_vp9_frame(packet, state.geometry, previous);
-        validate_picture(frame, state.geometry, work_ ? work_->storage : Vp9ReferenceGeometry{}, previous);
+        validate_picture(frame, state.geometry, work_ ? work_->storage : Vp9ReferenceGeometry{});
         submit_member(packet, std::move(frame));
         return visible;
     }
@@ -372,7 +370,7 @@ std::vector<Vp9Decoded> NvdecVp9::decode(const std::vector<std::byte> &packet)
         const auto start = packet.begin() + slice.offset;
         std::vector<std::byte> bytes(start, start + slice.bytes);
         auto frame = parse_vp9_frame(bytes, slots, preceding);
-        validate_picture(frame, slots, storage, preceding);
+        validate_picture(frame, slots, storage);
         if (!frame.display_reference)
             validate_vp9_forward_header(bytes, frame);
         members.push_back({std::move(bytes), std::move(frame)});
@@ -476,6 +474,8 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     bind(gather, 0x424, work.status.range());
     bind(gather, 0x5d4, work.motion[work.motion_destination].range());
     bind(gather, 0x5d8, work.motion[work.motion_destination ^ 1U].range());
+    // VP9 compute_image_size zeroes segment IDs on a coded size change.
+    // The feature parameters in the parsed frame retain their own lifetime.
     const bool reset_segments = frame.resets_past_state() ||
         (previous && (previous->width != frame.width || previous->height != frame.height));
     const bool has_previous_map = !reset_segments && work.current_segments.has_value();

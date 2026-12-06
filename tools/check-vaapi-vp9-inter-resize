@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# -lt 5 || $# -gt 6 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER IVF NEW_DISK_OUTPUT_DIR [8|10|12]\n' "$0" >&2
+if [[ $# -lt 5 || $# -gt 7 || ( $# == 7 && $7 != roi ) ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER IVF NEW_DISK_OUTPUT_DIR [8|10|12 [roi]]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -20,7 +20,7 @@ tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
-unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS TEGRA_DRM_VP9_SETUP TEGRA_DRM_VP9_SEGMENTS
 {
     uname -r
     sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$input"
@@ -42,9 +42,12 @@ test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
 journalctl -k -n 1 --show-cursor --no-pager > "$out/kernel.cursor"
 cursor=$(sed -n 's/^-- cursor: //p' "$out/kernel.cursor")
 test -n "$cursor"
+trace=(env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/va.drm.log" LIBVA_TRACE="$out/va")
+if [[ ${7:-} == roi ]]; then
+    trace+=(TEGRA_DRM_BUFFERS=1 TEGRA_DRM_VP9_SETUP=1 TEGRA_DRM_VP9_SEGMENTS=1)
+fi
 result=0
-timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/va.drm.log" LIBVA_TRACE="$out/va" \
-    "${hw[@]}" "${output[@]}" "$out/va.raw" > "$out/va.log" 2>&1 || result=$?
+timeout -k 2 35 "${trace[@]}" "${hw[@]}" "${output[@]}" "$out/va.raw" > "$out/va.log" 2>&1 || result=$?
 journalctl -k --after-cursor "$cursor" --no-pager > "$out/kernel.log"
 if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then
     cat "$out/kernel.log" >&2
@@ -76,5 +79,42 @@ for name in ('software', 'va'):
         raise ValueError(f'{name}: expected 24 pictures, one keyframe and two inter-picture size changes')
 PY
 cmp "$out/va.raw" "$out/software.raw"
+if [[ ${7:-} == roi ]]; then
+    python3 -I -B - "$out/va.drm.log" <<'PYTHON'
+from collections import defaultdict
+from pathlib import Path
+import sys
+
+fields = {'config.before', 'segment.input.before', 'segment.input.after', 'segment.output.after'}
+jobs = defaultdict(dict)
+with Path(sys.argv[1]).open() as trace:
+    for line in trace:
+        _, _, job, _, name, metadata = line.split(maxsplit=5)
+        if name in fields and ' data ' in metadata:
+            attributes, data = metadata.split(' data ', 1)
+            if name == 'config.before' and 'size=256 method=0x404' not in attributes:
+                continue
+            jobs[job][name] = bytes.fromhex(data) if data.strip() != 'unavailable' else b''
+
+pictures = [job for job in jobs.values() if 'config.before' in job]
+if len(pictures) != 24:
+    raise ValueError('missing segmented VP9 submissions')
+previous = b''
+for index, job in enumerate(pictures):
+    expected_flags = bytes((1, 1, 1, 0)) if index else bytes(4)
+    if job['config.before'][0x80:0x84] != expected_flags:
+        raise ValueError(f'picture {index}: expected an unsegmented key and temporal updates on inter pictures')
+    before = job.get('segment.input.before', b'')
+    after = job.get('segment.input.after', b'')
+    written = job.get('segment.output.after', b'')
+    if len(before) != 8192 or len(written) != 8192 or before != after:
+        raise ValueError(f'picture {index}: missing map or unexpected write to segment input')
+    expected = bytes(len(before)) if index in (0, 1, 8, 16) else previous
+    if before != expected or (index and not any(written)):
+        raise ValueError(f'picture {index}: expected a fresh zero map or the last successful update')
+    previous = written
+print('Temporal segmentation resets at pictures 8 and 16 and uses each newly committed map')
+PYTHON
+fi
 sha256sum "$out"/{va,software}.raw >> "$out/manifest.txt"
 printf '%s-bit VP9 inter resize passed all 24 pictures with exact samples and presentation timestamps\n' "$depth"

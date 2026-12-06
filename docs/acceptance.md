@@ -286,8 +286,12 @@ keyframe followed by 23 inter pictures, two size changes, three VA
 contexts, 24 NVDEC submits, 24 VIC submits and exact software bytes
 and timestamps. Generate separate 8-, 10- and 12-bit fixtures and
 pass the depth to the gate. All three depths qualify 1280×720 to
-854×480 and back. Inter-picture size changes with active segmentation
-still need a separate capture and acceptance.
+854×480 and back. Repeat with the generator's `roi` argument and
+the gate's matching `roi` argument at each depth. This variant uses
+temporal segmentation on both resize pictures. Require the input map
+to be zero on those pictures and the next picture to bind the
+completed update. The gate checks both map contents after the fence
+and all visible samples and timestamps.
 
 For MPEG-2, start with `tools/capture-mpeg2-decode`. Run
 `tegra-mpeg2-setup` on both progressive elementary streams, then use

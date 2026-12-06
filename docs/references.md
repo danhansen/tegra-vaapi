@@ -2078,3 +2078,25 @@ driver presented all 48 high-depth pictures with exact software
 samples and timestamps. The retained 8-bit rerun also matched.
 
 [libvpx resize tests](https://github.com/webmproject/libvpx/blob/v1.17.0/test/resize_test.cc)
+
+### VP9 temporal segment-map updates across size changes
+
+`vpx-resize/inter-frame/segmented/` contains three libvpx ROI fixtures
+with map updates on all 23 inter pictures, including coded size
+changes at pictures 8 and 16. Native FFmpeg and libvpx produce
+identical software bytes. The NVIDIA runs complete all 24 NVDEC jobs
+at each depth. NVIDIA's visible pixels differ starting at picture 2
+at all three depths. At that picture its captured input map is still
+zero although the preceding picture wrote a nonzero map. At both
+changes its input map contains nonzero bytes. The differing pixels
+begin before the first change, so the resize alone does not explain
+the vendor result.
+
+Our VA runs match software for all 72 frames in both the ordinary
+and map-traced runs. Each run submits 24 NVDEC and 24 VIC jobs.
+The trace confirms the 8,192-byte input map is zero at both size
+changes. The fence confirms the input did not change and a nonzero
+update was written to the destination. Each following picture uses
+the last completed destination until the next resize. No new Tegra
+faults appeared. The host suite passes all 20 tests. The checked-in
+generator reproduces all six fixtures byte for byte.

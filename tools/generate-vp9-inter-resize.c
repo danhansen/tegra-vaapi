@@ -46,14 +46,32 @@ static void draw(vpx_image_t *image, unsigned frame, unsigned depth)
     }
 }
 
+static void apply_roi(vpx_codec_ctx_t *encoder, unsigned width, unsigned height)
+{
+    vpx_roi_map_t roi = {.enabled = 1, .rows = (height + 7) / 8, .cols = (width + 7) / 8};
+    roi.delta_q[1] = -12;
+    roi.delta_lf[1] = -4;
+    for (unsigned i = 0; i < 8; ++i)
+        roi.ref_frame[i] = -1;
+    roi.roi_map = malloc(roi.rows * roi.cols);
+    if (!roi.roi_map)
+        exit(EXIT_FAILURE);
+    for (unsigned y = 0; y < roi.rows; ++y)
+        for (unsigned x = 0; x < roi.cols; ++x)
+            roi.roi_map[y * roi.cols + x] = (x < roi.cols / 2) ^ (y < roi.rows / 2);
+    check(vpx_codec_control(encoder, VP9E_SET_ROI_MAP, &roi), encoder);
+    free(roi.roi_map);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "8") &&
-                     strcmp(argv[1], "10") && strcmp(argv[1], "12"))) {
-        fprintf(stderr, "usage: %s [8|10|12] > output.ivf\n", argv[0]);
+    if (argc > 3 || (argc >= 2 && strcmp(argv[1], "8") &&
+                     strcmp(argv[1], "10") && strcmp(argv[1], "12")) ||
+        (argc == 3 && strcmp(argv[2], "roi"))) {
+        fprintf(stderr, "usage: %s [8|10|12 [roi]] > output.ivf\n", argv[0]);
         return EXIT_FAILURE;
     }
-    const unsigned depth = argc == 2 ? (unsigned)atoi(argv[1]) : 8;
+    const unsigned depth = argc >= 2 ? (unsigned)atoi(argv[1]) : 8;
     vpx_codec_ctx_t encoder = {0};
     vpx_codec_enc_cfg_t config;
     vpx_codec_iface_t *codec = vpx_codec_vp9_cx();
@@ -93,6 +111,8 @@ int main(int argc, char **argv)
             if (!vpx_img_alloc(&image, format, config.g_w, config.g_h, 32))
                 return EXIT_FAILURE;
         }
+        if (argc == 3)
+            apply_roi(&encoder, config.g_w, config.g_h);
         draw(&image, frame, depth);
         check(vpx_codec_encode(&encoder, &image, frame, 1, 0, VPX_DL_REALTIME), &encoder);
         const vpx_codec_cx_pkt_t *packet;

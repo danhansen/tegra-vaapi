@@ -283,8 +283,11 @@ capacity throughout the inter sequence. Program the coded width and
 height independently for every reference and the output. The native
 decoder binds the whole allocation but gives VIC the picture's visible
 extent. The firmware receives a size-change flag on each transition.
-The decoder discards a previous-size segment map. Active segmentation
-on a resize picture remains unqualified.
+On any coded size change, start with the zero segment map and retain
+the parsed segment feature parameters. If the resized picture updates
+the map, commit its destination after successful decode so the next
+picture can use it. Presenting a show-existing picture leaves the
+coded size and segment map unchanged. [VP9 compute_image_size semantics](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf#page=72)
 
 The experimental profiles require a complete packet and a target
 surface with the coded dimensions. The all-data buffer supports
