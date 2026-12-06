@@ -126,6 +126,7 @@ struct DecodeSession {
     std::unique_ptr<NvdecMpeg2> mpeg2;
     std::optional<JpegDecodeTables> jpeg_tables;
     unsigned max_references = 0;
+    bool h264_frame_mbs_only = true;
     bool failed = false;
 };
 

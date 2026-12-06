@@ -96,6 +96,26 @@ as well as a reached threshold with an empty status record. It
 checks the behavior of the normal C++ decoder entry points.
 [Linux Tegra submit and job release](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/tegra/submit.c) · [Host1x syncpoint wait](https://github.com/torvalds/linux/blob/master/drivers/gpu/host1x/syncpt.c)
 
+## H.264 MBAFF frame pictures
+
+H.264 frame pictures in a sequence with frame_mbs_only clear round
+coded height to two macroblock rows. Program the SPS frame flag and
+the MBAFF picture bit independently. Reinitialize the backing
+geometry at the next IDR when the SPS frame flag changes. Keep
+frame-picture POC, per-frame counts and the existing NV12 tiled
+allocation. VIC reads the woven frame, then applies the requested
+visible crop.
+
+The firmware DPB has 16 entries and NVDEC has a separate seventeenth
+reconstruction slot. For MBAFF, keep each active reference in the same
+firmware DPB entry across successive pictures, even when the client
+reorders references or drops an earlier entry. Temporal B prediction
+depends on that stable assignment. Assign newly retained references
+to unused entries while preserving their original reconstruction and
+co-located motion slots. Publish the entry plan only after the same
+completion and status checks that publish the reconstruction slots.
+Individual field pictures still require their own submission path.
+
 ## HEVC state required for inter pictures
 
 The first HEVC transport uses one dedicated decode context and retains a common filter object and 17 colocated-motion slots. The filter offsets refer to one address space and must be checked with their complete spans. Publish output only after the HEVC-specific counters and firmware status pass. A failed or ambiguous submission prevents this session from reusing scratch. The validated P010 NVDEC and VIC bindings distinguish the firmware stride in samples from the byte extent of the GEM planes.

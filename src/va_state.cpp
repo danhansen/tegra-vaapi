@@ -823,11 +823,14 @@ TiledSurface Display::decode(const Decode &job)
     auto &session = *job.session;
     try {
         if (picture.idr && (session.failed || !session.decoder ||
-                            session.max_references != data.max_references)) {
+                            session.max_references != data.max_references ||
+                            session.h264_frame_mbs_only != picture.controls.frame_mbs_only)) {
             session.decoder.reset();
             session.decoder = std::make_unique<NvdecH264>(device, data.max_references,
-                                                         session.width, session.height);
+                                                         session.width, session.height,
+                                                         picture.controls.frame_mbs_only);
             session.max_references = data.max_references;
+            session.h264_frame_mbs_only = picture.controls.frame_mbs_only;
             session.failed = false;
         }
         if (session.failed || !session.decoder)

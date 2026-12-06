@@ -17,8 +17,12 @@ constexpr bool h264_extent(unsigned width, unsigned height)
 }
 
 constexpr unsigned h264_macroblocks(unsigned samples) { return (samples + 15) / 16; }
+constexpr unsigned h264_frame_rows(unsigned height, bool frame_mbs_only)
+{
+    return frame_mbs_only ? h264_macroblocks(height) : ((height + 31) / 32) * 2;
+}
 
-// Progressive, 8-bit, 4:2:0 picture controls from parsed SPS/PPS.
+// Frame-picture controls for 8-bit 4:2:0 H.264 from parsed SPS/PPS.
 struct H264Controls {
     unsigned log2_frame_number_minus4 = 0;
     unsigned poc_type = 2;
@@ -37,6 +41,8 @@ struct H264Controls {
     bool weighted_pred = false;
     unsigned weighted_bipred = 0;
     bool direct8x8 = true;
+    bool frame_mbs_only = true;
+    bool mbaff = false;
 };
 
 struct H264Reference {
@@ -75,7 +81,7 @@ using H264MotionObserver = std::function<void(const std::byte *, std::size_t)>;
 class NvdecH264 {
 public:
     NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
-              unsigned width, unsigned height);
+              unsigned width, unsigned height, bool frame_mbs_only = true);
     ~NvdecH264();
     bool requires_reset() const;
     NvdecH264(const NvdecH264 &) = delete;
@@ -93,6 +99,7 @@ private:
     Syncpoint syncpoint_;
     H264Slots slots_;
     unsigned max_references_;
+    const bool frame_mbs_only_;
     BlockLinear420 layout_;
     std::uint32_t picture_index_ = 0;
     std::array<std::weak_ptr<GemBuffer>, H264Slots::slot_count> slot_pixels_;

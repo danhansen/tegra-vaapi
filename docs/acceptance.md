@@ -61,6 +61,16 @@ Leave `TEGRA_DRM_VP9_SEGMENTS` unset for this fixed keyframe comparison.
 
 Decode acceptance checks include actual pixel depth, frame count, expected output extent/range, sample checksums or accepted differences, and correct presentation order after seeks and changes. For an unsupported profile or a midstream failure, verify a deterministic error and successful playback through the general fallback where applicable.
 
+Use `tools/check-vaapi-h264-mbaff` for frame-coded H.264 interlace.
+Exercise both field orders and two slices per picture at 320×240 and
+854×480, with genuinely time-separated fields. Also exercise spatial
+and temporal B prediction with and without implicit weighting. Require
+the MBAFF flag in the VA trace, blocked setup in dry runs, twelve
+completed NVDEC and VIC jobs per live fixture, and byte-exact output
+against native software in display order. The host slot test covers
+reference reordering, dropped entries and all sixteen retained
+references. Test single field pictures and MVC independently.
+
 Use `tools/check-nvjpg-decode` with the SDK decoder captures and
 extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical
 4:2:2, 4:4:4, grayscale, restart markers on a cropped picture, and

@@ -33,6 +33,7 @@ int main()
     const auto reordered = slots.plan(13, {11, 12}, false);
     CHECK(reordered.destination() == 2);
     CHECK(reordered.reference_slots() == (std::vector<unsigned>{1, 0}));
+    CHECK(reordered.reference_entries() == (std::vector<unsigned>{0, 1}));
     slots.commit(reordered);
 
     const auto disposable = slots.plan(14, {11, 13}, false, false);
@@ -56,4 +57,16 @@ int main()
         another.commit(slots.plan(21, {20}, false));
         std::abort();
     } catch (const std::invalid_argument &) {}
+    tegra::H264Slots full;
+    std::vector<unsigned> retained;
+    for (unsigned picture = 1; picture <= 17; ++picture) {
+        const auto plan = full.plan(picture, retained, picture == 1);
+        CHECK(plan.destination() == picture - 1);
+        full.commit(plan);
+        retained.push_back(picture);
+    }
+    retained.erase(retained.begin() + 4);
+    const auto exchange = full.plan(18, retained, false);
+    CHECK(exchange.reference_slots().back() == 16 && exchange.reference_entries().back() == 4);
+    CHECK(exchange.destination() == 4);
 }

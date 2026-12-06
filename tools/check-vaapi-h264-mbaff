@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_H264_FFMPEG DRM_OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVERS_PATH="$driver" LIBVA_DRIVER_NAME=tegra_direct
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS TEGRA_DRM_H264_MOTION
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+decode=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1
+        -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v h264)
+fixtures_to_check=(320x240-tff 854x480-bff direct-spatial-weight0 direct-spatial-weight1
+                   direct-temporal-weight0 direct-temporal-weight1)
+for fixture in "${fixtures_to_check[@]}"; do
+    stem="$out/$fixture"
+    input="$fixtures/$fixture/fixture.mkv"
+    software="$fixtures/$fixture/fixture.software"
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm.log" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "${decode[@]}" -i "$input" -an -frames:v 1 -vf hwdownload,format=nv12 \
+        -f rawvideo "$stem.guard.nv12" > "$stem.guard.log" 2>&1; then
+        printf '%s unexpectedly completed guarded hardware decode\n' "$fixture" >&2
+        exit 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$stem.guard.drm.log"
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm.log")" -eq 0
+    timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.live.drm.log" LIBVA_TRACE="$stem.va" \
+        "${decode[@]}" -i "$input" -an -vf hwdownload,format=nv12 -fps_mode passthrough \
+        -threads:v 1 -c:v rawvideo -f rawvideo "$stem.nv12" > "$stem.live.log" 2>&1
+    grep -aq 'mb_adaptive_frame_field_flag[[:space:]]*=[[:space:]]*1' "$stem.va".*
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
+             awk '{sum += $1} END {print sum}')" -eq 12
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.live.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" 0x5d "$stem.live.drm.log")" -eq 12
+    cmp "$stem.nv12" "$software"
+    sha256sum "$input" "$software" "$stem.nv12" "$stem.live.drm.log" >> "$out/manifest.txt"
+    printf '%s: 12 MBAFF VA pictures matched native software\n' "$fixture"
+done

@@ -103,12 +103,13 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
         throw std::invalid_argument("incomplete H.264 picture");
     const auto &p = *parameters_;
     const auto &first = *first_slice_;
+    const auto &sequence = p.seq_fields.bits;
     if (p.CurrPic.picture_id != target ||
         p.picture_width_in_mbs_minus1 + 1U != h264_macroblocks(layout.width) ||
-        p.picture_height_in_mbs_minus1 + 1U != h264_macroblocks(layout.height) ||
+        p.picture_height_in_mbs_minus1 + 1U != h264_frame_rows(layout.height, sequence.frame_mbs_only_flag) ||
         p.bit_depth_luma_minus8 ||
         p.bit_depth_chroma_minus8 || p.seq_fields.bits.chroma_format_idc != 1 ||
-        !p.seq_fields.bits.frame_mbs_only_flag || p.seq_fields.bits.mb_adaptive_frame_field_flag ||
+        (sequence.frame_mbs_only_flag && sequence.mb_adaptive_frame_field_flag) ||
         p.seq_fields.bits.residual_colour_transform_flag || p.pic_fields.bits.field_pic_flag ||
         (p.pic_fields.bits.entropy_coding_mode_flag && profile_ == VAProfileH264ConstrainedBaseline) ||
         (p.pic_fields.bits.transform_8x8_mode_flag && profile_ != VAProfileH264High) ||
@@ -116,7 +117,7 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
         (p.CurrPic.flags & (VA_PICTURE_H264_INVALID | VA_PICTURE_H264_TOP_FIELD |
                            VA_PICTURE_H264_BOTTOM_FIELD | VA_PICTURE_H264_NON_EXISTING)) ||
         p.num_ref_frames > 16)
-        throw std::invalid_argument("picture is outside the supported progressive 8-bit H.264 path");
+        throw std::invalid_argument("picture is outside the supported 8-bit H.264 frame path");
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -145,7 +146,9 @@ H264DecodeData H264Input::finish(VASurfaceID target, Nv12Layout layout) const
     c.deblock_control = p.pic_fields.bits.deblocking_filter_control_present_flag;
     c.redundant_pic_count = p.pic_fields.bits.redundant_pic_cnt_present_flag;
     c.constrained_intra = p.pic_fields.bits.constrained_intra_pred_flag;
-    c.direct8x8 = p.seq_fields.bits.direct_8x8_inference_flag;
+    c.direct8x8 = sequence.direct_8x8_inference_flag;
+    c.frame_mbs_only = sequence.frame_mbs_only_flag;
+    c.mbaff = sequence.mb_adaptive_frame_field_flag;
     c.weighted_pred = p.pic_fields.bits.weighted_pred_flag;
     c.weighted_bipred = p.pic_fields.bits.weighted_bipred_idc;
     if (weights_) {

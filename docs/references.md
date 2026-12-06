@@ -1375,3 +1375,40 @@ context and blocks unrelated surface operations while the pair is open.
 The worker tests verify that neither an abandoned first field nor a
 failed second field can publish a partial surface.
 [FFmpeg MPEG-2 VA frontend](https://www.ffmpeg.org/doxygen/trunk/vaapi__mpeg2_8c_source.html) · [libva MPEG-2 picture parameters](https://intel.github.io/libva/va_8h_source.html)
+
+
+### H.264 MBAFF frame pictures through VA-API on Xavier
+
+`h264-mbaff-CWM1DCQh/` retains both field orders at 320×240 and 854×480,
+vendor traces, weighted and unweighted spatial and temporal B-prediction
+controls, and the guarded and live acceptance results. Generate 12 frames
+from 48 Hz `testsrc2` with `tinterlace=mode=interleave_top` or
+`interleave_bottom`. Encode in libx264 with High profile, the slow preset,
+one thread and these x264 parameters:
+
+```text
+tff=1:keyint=12:min-keyint=12:scenecut=0:ref=3:bframes=2:slices=2
+```
+
+Use `bff=1` in the bottom-first 854×480 clip. For the four 320×240
+top-first controls append `direct=spatial` or `direct=temporal` and
+`weightb=0` or `weightb=1`. Use FFmpeg's native H.264 decoder with
+`-vf format=nv12 -fps_mode passthrough -f rawvideo` to create the
+`fixture.software` files. The headers carry frame_mbs_only=0 and
+mb_adaptive_frame_field_flag=1. The 320×240 case codes a 256-row
+macroblock extent and crops it to 240 rows at presentation.
+[FFmpeg libx264 options](https://ffmpeg.org/ffmpeg-codecs.html)
+
+The first woven path matched both spatial controls. Temporal
+B prediction caused large sample errors even with weighting disabled.
+POC normalization, vendor PPS defaults and separated field storage
+each left the original mismatch unchanged. Packing live firmware
+DPB entries in slot order fixed early frames and still failed after
+an earlier table entry was dropped. Persistent entry assignment
+with holes retained fixed both field orders in the woven layout.
+All six VA fixtures matched native software byte for byte, with 72
+NVDEC and 72 VIC jobs in total. The vendor stack also completed its
+decode jobs, but its exported pictures differed substantially from
+software. The VA qualification uses the native decoder as the
+pixel oracle. Separate single-field H.264 pictures remain outside
+this gate. [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h) · [FFmpeg H.264 VA glue](https://ffmpeg.org/doxygen/trunk/vaapi__h264_8c_source.html)

@@ -16,13 +16,13 @@ constexpr unsigned align(unsigned value, unsigned boundary)
     return (value + boundary - 1) & ~(boundary - 1);
 }
 
-BlockLinear420 decode_layout(unsigned width, unsigned height)
+BlockLinear420 decode_layout(unsigned width, unsigned height, bool frame_mbs_only)
 {
     if (!h264_extent(width, height))
         throw std::invalid_argument("unsupported Tegra194 H.264 extent");
     constexpr unsigned chroma_alignment = 128 * 1024;
     const unsigned coded_width = h264_macroblocks(width) * 16;
-    const unsigned coded_height = h264_macroblocks(height) * 16;
+    const unsigned coded_height = h264_frame_rows(height, frame_mbs_only) * 16;
     const unsigned stride = align(coded_width, 64);
     const unsigned block_height = coded_height <= 128 ? 3 : 4;
     const unsigned luma_bytes = stride * align(coded_height, 8U << block_height);
@@ -99,7 +99,7 @@ void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &p
     store(config, 76, stream.offsets.size() - 1);
     store(config, 80, mbhist_bytes(layout));
     store(config, 88, p.log2_poc_minus4);
-    store(config, 96, 1); // frame_mbs_only_flag
+    store(config, 96, p.frame_mbs_only);
     store(config, 100, h264_macroblocks(layout.width));
     store(config, 104, h264_macroblocks(layout.height));
     // NVDEC and VIC use different encodings for the number of GOB rows.
@@ -115,7 +115,7 @@ void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &p
     store(config, 144, layout.stride);
     store(config, 172, history_bytes(layout) / 256);
     store(config, 176,
-          (std::uint32_t(p.direct8x8) << 1) | (std::uint32_t(p.weighted_pred) << 2) |
+          std::uint32_t(p.mbaff) | (std::uint32_t(p.direct8x8) << 1) | (std::uint32_t(p.weighted_pred) << 2) |
           (std::uint32_t(p.constrained_intra) << 3) | (std::uint32_t(picture.reference) << 4) |
           (p.log2_frame_number_minus4 << 8) | (1U << 12) | (p.poc_type << 14) |
           ((std::uint32_t(p.initial_qp_minus26) & 63) << 16) |
@@ -128,8 +128,9 @@ void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &p
     store(config, 188, static_cast<std::uint32_t>(picture.bottom_order));
     for (unsigned index = 0; index < picture.refs.size(); ++index) {
         const auto &ref = picture.refs[index];
-        const auto slot = plan.reference_slots().at(index);
-        const unsigned dpb = 192 + 16 * index;
+        const auto slot = plan.reference_slots()[index];
+        const auto entry = p.mbaff ? plan.reference_entries()[index] : index;
+        const unsigned dpb = 192 + 16 * entry;
         const unsigned marking = ref.long_term ? 2 : 1;
         store(config, dpb, slot | (slot << 7) | (3U << 12) |
               (static_cast<unsigned>(ref.long_term) << 14) | (marking << 17) | (marking << 21));
@@ -199,9 +200,10 @@ struct NvdecH264::Job {
 };
 
 NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
-                     unsigned width, unsigned height)
+                     unsigned width, unsigned height, bool frame_mbs_only)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
-      syncpoint_(device_->ioctl()), max_references_(max_references), layout_(decode_layout(width, height))
+      syncpoint_(device_->ioctl()), max_references_(max_references), frame_mbs_only_(frame_mbs_only),
+      layout_(decode_layout(width, height, frame_mbs_only))
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
@@ -224,6 +226,10 @@ NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Pictu
                                   const H264SetupObserver &observer, const H264MotionObserver &motion)
 {
     validate(stream, picture);
+    const auto &controls = picture.controls;
+    if (controls.frame_mbs_only != frame_mbs_only_ ||
+        (controls.mbaff && (controls.frame_mbs_only || !controls.direct8x8)))
+        throw std::invalid_argument("H.264 picture does not match the session frame geometry");
     if (picture.refs.size() > max_references_)
         throw std::invalid_argument("H.264 picture exceeds the session reference limit");
     std::lock_guard lock(mutex_);

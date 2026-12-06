@@ -27,7 +27,7 @@ static int (*real_ioctl)(int, unsigned long, ...);
 static FILE *log_file;
 static int buffer_capture;
 static int bitstream_capture;
-static int motion_capture;
+static size_t motion_slot_bytes;
 static int enc_setup_capture;
 static int vp9_encode_capture;
 static int nvjpg_capture;
@@ -47,7 +47,17 @@ static void initialize(void)
     const char *path = getenv("TEGRA_DRM_TRACE");
     buffer_capture = getenv("TEGRA_DRM_BUFFERS") != NULL;
     bitstream_capture = getenv("TEGRA_DRM_H264_STREAM") != NULL;
-    motion_capture = getenv("TEGRA_DRM_H264_MOTION") != NULL;
+    const char *motion = getenv("TEGRA_DRM_H264_MOTION");
+    if (motion) {
+        // Preserve the pinned 1280x720 diagnostic for flag-only callers.
+        motion_slot_bytes = 235520;
+        const unsigned limit = 1U << 20;
+        unsigned bytes = 0;
+        while (*motion >= '0' && *motion <= '9' && bytes <= limit)
+            bytes = 10 * bytes + (unsigned)(*motion++ - '0');
+        if (!*motion && bytes >= 256 && bytes <= limit && bytes % 256 == 0)
+            motion_slot_bytes = bytes;
+    }
     enc_setup_capture = getenv("TEGRA_DRM_NVENC_SETUP") != NULL;
     vp9_encode_capture = getenv("TEGRA_DRM_VP9_ENCODE") != NULL;
     nvjpg_capture = getenv("TEGRA_DRM_NVJPG") != NULL;
@@ -532,11 +542,11 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
             struct after_target *target = output ? &status->vp9_segment_output : &status->vp9_segment_input;
             select_after(fd, context, method, reloc, target, 0, 65536, 1);
         }
-        // Diagnostic for the second picture of the pinned 1280x720 fixture.
-        // Its colocated slot is one and the slot span is 235520 bytes.
-        if (motion_capture && codec == 3 && method == 0x414) {
+        // Capture the second synthetic picture, whose colocated slot is one.
+        if (motion_slot_bytes && codec == 3 && method == 0x414) {
             if (picture_index == 1)
-                select_after(fd, context, method, reloc, &status->motion, 235520, 235520, 0);
+                select_after(fd, context, method, reloc, &status->motion,
+                             motion_slot_bytes, motion_slot_bytes, 0);
             else
                 // Other pictures can overwrite the retained sample. Track
                 // their whole colocated mapping without dumping its bytes.
