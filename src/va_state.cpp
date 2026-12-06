@@ -1284,7 +1284,9 @@ void Display::process()
         VAStatus result = VA_STATUS_SUCCESS;
         const auto check_source = [&](const Surface &surface) {
             if (result == VA_STATUS_SUCCESS)
-                result = surface.completed_status();
+                // Any field reservation was made after this read was admitted.
+                // The earlier job still reads the previous completed contents.
+                result = surface.backing_status();
         };
         if (job.source)
             check_source(*job.source);

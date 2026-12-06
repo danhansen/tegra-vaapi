@@ -488,6 +488,55 @@ void check_mpeg2_field_lifetime()
     CHECK(fake.empty());
 }
 
+void check_queued_read_before_field_pair()
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        auto vp9 = std::make_shared<DecodeSession>(width, height);
+        const auto source = target(display), blocker = target(display), output = target(display);
+        queue(display, picture(vp9, source, true));
+        CHECK(wait(display, source) == VA_STATUS_SUCCESS);
+
+        fake.hold_wait(fake.submits + 1);
+        queue(display, picture(vp9, blocker, true));
+        fake.await_held_wait();
+        Picture fields;
+        fields.decode = std::make_shared<DecodeSession>(width, height);
+        const auto submit = [&](Mpeg2DecodeData data) {
+            fields.destination = source.surface;
+            fields.destination_id = source.id;
+            const auto result = display.enqueue_mpeg2(fields, std::move(data));
+            if (result != VA_STATUS_SUCCESS)
+                fields.field.reset();
+            fields.reset();
+            return result;
+        };
+
+        VAStatus first;
+        VAStatus reservation_status;
+        {
+            std::lock_guard lock(display.mutex);
+            Picture copy;
+            copy.source = source.surface;
+            copy.destination = output.surface;
+            CHECK(display.enqueue(copy) == VA_STATUS_SUCCESS);
+            first = submit(mpeg2_picture(Mpeg2Structure::top, 1, true));
+            reservation_status = source.surface->completed_status();
+        }
+        fake.release_wait();
+        CHECK(wait(display, output) == VA_STATUS_SUCCESS);
+        CHECK(first == VA_STATUS_SUCCESS && reservation_status == VA_STATUS_ERROR_SURFACE_BUSY);
+        {
+            std::lock_guard lock(display.mutex);
+            CHECK(submit(mpeg2_picture(Mpeg2Structure::bottom, 2, false)) == VA_STATUS_SUCCESS);
+        }
+        CHECK(wait(display, source) == VA_STATUS_SUCCESS);
+        CHECK(fake.nvdec_submits == 4 && fake.vic_submits >= 1);
+    }
+    CHECK(fake.empty());
+}
+
 } // namespace
 
 int main()
@@ -502,4 +551,5 @@ int main()
     check_imported_output(false);
     check_imported_output(true);
     check_mpeg2_field_lifetime();
+    check_queued_read_before_field_pair();
 }

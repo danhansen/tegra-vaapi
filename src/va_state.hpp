@@ -119,13 +119,18 @@ struct Surface {
     }
 
     // Query while the display metadata mutex is held.
+    VAStatus backing_status() const
+    {
+        if (failure != VA_STATUS_SUCCESS)
+            return failure;
+        return poisoned() ? VA_STATUS_ERROR_OPERATION_FAILED : VA_STATUS_SUCCESS;
+    }
+
     VAStatus completed_status() const
     {
         if (field_incomplete)
             return awaiting_field() ? VA_STATUS_ERROR_SURFACE_BUSY : VA_STATUS_ERROR_DECODING_ERROR;
-        if (failure != VA_STATUS_SUCCESS)
-            return failure;
-        return poisoned() ? VA_STATUS_ERROR_OPERATION_FAILED : VA_STATUS_SUCCESS;
+        return backing_status();
     }
 
     VAStatus query_status(VASurfaceStatus &status) const

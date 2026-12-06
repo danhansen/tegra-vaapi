@@ -523,7 +523,15 @@ fixture must have 24 successful EndPicture callbacks, 24 NVDEC jobs and
 12 VIC readbacks, and match the direct output byte for byte. The host
 worker test covers destination ownership after one field, publication
 after two fields, a failed second submission, parity rejection and
-cleanup on context destruction.
+cleanup on context destruction. It also queues a VPP read of a completed
+surface before the next field pair. The first field must reserve the
+surface, and the earlier read must still finish before the second field
+is submitted. New reads must see the incomplete pair. The previous
+driver fails the earlier read in this sequence. On Xavier, both MPEG-2
+field orders and all four H.264 PAFF fixtures reproduce the prior
+qualified NV12 output and match the expected engine submission counts.
+Logs and hashes are in `field-order-20261206/final` in the acceptance
+evidence directory.
 
 Use `tools/capture-mpeg2-decode --mpeg1` with the capture script's
 required paths for the vendor MPEG-1 fixture. The direct probe uses
