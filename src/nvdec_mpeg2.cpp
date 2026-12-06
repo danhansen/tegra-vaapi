@@ -70,11 +70,12 @@ void bind(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
 
 struct NvdecMpeg2::Workspace {
     const unsigned width, height;
+    const MpegVersion version;
     Buffer setup, stream, slices, histogram, status;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
-              const BlockLinear420 &layout)
-        : width(layout.width), height(layout.height), setup(device, channel, page, read),
+              const BlockLinear420 &layout, MpegVersion version)
+        : width(layout.width), height(layout.height), version(version), setup(device, channel, page, read),
           stream(device, channel, stream_buffer_size(width, height), read),
           slices(device, channel, align(sizeof(std::uint32_t) * max_slices(width, height), page), rw),
           histogram(device, channel, page, rw), status(device, channel, page, rw) {}
@@ -82,11 +83,12 @@ struct NvdecMpeg2::Workspace {
 
 struct Mpeg2Backing {
     const EngineChannel *const owner;
+    const MpegVersion version;
     Buffer picture;
 
     Mpeg2Backing(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
-                 const BlockLinear420 &layout)
-        : owner(channel.get()),
+                 const BlockLinear420 &layout, MpegVersion version)
+        : owner(channel.get()), version(version),
           picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw) {}
 };
 
@@ -144,8 +146,9 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
         throw std::logic_error("MPEG-2 decoder has an unresolved submission");
 
     const bool intra = picture.type == 1, bidirectional = picture.type == 3;
-    const bool changes_extent = !work_ || work_->width != layout.width || work_->height != layout.height;
-    if ((!intra && (needs_intra_ || changes_extent || !forward)) || (bidirectional != (backward != nullptr)))
+    const bool changes_sequence = !work_ || work_->width != layout.width || work_->height != layout.height ||
+        work_->version != picture.version;
+    if ((!intra && (needs_intra_ || changes_sequence || !forward)) || (bidirectional != (backward != nullptr)))
         throw std::invalid_argument("MPEG-2 picture does not have the required anchors");
     const std::array<const Mpeg2Decoded *, 2> references{forward, backward};
     std::array<std::shared_ptr<const Mpeg2Backing>, 2> anchors;
@@ -155,16 +158,17 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
         if (!references[i])
             continue;
         anchors[i] = references[i]->backing_;
-        if (anchors[i]->owner != channel_.get() || !references[i]->anchor_ || references[i]->poisoned() ||
+        if (anchors[i]->owner != channel_.get() || anchors[i]->version != picture.version ||
+            !references[i]->anchor_ || references[i]->poisoned() ||
             references[i]->layout.width != layout.width || references[i]->layout.height != layout.height)
             throw std::invalid_argument("MPEG-2 anchor is not usable on this channel");
         if (i == 0 || anchors[i] != anchors[0])
             uses.push_back(anchors[i]->picture.pixels->access_.reserve());
     }
 
-    auto replacement = changes_extent ? std::make_unique<Workspace>(device_, channel_, layout) : nullptr;
+    auto replacement = changes_sequence ? std::make_unique<Workspace>(device_, channel_, layout, picture.version) : nullptr;
     auto &work = replacement ? *replacement : *work_;
-    auto output = std::make_shared<Mpeg2Backing>(device_, channel_, layout);
+    auto output = std::make_shared<Mpeg2Backing>(device_, channel_, layout, picture.version);
     {
         const auto config = work.setup.pixels->map_cpu();
         std::copy(setup.begin(), setup.end(), config.data());
@@ -182,7 +186,7 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
     work.status.clear();
 
     Gather gather(47);
-    method(gather, 0x400, 0x2051);
+    method(gather, 0x400, picture.version == MpegVersion::mpeg1 ? 0x2050 : 0x2051);
     method(gather, 0x40c, picture_index_);
     method(gather, 0x200, 1);
     bind(gather, 0x404, work.setup.range());

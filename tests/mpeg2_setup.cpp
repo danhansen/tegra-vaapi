@@ -55,4 +55,17 @@ int main()
     broken.bytes.back() = byte{1};
     rejects([&] { mpeg2_progressive_setup(picture, broken, 320); });
     rejects([&] { mpeg2_progressive_setup(picture, stream, 319); });
+
+    auto mpeg1 = picture;
+    mpeg1.version = MpegVersion::mpeg1;
+    mpeg1.f_code = {2, 2, 3, 3};
+    mpeg1.full_pel = {true, true};
+    const auto old_setup = mpeg2_progressive_setup(mpeg1, stream, 320);
+    CHECK(old_setup[0xa0] == byte{1} && old_setup[0xa4] == byte{1});
+    CHECK(old_setup[0x60] == byte{2} && old_setup[0x63] == byte{3});
+    mpeg1.f_code[2] = 0;
+    rejects([&] { mpeg2_progressive_setup(mpeg1, stream, 320); });
+    mpeg1.version = MpegVersion::mpeg2;
+    mpeg1.f_code[2] = 3;
+    rejects([&] { mpeg2_progressive_setup(mpeg1, stream, 320); });
 }

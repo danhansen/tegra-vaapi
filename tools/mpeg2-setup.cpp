@@ -90,11 +90,12 @@ public:
         }
     }
 
-    void drain()
+    void drain(tegra::MpegVersion version)
     {
         if (future_)
             write_frame(*future_);
-        std::cerr << "MPEG-2 presented " << presented_ << " pictures\n";
+        std::cerr << (version == tegra::MpegVersion::mpeg1 ? "MPEG-1" : "MPEG-2")
+                  << " presented " << presented_ << " pictures\n";
     }
 
 private:
@@ -122,17 +123,19 @@ private:
 };
 
 template<class Picture>
-void replay(const std::vector<std::byte> &data, std::size_t limit, Picture &&deliver)
+void replay(const std::vector<std::byte> &data, tegra::MpegVersion version, std::size_t limit, Picture &&deliver)
 {
     tegra::Mpeg2Picture picture;
+    picture.version = version;
+    const bool mpeg1 = version == tegra::MpegVersion::mpeg1;
     std::vector<tegra::Mpeg2SliceView> slices;
     bool sequence_header = false, progressive_sequence = false;
-    bool picture_open = false, picture_extension = false;
+    bool picture_open = false, picture_header_ready = false;
     size_t index = 0;
     const auto finish = [&] {
         if (!picture_open)
             return;
-        if (!picture_extension || slices.empty())
+        if (!picture_header_ready || slices.empty())
             throw std::invalid_argument("incomplete MPEG-2 picture");
         const auto stream = tegra::mpeg2_slice_stream(slices);
         deliver(index++, picture, stream);
@@ -168,13 +171,27 @@ void replay(const std::vector<std::byte> &data, std::size_t limit, Picture &&del
         } else if (code == 0xb7) {
             sequence_header = progressive_sequence = false;
         } else if (code == 0) {
-            if (!progressive_sequence)
-                throw std::invalid_argument("MPEG-2 picture needs a progressive sequence");
+            if (!sequence_header || (!mpeg1 && !progressive_sequence))
+                throw std::invalid_argument("expected a sequence header for a progressive MPEG picture");
             picture_open = true;
-            picture_extension = false;
+            picture_header_ready = false;
             bits.read(10); // Temporal reference.
             picture.type = bits.read(3);
+            if (mpeg1) {
+                bits.read(16); // VBV delay.
+                if (picture.type == 2 || picture.type == 3) {
+                    picture.full_pel[0] = bits.read(1);
+                    picture.f_code[0] = picture.f_code[1] = bits.read(3);
+                }
+                if (picture.type == 3) {
+                    picture.full_pel[1] = bits.read(1);
+                    picture.f_code[2] = picture.f_code[3] = bits.read(3);
+                }
+                picture_header_ready = true; // In MPEG-1 these fields are in the picture header.
+            }
         } else if (code == 0xb5) {
+            if (mpeg1)
+                throw std::invalid_argument("unexpected MPEG-2 extension in MPEG-1 input");
             const auto extension = bits.read(4);
             if (extension == 1) {
                 if (!sequence_header || progressive_sequence || picture_open)
@@ -186,7 +203,7 @@ void replay(const std::vector<std::byte> &data, std::size_t limit, Picture &&del
                 picture.width |= bits.read(2) << 12;
                 picture.height |= bits.read(2) << 12;
             } else if (extension == 8) {
-                if (!picture_open || picture_extension)
+                if (!picture_open || picture_header_ready)
                     throw std::invalid_argument("unexpected MPEG-2 picture coding extension");
                 for (auto &code : picture.f_code)
                     code = bits.read(4);
@@ -202,12 +219,12 @@ void replay(const std::vector<std::byte> &data, std::size_t limit, Picture &&del
                 bits.read(2); // Repeat-first-field and chroma 4:2:0 type.
                 if (!bits.read(1))
                     throw std::invalid_argument("expected a progressive frame");
-                picture_extension = true;
+                picture_header_ready = true;
             } else if (extension == 3) {
                 throw std::invalid_argument("MPEG-2 quantization matrix extension requires a separate reference");
             }
         } else if (code >= 1 && code <= 0xaf) {
-            if (!picture_open || !picture_extension)
+            if (!picture_open || !picture_header_ready)
                 throw std::invalid_argument("MPEG-2 slice without an active picture");
             slices.push_back({bytes, length});
         }
@@ -222,11 +239,17 @@ void replay(const std::vector<std::byte> &data, std::size_t limit, Picture &&del
 int main(int argc, char **argv)
 {
     try {
+        auto version = tegra::MpegVersion::mpeg2;
+        if (argc > 1 && std::string(argv[1]) == "--mpeg1") {
+            version = tegra::MpegVersion::mpeg1;
+            ++argv;
+            --argc;
+        }
         const bool decode = (argc == 4 || argc == 5) && std::string(argv[1]) == "--decode";
         const bool first = decode && argc == 5 && std::string(argv[4]) == "--first";
         if ((!decode && argc != 3) || (argc == 5 && !first))
-            throw std::invalid_argument("usage: tegra-mpeg2-setup INPUT.m2v OUTPUT_DIRECTORY | "
-                                        "--decode DRM_NODE INPUT.m2v [--first]");
+            throw std::invalid_argument("usage: tegra-mpeg2-setup [--mpeg1] INPUT OUTPUT_DIRECTORY | "
+                                        "--decode DRM_NODE INPUT [--first]");
         const auto limit = first ? 1 : std::numeric_limits<std::size_t>::max();
         std::ifstream input(argv[decode ? 3 : 1], std::ios::binary | std::ios::ate);
         const auto size = input.tellg();
@@ -242,13 +265,13 @@ int main(int argc, char **argv)
             if (!(soc >> id) || id != 25)
                 throw std::runtime_error("this probe requires Tegra194");
             DecodeOutput output(argv[2]);
-            replay(data, limit, [&](auto, const auto &picture, const auto &stream) { output.picture(picture, stream); });
-            output.drain();
+            replay(data, version, limit, [&](auto, const auto &picture, const auto &stream) { output.picture(picture, stream); });
+            output.drain(version);
         } else {
             const std::filesystem::path output(argv[2]);
             if (!std::filesystem::create_directory(output))
                 throw std::invalid_argument("MPEG-2 output directory already exists");
-            replay(data, limit, [&](auto index, const auto &picture, const auto &stream) {
+            replay(data, version, limit, [&](auto index, const auto &picture, const auto &stream) {
                 const auto setup = tegra::mpeg2_progressive_setup(picture, stream, (picture.width + 63) & ~63U);
                 const auto name = std::to_string(index);
                 write(output / (name + ".setup"), setup.data(), setup.size());

@@ -111,6 +111,18 @@ int main()
         CHECK(full.layout.height == 1080 && full.layout.uv_offset == 2228224);
         CHECK(fake.backing_size(current) == 3538944 && fake.backing_size(0x410) == 32768);
         CHECK(fake.backing_size(0x408) == 2101248);
+
+        auto legacy = picture;
+        legacy.version = MpegVersion::mpeg1;
+        legacy.f_code.fill(0);
+        const auto legacy_key = decoder.decode(legacy, stream);
+        CHECK(fake.method_value(0x400) == 0x2050);
+        auto legacy_p = legacy;
+        legacy_p.type = 2;
+        legacy_p.f_code = {1, 1, 0, 0};
+        rejects<std::invalid_argument>([&] { decoder.decode(legacy_p, stream, &small); });
+        decoder.decode(legacy_p, stream, &legacy_key);
+        rejects<std::invalid_argument>([&] { decoder.decode(p, stream, &small); });
     }
     CHECK(fake.empty());
 }

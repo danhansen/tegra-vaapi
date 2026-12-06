@@ -118,6 +118,15 @@ gate allows a peak error of six samples and a worst per-frame plane
 mean absolute error of 0.05. Confirm an intra-started size transition
 reallocates scratch and preserves display order.
 
+Use `tools/capture-mpeg2-decode --mpeg1` with the capture script's
+required paths for the vendor MPEG-1 fixture. The direct probe uses
+`tegra-mpeg2-setup --mpeg1 --decode DRM_NODE INPUT.m1v`. Check the
+guarded command's codec selector, run the native frame and motion
+controls, and compare the live setup records with
+`tools/check-mpeg2-reference.py --mpeg1`. Use the software pixel gate
+to qualify display order and decode fidelity. The stock FFmpeg VA
+case remains in the software fallback gate.
+
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
 to test unadvertised profiles without submitting engine work. The gate generates
 small fixtures, verifies the loaded module and the codec rejection, and compares

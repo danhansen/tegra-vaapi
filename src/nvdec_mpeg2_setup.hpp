@@ -11,7 +11,10 @@ using Mpeg2Matrix = std::array<std::uint8_t, 64>;
 inline constexpr std::size_t mpeg2_eos_bytes = 16;
 using Mpeg2FirmwareSetup = std::array<std::byte, 1024>;
 
+enum class MpegVersion { mpeg1, mpeg2 };
+
 struct Mpeg2Picture {
+    MpegVersion version = MpegVersion::mpeg2;
     unsigned width = 0;
     unsigned height = 0;
     unsigned type = 0; // 1 = I, 2 = P, 3 = B.
@@ -23,6 +26,7 @@ struct Mpeg2Picture {
     bool q_scale_type = false;
     bool top_field_first = false;
     std::array<unsigned, 4> f_code{};
+    std::array<bool, 2> full_pel{};
     Mpeg2Matrix intra{};
     Mpeg2Matrix non_intra{};
 };

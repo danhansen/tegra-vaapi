@@ -48,6 +48,21 @@ bool valid_slice(Mpeg2SliceView slice, unsigned max_row)
     return true;
 }
 
+bool valid_motion(const Mpeg2Picture &picture)
+{
+    const auto &codes = picture.f_code;
+    if (picture.version == MpegVersion::mpeg2)
+        return !picture.full_pel[0] && !picture.full_pel[1] &&
+            std::all_of(codes.begin(), codes.end(), [](unsigned code) { return code >= 1 && code <= 15; });
+
+    return !picture.intra_dc_precision && !picture.concealment_motion_vectors &&
+        !picture.intra_vlc_format && !picture.alternate_scan && !picture.q_scale_type &&
+        !picture.top_field_first &&
+        std::all_of(codes.begin(), codes.end(), [](unsigned code) { return code <= 7; }) &&
+        codes[0] == codes[1] && codes[2] == codes[3] &&
+        (picture.type == 1 || codes[0]) && (picture.type != 3 || codes[2]);
+}
+
 bool has_zero_weight(const Mpeg2Matrix &matrix)
 {
     return std::find(matrix.begin(), matrix.end(), 0) != matrix.end();
@@ -95,7 +110,7 @@ Mpeg2FirmwareSetup mpeg2_progressive_setup(const Mpeg2Picture &picture,
         stream.bytes.size() <= eos.size() || stream.bytes.size() > std::numeric_limits<std::uint32_t>::max() ||
         stream.offsets.empty() || stream.offsets.size() > std::numeric_limits<std::uint32_t>::max() ||
         has_zero_weight(picture.intra) || has_zero_weight(picture.non_intra) ||
-        std::any_of(picture.f_code.begin(), picture.f_code.end(), [](unsigned code) { return !code || code > 15; }))
+        !valid_motion(picture))
         throw std::invalid_argument("invalid MPEG-2 firmware picture arguments");
 
     const auto payload_size = stream.bytes.size() - eos.size();
@@ -133,6 +148,8 @@ Mpeg2FirmwareSetup mpeg2_progressive_setup(const Mpeg2Picture &picture,
     write(setup, 0x8e, 2, picture.alternate_scan);
     write(setup, 0x98, 4, picture.q_scale_type);
     write(setup, 0x9c, 4, picture.top_field_first);
+    write(setup, 0xa0, 4, picture.full_pel[0]);
+    write(setup, 0xa4, 4, picture.full_pel[1]);
     for (unsigned i = 0; i < picture.intra.size(); ++i) {
         write(setup, 0xa8 + i, 1, picture.intra[i]);
         write(setup, 0xe8 + i, 1, picture.non_intra[i]);

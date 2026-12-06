@@ -1084,3 +1084,37 @@ retains an older anchor of the requested size. Both original
 320×240 matrix cases still match the vendor exactly through VA.
 All 18 host tests passed. The MPEG-2 profile remains experimental
 and the interlaced and field-picture paths remain open.
+
+### Direct Xavier MPEG-1 qualification
+
+`mpeg1-reference-20261206T030835Z/` contains the generated 320×240
+I/P/B fixture, a retained 1280×720 I/P stream, and a constant-color
+fixture with the MPEG-1 full-pel flags set in the picture headers.
+Software decoding the constant-color fixture gives identical output
+with and without those flags.
+
+The new native gather matched the first vendor submission with
+MPEG-1 control word 0x2050, the shared application ID, and 11
+relocations. Both tested extents passed the guarded setup check.
+Eleven of twelve vendor input records were reproduced exactly. One
+vendor record contains the correct beginning of the elementary
+slice and its sequence-end trailer, followed by additional bytes.
+Its length and both direction codes differ from the independently
+parsed header. This remains a capture discrepancy. Native input
+uses the actual slice extent and parsed motion codes.
+
+Each of the three final fixtures produced 12 NVDEC jobs, 12 VIC
+readbacks and 12 software-verified frames. The moving 320×240
+output matches the vendor bit for bit. The 1280×720 output differs
+from software by at most six sample values, with worst per-frame
+plane mean below 0.034. The full-pel output matches software
+exactly, with all nine forward and seven backward full-pel flags
+present in the corresponding firmware records. Native traces
+match the offline replay for every tested picture. All 18 host
+tests passed, and the two MPEG-2 VA regressions still match their
+vendor output exactly.
+
+The direct functionality is verified. Stock FFmpeg 9.0.2 lists
+MPEG-2 VA acceleration and has no equivalent MPEG-1 VA entry point.
+The driver therefore still exposes only the MPEG-2 profile through
+VA. [FFmpeg MPEG-1 and MPEG-2 decoder registrations](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/mpeg12dec.c)

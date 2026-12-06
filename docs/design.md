@@ -305,6 +305,19 @@ and a different GOB selector. Its pixel mismatch remains open. Qualify
 interlaced frame and paired-field pictures independently and retain
 software fallback for unadvertised layouts.
 
+### MPEG-1 direct decode
+
+MPEG-1 shares the progressive transport and output allocation. It selects
+MPEG-1 in the control word and uses the picture header's forward and
+backward motion codes and full-pel flags. The two axes of each direction
+share a code. An unused direction may have code zero. Track codec identity
+with each reference and require an I picture when switching codecs. Retain
+the same fence, status and error recovery rules as MPEG-2.
+
+Stock FFmpeg has no MPEG-1 VA acceleration entry point in the pinned
+build. The direct probe supports the codec independently of the MPEG-2
+VA profile. [NVIDIA MPEG-1/2 picture fields](https://developer.nvidia.com/docs/drive/drive-os/archives/6.0.4/linux/sdk/api_reference/structNvMediaPictureInfoMPEG1Or2.html) · [Published Tegra MPEG-1/2 command draft](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328558.html)
+
 ### MPEG-2 for VA clients
 
 `TEGRA_EXPERIMENTAL_MPEG2` exposes progressive MPEG-2 Main decode
