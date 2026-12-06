@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR HEVC_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$fixtures/"{8,10}-open-gop.mkv
+} > "$out/manifest.txt"
+
+native=("$ffmpeg" -nostdin -hide_banner -nostats -v verbose -xerror -threads 1)
+hw=(-hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi)
+observe=(env LD_PRELOAD="$observer" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_HEVC_SETUP=1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5)
+if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+    "${observe[@]}" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
+    "${native[@]}" -ss 0.667 "${hw[@]}" -c:v hevc -i "$fixtures/8-open-gop.mkv" \
+    -vf hwdownload,format=nv12 "${output[@]}" "$out/guard.framemd5" > "$out/guard.log" 2>&1; then
+    printf 'HEVC CRA unexpectedly completed a guarded decode\n' >&2
+    exit 1
+fi
+grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+
+for row in '8 nv12' '10 p010le'; do
+    read -r depth format <<< "$row"
+    input="$fixtures/$depth-open-gop.mkv"
+    for mode in continuous seek late-seek; do
+        seek=()
+        jobs=72
+        frames=72
+        case $mode in
+            seek) seek=(-ss 0.667); jobs=60; frames=56 ;;
+            late-seek) seek=(-ss 1.625); jobs=48; frames=33 ;;
+        esac
+        stem="$out/$depth-$mode"
+        timeout -k 2 35 "${observe[@]}" TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" \
+            "${native[@]}" "${seek[@]}" "${hw[@]}" -c:v hevc -i "$input" \
+            -vf "hwdownload,format=$format" "${output[@]}" "$stem.va.framemd5" > "$stem.va.log" 2>&1
+        "${native[@]}" "${seek[@]}" -hwaccel none -c:v hevc -i "$input" \
+            -vf "format=$format" "${output[@]}" "$stem.software.framemd5" > "$stem.software.log" 2>&1
+        test "$(grep -c '^0,' "$stem.va.framemd5")" -eq "$frames"
+        test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$jobs"
+        test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$frames"
+        cmp "$stem.va.framemd5" "$stem.software.framemd5"
+        python3 -I -B - "$stem.drm.log" "$mode" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+trace, mode = sys.argv[1:]
+nals = []
+with Path(trace).open() as log:
+    for line in log:
+        if ' stream.before ' not in line or ' method=0x408 ' not in line:
+            continue
+        data = bytes.fromhex(line.split(' data ', 1)[1])
+        start = re.search(rb'\x00\x00\x01(.)', data, re.S)
+        nals.append((start[1][0] >> 1) & 63)
+if mode == 'continuous':
+    assert nals[0] in (19, 20) and 21 in nals and {8, 9}.issubset(nals), nals
+else:
+    assert nals[0] == 21 and nals[1] not in (8, 9), nals
+PY
+        sha256sum "$stem.va.framemd5" "$stem.software.framemd5" "$stem.drm.log" >> "$out/manifest.txt"
+        printf '%s-bit %s: %s exact HEVC pictures with %s NVDEC jobs\n' "$depth" "$mode" "$frames" "$jobs"
+    done
+done

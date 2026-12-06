@@ -167,6 +167,18 @@ frames' plane checksums, timestamps, visible geometry, pixel
 type and range/matrix with four separate native software
 decodes. Take checksums before downstream color conversion.
 
+Run `tools/check-vaapi-hevc-open-gop` with 320×240 Main and
+Main10 Matroska fixtures. Encode 72 frames of 24 Hz `testsrc2`
+with x265 arguments `keyint=12:min-keyint=12:scenecut=0:
+open-gop=1:bframes=2:b-adapt=0:ref=3:repeat-headers=1:
+qp=4:sao=0:deblock=0:amp=0:tskip=0:weightb=0`.
+Require an initial IDR, CRA pictures and RASL pictures in the
+continuous trace. Accurate seeks at 0.667 and 1.625 seconds
+must start from a CRA, omit its undecodable leading pictures,
+and leave 56 and 33 output pictures per depth. Verify byte-exact
+frame hashes and timestamps against the same native software
+seeks and distinguish decoded seek preroll from displayed frames.
+
 Use `tools/check-vaapi-hevc-base-view` with the two-layer 1280×720
 MV-HEVC Annex B fixture. Keep the views distinct in the native
 software oracle. Require the base view to reach a blocked gather,

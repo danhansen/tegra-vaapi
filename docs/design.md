@@ -187,6 +187,16 @@ different geometry or color properties. Keep each context's
 reference generations separate and return visible samples with
 the frame's original range metadata.
 
+HEVC CRA pictures set the firmware random-access flag while
+retaining their POC and an independent intra payload. During
+continuous decoding keep the unused reconstructed anchors in
+the CRA's short-term set so later RASL pictures can reference
+them. After a seek FFmpeg can supply nonresident placeholders
+for the unused pre-seek pictures. Skip only unused placeholders
+and require a resident backing for each active predictor.
+FFmpeg suppresses undecodable leading pictures at random-access
+startup and applies accurate seek trimming before readback.
+
 For inter pictures, assign stable hardware slots to retained decoded pictures and their matching colocated-motion data. Resolve each VA reference list through its `ReferenceFrames` record and the committed hardware slot. Do not use a VA list index as a hardware slot. Preserve per-picture POC and snapshot all referenced backing generations while queueing. Resolve valid fallback bindings for unused firmware slots from measured behavior. Track the RPS bit span in the escaped input separately from the VA slice-data byte offset and emulation-prevention count. The Main/Main10 capture shows that the driver-parsed HEVC skip field is zero on the first IDR and nonzero on inter pictures. The validation gate for VA capability advertisement must include regular P/B playback, coded/reference order, and native Main10 readback. [Tegra HEVC parser and RPS submission reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328564.html)
 
 ## VP9 segmentation map ownership

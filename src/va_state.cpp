@@ -577,9 +577,18 @@ VAStatus Display::retain_decode_references(Picture &picture)
             if (id != VA_INVALID_SURFACE && std::find(ids.begin(), ids.end(), id) == ids.end())
                 ids.push_back(id);
     } else {
-        for (const auto &ref : picture.hevc->parameters->ReferenceFrames)
-            if (ref.picture_id != VA_INVALID_SURFACE && !(ref.flags & VA_PICTURE_HEVC_INVALID))
-                ids.push_back(ref.picture_id);
+        for (const auto &ref : picture.hevc->parameters->ReferenceFrames) {
+            if (ref.picture_id == VA_INVALID_SURFACE || ref.flags & VA_PICTURE_HEVC_INVALID)
+                continue;
+            constexpr auto active = VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE | VA_PICTURE_HEVC_RPS_ST_CURR_AFTER |
+                                    VA_PICTURE_HEVC_RPS_LT_CURR;
+            const auto surface = surfaces.lookup(ref.picture_id);
+            // Stock FFmpeg can allocate placeholder VA surfaces for
+            // pre-seek pictures listed in an unused short-term RPS.
+            if (!(ref.flags & active) && surface && surface != picture.destination && !surface->scheduled)
+                continue;
+            ids.push_back(ref.picture_id);
+        }
     }
     for (const auto id : ids) {
         auto surface = surfaces.lookup(id);
@@ -660,9 +669,11 @@ VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
         return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
     std::vector<DecodeReference> refs;
     refs.reserve(data.references.size());
-    for (const auto id : data.references) {
+    for (const auto &reference : data.references) {
         const auto ref = std::find_if(picture.retained.begin(), picture.retained.end(),
-                                      [id](const auto &r) { return r.surface_id == id; });
+                                      [&](const auto &r) { return r.surface_id == reference.id; });
+        if (ref == picture.retained.end() && !reference.active)
+            continue;
         if (ref == picture.retained.end() || ref->surface->scheduled != ref->identity)
             return VA_STATUS_ERROR_INVALID_SURFACE;
         refs.push_back(*ref);
@@ -896,7 +907,7 @@ TiledSurface Display::decode(const Decode &job)
             if (ref.surface->resident != ref.identity || !ref.surface->tiled)
                 throw std::invalid_argument("HEVC reference backing has not decoded");
         auto &session = *job.session;
-        if (hevc->picture.idr && (!session.hevc || session.failed)) {
+        if ((hevc->picture.idr || hevc->picture.cra) && (!session.hevc || session.failed)) {
             session.hevc.reset();
             session.hevc = std::make_unique<NvdecHevc>(device, hevc->sequence.depth,
                                                       hevc->sequence.width, hevc->sequence.height,
@@ -904,7 +915,7 @@ TiledSurface Display::decode(const Decode &job)
             session.failed = false;
         }
         if (!session.hevc || session.failed)
-            throw std::invalid_argument("VA HEVC session requires an IDR");
+            throw std::invalid_argument("VA HEVC session requires a random-access picture");
         try {
             auto output = session.hevc->decode(hevc->sequence, hevc->picture, hevc->stream);
             TiledSurface tiled{std::move(output.pixels), output.layout};

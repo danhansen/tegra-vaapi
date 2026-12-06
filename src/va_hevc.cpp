@@ -151,7 +151,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         p.log2_max_pic_order_cnt_lsb_minus4 != 4 ||
         p.pps_cb_qp_offset || p.pps_cr_qp_offset || p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
         p.st_rps_bits != (nal.idr ? 0 : nal.skip_bits - 9) ||
-        (h.IdrPicFlag != 0) != nal.idr || (h.RapPicFlag != 0) != nal.idr)
+        (h.IdrPicFlag != 0) != nal.idr || (h.RapPicFlag != 0) != (nal.idr || nal.cra))
         throw std::invalid_argument("VA picture is outside the qualified HEVC path");
 
     HevcDecodeData result;
@@ -191,6 +191,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     seq.extra_header_bits = p.num_extra_slice_header_bits;
     seq.sps_refs = std::move(sps_refs);
     result.picture.idr = nal.idr;
+    result.picture.cra = nal.cra;
     result.picture.reference = nal.reference;
     result.picture.poc = p.CurrPic.pic_order_cnt;
     std::vector<unsigned> before, after;
@@ -203,6 +204,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         const auto begin = std::begin(p.ReferenceFrames);
         const auto end = std::end(p.ReferenceFrames);
         const auto existing = std::find_if(begin, end, matches);
+        if (existing == end && !ref.used)
+            continue;
         if (existing == end || existing->flags & unsupported_reference ||
             std::find_if(existing + 1, end, matches) != end)
             throw std::invalid_argument("HEVC RPS reference has no unique progressive VA surface");
@@ -215,9 +218,9 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
             throw std::invalid_argument("HEVC VA reference category differs from the bitstream RPS");
         if (ref.used)
             (ref.delta_poc < 0 ? before : after).push_back(existing - begin);
-        result.references.push_back(existing->picture_id);
+        result.references.push_back({existing->picture_id, ref.used});
     }
-    if (!nal.idr) {
+    if (nal.type != HevcSliceType::i) {
         auto l0 = before;
         auto l1 = after;
         l0.insert(l0.end(), after.begin(), after.end());

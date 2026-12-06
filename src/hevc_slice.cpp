@@ -71,13 +71,15 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::v
         std::search(begin + 6, end, another_nal.begin(), another_nal.end()) != end)
         throw std::invalid_argument("expected a single base-layer HEVC Annex B slice");
 
-    const auto nal = std::to_integer<unsigned>(begin[4]);
-    const bool idr = nal == 0x26 || nal == 0x28;
-    if (!idr && nal != 0 && nal != 2)
-        throw std::invalid_argument("HEVC slice type outside IDR and ordinary predictive pictures");
+    const auto header = std::to_integer<unsigned>(begin[4]);
+    const auto nal = header >> 1;
+    const bool idr = nal == 19 || nal == 20;
+    const bool cra = nal == 21;
+    if ((header & 1) || (!idr && !cra && nal > 9))
+        throw std::invalid_argument("unsupported HEVC slice NAL type");
     Rbsp bits(begin + 6, end);
     const bool first_segment = bits.read(1);
-    if (idr)
+    if (idr || cra)
         bits.read(1); // no_output_of_prior_pics_flag
     bits.ue(0); // PPS ID.
     unsigned address = 0;
@@ -96,10 +98,10 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::v
     if (extra_header_bits)
         bits.read(extra_header_bits);
     const auto type = static_cast<HevcSliceType>(bits.ue(2));
-    if ((type == HevcSliceType::i) != idr)
+    if ((type == HevcSliceType::i) != (idr || cra))
         throw std::invalid_argument("HEVC slice type contradicts the NAL type");
 
-    HevcSlice slice{type, idr, idr || nal == 2, 0, 0, address, nal, {}};
+    HevcSlice slice{type, idr, cra, idr || cra || bool(nal & 1), 0, 0, address, nal, {}};
     if (idr) {
         if (!bits.has_more_bytes())
             throw std::invalid_argument("HEVC IDR has no slice data");
@@ -131,6 +133,8 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::v
         }
     }
     slice.skip_bits = bits.position() - start_bit;
+    if (cra && std::any_of(slice.short_term.begin(), slice.short_term.end(), [](const auto &ref) { return ref.used; }))
+        throw std::invalid_argument("HEVC CRA lists an active reference");
     if (!bits.has_more_bytes())
         throw std::invalid_argument("HEVC predictive picture has no slice data");
     return slice;

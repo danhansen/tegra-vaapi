@@ -14,7 +14,7 @@ struct HevcShortRef {
 
 struct HevcSlice {
     HevcSliceType type;
-    bool idr, reference;
+    bool idr, cra, reference;
     unsigned poc_lsb, skip_bits, segment_address, nal_type;
     std::vector<HevcShortRef> short_term;
 };

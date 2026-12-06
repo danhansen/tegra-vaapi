@@ -1933,3 +1933,32 @@ changing sample values at the transitions. Reading showinfo
 before downstream conversion and isolating each software GOP
 keeps the reference in its signaled color space.
 [NVIDIA sequence reconfiguration documentation](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvdec-video-decoder-api-prog-guide/index.html)
+
+
+### HEVC open-GOP playback and CRA seeks
+
+`hevc-open-gop/` retains the Main and Main10 fixtures, negative
+seek trace, vendor gathers, guarded and live VA traces and
+native software comparisons. Each fixture contains one IDR,
+five CRA pictures and ten RASL pictures. The NVIDIA trace
+shows the CRA flag pair as IDR 0 and RAP 1. It keeps unused
+prior POC entries during continuous decode and has none when
+starting at a CRA. In the stock seek trace FFmpeg supplies real
+VA surface IDs as placeholders for unused pre-seek references.
+
+| Mode | NVDEC jobs per bit depth | Output pictures matching software |
+|---|---:|---:|
+| Continuous | 72 | 72 |
+| Accurate seek to 0.667 s | 60 | 56 |
+| Accurate seek to 1.625 s | 48 | 33 |
+
+Both seeks start at a CRA and omit its undecodable leading
+pictures, then continue across later open GOPs. The Matroska
+index starts the later seek from an earlier CRA than its
+requested display time, so decode work includes preroll.
+All 322 output pictures across the two bit depths and three
+modes matched native software byte for byte and in PTS order.
+The separately captured NVMPi seek reached firmware but its
+wrapper emitted nonmonotonic timestamps and the muxer rejected
+the output. The current VA path completes both accurate seeks.
+[HEVC random access and leading picture terminology](https://www.rfc-editor.org/rfc/rfc7798.html)

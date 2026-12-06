@@ -29,7 +29,7 @@ struct HevcSequence {
 struct HevcPicture {
     H264Slots::PictureId id = 1;
     int poc = 0;
-    bool idr = true, reference = true;
+    bool idr = true, cra = false, reference = true;
     std::vector<H264Slots::PictureId> references;
 };
 

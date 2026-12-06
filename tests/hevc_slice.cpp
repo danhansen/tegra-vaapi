@@ -81,4 +81,16 @@ int main()
     reject_access_unit(second_idr);
     access_unit.insert(access_unit.end(), second_idr.begin(), second_idr.end());
     reject_access_unit(access_unit);
+
+    const std::vector cra{byte{0}, byte{0}, byte{0}, byte{1}, byte{0x2a}, byte{1},
+                          byte{0xac}, byte{0x30}, byte{0x5b}, byte{0x49}, byte{0x41}, byte{0x98}};
+    const auto clean = tegra::parse_hevc_slice(cra);
+    CHECK(clean.cra && !clean.idr && clean.reference && clean.poc_lsb == 12 &&
+          clean.skip_bits == 27 && clean.short_term.size() == 4);
+    for (const auto &reference : clean.short_term)
+        CHECK(!reference.used);
+    const std::vector rasl{byte{0}, byte{0}, byte{0}, byte{1}, byte{0x12}, byte{1},
+                           byte{0xe1}, byte{0x62}, byte{0x25}, byte{0xdf}, byte{0xdc}, byte{0x60}};
+    const auto leading = tegra::parse_hevc_slice(rasl);
+    CHECK(!leading.cra && !leading.idr && leading.reference && leading.type == tegra::HevcSliceType::b);
 }

@@ -11,7 +11,8 @@ struct HevcDecodeData {
     HevcSequence sequence;
     HevcPicture picture;
     std::vector<std::byte> stream;
-    std::vector<VASurfaceID> references;
+    struct Reference { VASurfaceID id; bool active; };
+    std::vector<Reference> references;
 };
 
 struct HevcInput {

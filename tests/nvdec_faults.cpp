@@ -174,7 +174,7 @@ void check_hevc(Outcome failure)
         const auto first = decoder.decode_idr(sequence, idr);
         CHECK(first.intra_blocks == 1200 && !first.pixels->poisoned() && !decoder.requires_reset());
         fake.outcome = failure;
-        const tegra::HevcPicture predictive{2, 1, false, true, {1}};
+        const tegra::HevcPicture predictive{2, 1, false, false, true, {1}};
         reject<std::runtime_error>([&] { decoder.decode(sequence, predictive, inter.bytes); });
         CHECK(first.pixels->poisoned() == (failure == Outcome::no_status));
         CHECK(fake.last_job_mapped() && decoder.requires_reset());
