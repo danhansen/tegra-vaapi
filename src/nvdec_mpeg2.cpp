@@ -52,6 +52,21 @@ struct Buffer {
     }
 };
 
+struct Mpeg4Scratch {
+    Buffer colocated, history, picture;
+
+    Mpeg4Scratch(const std::shared_ptr<const DrmDevice> &device,
+                 const std::shared_ptr<EngineChannel> &channel, unsigned width, unsigned height)
+        : colocated(device, channel, align(align((height + 15) / 16, 2) * ((width + 15) / 16) * 64, page), rw),
+          history(device, channel, align(((width + 15) / 16 + 17) * 256, page), rw),
+          picture(device, channel, page, rw)
+    {
+        colocated.clear();
+        history.clear();
+        picture.clear();
+    }
+};
+
 void method(Gather &gather, unsigned reg, unsigned value)
 {
     gather.append(0x10100002);
@@ -71,14 +86,21 @@ void bind(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
 struct NvdecMpeg2::Workspace {
     const unsigned width, height;
     const MpegVersion version;
-    Buffer setup, stream, slices, histogram, status;
+    Buffer setup, stream, histogram, status;
+    std::optional<Buffer> slices;
+    std::optional<Mpeg4Scratch> mpeg4;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
               const BlockLinear420 &layout, MpegVersion version)
         : width(layout.width), height(layout.height), version(version), setup(device, channel, page, read),
           stream(device, channel, stream_buffer_size(width, height), read),
-          slices(device, channel, align(sizeof(std::uint32_t) * max_slices(width, height), page), rw),
-          histogram(device, channel, page, rw), status(device, channel, page, rw) {}
+          histogram(device, channel, page, rw), status(device, channel, page, rw)
+    {
+        if (version == MpegVersion::mpeg4)
+            mpeg4.emplace(device, channel, width, height);
+        else
+            slices.emplace(device, channel, align(sizeof(std::uint32_t) * max_slices(width, height), page), rw);
+    }
 };
 
 struct Mpeg2Backing {
@@ -140,17 +162,37 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
         throw std::invalid_argument("MPEG-2 picture exceeds the qualified progressive transport layout");
     const auto layout = progressive_layout(picture.width, picture.height);
     const auto setup = mpeg2_progressive_setup(picture, stream, layout.stride);
+    return submit_picture(picture.version, picture.type, layout, setup, stream.bytes, stream.offsets,
+                          {forward, backward});
+}
 
+Mpeg2Decoded NvdecMpeg2::decode(const Mpeg4Picture &picture, const std::byte *vop, std::size_t vop_size,
+                               const Mpeg2Decoded *forward, const Mpeg2Decoded *backward)
+{
+    if (picture.width != 320 || picture.height != 240 || vop_size > max_payload_bytes(picture.width, picture.height))
+        throw std::invalid_argument("MPEG-4 VOP exceeds the qualified progressive transport layout");
+    const auto layout = progressive_layout(picture.width, picture.height);
+    const auto stream = mpeg4_vop_stream(vop, vop_size);
+    const auto setup = mpeg4_progressive_setup(picture, stream.size(), layout.stride);
+    return submit_picture(MpegVersion::mpeg4, picture.type + 1, layout, setup, stream, {}, {forward, backward});
+}
+
+Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, const BlockLinear420 &layout,
+                                       const Mpeg2FirmwareSetup &setup, const std::vector<std::byte> &stream,
+                                       const std::vector<std::uint32_t> &offsets,
+                                       const std::array<const Mpeg2Decoded *, 2> &references)
+{
     std::lock_guard lock(mutex_);
     if (pending_)
-        throw std::logic_error("MPEG-2 decoder has an unresolved submission");
+        throw std::logic_error("MPEG decoder has an unresolved submission");
 
-    const bool intra = picture.type == 1, bidirectional = picture.type == 3;
+    const bool intra = type == 1, bidirectional = type == 3;
+    const bool is_mpeg4 = version == MpegVersion::mpeg4;
     const bool changes_sequence = !work_ || work_->width != layout.width || work_->height != layout.height ||
-        work_->version != picture.version;
-    if ((!intra && (needs_intra_ || changes_sequence || !forward)) || (bidirectional != (backward != nullptr)))
-        throw std::invalid_argument("MPEG-2 picture does not have the required anchors");
-    const std::array<const Mpeg2Decoded *, 2> references{forward, backward};
+        work_->version != version;
+    if ((!intra && (needs_intra_ || changes_sequence || !references[0])) ||
+        bidirectional != (references[1] != nullptr))
+        throw std::invalid_argument("MPEG picture does not have the required anchors");
     std::array<std::shared_ptr<const Mpeg2Backing>, 2> anchors;
     std::vector<BackingAccess::Reservation> uses;
     uses.reserve(anchors.size());
@@ -158,41 +200,51 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
         if (!references[i])
             continue;
         anchors[i] = references[i]->backing_;
-        if (anchors[i]->owner != channel_.get() || anchors[i]->version != picture.version ||
+        if (anchors[i]->owner != channel_.get() || anchors[i]->version != version ||
             !references[i]->anchor_ || references[i]->poisoned() ||
             references[i]->layout.width != layout.width || references[i]->layout.height != layout.height)
-            throw std::invalid_argument("MPEG-2 anchor is not usable on this channel");
+            throw std::invalid_argument("MPEG anchor is not usable on this channel");
         if (i == 0 || anchors[i] != anchors[0])
             uses.push_back(anchors[i]->picture.pixels->access_.reserve());
     }
 
-    auto replacement = changes_sequence ? std::make_unique<Workspace>(device_, channel_, layout, picture.version) : nullptr;
+    auto replacement = changes_sequence ? std::make_unique<Workspace>(device_, channel_, layout, version) : nullptr;
     auto &work = replacement ? *replacement : *work_;
-    auto output = std::make_shared<Mpeg2Backing>(device_, channel_, layout, picture.version);
+    auto output = std::make_shared<Mpeg2Backing>(device_, channel_, layout, version);
     {
         const auto config = work.setup.pixels->map_cpu();
         std::copy(setup.begin(), setup.end(), config.data());
         std::fill_n(config.data() + setup.size(), page - setup.size(), std::byte{0});
         const auto coded = work.stream.pixels->map_cpu();
-        std::copy(stream.bytes.begin(), stream.bytes.end(), coded.data());
-        std::fill_n(coded.data() + stream.bytes.size(), page, std::byte{0});
-        const auto offsets = work.slices.pixels->map_cpu();
-        std::fill_n(offsets.data(), work.slices.pixels->size(), std::byte{0});
-        for (std::size_t i = 0; i < stream.offsets.size(); ++i)
+        std::copy(stream.begin(), stream.end(), coded.data());
+        std::fill_n(coded.data() + stream.size(), page, std::byte{0});
+    }
+    if (work.slices) {
+        const auto table = work.slices->pixels->map_cpu();
+        std::fill_n(table.data(), work.slices->pixels->size(), std::byte{0});
+        for (std::size_t i = 0; i < offsets.size(); ++i)
             for (unsigned byte = 0; byte < 4; ++byte)
-                offsets.data()[4 * i + byte] = static_cast<std::byte>(stream.offsets[i] >> (8 * byte));
+                table.data()[4 * i + byte] = static_cast<std::byte>(offsets[i] >> (8 * byte));
     }
     work.histogram.clear();
     work.status.clear();
 
-    Gather gather(47);
-    method(gather, 0x400, picture.version == MpegVersion::mpeg1 ? 0x2050 : 0x2051);
+    Gather gather(is_mpeg4 ? 53 : 47);
+    const unsigned codec = is_mpeg4 ? 4 : version == MpegVersion::mpeg1 ? 0 : 1;
+    method(gather, 0x400, 0x2050 | codec);
     method(gather, 0x40c, picture_index_);
-    method(gather, 0x200, 1);
+    method(gather, 0x200, is_mpeg4 ? 4 : 1);
     bind(gather, 0x404, work.setup.range());
     bind(gather, 0x408, work.stream.range());
-    bind(gather, 0x410, work.slices.range());
+    if (work.mpeg4) {
+        bind(gather, 0x414, work.mpeg4->colocated.range());
+        bind(gather, 0x418, work.mpeg4->history.range());
+    } else {
+        bind(gather, 0x410, work.slices->range());
+    }
     bind(gather, 0x420, work.histogram.range());
+    if (work.mpeg4)
+        bind(gather, 0x4b8, work.mpeg4->picture.range());
     bind(gather, 0x424, work.status.range());
     const auto bind_picture = [&](unsigned slot, const Mpeg2Backing &source) {
         const auto &map = source.picture.mapping;
@@ -201,7 +253,7 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
     };
     bind_picture(0, *output);
     bind_picture(1, anchors[0] ? *anchors[0] : *output);
-    bind_picture(2, anchors[1] ? *anchors[1] : anchors[0] ? *anchors[0] : *output);
+    bind_picture(2, anchors[1] ? *anchors[1] : !is_mpeg4 && anchors[0] ? *anchors[0] : *output);
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync_.id());
@@ -227,9 +279,9 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
     NvdecStatus report{};
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
-            throw std::system_error(errno, std::generic_category(), "submit NVDEC MPEG-2 picture");
+            throw std::system_error(errno, std::generic_category(), "submit NVDEC MPEG picture");
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
-            throw std::runtime_error("NVDEC MPEG-2 completion timed out");
+            throw std::runtime_error("NVDEC MPEG completion timed out");
         const auto status = work.status.pixels->map_cpu();
         report = NvdecStatus::read(status.data());
         report.require_writeback();
@@ -246,7 +298,7 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
         needs_intra_ = true;
         pending_.reset();
         work_.reset();
-        throw std::runtime_error("invalid NVDEC MPEG-2 status: macroblocks=" + std::to_string(report.macroblocks) +
+        throw std::runtime_error("invalid NVDEC MPEG status: macroblocks=" + std::to_string(report.macroblocks) +
                                  " mb_errors=" + std::to_string(report.macroblock_errors) +
                                  " error=" + std::to_string(report.error) +
                                  " slice_error=" + std::to_string(report.slice_error));

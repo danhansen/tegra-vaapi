@@ -357,8 +357,12 @@ mappings. The colocated and history backings are 20 KiB and 12 KiB.
 The setup gives 37 history units of 256 bytes and a 1 KiB scratch
 extent. The decoded, forward and backward picture slots use the same
 sector-stored pitch and plane split as the measured progressive MPEG-2
-case. Preserve opaque temporal state across pictures and stop reuse
-after ambiguous completion.
+case. For MPEG-4 bind the current picture to the unused backward slot
+on I and P pictures, as in the vendor trace. Preserve opaque temporal
+state across pictures and stop reuse after ambiguous completion.
+MPEG-4 shares the submission fencing, status validation, and immutable
+surface backings of the MPEG-1/2 path. Reference backings cannot cross
+codec boundaries.
 
 The current offline parser covers rectangular, progressive, coded I/P/B
 VOPs. Resynchronization, quantization mode, quarter-sample mode and

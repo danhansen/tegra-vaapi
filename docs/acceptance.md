@@ -131,9 +131,13 @@ For MPEG-4 Part 2, capture with the `--mpeg4` mode of
 `tools/capture-mpeg2-decode`. Keep the layer header in the elementary
 input passed to `tegra-mpeg4-setup`. Use
 `tools/check-mpeg2-reference.py --mpeg4` to compare the setup and VOP
-bytes with each fenced vendor record. The direct and VA tests must
-also check opaque workspace lifetimes, B-picture timing and ordering,
-and independent software output.
+bytes with each fenced vendor record. The direct probe is
+`tegra-mpeg4-setup --decode DRM_NODE INPUT.m4v`. Use its `--first`
+option with the submit guard to check the first set of bindings.
+Check actual output in display order, one decode and readback job per
+picture, and B-VOP prediction across an open GOP. Retain separate
+checks for the VA client and input features outside the two
+progressive qualification fixtures.
 
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
 to test unadvertised profiles without submitting engine work. The gate generates

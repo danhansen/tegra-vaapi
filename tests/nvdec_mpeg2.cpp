@@ -125,4 +125,39 @@ int main()
         rejects<std::invalid_argument>([&] { decoder.decode(p, stream, &small); });
     }
     CHECK(fake.empty());
+
+    {
+        NvdecMpeg2 decoder(fake.device());
+        Mpeg4Picture vop;
+        vop.width = 320;
+        vop.height = 240;
+        vop.time_bits = 5;
+        vop.intra.fill(16);
+        vop.non_intra.fill(16);
+        const std::array input{std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0xb6}, std::byte{0x22}};
+
+        const auto key = decoder.decode(vop, input.data(), input.size());
+        const auto key_mapping = fake.binding(current).mapping;
+        CHECK(fake.method_value(0x200) == 4 && fake.method_value(0x400) == 0x2054);
+        CHECK(fake.binding(forward).mapping == key_mapping && fake.binding(backward).mapping == key_mapping);
+        CHECK(fake.backing_size(0x414) == 20480 && fake.backing_size(0x418) == 12288);
+        CHECK(fake.backing_size(0x4b8) == 4096);
+        CHECK(fake.binding(0x418).permissions == DRM_TEGRA_CHANNEL_MAP_READ_WRITE);
+
+        fake.write_binding_byte(0x418, 0, std::byte{0x42});
+        vop.type = 1;
+        const auto future = decoder.decode(vop, input.data(), input.size(), &key);
+        const auto future_mapping = fake.binding(current).mapping;
+        CHECK(fake.binding(forward).mapping == key_mapping && fake.binding(backward).mapping == future_mapping);
+        CHECK(fake.read_binding(0x418, 1).front() == std::byte{0x42});
+
+        vop.type = 2;
+        vop.reference_distance = 2;
+        decoder.decode(vop, input.data(), input.size(), &key, &future);
+        CHECK(fake.binding(forward).mapping == key_mapping && fake.binding(backward).mapping == future_mapping);
+        fake.outcome = Outcome::no_status;
+        rejects<std::runtime_error>([&] { decoder.decode(vop, input.data(), input.size(), &key, &future); });
+        CHECK(fake.last_job_mapped() && key.poisoned() && future.poisoned());
+    }
+    CHECK(fake.empty());
 }

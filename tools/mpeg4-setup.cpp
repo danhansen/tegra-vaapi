@@ -1,10 +1,10 @@
-#include "nvdec_mpeg2_setup.hpp"
-#include "nvdec_mpeg4_setup.hpp"
+#include "mpeg-playback.hpp"
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -202,7 +202,8 @@ void write(const std::filesystem::path &path, const std::byte *data, std::size_t
         throw std::runtime_error("could not write " + path.string());
 }
 
-void replay(const std::vector<std::byte> &data, const std::filesystem::path &out)
+template<class Picture>
+void replay(const std::vector<std::byte> &data, std::size_t limit, Picture deliver)
 {
     std::vector<std::size_t> starts;
     for (std::size_t i = 0; i + 3 < data.size(); ++i)
@@ -228,11 +229,9 @@ void replay(const std::vector<std::byte> &data, const std::filesystem::path &out
             if (!layer)
                 throw std::invalid_argument("MPEG-4 VOP has no layer header");
             const auto picture = parse_picture(Bits(start + 4, size - 4), *layer, clock);
-            const auto stream = tegra::mpeg4_vop_stream(start, size);
-            const auto setup = tegra::mpeg4_progressive_setup(picture, stream.size(), (picture.width + 63) & ~63U);
-            const auto name = std::to_string(index++);
-            write(out / (name + ".setup"), setup.data(), setup.size());
-            write(out / (name + ".stream"), stream.data(), stream.size());
+            deliver(index++, picture, start, size);
+            if (index == limit)
+                return;
         } else if (code == 0xb1) {
             layer.reset();
             clock = {};
@@ -247,9 +246,13 @@ void replay(const std::vector<std::byte> &data, const std::filesystem::path &out
 int main(int argc, char **argv)
 {
     try {
-        if (argc != 3)
-            throw std::invalid_argument("usage: tegra-mpeg4-setup INPUT.m4v NEW_OUTPUT_DIRECTORY");
-        std::ifstream input(argv[1], std::ios::binary | std::ios::ate);
+        const bool decode = (argc == 4 || argc == 5) && std::string(argv[1]) == "--decode";
+        const bool first = decode && argc == 5 && std::string(argv[4]) == "--first";
+        if ((!decode && argc != 3) || (argc == 5 && !first))
+            throw std::invalid_argument("usage: tegra-mpeg4-setup INPUT.m4v NEW_OUTPUT_DIRECTORY | "
+                                        "--decode DRM_NODE INPUT.m4v [--first]");
+        const auto limit = first ? 1 : std::numeric_limits<std::size_t>::max();
+        std::ifstream input(argv[decode ? 3 : 1], std::ios::binary | std::ios::ate);
         const auto size = input.tellg();
         if (size <= 0 || size > 128 * 1024 * 1024)
             throw std::invalid_argument("invalid MPEG-4 reference input size");
@@ -257,9 +260,31 @@ int main(int argc, char **argv)
         input.seekg(0);
         if (!input.read(reinterpret_cast<char *>(data.data()), size))
             throw std::runtime_error("could not read MPEG-4 reference input");
-        if (!std::filesystem::create_directory(argv[2]))
-            throw std::invalid_argument("MPEG-4 output directory already exists");
-        replay(data, argv[2]);
+        if (decode) {
+            std::ifstream soc("/sys/devices/soc0/soc_id");
+            unsigned id = 0;
+            if (!(soc >> id) || id != 25)
+                throw std::runtime_error("this probe requires Tegra194");
+            tegra::tools::MpegPlayback playback(argv[2]);
+            replay(data, limit, [&](auto, const auto &picture, const auto *vop, auto size) {
+                playback.picture(picture.width, picture.height, picture.type + 1,
+                    [&](auto &decoder, auto forward, auto backward) {
+                        return decoder.decode(picture, vop, size, forward, backward);
+                    });
+            });
+            playback.drain("MPEG-4 Part 2");
+        } else {
+            const std::filesystem::path out(argv[2]);
+            if (!std::filesystem::create_directory(out))
+                throw std::invalid_argument("MPEG-4 output directory already exists");
+            replay(data, limit, [&](auto index, const auto &picture, const auto *vop, auto size) {
+                const auto stream = tegra::mpeg4_vop_stream(vop, size);
+                const auto setup = tegra::mpeg4_progressive_setup(picture, stream.size(), (picture.width + 63) & ~63U);
+                const auto name = std::to_string(index);
+                write(out / (name + ".setup"), setup.data(), setup.size());
+                write(out / (name + ".stream"), stream.data(), stream.size());
+            });
+        }
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nvdec_mpeg2_setup.hpp"
+#include "nvdec_mpeg4_setup.hpp"
 #include "vic.hpp"
 
 namespace tegra {
@@ -38,8 +39,14 @@ public:
     // A B picture needs both anchors, in display order.
     Mpeg2Decoded decode(const Mpeg2Picture &picture, const Mpeg2SliceStream &stream,
                         const Mpeg2Decoded *forward = nullptr, const Mpeg2Decoded *backward = nullptr);
+    Mpeg2Decoded decode(const Mpeg4Picture &picture, const std::byte *vop, std::size_t vop_size,
+                        const Mpeg2Decoded *forward = nullptr, const Mpeg2Decoded *backward = nullptr);
 
 private:
+    Mpeg2Decoded submit_picture(MpegVersion version, unsigned type, const BlockLinear420 &layout,
+                                const Mpeg2FirmwareSetup &setup, const std::vector<std::byte> &stream,
+                                const std::vector<std::uint32_t> &offsets,
+                                const std::array<const Mpeg2Decoded *, 2> &references);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;

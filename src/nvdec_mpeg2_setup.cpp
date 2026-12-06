@@ -55,7 +55,8 @@ bool valid_motion(const Mpeg2Picture &picture)
         return !picture.full_pel[0] && !picture.full_pel[1] &&
             std::all_of(codes.begin(), codes.end(), [](unsigned code) { return code >= 1 && code <= 15; });
 
-    return !picture.intra_dc_precision && !picture.concealment_motion_vectors &&
+    return picture.version == MpegVersion::mpeg1 &&
+        !picture.intra_dc_precision && !picture.concealment_motion_vectors &&
         !picture.intra_vlc_format && !picture.alternate_scan && !picture.q_scale_type &&
         !picture.top_field_first &&
         std::all_of(codes.begin(), codes.end(), [](unsigned code) { return code <= 7; }) &&

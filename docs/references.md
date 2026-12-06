@@ -1140,3 +1140,29 @@ B-picture reference distances, quantization matrices and the
 `asp-comparison.json` record hashes per firmware job. The 19 host
 tests passed. Native command submission and VA translation are
 still separate work.
+
+### Direct Xavier MPEG-4 Part 2 qualification
+
+`mpeg4-transport-20261206T032725Z/` retains the ARM binaries and
+guarded and live transport traces. The first native commands for
+Simple and Advanced Simple each match the vendor's 53 gather
+words and 13 relocation bindings after normalizing addresses and
+syncpoint IDs. The guards withheld submission and post-submit
+status. The captured setup and coded bytes matched exactly.
+
+After enabling submission for isolated fixture runs, all 12
+Simple and all 12 Advanced Simple pictures matched the vendor
+NV12 output byte for byte in display order. Each fixture shows
+12 NVDEC and 12 VIC jobs. The native setup and stream replay
+checks also pass on every submitted frame. The temporal fixture
+covers B pictures using both the preceding P and new I anchors
+across an open GOP. The kernel logs had no new entries.
+
+The MPEG-4 path retains its colocated, history and picture scratch
+allocations across submissions. The host test confirms state
+retention, the different MPEG-4 unused backward slot, and mapping
+retention when no firmware status is written. All 19 host tests
+passed. The MPEG-1 and both MPEG-2 VA regression fixtures retain
+their previous output exactly. The native MPEG-4 gate covers
+progressive 320×240 input and the tested matrix and motion modes.
+VA-API translation and wider feature coverage remain open.
