@@ -2900,8 +2900,52 @@ eight pictures with the requested index. All libva
 reconstructions match software exactly. A separate Q index
 255 run checks filter level 63 in the firmware and headers.
 The established Q index 80 cases and all 22 host tests pass.
-CBR and VBR in the independent driver still require a host
-controller. Upstream libvpx v1.17.0 exposes both modes in
-its real-time VP9 controller, with post-encode byte-count
-feedback through `libvpxrc.a`.
+Upstream libvpx v1.17.0 exposes both modes in its real-time
+VP9 controller, with post-encode byte-count feedback through
+`libvpxrc.a`.
 [libvpx real-time VP9 controller](https://github.com/webmproject/libvpx/blob/v1.17.0/vp9/ratectrl_rtc.cc)
+
+### VP9 software rate control
+
+The worker owns one libvpx RTC controller per VP9 encode
+session. It selects the Q index and filter level before the
+native CQP submission, then receives the byte count of the
+completed access unit. The controller state survives key
+pictures and is recreated after explicit reset, configuration
+change or failed encode. Stock FFmpeg's requested loop
+filter sharpness is written to both firmware and the emitted
+header.
+
+Configure with `TEGRA_VPX_SOURCE_DIR` and
+`TEGRA_VPX_BUILD_DIR` pointing to the matching source and
+PIC static archives. The tested tag is libvpx v1.17.0,
+commit `6df3ec34557879fff673706f4a1d9fbd0f3a6f0e`.
+Build it with `--enable-pic --enable-static --disable-shared
+--disable-vp8 --disable-vp9-decoder --disable-examples
+--disable-tools --disable-docs --disable-unit-tests`.
+The archive targets are `libvpx.a libvpxrc.a`. The host
+build uses `--target=generic-gnu`, and the ARM cross-build
+uses `--target=arm64-linux-gcc` with the pinned cross GCC
+and G++ 13. Both archive builds are under
+`~/Projects/build-scratch/tegra-vp9-libvpx-1.17.0` on bunnybox.
+
+The 320×240 results in `vp9-rate-20261206/sharpness/`
+decode all 480 pictures per case. CBR averages 509,834 bit/s
+against 500,000 and VBR averages 301,270 bit/s against
+300,000. Q indices vary from 18 to 172 in CBR and 35 to
+186 in VBR. The quantizers signalled in the stream match
+the fenced firmware submissions. The blocked and live
+tests log no media faults. The capability audit exposes
+CQP, CBR and VBR with the controller, and CQP for a build
+without it. All 22 host tests pass in both configurations.
+
+The 3840×2160 runs in `vp9-rate-20261206/4k/` pass at
+30 fps over 240 pictures per mode. CBR averages 12,610,121
+bit/s against 12,000,000 and VBR averages 5,298,632 bit/s
+against 6,000,000. The firmware and emitted headers agree
+on each Q index, filter level and sharpness. All pictures
+decode independently at the requested extent and no new
+media faults appear. These runs check average bitrate on the
+test input. Short-window peak enforcement, dynamic control
+changes and concurrent rate-controlled sessions have separate
+acceptance requirements.

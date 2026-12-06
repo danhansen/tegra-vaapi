@@ -4,11 +4,25 @@ project(tegra_vaapi LANGUAGES C CXX)
 include(CTest)
 find_package(Threads REQUIRED)
 
-add_library(tegra_transport STATIC src/drm.cpp src/gem.cpp src/vic.cpp src/h264_headers.cpp src/h264_packed.cpp src/h264_stream.cpp src/hevc_slice.cpp src/vp8_header.cpp src/nvdec_mpeg2_setup.cpp src/nvdec_mpeg2.cpp src/nvdec_mpeg4_setup.cpp src/nvdec_vc1_setup.cpp src/nvdec_vp8_setup.cpp src/nvdec_vp8.cpp src/vp9_header.cpp src/vp9_probability.cpp src/h264_slots.cpp src/nvdec_h264.cpp src/nvdec_hevc.cpp src/nvdec_vp9.cpp src/nvenc_h264.cpp src/nvenc_hevc.cpp src/nvenc_vp9.cpp src/nvjpg_encode_setup.cpp src/nvjpg_encode.cpp src/jpeg_decode.cpp src/nvjpg_decode.cpp)
+add_library(tegra_transport STATIC src/drm.cpp src/gem.cpp src/vic.cpp src/h264_headers.cpp src/h264_packed.cpp src/h264_stream.cpp src/hevc_slice.cpp src/vp8_header.cpp src/nvdec_mpeg2_setup.cpp src/nvdec_mpeg2.cpp src/nvdec_mpeg4_setup.cpp src/nvdec_vc1_setup.cpp src/nvdec_vp8_setup.cpp src/nvdec_vp8.cpp src/vp9_header.cpp src/vp9_probability.cpp src/h264_slots.cpp src/nvdec_h264.cpp src/nvdec_hevc.cpp src/nvdec_vp9.cpp src/nvenc_h264.cpp src/nvenc_hevc.cpp src/nvenc_vp9.cpp src/vp9_rate_control.cpp src/nvjpg_encode_setup.cpp src/nvjpg_encode.cpp src/jpeg_decode.cpp src/nvjpg_decode.cpp)
 target_include_directories(tegra_transport PUBLIC src)
 target_compile_features(tegra_transport PUBLIC cxx_std_17)
 target_compile_options(tegra_transport PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(tegra_transport PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+set(TEGRA_VPX_SOURCE_DIR "" CACHE PATH "libvpx source with vp9/ratectrl_rtc.h")
+set(TEGRA_VPX_BUILD_DIR "" CACHE PATH "Matching PIC libvpxrc.a and libvpx.a build")
+if(TEGRA_VPX_SOURCE_DIR OR TEGRA_VPX_BUILD_DIR)
+  if(NOT EXISTS "${TEGRA_VPX_SOURCE_DIR}/vp9/ratectrl_rtc.h" OR
+     NOT EXISTS "${TEGRA_VPX_BUILD_DIR}/libvpxrc.a" OR NOT EXISTS "${TEGRA_VPX_BUILD_DIR}/libvpx.a")
+    message(FATAL_ERROR "Set both TEGRA_VPX_SOURCE_DIR and TEGRA_VPX_BUILD_DIR for VP9 rate control")
+  endif()
+  target_compile_definitions(tegra_transport PRIVATE TEGRA_VPX_RTC)
+  target_include_directories(tegra_transport SYSTEM PRIVATE "${TEGRA_VPX_SOURCE_DIR}")
+  target_link_libraries(tegra_transport PRIVATE "${TEGRA_VPX_BUILD_DIR}/libvpxrc.a"
+    "${TEGRA_VPX_BUILD_DIR}/libvpx.a" Threads::Threads m)
+endif()
+
 
 add_executable(tegra-probe tools/probe.cpp)
 target_link_libraries(tegra-probe PRIVATE tegra_transport)

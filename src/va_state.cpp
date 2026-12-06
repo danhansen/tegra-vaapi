@@ -606,10 +606,11 @@ VAStatus Display::enqueue_vp9_encode(Picture &picture)
         return VA_STATUS_ERROR_INVALID_BUFFER;
     if (coded->queued || coded->maps || coded->coded_waiters)
         return VA_STATUS_ERROR_SURFACE_BUSY;
-    const auto parameters = input.finish(*sequence);
+    auto &session = *picture.encode;
+    const auto parameters = input.finish(*sequence, session.rc_mode, picture.encode_frame_rate,
+                                         picture.encode_rate, picture.encode_hrd);
     const auto &source = *picture.destination;
     auto reconstructed = surfaces.lookup(p.reconstructed_frame);
-    auto &session = *picture.encode;
     const auto align64 = [](unsigned size) { return (size + 63) & ~63U; };
     if (source.layout.width != parameters.width || source.layout.height != parameters.height ||
         !reconstructed || reconstructed == picture.destination || reconstructed->format != source.format ||
@@ -632,6 +633,12 @@ VAStatus Display::enqueue_vp9_encode(Picture &picture)
                                Encode{picture.encode, coded, parameters, reference}});
     if (result == VA_STATUS_SUCCESS) {
         picture.vp9_encode_sequence = sequence;
+        if (input.frame_rate)
+            picture.encode_frame_rate = input.frame_rate;
+        if (input.rate_control)
+            picture.encode_rate = input.rate_control;
+        if (input.hrd)
+            picture.encode_hrd = input.hrd;
         session.scheduled_reference = reconstructed;
         session.reference_epoch = reconstructed->write_epoch;
         session.frame_num = parameters.key ? 0 : session.frame_num + 1;
@@ -1264,11 +1271,21 @@ void Display::process()
                         throw std::invalid_argument("VP9 encode session requires the previous reconstruction");
                     const auto &source = *job.source;
                     auto linear = linear_for_encode(source);
+                    Vp9RateControl::Picture controls{params.qindex, params.filter};
+                    if (params.rate) {
+                        if (!session.vp9_rate_control || session.needs_idr || params.reset_rate ||
+                            !session.vp9_rate_control->matches(params.width, params.height, *params.rate))
+                            session.vp9_rate_control = std::make_unique<Vp9RateControl>(params.width, params.height,
+                                                                                       *params.rate);
+                        controls = session.vp9_rate_control->start_picture(params.key);
+                    }
                     auto output = params.key
-                        ? session.vp9_encoder->encode_keyframe(vic_, linear, source.layout, params.filter, params.qindex)
-                        : session.vp9_encoder->encode_inter(vic_, linear, source.layout, params.filter, params.qindex);
+                        ? session.vp9_encoder->encode_keyframe(vic_, linear, source.layout, controls.filter, controls.qindex, params.sharpness)
+                        : session.vp9_encoder->encode_inter(vic_, linear, source.layout, controls.filter, controls.qindex, params.sharpness);
                     packet = std::move(output.packet);
-                    average_qp = params.qindex;
+                    average_qp = controls.qindex;
+                    if (params.rate)
+                        session.vp9_rate_control->finish_picture(params.key, packet.size());
                     session.vp9_encode_reference = output.luma;
                     tiled = TiledSurface{std::move(output.luma), output.layout};
                     tiled->vp9_encode_chroma = std::move(output.chroma);

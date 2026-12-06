@@ -29,13 +29,13 @@ public:
     static bool supports_extent(unsigned width, unsigned height);
 
     NvencVp9Picture encode_keyframe(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                    Nv12Layout source_layout, unsigned filter = 7, unsigned qindex = 80);
+                                    Nv12Layout source_layout, unsigned filter = 7, unsigned qindex = 80, unsigned sharpness = 0);
     NvencVp9Picture encode_inter(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                 Nv12Layout source_layout, unsigned filter = 11, unsigned qindex = 80);
+                                 Nv12Layout source_layout, unsigned filter = 11, unsigned qindex = 80, unsigned sharpness = 0);
 
 private:
     NvencVp9Picture encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                           Nv12Layout source_layout, unsigned filter, unsigned qindex, bool key);
+                           Nv12Layout source_layout, unsigned filter, unsigned qindex, unsigned sharpness, bool key);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::unique_ptr<Workspace> work_;

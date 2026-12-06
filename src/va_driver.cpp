@@ -370,7 +370,8 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
         }
         switch (type) {
         case VAConfigAttribRateControl:
-            return h264_profile(profile) || profile == VAProfileHEVCMain || profile == VAProfileHEVCMain10
+            return h264_profile(profile) || profile == VAProfileHEVCMain || profile == VAProfileHEVCMain10 ||
+                   (profile == VAProfileVP9Profile0 && Vp9RateControl::available())
                 ? VA_RC_CQP | VA_RC_CBR | VA_RC_VBR : VA_RC_CQP;
         case VAConfigAttribEncMaxRefFrames:
 #ifdef TEGRA_EXPERIMENTAL_HEVC_B

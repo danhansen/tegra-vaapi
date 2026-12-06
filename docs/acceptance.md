@@ -28,7 +28,7 @@ families** and all four listed encode families.
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. The experimental build verifies Main and High CQP B pictures through cropped and full 4K, and High B pictures at 4K60 in CBR and VBR. Lossless 4:4:4 has a separate geometry and codec gate. |
 | HEVC encode | Default I/P, experimental B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
-| VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. Other rate modes still need qualification. |
+| VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. CBR and VBR through 4K30 pass in builds linked with libvpx RTC. |
 
 MPEG-1, MPEG-2 and VC-1 have additional evidence outside the six
 decode families in this count. MPEG-2 Main uses the experimental
@@ -849,3 +849,13 @@ entry point via the libva client and stock FFmpeg. Rerun the
 320×240 fixture with `--qindex=24`, `--qindex=146` and
 `--qindex=255` to check firmware quantizer mapping and
 the exact Q index signalled in each picture.
+
+For VP9 bitrate control, configure the driver with matching
+PIC libvpx RTC archives and run `tools/check-vaapi-vp9-rate-control`
+with the paired SDK reference directory. Require independent
+playback, eight-picture GOPs, matching programmed and signalled
+Q indices, and average bitrate within 15% of the target.
+Audit the build without libvpx separately to verify that it
+offers CQP. Pass the 3840×2160 NV12 fixture as the final
+argument for 240 pictures at 30 fps. Test 12 Mbit/s CBR and
+6 Mbit/s VBR with a 12 Mbit/s peak.

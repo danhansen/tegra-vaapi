@@ -28,7 +28,7 @@ def read_ivf(path):
     return width, height, rate, scale, frames
 
 
-def read_jobs(path):
+def read_jobs(path, *, submission_order=False):
     bindings = {}
     channels = {}
     jobs = {}
@@ -69,8 +69,11 @@ def read_jobs(path):
                 if len(payload) != int(values["size"]):
                     raise ValueError(f"{path}: truncated {event} for submit {job_id}")
                 jobs[job_id]["payload"][event, int(values["method"], 0)] = payload
-    return {job["methods"][0x704]: job for job in jobs.values()
-            if job.get("engine") in (0x21, 0x22) and job["methods"].get(0x200) == 4}
+    encode_jobs = [job for job in jobs.values()
+                   if job.get("engine") in (0x21, 0x22) and job["methods"].get(0x200) == 4]
+    if submission_order:
+        return dict(enumerate(encode_jobs))
+    return {job["methods"][0x704]: job for job in encode_jobs}
 
 
 def summarize(path, parser):

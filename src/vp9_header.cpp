@@ -325,10 +325,10 @@ Vp9ReferenceGeometry vp9_reference_geometry(const Vp9Frame &frame)
 }
 
 static std::vector<std::byte> xavier_frame(bool key, unsigned width, unsigned height, unsigned qindex,
-                                           unsigned filter, const std::vector<std::byte> &tile)
+                                           unsigned filter, const std::vector<std::byte> &tile, unsigned sharpness)
 {
     if (!width || width > 4096 || !height || height > 65536 || !qindex || qindex > 255 ||
-        filter > 63 || tile.empty())
+        filter > 63 || sharpness > 7 || tile.empty())
         throw std::invalid_argument("invalid Xavier VP9 Profile 0 frame parameters");
     std::array<std::byte, 14> header{};
     unsigned offset = 0;
@@ -354,7 +354,8 @@ static std::vector<std::byte> xavier_frame(bool key, unsigned width, unsigned he
         put(0, 4); // No high-precision vectors. Fixed eight-tap interpolation.
     put(0, 2); // Frame context zero.
     put(filter, 6);
-    put(0, 4); // Sharpness zero, no loop-filter deltas.
+    put(sharpness, 3);
+    put(0, 1); // No loop-filter deltas.
     put(qindex, 8);
     put(0, 4); // No quantizer deltas or segmentation.
     if ((width + 63) / 64 >= 8)
@@ -377,15 +378,15 @@ static std::vector<std::byte> xavier_frame(bool key, unsigned width, unsigned he
 }
 
 std::vector<std::byte> vp9_xavier_key_frame(unsigned width, unsigned height, unsigned qindex,
-                                           unsigned filter, const std::vector<std::byte> &tile)
+                                           unsigned filter, const std::vector<std::byte> &tile, unsigned sharpness)
 {
-    return xavier_frame(true, width, height, qindex, filter, tile);
+    return xavier_frame(true, width, height, qindex, filter, tile, sharpness);
 }
 
 std::vector<std::byte> vp9_xavier_inter_frame(unsigned width, unsigned height, unsigned qindex,
-                                             unsigned filter, const std::vector<std::byte> &tile)
+                                             unsigned filter, const std::vector<std::byte> &tile, unsigned sharpness)
 {
-    return xavier_frame(false, width, height, qindex, filter, tile);
+    return xavier_frame(false, width, height, qindex, filter, tile, sharpness);
 }
 
 }  // namespace tegra

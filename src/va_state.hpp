@@ -152,6 +152,7 @@ struct EncodeSession {
     std::unique_ptr<NvencH264> encoder;
     std::unique_ptr<NvencHevc> hevc_encoder;
     std::unique_ptr<NvencVp9> vp9_encoder;
+    std::unique_ptr<Vp9RateControl> vp9_rate_control;
     std::weak_ptr<GemBuffer> vp9_encode_reference;
     std::shared_ptr<GemBuffer> encode_upload;
     unsigned hevc_level = 0;

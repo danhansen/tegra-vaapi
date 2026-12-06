@@ -70,8 +70,8 @@ Vp9ReferenceGeometry vp9_reference_geometry(const Vp9Frame &frame);
 // Assemble a visible, error-resilient Profile 0 keyframe from Xavier's
 // single-tile payload in the measured default-probability encode mode.
 std::vector<std::byte> vp9_xavier_key_frame(unsigned width, unsigned height, unsigned qindex,
-                                           unsigned filter, const std::vector<std::byte> &tile);
+                                           unsigned filter, const std::vector<std::byte> &tile, unsigned sharpness = 0);
 std::vector<std::byte> vp9_xavier_inter_frame(unsigned width, unsigned height, unsigned qindex,
-                                             unsigned filter, const std::vector<std::byte> &tile);
+                                             unsigned filter, const std::vector<std::byte> &tile, unsigned sharpness = 0);
 
 }  // namespace tegra
