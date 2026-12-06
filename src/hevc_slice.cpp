@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+#include <utility>
 
 namespace tegra {
 namespace {
@@ -60,28 +61,36 @@ private:
     unsigned byte_ = 0, bits_left_ = 0, position_ = 0, zeros_ = 0;
 };
 
-}  // namespace
+constexpr std::array start{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
+constexpr std::array another_nal{std::byte{0}, std::byte{0}, std::byte{1}};
 
-HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vector<HevcShortRef> &sps_refs,
-                          unsigned sps_count, unsigned extra_header_bits)
+HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::vector<HevcShortRef> &sps_refs,
+                      unsigned sps_count, unsigned extra_header_bits, unsigned ctb_count)
 {
-    constexpr std::array start{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
-    constexpr std::array another_nal{std::byte{0}, std::byte{0}, std::byte{1}};
-    if (annex_b.size() < 8 || annex_b.size() > 1572864 - 4096 ||
-        !std::equal(start.begin(), start.end(), annex_b.begin()) || annex_b[5] != std::byte{1} ||
-        std::search(annex_b.begin() + 6, annex_b.end(), another_nal.begin(), another_nal.end()) != annex_b.end())
+    if (end - begin < 8 || !std::equal(start.begin(), start.end(), begin) || begin[5] != std::byte{1} ||
+        std::search(begin + 6, end, another_nal.begin(), another_nal.end()) != end)
         throw std::invalid_argument("expected a single base-layer HEVC Annex B slice");
 
-    const auto nal = std::to_integer<unsigned>(annex_b[4]);
+    const auto nal = std::to_integer<unsigned>(begin[4]);
     const bool idr = nal == 0x26 || nal == 0x28;
     if (!idr && nal != 0 && nal != 2)
         throw std::invalid_argument("HEVC slice type outside IDR and ordinary predictive pictures");
-    Rbsp bits(annex_b.data() + 6, annex_b.data() + annex_b.size());
-    if (!bits.read(1))
-        throw std::invalid_argument("dependent or additional HEVC slice segments are unsupported");
+    Rbsp bits(begin + 6, end);
+    const bool first_segment = bits.read(1);
     if (idr)
         bits.read(1); // no_output_of_prior_pics_flag
     bits.ue(0); // PPS ID.
+    unsigned address = 0;
+    if (!first_segment) {
+        if (ctb_count < 2)
+            throw std::invalid_argument("unexpected additional HEVC slice");
+        unsigned address_bits = 0;
+        for (unsigned count = ctb_count - 1; count; count >>= 1)
+            ++address_bits;
+        address = bits.read(address_bits);
+        if (!address || address >= ctb_count)
+            throw std::invalid_argument("invalid HEVC slice segment address");
+    }
     if (extra_header_bits > 7)
         throw std::invalid_argument("invalid HEVC extra slice header length");
     if (extra_header_bits)
@@ -90,7 +99,7 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vec
     if ((type == HevcSliceType::i) != idr)
         throw std::invalid_argument("HEVC slice type contradicts the NAL type");
 
-    HevcSlice slice{type, idr, idr || nal == 2, 0, 0, {}};
+    HevcSlice slice{type, idr, idr || nal == 2, 0, 0, address, nal, {}};
     if (idr) {
         if (!bits.has_more_bytes())
             throw std::invalid_argument("HEVC IDR has no slice data");
@@ -125,6 +134,50 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vec
     if (!bits.has_more_bytes())
         throw std::invalid_argument("HEVC predictive picture has no slice data");
     return slice;
+}
+
+}  // namespace
+
+HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vector<HevcShortRef> &sps_refs,
+                          unsigned sps_count, unsigned extra_header_bits)
+{
+    if (annex_b.size() < 8 || annex_b.size() > hevc_max_access_unit_bytes)
+        throw std::invalid_argument("invalid HEVC slice extent");
+    return parse_slice(annex_b.data(), annex_b.data() + annex_b.size(), sps_refs, sps_count, extra_header_bits, 1);
+}
+
+std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &annex_b, unsigned ctb_count,
+                                            const std::vector<HevcShortRef> &sps_refs, unsigned sps_count,
+                                            unsigned extra_header_bits)
+{
+    if (annex_b.size() < 8 || annex_b.size() > hevc_max_access_unit_bytes || !ctb_count)
+        throw std::invalid_argument("invalid HEVC access-unit extent");
+    std::vector<HevcSlice> slices;
+    const auto *end = annex_b.data() + annex_b.size();
+    for (const auto *begin = annex_b.data(); begin != end;) {
+        if (end - begin < 8)
+            throw std::invalid_argument("truncated HEVC slice");
+        const auto *next = std::search(begin + 6, end, start.begin(), start.end());
+        auto slice = parse_slice(begin, next, sps_refs, sps_count, extra_header_bits, ctb_count);
+        if (slices.empty()) {
+            if (slice.segment_address)
+                throw std::invalid_argument("HEVC access unit does not start at the first CTB");
+        } else {
+            const auto &first = slices.front();
+            const auto same_ref = [](const auto &a, const auto &b) {
+                return a.delta_poc == b.delta_poc && a.used == b.used;
+            };
+            if (slice.segment_address <= slices.back().segment_address ||
+                slice.type != first.type || slice.nal_type != first.nal_type ||
+                slice.poc_lsb != first.poc_lsb || slice.skip_bits != first.skip_bits ||
+                !std::equal(first.short_term.begin(), first.short_term.end(), slice.short_term.begin(),
+                            slice.short_term.end(), same_ref))
+                throw std::invalid_argument("HEVC slices disagree on picture, reference set or order");
+        }
+        slices.push_back(std::move(slice));
+        begin = next;
+    }
+    return slices;
 }
 
 }  // namespace tegra

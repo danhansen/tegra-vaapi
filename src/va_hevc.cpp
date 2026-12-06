@@ -8,6 +8,8 @@
 namespace tegra::va {
 namespace {
 
+constexpr auto max_hevc_slices = (NvdecHevc::max_width / 32) * (NvdecHevc::max_coded_height / 32);
+
 template<class T>
 VAStatus read_record(std::optional<T> &field, unsigned size, const std::vector<std::byte> &bytes)
 {
@@ -40,26 +42,45 @@ VAStatus HevcInput::append(VABufferType type, unsigned element_size, const std::
         return VA_STATUS_SUCCESS;
     }
     case VASliceParameterBufferType: {
-        if (element_size != sizeof(VASliceParameterBufferHEVCExtension))
-            return read_record(slice, element_size, bytes);
-        std::optional<VASliceParameterBufferHEVCExtension> extension;
-        if (slice || !parameters ||
-            (parameters->bit_depth_luma_minus8 != 4 && parameters->pic_fields.bits.chroma_format_idc != 3) ||
-            read_record(extension, element_size, bytes) != VA_STATUS_SUCCESS ||
-            extension->rext.slice_ext_flags.value)
+        if (!parameters || !pending.empty() ||
+            (element_size != sizeof(VASliceParameterBufferHEVC) &&
+             element_size != sizeof(VASliceParameterBufferHEVCExtension)) ||
+            bytes.empty() || bytes.size() % element_size || bytes.size() / element_size > max_hevc_slices - slices.size())
             return VA_STATUS_ERROR_INVALID_PARAMETER;
-        slice = extension->base;
+        for (std::size_t offset = 0; offset < bytes.size(); offset += element_size) {
+            if (element_size == sizeof(VASliceParameterBufferHEVC)) {
+                pending.emplace_back();
+                std::memcpy(&pending.back(), bytes.data() + offset, element_size);
+                continue;
+            }
+            VASliceParameterBufferHEVCExtension extension{};
+            std::memcpy(&extension, bytes.data() + offset, element_size);
+            if ((parameters->bit_depth_luma_minus8 != 4 && parameters->pic_fields.bits.chroma_format_idc != 3) ||
+                extension.rext.slice_ext_flags.value)
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            pending.push_back(extension.base);
+        }
         return VA_STATUS_SUCCESS;
     }
-    case VASliceDataBufferType:
-        if (!slice || !stream.empty() || slice->slice_data_flag != VA_SLICE_DATA_FLAG_ALL ||
-            !slice->slice_data_size || slice->slice_data_offset > bytes.size() ||
-            slice->slice_data_size > bytes.size() - slice->slice_data_offset)
+    case VASliceDataBufferType: {
+        if (pending.empty())
             return VA_STATUS_ERROR_INVALID_PARAMETER;
-        stream = {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
-        stream.insert(stream.end(), bytes.begin() + slice->slice_data_offset,
-                      bytes.begin() + slice->slice_data_offset + slice->slice_data_size);
+        std::size_t previous_end = 0;
+        for (const auto &slice : pending) {
+            const auto offset = static_cast<std::size_t>(slice.slice_data_offset);
+            const auto size = static_cast<std::size_t>(slice.slice_data_size);
+            if (slice.slice_data_flag != VA_SLICE_DATA_FLAG_ALL || !size ||
+                offset < previous_end || offset > bytes.size() || size > bytes.size() - offset ||
+                size + 4 > hevc_max_access_unit_bytes - stream.size())
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            stream.insert(stream.end(), {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}});
+            stream.insert(stream.end(), bytes.begin() + offset, bytes.begin() + offset + size);
+            slices.push_back(slice);
+            previous_end = offset + size;
+        }
+        pending.clear();
         return VA_STATUS_SUCCESS;
+    }
     default:
         return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
     }
@@ -67,10 +88,9 @@ VAStatus HevcInput::append(VABufferType type, unsigned element_size, const std::
 
 HevcDecodeData HevcInput::finish(VASurfaceID destination) const
 {
-    if (!parameters || !slice || stream.empty())
+    if (!parameters || slices.empty() || !pending.empty() || stream.empty())
         throw std::invalid_argument("incomplete VA HEVC picture");
     const auto &p = *parameters;
-    const auto &s = *slice;
     const auto &f = p.pic_fields.bits;
     const auto &h = p.slice_parsing_fields.bits;
     const bool full_chroma = f.chroma_format_idc == 3;
@@ -90,7 +110,27 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
             std::int64_t(ref->pic_order_cnt) + 1 == p.CurrPic.pic_order_cnt)
             sps_refs.push_back({-1, true});
     }
-    const auto nal = parse_hevc_slice(stream, sps_refs, p.num_short_term_ref_pic_sets, p.num_extra_slice_header_bits);
+    const auto log2_ctb = 3U + p.log2_min_luma_coding_block_size_minus3 + p.log2_diff_max_min_luma_coding_block_size;
+    if (log2_ctb != 5 && log2_ctb != 6)
+        throw std::invalid_argument("unsupported VA HEVC coding block size");
+    const auto ctb = 1U << log2_ctb;
+    const auto columns = (p.pic_width_in_luma_samples + ctb - 1) / ctb;
+    const auto rows = (p.pic_height_in_luma_samples + ctb - 1) / ctb;
+    const auto coded_slices = parse_hevc_access_unit(stream, columns * rows, sps_refs,
+                                                     p.num_short_term_ref_pic_sets, p.num_extra_slice_header_bits);
+    if (coded_slices.size() != slices.size())
+        throw std::invalid_argument("HEVC slice data contains unexpected extra NAL units");
+    const auto &nal = coded_slices.front();
+    for (std::size_t i = 0; i < slices.size(); ++i) {
+        const auto &slice = slices[i];
+        const auto &flags = slice.LongSliceFlags.fields;
+        if (bool(flags.LastSliceOfPic) != (i + 1 == slices.size()) || flags.dependent_slice_segment_flag ||
+            slice.slice_segment_address != coded_slices[i].segment_address || slice.slice_data_byte_offset < 2 ||
+            slice.slice_data_byte_offset >= slice.slice_data_size ||
+            slice.slice_data_num_emu_prevn_bytes >= slice.slice_data_size - slice.slice_data_byte_offset ||
+            flags.slice_type != static_cast<unsigned>(nal.type))
+            throw std::invalid_argument("HEVC VA slice metadata disagrees with the coded picture");
+    }
     constexpr unsigned unsupported_reference = VA_PICTURE_HEVC_INVALID | VA_PICTURE_HEVC_FIELD_PIC |
                                                VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE;
     if (p.CurrPic.picture_id != destination || p.CurrPic.flags & unsupported_reference ||
@@ -110,12 +150,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         p.num_short_term_ref_pic_sets > 1 || p.num_long_term_ref_pic_sps ||
         p.log2_max_pic_order_cnt_lsb_minus4 != 4 ||
         p.pps_cb_qp_offset || p.pps_cr_qp_offset || p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
-        !s.LongSliceFlags.fields.LastSliceOfPic || s.LongSliceFlags.fields.dependent_slice_segment_flag ||
-        s.slice_segment_address || s.slice_data_byte_offset < 2 ||
-        s.slice_data_byte_offset >= s.slice_data_size ||
-        s.slice_data_num_emu_prevn_bytes >= s.slice_data_size - s.slice_data_byte_offset ||
         p.st_rps_bits != (nal.idr ? 0 : nal.skip_bits - 9) ||
-        s.LongSliceFlags.fields.slice_type != static_cast<unsigned>(nal.type) ||
         (h.IdrPicFlag != 0) != nal.idr || (h.RapPicFlag != 0) != nal.idr)
         throw std::invalid_argument("VA picture is outside the qualified HEVC path");
 
@@ -187,16 +222,18 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         auto l1 = after;
         l0.insert(l0.end(), after.begin(), after.end());
         l1.insert(l1.end(), before.begin(), before.end());
-        const auto check_list = [&](unsigned list, unsigned active, const std::vector<unsigned> &expected) {
+        const auto check_list = [&](const auto &slice, unsigned list, unsigned active, const std::vector<unsigned> &expected) {
             if (active > 15 || expected.empty())
                 throw std::invalid_argument("invalid HEVC active reference list extent");
             for (unsigned n = 0; n < active; ++n)
-                if (s.RefPicList[list][n] != expected[n % expected.size()])
+                if (slice.RefPicList[list][n] != expected[n % expected.size()])
                     throw std::invalid_argument("HEVC VA reference ordering differs from the bitstream RPS");
         };
-        check_list(0, 1U + s.num_ref_idx_l0_active_minus1, l0);
-        if (nal.type == HevcSliceType::b)
-            check_list(1, 1U + s.num_ref_idx_l1_active_minus1, l1);
+        for (const auto &slice : slices) {
+            check_list(slice, 0, 1U + slice.num_ref_idx_l0_active_minus1, l0);
+            if (nal.type == HevcSliceType::b)
+                check_list(slice, 1, 1U + slice.num_ref_idx_l1_active_minus1, l1);
+        }
     }
     result.stream = stream;
     return result;

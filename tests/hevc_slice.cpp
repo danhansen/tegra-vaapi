@@ -58,4 +58,27 @@ int main()
     invalid(embedded_nal);
     invalid({std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}, std::byte{2}, std::byte{1},
              std::byte{0xc0}, std::byte{0}, std::byte{0}, std::byte{2}, std::byte{0x80}});
+
+    using std::byte;
+    const std::vector first_idr{byte{0}, byte{0}, byte{0}, byte{1}, byte{0x28}, byte{1},
+                                byte{0xac}, byte{0x80}};
+    const std::vector second_idr{byte{0}, byte{0}, byte{0}, byte{1}, byte{0x28}, byte{1},
+                                 byte{0x2b}, byte{0x80}};
+    auto access_unit = first_idr;
+    access_unit.insert(access_unit.end(), second_idr.begin(), second_idr.end());
+    const auto slices = tegra::parse_hevc_access_unit(access_unit, 4, {}, 0, 0);
+    CHECK(slices.size() == 2 && slices.front().idr && slices.back().idr &&
+          slices.front().segment_address == 0 && slices.back().segment_address == 1);
+    const auto reject_access_unit = [](const auto &unit) {
+        try {
+            tegra::parse_hevc_access_unit(unit, 4, {}, 0, 0);
+            std::abort();
+        } catch (const std::invalid_argument &) {}
+    };
+    auto mismatched_nal = access_unit;
+    mismatched_nal[first_idr.size() + 4] = byte{0x26};
+    reject_access_unit(mismatched_nal);
+    reject_access_unit(second_idr);
+    access_unit.insert(access_unit.end(), second_idr.begin(), second_idr.end());
+    reject_access_unit(access_unit);
 }

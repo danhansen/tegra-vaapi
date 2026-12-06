@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR HEVC_FFMPEG_WITH_SHOWINFO OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+native=("$ffmpeg" -nostdin -hide_banner -nostats -v verbose -xerror -threads 1 -r 24)
+hardware=("${native[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -f hevc -c:v hevc)
+observe=(env LD_PRELOAD="$observer" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_HEVC_SETUP=1)
+output=(-an -fps_mode passthrough -noautoscale -c:v wrapped_avframe -f null -)
+if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+    "${observe[@]}" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
+    "${hardware[@]}" -i "$fixtures/8-2-transitions.hevc" -frames:v 1 \
+    -vf hwdownload,format=nv12 "${output[@]}" > "$out/guard.log" 2>&1; then
+    printf 'Two-slice HEVC unexpectedly completed a guarded decode\n' >&2
+    exit 1
+fi
+grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+
+for row in '8 nv12' '10 p010le'; do
+    read -r depth format <<< "$row"
+    stem="$out/$depth"
+    sha256sum "$fixtures/$depth-2-transitions.hevc" "$fixtures/$depth-2-"{0,1,2,3}.hevc \
+        >> "$out/manifest.txt"
+    timeout -k 2 35 "${observe[@]}" TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" \
+        "${hardware[@]}" -i "$fixtures/$depth-2-transitions.hevc" -vf "hwdownload,format=$format,showinfo" \
+        "${output[@]}" > "$stem.va.log" 2>&1
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 48
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 48
+    for row in 'vaEndPicture ret = VA_STATUS_SUCCESS 48' \
+        'slice_segment_address = 96' 'vaCreateContext ret = VA_STATUS_SUCCESS 4'; do
+        marker=${row% *}
+        count=${row##* }
+        test "$(grep -ahc "$marker" "$stem.va".* | awk '{sum += $1} END {print sum}')" -eq "$count"
+    done
+    for part in 0 1 2 3; do
+        # Decode each software GOP separately. One software filter
+        # graph can lock its matrix/range to the initial output.
+        "${native[@]}" -f hevc -c:v hevc -i "$fixtures/$depth-2-$part.hevc" -vf "format=$format,showinfo" \
+            "${output[@]}" > "$stem.$part.software.log" 2>&1
+    done
+
+    python3 -I -B - "$stem" "$format" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+stem, pixel_format = sys.argv[1:]
+
+
+def frames(path):
+    log = Path(path).read_text()
+    picture = re.findall(
+        r'pts:\s*(\d+) pts_time:[^\n]+? fmt:(\w+) [^\n]+? s:(\d+x\d+) '
+        r'[^\n]+? type:(\w) checksum:(\w+) plane_checksum:\[([^\]]+)\]', log)
+    colors = re.findall(r'color_range:(\w+) color_space:(\w+)', log)
+    if len(picture) != len(colors):
+        raise ValueError(f'{path}: missing frame checksums or color metadata')
+    return [(int(row[0]), *row[1:], *color) for row, color in zip(picture, colors)]
+
+
+actual = frames(stem + '.va.log')
+expected = []
+for part, (geometry, color_range, matrix) in enumerate((
+    ('320x240', 'tv', 'smpte170m'), ('854x480', 'pc', 'bt709'),
+    ('854x480', 'tv', 'bt709'), ('320x240', 'pc', 'smpte170m'),
+)):
+    segment = frames(f'{stem}.{part}.software.log')
+    if len(segment) != 12 or {row[3] for row in segment} != {'I', 'P', 'B'}:
+        raise ValueError('expected a full reordered I/P/B segment')
+    for pts, fmt, size, kind, checksum, planes, color, space in segment:
+        if (fmt, size, color, space) != (pixel_format, geometry, color_range, matrix):
+            raise ValueError('software oracle does not have the intended visible format')
+        expected.append((pts + part * 12, fmt, size, kind, checksum, planes, color, space))
+if actual != expected:
+    raise ValueError(f'{stem}: VA picture order, samples or color metadata differ')
+PY
+    printf '%s-bit HEVC: 48 two-slice pictures and all three transitions matched software\n' "$depth"
+done

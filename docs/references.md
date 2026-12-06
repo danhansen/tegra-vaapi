@@ -1905,3 +1905,31 @@ NVENC jobs for HLS, and 0 NVDEC, 672 VIC and 336 NVENC jobs for
 progressive MP4. These results use the pinned Go-VOD candidate
 and an isolated loopback origin.
 [NVIDIA NVDEC codec architecture matrix](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-application-note/index.html)
+
+
+### HEVC independent slices and sequence transitions
+
+`hevc-transitions/` retains the initial failed upload, vendor
+gathers, x265 inputs, the native FFmpeg showinfo build and the
+two-slice acceptance output. NVIDIA's trace shows multiple
+NAL units in one coded buffer and no slice-offset table binding.
+The driver restores four-byte Annex B prefixes to the complete
+VA slice buffers and validates their order and common RPS.
+
+Main and Main10 each passed four 12-picture closed GOPs with
+I/P/B reorder, multiple active references and two slices per
+picture. Across the combined 96 frames, the stream stepped
+from 320×240 limited SMPTE 170M to 854×480 full BT.709, then
+to limited range at that same size, and returned to 320×240
+full SMPTE 170M. Stock FFmpeg opened four VA contexts per
+stream, one at initial setup and one at each transition. Each
+picture had one completed NVDEC job and one VIC readback.
+The pre-conversion frame checksums and metadata match separate
+native software decodes of all eight GOPs.
+
+In the initial combined software comparison, the downstream
+software scaler inherited the first output's range and matrix,
+changing sample values at the transitions. Reading showinfo
+before downstream conversion and isolating each software GOP
+keeps the reference in its signaled color space.
+[NVIDIA sequence reconfiguration documentation](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvdec-video-decoder-api-prog-guide/index.html)

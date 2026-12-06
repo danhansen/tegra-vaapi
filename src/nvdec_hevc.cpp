@@ -215,8 +215,12 @@ HevcDecoded NvdecHevc::decode_idr(const HevcSequence &sequence, const std::vecto
 HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &picture,
                              const std::vector<std::byte> &annex_b)
 {
-    const auto slice = parse_hevc_slice(annex_b, sequence.sps_refs, sequence.sps_rps_count,
-                                        sequence.extra_header_bits);
+    if (sequence.max_cb != 5 && sequence.max_cb != 6)
+        throw std::invalid_argument("unsupported HEVC coding block size");
+    const auto ctb = 1U << sequence.max_cb;
+    const auto slices = parse_hevc_access_unit(annex_b, align(layout_.width, ctb) / ctb *
+        (align(layout_.height, ctb) / ctb), sequence.sps_refs, sequence.sps_rps_count, sequence.extra_header_bits);
+    const auto &slice = slices.front();
     validate(sequence, picture, slice);
     if (sequence.depth != depth_ || sequence.width != layout_.width || sequence.height != layout_.height ||
         sequence.chroma_format != (layout_444_ ? 3U : 1U))

@@ -176,6 +176,17 @@ the dependent surfaces.
 
 The first HEVC transport uses one dedicated decode context and retains a common filter object and 17 colocated-motion slots. The filter offsets refer to one address space and must be checked with their complete spans. Publish output only after the HEVC-specific counters and firmware status pass. A failed or ambiguous submission prevents this session from reusing scratch. The validated P010 NVDEC and VIC bindings distinguish the firmware stride in samples from the byte extent of the GEM planes.
 
+For HEVC, retain the VA slice parameters and complete NAL payloads
+until EndPicture. Check monotonic CTB start addresses, the final
+slice flag, a common NAL type and identical reference-picture
+sets across the independent slices. The firmware parses the
+Annex B boundaries itself. Submit one contiguous access unit
+and one decode job per picture, with no separate slice-offset
+buffer. FFmpeg replaces its VA context when a new sequence needs
+different geometry or color properties. Keep each context's
+reference generations separate and return visible samples with
+the frame's original range metadata.
+
 For inter pictures, assign stable hardware slots to retained decoded pictures and their matching colocated-motion data. Resolve each VA reference list through its `ReferenceFrames` record and the committed hardware slot. Do not use a VA list index as a hardware slot. Preserve per-picture POC and snapshot all referenced backing generations while queueing. Resolve valid fallback bindings for unused firmware slots from measured behavior. Track the RPS bit span in the escaped input separately from the VA slice-data byte offset and emulation-prevention count. The Main/Main10 capture shows that the driver-parsed HEVC skip field is zero on the first IDR and nonzero on inter pictures. The validation gate for VA capability advertisement must include regular P/B playback, coded/reference order, and native Main10 readback. [Tegra HEVC parser and RPS submission reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328564.html)
 
 ## VP9 segmentation map ownership

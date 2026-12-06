@@ -16,7 +16,7 @@ struct HevcDecodeData {
 
 struct HevcInput {
     std::optional<VAPictureParameterBufferHEVC> parameters;
-    std::optional<VASliceParameterBufferHEVC> slice;
+    std::vector<VASliceParameterBufferHEVC> pending, slices;
     std::vector<std::byte> stream;
 
     VAStatus append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes);

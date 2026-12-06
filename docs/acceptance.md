@@ -152,6 +152,21 @@ for Advanced, exact NVIDIA OMX for Main, and no extra output
 or loss of presentation order. The host transport test must
 reject supplying the decoded BI picture as a later P anchor.
 
+Use `tools/check-vaapi-hevc-transitions` for independent HEVC
+slices and sequence transitions. Encode four closed twelve-frame
+GOPs for each of Main and Main10. Use 24 Hz `testsrc2` and
+x265 parameters `keyint=12:min-keyint=12:scenecut=0:open-gop=0:
+bframes=2:b-adapt=0:ref=3:slices=2:repeat-headers=1:qp=4:sao=0:
+deblock=0:amp=0:tskip=0:weightb=0`. Set visible geometry,
+range and matrix to 320×240 limited SMPTE 170M, 854×480 full
+BT.709, 854×480 limited BT.709, and 320×240 full SMPTE 170M.
+Preserve each elemental GOP and concatenate them in that order.
+Require two VA slices per picture, four contexts, and exactly
+48 NVDEC and VIC jobs for each stream. Compare the downloaded
+frames' plane checksums, timestamps, visible geometry, pixel
+type and range/matrix with four separate native software
+decodes. Take checksums before downstream color conversion.
+
 Use `tools/check-vaapi-hevc-base-view` with the two-layer 1280×720
 MV-HEVC Annex B fixture. Keep the views distinct in the native
 software oracle. Require the base view to reach a blocked gather,

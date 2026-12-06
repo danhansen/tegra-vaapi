@@ -15,14 +15,20 @@ struct HevcShortRef {
 struct HevcSlice {
     HevcSliceType type;
     bool idr, reference;
-    unsigned poc_lsb, skip_bits;
+    unsigned poc_lsb, skip_bits, segment_address, nal_type;
     std::vector<HevcShortRef> short_term;
 };
 
-// For one base-layer slice, PPS 0, and at most one SPS short-term set.
+constexpr std::size_t hevc_max_access_unit_bytes = 1572864 - 4096;
+
+// For base-layer slices, PPS 0, and at most one SPS short-term set.
 // Keep Annex B input escaped; only the parser consumes RBSP bytes.
 HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b,
                           const std::vector<HevcShortRef> &sps_refs = {}, unsigned sps_count = 0,
                           unsigned extra_header_bits = 0);
+
+std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &annex_b, unsigned ctb_count,
+                                            const std::vector<HevcShortRef> &sps_refs, unsigned sps_count,
+                                            unsigned extra_header_bits);
 
 }  // namespace tegra
