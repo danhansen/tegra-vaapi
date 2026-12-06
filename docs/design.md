@@ -277,6 +277,16 @@ generation and committed-slot checks. The metadata mutex serializes
 attachment and generation changes. The worker processes the queued
 pictures in order, including jobs admitted before detachment.
 
+For constant coded sizes, accept even widths from 320 through 3840
+and even heights from 240 through 2160. Allocate the tiled picture at
+the sample byte width rounded up to a 64-byte pitch. Align the luma
+allocation height to 128 rows and align the chroma offset to 128 KiB.
+The control and filter regions use height rounded to 64 rows. The tile
+table describes each tile's extent in raster order, using superblock
+boundaries derived from the VP9 header. The fixed-size geometry does
+not select a tile layout. Stock clients can request any VP9 tile grid
+within the supported extent.
+
 For the measured Profile 0 and 2 transitions between 1280×720 and 854×480,
 the firmware keeps the 1280×720 strides, chroma offsets and scratch
 capacity throughout the inter sequence. Program the coded width and

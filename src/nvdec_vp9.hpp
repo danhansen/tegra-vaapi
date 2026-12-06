@@ -43,6 +43,8 @@ private:
 // reference mapping, entropy contexts and previous-picture scratch.
 class NvdecVp9 {
 public:
+    static constexpr unsigned min_width = 320, min_height = 240;
+    static constexpr unsigned max_width = 3840, max_height = 2160;
     static constexpr std::size_t max_frame_bytes = 1572864 - 4096;
     static bool supports_extent(unsigned width, unsigned height);
 

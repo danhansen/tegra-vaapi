@@ -242,6 +242,15 @@ Run `tools/check-vaapi-vp9-config.py` against both builds, then
 using stock FFmpeg. The revised alternate-reference stream has 52
 coded jobs and 50 presentations at each depth. Its repeated-reference
 presentations must match software while adding zero NVDEC jobs.
+Generate the fixed-size VP9 matrix with `tools/generate-vp9-geometry-fixtures`
+and run `tools/check-vaapi-vp9-geometry` on Xavier. The matrix covers
+8-, 10-, and 12-bit readback through 3840×2160, even sizes near
+allocation boundaries, and tile grids up to eight columns and four
+rows. Require six correctly timed, SHA-256-matching frames and six
+NVDEC and VIC submits for each input. Confirm both tile dimensions in
+the VA trace. Compare the firmware pitches, chroma offsets, scratch
+offsets and tile shape records with matching NVIDIA captures.
+
 Run the segmented and intra-only cases after direct transport
 qualification. On controlled captures with `TEGRA_DRM_BUFFERS=1` and
 `TEGRA_DRM_VP9_SEGMENTS=1`, confirm the read and write segment backings

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 1 ]]; then
+    printf 'usage: %s NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+out=$(realpath -m -- "$1")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+ffmpeg -version > "$out/ffmpeg.version"
+cat > "$out/cases.txt" <<'CASES'
+320x242 8 0 0
+640x360 8 0 0
+854x478 10 1 0
+960x540 8 1 0
+1024x768 8 2 0
+1280x720 8 0 1
+1920x1080 8 0 0
+1920x1080 8 1 2
+1920x1080 8 2 0
+1920x1080 8 2 1
+1920x1080 10 2 0
+1920x1080 12 2 0
+3838x2158 8 3 0
+3840x2160 8 3 0
+3840x2160 10 3 0
+3840x2160 12 3 0
+3840x2160 12 3 2
+CASES
+while read -r size depth columns rows; do
+    case "$depth" in
+        8)  format=yuv420p; profile=0 ;;
+        10) format=yuv420p10le; profile=2 ;;
+        12) format=yuv420p12le; profile=2 ;;
+    esac
+    ffmpeg -nostdin -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24,format=$format" \
+        -an -c:v libvpx-vp9 -profile:v "$profile" -threads:v 1 -tile-columns "$columns" -tile-rows "$rows" \
+        -row-mt 0 -frame-parallel 1 -deadline realtime -cpu-used 6 -crf 35 -b:v 0 \
+        -g 6 -frames:v 6 -lag-in-frames 0 -auto-alt-ref 0 -f ivf "$out/$size-$depth-$columns-$rows.ivf"
+done < "$out/cases.txt"
+(cd "$out" && sha256sum ./*.ivf > inputs.sha256)

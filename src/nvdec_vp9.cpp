@@ -34,11 +34,9 @@ struct Geometry {
 
     explicit Geometry(const Vp9Frame &frame) : Geometry(frame.width, frame.height)
     {
-        const bool measured = (width == 320 && height == 240 && frame.tile_columns_log2 == 0) ||
-                              (width == 854 && height == 480 && frame.tile_columns_log2 == 1) ||
-                              (width == 1280 && height == 720 && frame.tile_columns_log2 == 2);
-        if (!measured || (frame.depth != 8 && frame.depth != 10 && frame.depth != 12) ||
-            frame.tile_rows_log2 || frame.uv_ac != frame.uv_dc)
+        if (!NvdecVp9::supports_extent(width, height) ||
+            (frame.depth != 8 && frame.depth != 10 && frame.depth != 12) ||
+            frame.uv_ac != frame.uv_dc)
             throw std::invalid_argument("VP9 picture outside the observed Xavier transport geometry");
     }
 
@@ -213,8 +211,9 @@ void Vp9Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destinatio
 
 bool NvdecVp9::supports_extent(unsigned width, unsigned height)
 {
-    return (width == 320 && height == 240) || (width == 854 && height == 480) ||
-           (width == 1280 && height == 720);
+    return width >= min_width && width <= max_width &&
+           height >= min_height && height <= max_height &&
+           width % 2 == 0 && height % 2 == 0;
 }
 
 struct NvdecVp9::Workspace {

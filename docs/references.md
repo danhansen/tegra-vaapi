@@ -2115,3 +2115,33 @@ the corresponding full-buffer controls. The unmodified FFmpeg
 client still passes the 8-bit resize regression.
 
 [libva VP9 slice parameters](https://intel.github.io/libva/structVASliceParameterBufferVP9.html) · [VA slice fragment ordering](https://github.com/intel/libva/blob/master/va/va.h)
+
+### VP9 fixed-resolution geometry through 4K
+
+`vp9-geometry/` retains the NVIDIA traces, regenerated IVF inputs,
+native setup replays and verified VA frame hashes. The 17 fixtures
+run from 320×242 to 3840×2160, include uneven superblock partitions,
+and cover one to eight columns and one to four rows. The range
+matches the documented 3840×2160 upper extent for Xavier NX VP9
+decode. The VA capability check reports even dimensions in the
+320–3840 and 240–2160 ranges. Context creation rejects values just
+outside these bounds and rejects odd dimensions. VP8 retains its
+previous capability bounds.
+
+Across all 102 NVIDIA submissions, the native setup replay matches
+the captured picture and reference dimensions, strides, tile extents,
+chroma relocations and scratch offsets. Some NVIDIA runs produce
+different visible samples, and some of the high-depth runs complete
+the expected hardware submissions without returning raw output.
+The comparison uses the independent software decode as its pixel
+oracle.
+
+Stock FFmpeg and the Tegra VA module return six frames for each
+fixture with exact software SHA-256 hashes and timestamps. Each
+case has six NVDEC and six VIC submits with no engine fault in
+the journal. That includes 12-bit 4K with eight columns and four
+rows. The segmented inter-resize regression also passes.
+All 20 host tests pass, and the generator reproduces all 17
+archived IVF inputs byte for byte.
+
+[NVIDIA Xavier NX video decode limits](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html)

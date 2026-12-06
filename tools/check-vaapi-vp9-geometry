@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$fixtures/cases.txt" "$fixtures"/*.ivf
+} > "$out/manifest.txt"
+
+common=("$ffmpeg" -nostdin -hide_banner -nostats -v info -xerror -threads 1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framehash)
+while read -r size depth columns rows; do
+    case "$depth" in
+        8)  format=nv12 ;;
+        10) format=p010le ;;
+        12) format=p012le ;;
+        *) exit 2 ;;
+    esac
+    sample="$size-$depth-$columns-$rows"
+    run="$out/$sample"
+    mkdir -m 700 -- "$run"
+    input="$fixtures/$sample.ivf"
+    hw=("${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi
+        -c:v vp9 -i "$input" -vf "hwdownload,format=$format")
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "${hw[@]}" -frames:v 1 -f null - > "$run/guard.log" 2>&1; then
+        printf '%s decoded with engine submissions blocked\n' "$sample" >&2
+        exit 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$run/guard.drm.log" || { tail -30 "$run/guard.log" >&2; exit 1; }
+    test "$("$tools/count-engine-submits" 0xf0 "$run/guard.drm.log")" -eq 0
+
+    journalctl -k -n 1 --show-cursor --no-pager > "$run/kernel.cursor"
+    cursor=$(sed -n 's/^-- cursor: //p' "$run/kernel.cursor")
+    test -n "$cursor"
+    result=0
+    timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/va.drm.log" LIBVA_TRACE="$run/va" \
+        "${hw[@]}" "${output[@]}" "$run/va.hash" > "$run/va.log" 2>&1 || result=$?
+    journalctl -k --after-cursor "$cursor" --no-pager > "$run/kernel.log"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then
+        cat "$run/kernel.log" >&2
+        exit 1
+    fi
+    if (( result != 0 )); then
+        tail -40 "$run/va.log" >&2
+        exit "$result"
+    fi
+
+    for engine in 0xf0 0x5d; do
+        test "$("$tools/count-engine-submits" "$engine" "$run/va.drm.log")" -eq 6
+    done
+    for marker in "log2_tile_columns = $columns" "log2_tile_rows = $rows" 'vaEndPicture ret = VA_STATUS_SUCCESS'; do
+        test "$(grep -ahc "$marker" "$run"/va.*.thd-* | awk '{n += $1} END {print n}')" -eq 6
+    done
+    "${common[@]}" -hwaccel none -c:v vp9 -i "$input" -vf "format=$format" \
+        "${output[@]}" "$run/software.hash" > "$run/software.log" 2>&1
+    grep -Fxq "#dimensions 0: $size" "$run/va.hash"
+    test "$(grep -c '^0,' "$run/va.hash")" -eq 6
+    cmp "$run/software.hash" "$run/va.hash"
+    printf '%s: 6 matching VP9 pictures\n' "$sample"
+done < "$fixtures/cases.txt"
