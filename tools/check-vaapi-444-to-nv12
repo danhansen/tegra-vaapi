@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES VENDOR_RESULTS NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+vendor=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" \
+    "$fixtures/"{8,10}.hevc "$vendor/"{8,10}.nv12 > "$out/manifest.sha256"
+
+python3 -I -B - "$out" <<'PY'
+from array import array
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+y = bytes(96 if x < 160 else 144 for x in range(320)) * 240
+u = bytes([48]) * 38400 + bytes([60]) * 38400
+v = bytes([176]) * 38400 + bytes([188]) * 38400
+pattern = y + u + v
+(out / "8.planar").write_bytes(pattern)
+(out / "10.planar").write_bytes(array("H", (sample << 2 for sample in pattern)).tobytes())
+PY
+
+run_traced() {
+    local stem=$1 cursor status=0
+    shift
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
+        "$@" > "$stem.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        return 1
+    fi
+    if (( status != 0 )); then tail -35 "$stem.log" >&2; fi
+    return "$status"
+}
+
+base=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1
+    -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra)
+scale=scale_vaapi=w=160:h=120:format=nv12,hwdownload,format=nv12
+for depth in 8 10; do
+    stem="$out/$depth"
+    planar=yuv444p
+    upload=yuv444p
+    if [[ $depth == 10 ]]; then planar=yuv444p10le; upload=xv30le; fi
+    convert=("${base[@]}" -f rawvideo -pixel_format "$planar" -video_size 320x240 -i "$stem.planar"
+        -an -frames:v 1 -vf "format=$upload,hwupload,$scale")
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "${convert[@]}" -f null - > "$stem.guard.log" 2>&1; then exit 1; fi
+    grep -q 'submit.return .*blocked=1' "$stem.guard.drm" || { tail -30 "$stem.guard.log" >&2; exit 1; }
+    test "$("$tools/count-engine-submits" 0x5d "$stem.guard.drm")" -eq 0
+    python3 -I -B - "$stem.guard.drm" "$depth" <<'PY'
+from pathlib import Path
+import struct
+import sys
+
+rows = Path(sys.argv[1]).read_text().splitlines()
+line, = (s for s in rows if " config.before " in s and "size=2960" in s and " data " in s)
+cfg = bytes.fromhex(line.split(" data ", 1)[1])
+fmt = lambda offset: struct.unpack_from("<I", cfg, offset)[0] & 127
+assert fmt(0x20) == 68 and fmt(0xd0) == (62 if sys.argv[2] == "8" else 76)
+PY
+    run_traced "$stem.pattern" "${convert[@]}" -c:v rawvideo -threads:v 1 -f rawvideo "$stem.pattern.nv12"
+    test "$("$tools/count-engine-submits" 0x5d "$stem.pattern.drm")" -eq 1
+    python3 -I -B - "$stem.pattern.nv12" "$vendor/$depth.nv12" <<'PY'
+from pathlib import Path
+import sys
+
+actual, expected = (Path(p).read_bytes() for p in sys.argv[1:])
+assert len(actual) == len(expected) == 28800
+for data in (actual, expected):
+    assert [data[y * 160 + x] for y in (4, 115) for x in (4, 154)] == [96, 144, 96, 144]
+    assert [tuple(data[19200+y*160+4:19200+y*160+6]) for y in (4, 55)] == [(48, 176), (60, 188)]
+if actual != expected:
+    raise ValueError("VIC conversion differs from the NVIDIA reference frame")
+print("VIC conversion matches the complete NVIDIA NV12 reference frame")
+PY
+    for mode in tiled linear; do
+        input=(-hwaccel vaapi -hwaccel_device tegra -hwaccel_output_format vaapi)
+        filters=$scale
+        nvdec=4
+        if [[ $mode == linear ]]; then
+            input=(-hwaccel none)
+            filters="format=$upload,hwupload,$scale"
+            nvdec=0
+        fi
+        name="$stem.$mode"
+        run_traced "$name" "${base[@]}" "${input[@]}" -c:v hevc -i "$fixtures/$depth.hevc" \
+            -an -vf "$filters" -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5 "$name.frames"
+        test "$(grep -c '^[0-9]' "$name.frames")" -eq 4
+        grep -Fxq '#dimensions 0: 160x120' "$name.frames"
+        test "$("$tools/count-engine-submits" 0xf0 "$name.drm")" -eq "$nvdec"
+        test "$("$tools/count-engine-submits" 0x5d "$name.drm")" -eq 4
+    done
+    cmp "$stem.tiled.frames" "$stem.linear.frames"
+    sha256sum "$stem.pattern.nv12" "$stem."*.frames >> "$out/manifest.sha256"
+    printf '%s-bit HEVC 4:4:4: four exact scaled NV12 frames across tiled and linear sources\n' "$depth"
+done

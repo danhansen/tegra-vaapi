@@ -881,6 +881,11 @@ Main and Main10 accept a coded extent through 7680×4352.
 The separate 4:4:4 and Main12 paths accept through 1920×1088.
 NV12 and P010 VA surfaces and image readbacks accept the larger
 extent. VA VPP processing is limited to 4096×4096.
+VIC can scale and convert NV24 or P410 to NV12 in one job.
+The decoder-backed path reads the tiled 4:4:4 planes directly,
+and the upload path reads their pitch-linear equivalents.
+Source UV pitch is expressed in pairs of samples at full luma
+height. The tested SDR operation preserves range and matrix.
 For scratch sizing, round each coded dimension up to 64. The
 motion slots and the first three filter regions use the full
 aligned dimensions. When that area exceeds 2,228,224 luma
@@ -892,7 +897,9 @@ applies and the filter-above overhead is 176 bytes per row.
 Both layouts preserve the writeback and fence checks.
 
 The HEVC decode setup carries the PPS disable-deblocking flag
-and the reference-list syntax flag for Main and Main10. Slice
+and the reference-list syntax flag for Main and Main10. The
+picture-level Cb and Cr quantizer offsets use separate signed
+bytes with a range of −12 to +12. Slice
 reference ordering is still checked against the default short-term
 lists. The NVENC-produced streams exercise the AMP, transform-skip,
 CABAC-init, and PPS fields together.

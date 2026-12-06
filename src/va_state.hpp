@@ -381,7 +381,7 @@ private:
 
     std::shared_ptr<GemBuffer> pad_444_source(const Surface &source, Linear444 coded,
                                                std::shared_ptr<GemBuffer> &staging);
-    std::shared_ptr<GemBuffer> linear_for_encode(const Surface &surface);
+    std::shared_ptr<GemBuffer> linear_pixels(const Surface &surface);
     std::shared_ptr<GemBuffer> pad_hevc_source(const Surface &source, Nv12Layout coded,
                                                 std::shared_ptr<GemBuffer> &staging);
     void detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuffer> &linear, Linear444 layout);

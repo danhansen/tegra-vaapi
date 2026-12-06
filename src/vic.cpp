@@ -567,6 +567,49 @@ static unsigned vic_444_format(Pixel444 format)
     return format == Pixel444::nv24 ? 62 : 76;
 }
 
+static Vic42Config config_444_to_nv12(Linear444 source, const Linear420View &destination,
+                                       VicRect crop, unsigned input_flags)
+{
+    if (crop.left > crop.right || crop.top > crop.bottom ||
+        crop.right >= source.width || crop.bottom >= source.height ||
+        (crop.left | crop.top | (crop.right + 1) | (crop.bottom + 1)) % 2)
+        throw std::invalid_argument("invalid VIC 4:4:4 source rectangle");
+    const auto &target = destination.layout;
+    const auto bytes = sample_bytes(source.format);
+    const auto chroma_pitch = destination.chroma ? destination.chroma_pitch : target.stride;
+    auto config = copy_config(crop, target.width, target.height);
+    // The vendor 4:4:4 selectors use the alternate VIC lane order for NV12 output.
+    write_le(config, 0x20, surface_geometry(nv21, target.width, target.height));
+    write_le(config, 0x28, output_planes(target.stride, target.height, chroma_pitch / 2, {}));
+    write_le(config, 0xd0, surface_geometry(vic_444_format(source.format) | input_flags,
+                                            source.width, source.height));
+    write_le(config, 0xd8, plane_geometry(source.stride / bytes, source.height,
+                                         source.chroma_stride / (2 * bytes), source.height));
+    return config;
+}
+
+void Vic42::blit_444_to_nv12(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
+                             Linear420View destination, VicRect source_region)
+{
+    const auto target = linear_planes(destination, Pixel420::nv12);
+    const auto config = config_444_to_nv12(source_layout, destination, source_region, 2U << 19);
+    submit(config, target, {std::move(source), source_layout.luma_size(), source_layout.chroma_size()});
+}
+
+void Vic42::blit_444_to_nv12(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
+                             BlockLinear444 source_layout, Linear420View destination, VicRect source_region)
+{
+    const auto target = linear_planes(destination, Pixel420::nv12);
+    const auto luma_size = source_layout.luma_size();
+    const auto chroma_size = source_layout.chroma_size(bool(chroma));
+    const Linear444 geometry{source_layout.width, source_layout.height, source_layout.stride,
+                              source_layout.chroma_stride, source_layout.format};
+    const auto config = config_444_to_nv12(geometry, destination, source_region,
+                                           block_linear | (source_layout.block_height << 15) | (2U << 19));
+    submit(config, target, {std::move(luma), luma_size, chroma_size, source_layout.uv_offset,
+                             DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT, std::move(chroma)});
+}
+
 void Vic42::tile_444(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
                      std::shared_ptr<GemBuffer> destination, BlockLinear444 destination_layout)
 {

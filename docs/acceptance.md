@@ -1079,6 +1079,20 @@ For each encode test use a software decoder to confirm independent playback, fra
   in the hardware run and zero in the software-decode control,
   672 VIC and 336 NVENC jobs in each, and identical decoded
   progressive AVC frames.
+- Capture NVIDIA VIC conversion from NV24 and P410 to NV12 with
+  `tools/nvbuf-vic-444-conversion.c`, built against the matching
+  Jetson SDK and run under the DRM observer. Use
+  `tools/check-vaapi-444-to-nv12` with those reference frames and
+  the qualified four-picture 320×240 HEVC 4:4:4 streams. Require
+  exact NV12 bytes from the vendor pattern comparison, one VIC
+  job per output and matching frames from tiled or linear input.
+- Generate 8-bit and 10-bit HEVC 4:4:4 input with
+  `tools/make-go-vod-hevc444-fixtures`. Run the Go-VOD loopback
+  gate for each and require hardware decode, resize and encode.
+  Each progressive trace must show 336 NVDEC, 672 VIC and 336
+  NVENC jobs. On the separate signed-offset fixture, require
+  Cb −5 and Cr +3 in the guarded setup bytes at 0x68 and exact
+  native software pixels for all 12 frames.
 - For HEVC Main12, package the cropped 1920×1088 Main12 fixture with
   `tools/make-go-vod-main12-fixture` and run `tools/check-go-vod-vaapi.py
   --drm-trace-only` against the resulting 1080p MP4. Require 48 frames in

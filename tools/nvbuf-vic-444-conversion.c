@@ -1,0 +1,99 @@
+/* Build with the NVIDIA SDK headers and libnvbufsurface/libnvbufsurftransform. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <nvbufsurface.h>
+#include <nvbufsurftransform.h>
+
+static void check(int ok, const char *step)
+{
+    if (!ok) {
+        fprintf(stderr, "%s failed\n", step);
+        exit(1);
+    }
+}
+
+static void fill(NvBufSurface *surface, unsigned bytes)
+{
+    surface->numFilled = 1;
+    check(NvBufSurfaceMap(surface, 0, -1, NVBUF_MAP_WRITE) == 0, "map source");
+    NvBufSurfaceParams *image = &surface->surfaceList[0];
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        unsigned char *base = image->mappedAddr.addr[plane];
+        const unsigned pitch = image->planeParams.pitch[plane];
+        const unsigned components = plane + 1;
+        check(base && pitch >= 320 * components * bytes, "source plane geometry");
+        for (unsigned y = 0; y < 240; ++y) {
+            for (unsigned x = 0; x < 320; ++x) {
+                for (unsigned c = 0; c < components; ++c) {
+                    const unsigned value = plane ? (c ? 176 : 48) + (y >= 120 ? 12 : 0)
+                                                 : (x >= 160 ? 144 : 96);
+                    unsigned char *pixel = base + y * pitch + (x * components + c) * bytes;
+                    if (bytes == 1)
+                        *pixel = value;
+                    else {
+                        const uint16_t sample = value << 8;
+                        memcpy(pixel, &sample, sizeof(sample));
+                    }
+                }
+            }
+        }
+    }
+    check(NvBufSurfaceSyncForDevice(surface, 0, -1) == 0, "sync source");
+    check(NvBufSurfaceUnMap(surface, 0, -1) == 0, "unmap source");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 3 || (strcmp(argv[1], "8") && strcmp(argv[1], "10"))) {
+        fprintf(stderr, "usage: %s 8|10 OUTPUT_NV12\n", argv[0]);
+        return 2;
+    }
+    const int ten_bit = !strcmp(argv[1], "10");
+    NvBufSurface *source = NULL, *destination = NULL;
+    NvBufSurfaceCreateParams input = {
+        .width = 320,
+        .height = 240,
+        .colorFormat = ten_bit ? NVBUF_COLOR_FORMAT_NV24_10LE : NVBUF_COLOR_FORMAT_NV24,
+        .layout = NVBUF_LAYOUT_PITCH,
+        .memType = NVBUF_MEM_SURFACE_ARRAY,
+    };
+    NvBufSurfaceCreateParams output = input;
+    output.width = 160;
+    output.height = 120;
+    output.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    check(NvBufSurfaceCreate(&source, 1, &input) == 0, "allocate source");
+    check(NvBufSurfaceCreate(&destination, 1, &output) == 0, "allocate destination");
+    fill(source, ten_bit ? 2 : 1);
+
+    NvBufSurfTransformConfigParams session = {.compute_mode = NvBufSurfTransformCompute_VIC};
+    check(NvBufSurfTransformSetSessionParams(&session) == NvBufSurfTransformError_Success, "select VIC");
+    NvBufSurfTransformParams params = {
+        .transform_flag = NVBUFSURF_TRANSFORM_FILTER,
+        .transform_filter = NvBufSurfTransformInter_Default,
+    };
+    const NvBufSurfTransform_Error status = NvBufSurfTransform(source, destination, &params);
+    printf("NvBufSurfTransform returned %d\n", status);
+    check(status == NvBufSurfTransformError_Success, "convert 4:4:4 to NV12");
+
+    destination->numFilled = 1;
+    FILE *raw = fopen(argv[2], "wb");
+    check(raw != NULL, "open output");
+    check(NvBufSurfaceMap(destination, 0, -1, NVBUF_MAP_READ) == 0, "map destination");
+    check(NvBufSurfaceSyncForCpu(destination, 0, -1) == 0, "sync destination");
+    NvBufSurfaceParams *image = &destination->surfaceList[0];
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        const unsigned char *base = image->mappedAddr.addr[plane];
+        const unsigned pitch = image->planeParams.pitch[plane];
+        check(base && pitch >= 160, "destination plane geometry");
+        for (unsigned y = 0; y < 120U / (plane + 1); ++y)
+            check(fwrite(base + y * pitch, 1, 160, raw) == 160, "write destination");
+    }
+    check(fclose(raw) == 0, "close output");
+    check(NvBufSurfaceUnMap(destination, 0, -1) == 0, "unmap destination");
+    check(NvBufSurfaceDestroy(destination) == 0, "destroy destination");
+    check(NvBufSurfaceDestroy(source) == 0, "destroy source");
+    return 0;
+}

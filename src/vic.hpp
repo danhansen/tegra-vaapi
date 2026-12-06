@@ -156,6 +156,11 @@ public:
                     BlockLinear444 source_layout, std::shared_ptr<GemBuffer> destination,
                     Linear444 destination_layout, std::optional<VicRect> source_region = std::nullopt);
 
+    void blit_444_to_nv12(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
+                          Linear420View destination, VicRect source_region);
+    void blit_444_to_nv12(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
+                          BlockLinear444 source_layout, Linear420View destination, VicRect source_region);
+
 private:
     void tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
               std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,

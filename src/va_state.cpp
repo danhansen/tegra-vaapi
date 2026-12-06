@@ -139,7 +139,7 @@ std::shared_ptr<GemBuffer> Display::store_native(const Surface &surface, const s
     return destination;
 }
 
-std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
+std::shared_ptr<GemBuffer> Display::linear_pixels(const Surface &surface)
 {
     if (surface.split) {
         auto linear = allocate(surface.layout);
@@ -168,7 +168,7 @@ std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
 std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12Layout coded,
                                                     std::shared_ptr<GemBuffer> &staging)
 {
-    auto linear = linear_for_encode(source);
+    auto linear = linear_pixels(source);
     const auto visible = source.layout;
     if (visible.width == coded.width && visible.height == coded.height && visible.stride == coded.stride &&
         !visible.luma_offset && !visible.chroma_offset)
@@ -212,7 +212,7 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
 std::shared_ptr<GemBuffer> Display::pad_444_source(const Surface &source, Linear444 coded,
                                                     std::shared_ptr<GemBuffer> &staging)
 {
-    auto linear = linear_for_encode(source);
+    auto linear = linear_pixels(source);
     const auto visible = source.linear_444();
     if (visible.width == coded.width && visible.height == coded.height &&
         visible.stride == coded.stride && visible.chroma_stride == coded.chroma_stride)
@@ -1332,7 +1332,7 @@ void Display::process()
                     auto &params = std::get<JpegEncodeParameters>(job.encode->parameters);
                     const auto &source = *job.source;
                     NvjpgEncoder encoder(device);
-                    packet = encoder.encode(linear_for_encode(source), source.layout, params.quant,
+                    packet = encoder.encode(linear_pixels(source), source.layout, params.quant,
                                             std::move(params.header));
                 } else if (job.encode &&
                            std::holds_alternative<Vp9EncodeParameters>(job.encode->parameters)) {
@@ -1345,7 +1345,7 @@ void Display::process()
                         encoded.reference->tiled->pixels != session.vp9_encode_reference.lock()))
                         throw std::invalid_argument("VP9 encode session requires the previous reconstruction");
                     const auto &source = *job.source;
-                    auto linear = linear_for_encode(source);
+                    auto linear = linear_pixels(source);
                     Vp9RateControl::Picture controls{params.qindex, params.filter};
                     if (params.rate) {
                         if (!session.vp9_rate_control || session.needs_idr || params.reset_rate ||
@@ -1453,7 +1453,7 @@ void Display::process()
                         reconstructed.layout.height = encoded.session->coded_height;
                         reconstructed.pixels = std::make_shared<GemBuffer>(
                             device, NvencH264::reconstruction_size(layout));
-                        linear = linear_for_encode(source);
+                        linear = linear_pixels(source);
                         input_layout = source.layout;
                     }
                     auto output = encoded.past_anchor
@@ -1479,7 +1479,13 @@ void Display::process()
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
                     const auto target_view = job.destination->linear_view(output);
                     const auto target_format = std::get<Pixel420>(job.destination->format);
-                    if (source.native_layout) {
+                    if (source.full_chroma()) {
+                        if (source.tiled && source.tiled->video_444)
+                            vic_.blit_444_to_nv12(source.tiled->pixels, {}, *source.tiled->video_444,
+                                                 target_view, region);
+                        else
+                            vic_.blit_444_to_nv12(linear_pixels(source), source.linear_444(), target_view, region);
+                    } else if (source.native_layout) {
                         vic_.blit_tiled_420(source.backing, {}, *source.native_layout, target_view,
                                             target_format, region, job.transform);
                     } else if (source.backing) {

@@ -3583,6 +3583,34 @@ uses software decode. All 22 host tests, the six 10- and 12-bit
 VIC conversion checks, and the companion JPEG fallback test pass.
 No new media faults appear in these live test windows.
 
+### HEVC 4:4:4 playback through VIC NV12 conversion
+
+`vic-444-nv12-20261206/` records two NVIDIA conversion references.
+GStreamer on Xavier decodes 8-bit HEVC to NV24 and converts it to
+NV12 on VIC. Its 10-bit decode probe stops while negotiating the NV10
+capture format. The lower-level NVIDIA surface API accepts both
+NV24 and P410 and completes each conversion with one VIC job.
+The guarded VA hardware settings use input selectors 62 and 76 and
+output selector 68. The VA output matches each full vendor reference
+frame byte for byte. On the four-picture HEVC fixtures, tiled hardware
+decode and software decode with linear upload produce identical
+scaled NV12 output at both depths, with one VIC job per frame.
+
+The initial Go-VOD frame probe of the x265 input received invalid
+parameter before decode submission. The PPS declares Cb and Cr
+offsets of +6. NVIDIA's captured setup for the same 8-bit stream
+stores both at offset 0x68. The driver now carries those signed
+picture-level offsets. The first 12 native frames at each depth
+match software exactly. A separate fixture with Cb −5 and Cr +3
+matches software on all 12 frames and shows the expected signed
+bytes in its guarded setup.
+[NVIDIA HEVC decoder picture ABI](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvdec_drv.h) · [NVIDIA VIC transform API](https://docs.nvidia.com/jetson/archives/r35.6.0/ApiReference/group__ds__bbb.html)
+
+The two 720p SDR Go-VOD fixtures pass HLS seeks and EOF and all 336
+progressive frames with stereo AAC. Both progressive traces show
+336 NVDEC, 672 VIC and 336 NVENC jobs. Neither live test window
+records a new media fault. All 22 host tests pass.
+
 ### Main12 playback with VIC downscale and NV12 output
 
 `hevc-main12-govod-20261206/` records the 1080p Main12 SDR clip
