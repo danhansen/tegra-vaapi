@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 6 ]]; then
-    printf 'usage: %s OBSERVER SDK_VIDEO_ENCODE PATCHED_LIB_DIR IMAGE SOFTWARE_FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if (( $# < 6 )); then
+    printf 'usage: %s OBSERVER SDK_VIDEO_ENCODE PATCHED_LIB_DIR IMAGE SOFTWARE_FFMPEG NEW_DISK_OUTPUT_DIR [WIDTHxHEIGHT ...]\n' "$0" >&2
     exit 2
 fi
 observer=$(realpath -- "$1")
@@ -10,6 +10,21 @@ libraries=$(realpath -- "$3")
 image=$4
 decoder=$(realpath -- "$5")
 out=$(realpath -m -- "$6")
+shift 6
+sizes=(320x240 854x480)
+default_matrix=true
+if (( $# )); then
+    sizes=("$@")
+    default_matrix=false
+    for size in "${sizes[@]}"; do
+        if [[ ! $size =~ ^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$ ]] ||
+            (( ${size%x*} < 320 || ${size%x*} > 3840 || ${size#*x} < 240 || ${size#*x} > 2160 ||
+               (${size%x*} | ${size#*x}) % 2 )); then
+            printf 'invalid Xavier VP9 fixture size: %s\n' "$size" >&2
+            exit 2
+        fi
+    done
+fi
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 {
@@ -50,13 +65,17 @@ capture()
     test "$(grep -c '^[0-9]' "$out/$name.framemd5")" -eq 8
     printf '%s independently decoded eight VP9 Profile 0 pictures\n' "$name"
 }
-for size in 320x240 854x480; do
+gop=()
+if ! "$default_matrix"; then gop=(-ifi 4 -idri 4); fi
+for size in "${sizes[@]}"; do
     ffmpeg -nostdin -hide_banner -v error -f lavfi -i "testsrc2=size=$size:rate=24" \
         -frames:v 8 -an -pix_fmt nv12 -f rawvideo "$out/$size.nv12"
-    capture "$size" "$size" 4000000
+    capture "$size" "$size" 4000000 "${gop[@]}"
 done
-capture 320x240-900k 320x240 900000 -ifi 4 -idri 4
-for qp in 24 80; do
-    capture "320x240-qp$qp" 320x240 4000000 -ifi 4 -idri 4 --econstqp -qpi "$qp" "$qp" "$qp"
-done
+if "$default_matrix"; then
+    capture 320x240-900k 320x240 900000 -ifi 4 -idri 4
+    for qp in 24 80; do
+        capture "320x240-qp$qp" 320x240 4000000 -ifi 4 -idri 4 --econstqp -qpi "$qp" "$qp" "$qp"
+    done
+fi
 (cd "$out" && sha256sum -- *.nv12 *.ivf *.drm.log *.framemd5 > SHA256SUMS)

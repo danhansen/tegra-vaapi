@@ -2832,3 +2832,24 @@ the second IDR. This gate keeps per-picture digests of software
 output at UHD to avoid a second full-resolution raw video file.
 No new media faults appeared in the guarded or live runs.
 All 22 host tests pass.
+
+### VP9 encoder geometry through 4K
+
+The NVIDIA SDK sample independently decoded all eight Profile 0
+pictures at 1024×768, 1280×720, 1920×1080 and 3840×2160.
+The references are in `nvenc-vp9-wide-reference-20261206/`.
+Run `tools/capture-nvenc-vp9` with these sizes appended to
+reproduce the captures. The SDK emitted one tile per picture at
+every tested size and the kernel logs contain no new media faults.
+
+The allocations in `geometry.tsv` match the two earlier
+geometry captures and the four wider captures. For 64-aligned
+coded width W and height H, the motion buffers at 0x52c and
+0x530 match page-rounded `W * (H / 16 + 1)` bytes.
+The ME buffers at 0x738 and 0x73c match page-rounded
+`align(W / 16 + 1, 16) * (H / 16 + 1)` bytes.
+Edge and mode-data allocations match page-rounded 320 and
+5376 bytes per superblock. The coded extent, luma pitch and
+history also follow the existing superblock-aligned layout.
+These are vendor observations. Independent VP9 encode at the
+wider sizes still needs guard, output and reconstruction checks.
