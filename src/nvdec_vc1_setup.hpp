@@ -4,12 +4,16 @@
 
 namespace tegra {
 
-// Progressive VC-1 Advanced sequence and entry-point fields. The firmware
+enum class Vc1Profile : unsigned { main = 1, advanced = 3 };
+
+// Progressive VC-1 sequence and entry-point fields. The firmware
 // parses the remaining picture and slice syntax from the Annex B payload.
 struct Vc1Picture {
+    Vc1Profile profile = Vc1Profile::advanced;
     unsigned width = 0, height = 0;
     unsigned type = 0; // 1 = I, 2 = P or skipped P, 3 = B.
-    unsigned dquant = 0, quantizer = 0;
+    unsigned dquant = 0, quantizer = 0, max_b_frames = 0;
+    bool multires = false, syncmarker = false;
     bool postproc = false, pulldown = false, tfcntr = false, finterp = false, psf = false;
     bool panscan = false, refdist = false, extended_mv = false, overlap = false, vstransform = false;
     bool loopfilter = false, fastuvmc = false;
@@ -23,7 +27,7 @@ constexpr bool vc1_extent(unsigned width, unsigned height)
 
 constexpr unsigned vc1_history_bytes(unsigned width) { return ((width + 31) / 32) * 2 * 0x300; }
 
-Mpeg2SliceStream vc1_frame_stream(const std::vector<std::byte> &annex_b);
+Mpeg2SliceStream vc1_frame_stream(const std::vector<std::byte> &annex_b, Vc1Profile profile);
 Mpeg2FirmwareSetup vc1_picture_setup(const Vc1Picture &picture, const Mpeg2SliceStream &stream, unsigned pitch);
 
 } // namespace tegra

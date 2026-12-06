@@ -16,6 +16,7 @@ struct Vc1DecodeData {
 
 class Vc1Input {
 public:
+    explicit Vc1Input(Vc1Profile profile) : profile_(profile) {}
     VAStatus append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes);
     std::array<VASurfaceID, 2> references() const;
     Vc1DecodeData finish(unsigned width, unsigned height);
@@ -23,6 +24,7 @@ public:
 private:
     VAStatus append_slices(const std::vector<std::byte> &bytes);
 
+    const Vc1Profile profile_;
     std::optional<VAPictureParameterBufferVC1> parameters_;
     std::vector<VASliceParameterBufferVC1> pending_;
     std::vector<std::byte> annex_b_;

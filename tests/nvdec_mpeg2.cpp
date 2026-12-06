@@ -175,6 +175,20 @@ int main()
         rejects<std::invalid_argument>([&] { decoder.decode(picture, field); });
         picture.type = 2;
         decoder.decode(picture, packet, &key);
+
+        picture.profile = Vc1Profile::main;
+        rejects<std::invalid_argument>([&] { decoder.decode(picture, packet, &key); });
+        picture.type = 1;
+        // An apparent start code in WMV3 is payload, unlike Advanced Annex B.
+        const std::vector main_packet{
+            std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0x0d}, std::byte{0xc0},
+            std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0x0c}, std::byte{0xff}};
+        const auto main_key = decoder.decode(picture, main_packet);
+        CHECK(fake.method_value(0x200) == 2 && fake.method_value(0x400) == 0x2052);
+        const auto config = fake.read_binding(0x404, 0x70);
+        CHECK(config[0x64] == std::byte{1});
+        picture.type = 2;
+        decoder.decode(picture, main_packet, &main_key);
     }
     CHECK(fake.empty());
 

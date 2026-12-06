@@ -31,8 +31,10 @@ VAStatus Vc1Input::append(VABufferType type, unsigned element_size, const std::v
         std::memcpy(&p, bytes.data(), sizeof(p));
         const auto &s = p.sequence_fields.bits;
         const auto &f = p.picture_fields.bits;
-        if (!vc1_extent(p.coded_width, p.coded_height) || s.profile != 3 || s.interlace ||
-            s.rangered || p.range_mapping_fields.value || f.frame_coding_mode ||
+        const auto expected_profile = static_cast<unsigned>(profile_);
+        if (!vc1_extent(p.coded_width, p.coded_height) || s.profile != expected_profile || s.interlace ||
+            s.rangered || p.range_reduction_frame || p.range_mapping_fields.value || f.frame_coding_mode ||
+            p.picture_resolution_index ||
             (f.picture_type > 2 && f.picture_type != 4) ||
             p.inloop_decoded_picture != VA_INVALID_SURFACE)
             return invalid;
@@ -79,11 +81,11 @@ VAStatus Vc1Input::append_slices(const std::vector<std::byte> &bytes)
             offset < previous_end || offset > bytes.size() || size > bytes.size() - offset ||
             size + 4 > max_frame_bytes - annex_b_.size() ||
             slice.macroblock_offset > std::uint64_t(size) * 8 || row >= mb_height(*parameters_) ||
-            (last_row_ ? row <= *last_row_ : row != 0))
+            (last_row_ ? profile_ != Vc1Profile::advanced || row <= *last_row_ : row != 0))
             return invalid;
         const auto nal = last_row_ ? std::byte{0x0b} : std::byte{0x0d};
         const auto start = bytes.begin() + offset;
-        if (size >= 4 && start[0] == std::byte{0} && start[1] == std::byte{0} && start[2] == std::byte{1}) {
+        if (profile_ == Vc1Profile::advanced && size >= 4 && start[0] == std::byte{0} && start[1] == std::byte{0} && start[2] == std::byte{1}) {
             if (start[3] != nal || size == 4)
                 return invalid;
         } else {
@@ -114,11 +116,15 @@ Vc1DecodeData Vc1Input::finish(unsigned width, unsigned height)
         throw std::invalid_argument("VA VC-1 coded size changed within the context");
     const auto &s = p.sequence_fields.bits;
     Vc1Picture picture;
+    picture.profile = profile_;
     picture.width = width;
     picture.height = height;
     picture.type = picture_type(p);
     picture.dquant = p.pic_quantizer_fields.bits.dquant;
     picture.quantizer = p.pic_quantizer_fields.bits.quantizer;
+    picture.multires = s.multires;
+    picture.syncmarker = s.syncmarker;
+    picture.max_b_frames = s.max_b_frames;
     picture.pulldown = s.pulldown;
     picture.tfcntr = s.tfcntrflag;
     picture.finterp = s.finterpflag;

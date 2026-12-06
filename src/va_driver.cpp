@@ -244,10 +244,15 @@ bool hevc_decode_profile(VAProfile profile)
     return hevc_profile(profile) || (p012_exposed && profile == VAProfileHEVCMain12);
 }
 
+bool vc1_profile(VAProfile profile)
+{
+    return profile == VAProfileVC1Advanced || profile == VAProfileVC1Main;
+}
+
 bool decode_profile(VAProfile profile)
 {
     return h264_profile(profile) || profile == VAProfileH264StereoHigh || hevc_decode_profile(profile) ||
-           profile == VAProfileVC1Advanced ||
+           vc1_profile(profile) ||
            (vp8_exposed && vp8_profile(profile)) || (vp9_exposed && vp9_profile(profile)) ||
            (mpeg2_exposed && mpeg2_profile(profile)) || (mpeg4_exposed && mpeg4_profile(profile));
 }
@@ -372,6 +377,7 @@ VAStatus profiles(VADriverContextP ctx, VAProfile *out, int *count)
     if (state.h264_available) {
         out[(*count)++] = VAProfileH264StereoHigh;
         out[(*count)++] = VAProfileVC1Advanced;
+        out[(*count)++] = VAProfileVC1Main;
     }
     if (state.h264_available || state.encode_available) {
         out[(*count)++] = VAProfileHEVCMain;
@@ -671,7 +677,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
                 : vp8_profile(profile) ? NvdecVp8::supports_extent(width, height)
                 : mpeg2_profile(profile) ? NvdecMpeg2::supports_extent(width, height)
                 : mpeg4_profile(profile) ? NvdecMpeg2::supports_mpeg4_extent(width, height)
-                : profile == VAProfileVC1Advanced ? vc1_extent(width, height)
+                : vc1_profile(profile) ? vc1_extent(width, height)
                                          : h264_extent(width, height);
             if (!valid)
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -735,7 +741,7 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
             if (type != VAPictureParameterBufferType && type != VAIQMatrixBufferType &&
                 type != VASliceParameterBufferType && type != VASliceDataBufferType &&
                 !(vp8_profile(picture->profile) && type == VAProbabilityBufferType) &&
-                !(picture->profile == VAProfileVC1Advanced && type == VABitPlaneBufferType) &&
+                !(vc1_profile(picture->profile) && type == VABitPlaneBufferType) &&
                 !(picture->profile == VAProfileJPEGBaseline && type == VAHuffmanTableBufferType))
                 return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
         } else if (picture->encode) {
@@ -901,8 +907,8 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
             picture->mpeg2.emplace();
         else if (mpeg4_profile(picture->profile))
             picture->mpeg4.emplace();
-        else if (picture->profile == VAProfileVC1Advanced)
-            picture->vc1.emplace();
+        else if (vc1_profile(picture->profile))
+            picture->vc1.emplace(picture->profile == VAProfileVC1Advanced ? Vc1Profile::advanced : Vc1Profile::main);
         else if (vp9_profile(picture->profile))
             picture->vp9.emplace();
         else
@@ -1352,7 +1358,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         auto state = std::make_unique<Display>(drm->fd);
         ctx->version_major = VA_MAJOR_VERSION;
         ctx->version_minor = VA_MINOR_VERSION;
-        ctx->max_profiles = 10 + h264_profiles.size() + (vp8_exposed ? 1 : 0) + (vp9_exposed ? 1 : 0) + (mpeg2_exposed ? 1 : 0) + (mpeg4_exposed ? 2 : 0) + (p012_exposed ? 1 : 0);
+        ctx->max_profiles = 11 + h264_profiles.size() + (vp8_exposed ? 1 : 0) + (vp9_exposed ? 1 : 0) + (mpeg2_exposed ? 1 : 0) + (mpeg4_exposed ? 2 : 0) + (p012_exposed ? 1 : 0);
         ctx->max_entrypoints = 2;
         ctx->max_attributes = config_types.size();
         ctx->max_image_formats = 7 + (p012_exposed ? 1 : 0);

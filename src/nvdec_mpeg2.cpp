@@ -16,6 +16,11 @@ constexpr unsigned read = DRM_TEGRA_CHANNEL_MAP_READ;
 constexpr unsigned rw = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 constexpr unsigned sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
 
+bool is_vc1_version(MpegVersion version)
+{
+    return version == MpegVersion::vc1_advanced || version == MpegVersion::vc1_main;
+}
+
 std::size_t align(std::size_t value, unsigned alignment)
 {
     return (value + alignment - 1) & ~std::size_t(alignment - 1);
@@ -97,10 +102,10 @@ struct NvdecMpeg2::Workspace {
           stream(device, channel, stream_buffer_size(width, height), read),
           histogram(device, channel, page, rw), status(device, channel, page, rw)
     {
-        if (version == MpegVersion::mpeg4 || version == MpegVersion::vc1)
-            motion.emplace(device, channel, width, height, version == MpegVersion::vc1);
+        if (version == MpegVersion::mpeg4 || is_vc1_version(version))
+            motion.emplace(device, channel, width, height, is_vc1_version(version));
         if (version != MpegVersion::mpeg4) {
-            const auto positions = version == MpegVersion::vc1
+            const auto positions = is_vc1_version(version)
                 ? ((width + 15) / 16) * ((height + 15) / 16) : max_slices(width, height);
             slices.emplace(device, channel, align(sizeof(std::uint32_t) * positions, page), rw);
         }
@@ -228,10 +233,11 @@ Mpeg2Decoded NvdecMpeg2::decode(const Vc1Picture &picture, const std::vector<std
         annex_b.size() > max_vc1_payload_bytes(picture.width, picture.height))
         throw std::invalid_argument("invalid VC-1 frame or stream extent");
     const auto layout = progressive_layout(picture.width, picture.height, 1);
-    const auto stream = vc1_frame_stream(annex_b);
+    const auto stream = vc1_frame_stream(annex_b, picture.profile);
     const auto setup = vc1_picture_setup(picture, stream, layout.stride);
     std::lock_guard lock(mutex_);
-    return submit_picture(MpegVersion::vc1, picture.type, layout, setup, stream.bytes, stream.offsets,
+    const auto version = picture.profile == Vc1Profile::advanced ? MpegVersion::vc1_advanced : MpegVersion::vc1_main;
+    return submit_picture(version, picture.type, layout, setup, stream.bytes, stream.offsets,
                           {forward, backward});
 }
 
@@ -288,8 +294,8 @@ Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, cons
     work.histogram.clear();
     work.status.clear();
 
-    const bool is_vc1 = version == MpegVersion::vc1;
-    const auto codec = static_cast<unsigned>(version);
+    const bool is_vc1 = is_vc1_version(version);
+    const auto codec = is_vc1 ? 2U : static_cast<unsigned>(version);
     Gather gather(is_vc1 ? 56 : is_mpeg4 ? 53 : 47);
     if (is_vc1)
         method(gather, 0x200, codec);

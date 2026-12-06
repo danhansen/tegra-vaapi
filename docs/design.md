@@ -439,7 +439,7 @@ both. Reject incomplete pairs, partial slices and separate chroma matrices
 before submitting a job. Trim a trailing MPEG-2 sequence-end code from the
 last slice before adding the firmware end records.
 
-## VC-1 Advanced frame pictures
+## VC-1 Advanced and Main frame pictures
 
 VC-1 uses the same three surface bindings and anchor lifetime as
 the MPEG transport. Submit codec application 2 with its own
@@ -456,9 +456,14 @@ the picture and bitplanes directly from those bytes. The driver
 accepts VA bitplane buffers for client compatibility while using
 the coded bitplanes in the original payload. Validate the NVDEC
 status and frame macroblock count before an output can become a
-reference. The qualified path covers progressive Advanced frames
-without range remapping. Main, Simple, field coding, and range
-remapping have separate setup requirements.
+reference. The verified path covers progressive Advanced and Main frames
+without range remapping. Main uses its own sequence flags and
+firmware profile value. WMV3 packets are container-delimited and
+can contain byte sequences that would look like Advanced start
+codes. Frame their raw payloads without rescanning for slices.
+A Main/Advanced change requires a new I picture and workspace.
+Simple, field coding, and range remapping have separate
+qualification requirements.
 [VC-1 VA buffer interface](https://intel.github.io/libva/va_8h_source.html) · [NVIDIA VC-1 picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
 
 ## MPEG-4 Part 2 picture submission

@@ -1584,3 +1584,34 @@ covers progressive Advanced I/P and skipped P pictures. B pictures,
 range remapping, Main and Simple, and interlaced VC-1 remain separate
 acceptance work.
 [FFmpeg FATE VC-1 fixtures](https://fate-suite.ffmpeg.org/vc1/) · [FFmpeg VC-1 VA frontend](https://ffmpeg.org/doxygen/trunk/vaapi__vc1_8c_source.html) · [Published Tegra VC-1 decode reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328560.html)
+
+
+### WMV3 Main Profile through VA-API on Xavier
+
+`vc1-reference-tD7Kylgp/main-profile/` retains the VA, native
+software and NVIDIA OMX results. Remux FATE fixtures
+`SMM0015.rcv` and `SMM0005.rcv` using `ffmpeg -i INPUT -map 0:v:0
+-c:v copy OUTPUT.mkv`. The SMM0005 RCV parser reports an EOF
+demux error after all 24 declared packets. Verify the remux
+contains all 24 packets, then decode it as Matroska for the
+hardware and software tests.
+
+SMM0015 has 25 I/P frames at 720×576. All match native software
+byte for byte. SMM0005 has 24 I/P/B frames at 720×480. All match
+NVIDIA OMX byte for byte, with 24 NVDEC jobs and 24 VIC readbacks.
+Display-order B frames 9, 11, 13, 15, 17, 19 and 21 differ from
+native FFmpeg on both hardware paths. Every other frame matches
+software. The vendor setup matched the direct driver except for
+its equivalent bitstream placement without a skipped padding word.
+Reproduce the NVIDIA capture with the complete 37-byte RCV
+sequence header as the OMX configuration packet, followed by
+the compressed payloads as individual frame packets.
+[FFmpeg FATE VC-1 fixtures](https://fate-suite.ffmpeg.org/vc1/) · [Tegra VC-1 framing reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328560.html)
+
+The archived Simple Profile SP@ML stream has an older WMV3
+sequence revision. NVIDIA OMX and the trial VA path complete
+the initial I frame and report firmware error 8 on P frames.
+The vendor exports frames after the errors, and they differ from
+software. A Simple Profile pass still requires a successful
+fixture and valid firmware status.
+[Archived WMV9 Simple Profile sample](https://samples.ffmpeg.org/V-codecs/WMV9/wmv-samples/)
