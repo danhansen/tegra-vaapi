@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -20,7 +21,7 @@ void upload(std::shared_ptr<tegra::GemBuffer> linear, tegra::Nv12Layout layout,
                     cpu.data() + row * layout.stride);
 }
 
-void encode(const char *node, const char *output, const char *filename, bool ip,
+void encode(const char *node, const char *output, const char *filename, bool ip, bool reordered,
             const char *reconstruction_path, unsigned width, unsigned height, unsigned level,
             unsigned profile, bool transform8x8, bool constrained_high,
             std::optional<tegra::NvencH264RateControl> rate)
@@ -61,12 +62,21 @@ void encode(const char *node, const char *output, const char *filename, bool ip,
         vui.scale = 2 * rate->fps_256;
     }
     const unsigned intra_period = rate ? rate->intra_period : 8;
-    std::array<std::shared_ptr<tegra::GemBuffer>, 2> reconstruction;
-    if (ip) {
-        parameters.headers.max_references = 1;
+    constexpr std::array display_order{0U, 3U, 1U, 2U, 6U, 4U, 5U, 7U};
+    constexpr std::array surface_order{0U, 1U, 2U, 2U, 0U, 2U, 2U, 1U};
+    unsigned frames = 0;
+    if (reordered) {
+        const auto bytes = std::filesystem::file_size(filename);
+        if (!bytes || bytes % (display_order.size() * frame.size()) || bytes / frame.size() > 1024)
+            throw std::invalid_argument("B-picture probe needs complete eight-picture NV12 GOPs");
+        frames = bytes / frame.size();
+    }
+    std::array<std::shared_ptr<tegra::GemBuffer>, 3> reconstruction;
+    if (ip || reordered) {
+        parameters.headers.max_references = reordered ? 2 : 1;
         parameters.headers.default_l0_references = 1;
-        for (auto &surface : reconstruction)
-            surface = std::make_shared<tegra::GemBuffer>(device, tegra::NvencH264::reconstruction_size(layout));
+        for (unsigned i = 0; i < (reordered ? 3U : 2U); ++i)
+            reconstruction[i] = std::make_shared<tegra::GemBuffer>(device, tegra::NvencH264::reconstruction_size(layout));
     }
     std::ofstream reconstructed;
     std::shared_ptr<tegra::GemBuffer> readback;
@@ -78,7 +88,14 @@ void encode(const char *node, const char *output, const char *filename, bool ip,
     }
     unsigned count = 0;
     do {
+        const unsigned within_gop = count % intra_period;
+        const unsigned display = reordered ? count - within_gop + display_order[within_gop] : count;
         if (filename) {
+            if (reordered) {
+                if (count == frames)
+                    break;
+                input.seekg(std::streamoff(display) * frame.size());
+            }
             input.read(reinterpret_cast<char *>(frame.data()), frame.size());
             if (input.gcount() == 0 && input.eof())
                 break;
@@ -86,12 +103,19 @@ void encode(const char *node, const char *output, const char *filename, bool ip,
                 throw std::runtime_error("incomplete NV12 input picture");
         }
         upload(linear, planar, frame);
-        const auto &target = reconstruction[count & 1];
-        const auto result = ip && count % intra_period != 0
-            ? encoder.encode_p(vic, linear, planar, parameters, target)
-            : encoder.encode_idr(vic, linear, planar, parameters, target);
+        const unsigned target_index = reordered ? surface_order[within_gop] : count & 1;
+        const auto &target = reconstruction[target_index];
+        if (reordered)
+            parameters.display_order = display_order[within_gop];
+        const auto result = target_index == 2
+            ? encoder.encode_b(vic, linear, planar, parameters, target)
+            : (ip || reordered) && within_gop
+                ? encoder.encode_p(vic, linear, planar, parameters, target)
+                : encoder.encode_idr(vic, linear, planar, parameters, target);
         stream.write(reinterpret_cast<const char *>(result.packet.data()), result.packet.size());
         if (readback) {
+            if (reordered)
+                reconstructed.seekp(std::streamoff(display) * frame.size());
             vic.detile_420(target, layout, readback, planar);
             const auto cpu = readback->map_cpu();
             for (unsigned row = 0; row < planar.height * 3 / 2; ++row)
@@ -229,11 +253,13 @@ int main(int argc, char **argv)
         }
         const int remaining = argc - first;
         const bool ip = (remaining == 2 || remaining == 3) && std::string_view(argv[first + 1]) == "--ip";
-        if (remaining < 0 || (remaining > 1 && !ip) || (rate && (!ip || profile == 244))) {
+        const bool reordered = remaining == 3 && std::string_view(argv[first + 1]) == "--b";
+        if (remaining < 0 || (remaining > 1 && !ip && !reordered) ||
+            (rate && (!ip || profile == 244)) || (reordered && profile != 77)) {
             std::cerr << "usage: " << argv[0]
                       << " RENDER_NODE OUTPUT.264 [--geometry WIDTH HEIGHT LEVEL_IDC]"
                       << " [--high|--high-4x4|--baseline|--constrained-high|--lossless-444]"
-                      << " [--rate-control cbr|vbr TARGET PEAK VBV FPS GOP] [INPUT [--ip [RECONSTRUCTION]]]\n";
+                      << " [--rate-control cbr|vbr TARGET PEAK VBV FPS GOP] [INPUT [--ip [RECONSTRUCTION] | --b RECONSTRUCTION]]\n";
             return 2;
         }
         if (profile == 244) {
@@ -241,7 +267,7 @@ int main(int argc, char **argv)
                             remaining == 3 ? argv[first + 2] : nullptr, width, height, level);
             return 0;
         }
-        encode(argv[1], argv[2], remaining ? argv[first] : nullptr, ip,
+        encode(argv[1], argv[2], remaining ? argv[first] : nullptr, ip, reordered,
                remaining == 3 ? argv[first + 2] : nullptr, width, height, level, profile, transform8x8, constrained_high,
                rate);
     } catch (const std::exception &error) {

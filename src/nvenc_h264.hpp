@@ -4,6 +4,7 @@
 #include "nvenc_rate_control.hpp"
 #include "vic.hpp"
 
+#include <array>
 #include <memory>
 #include <mutex>
 #include <variant>
@@ -25,6 +26,8 @@ struct NvencIdrParameters {
     std::optional<NvencH264RateControl> rate{};
     bool reset_rate = false;
     H264PackedPrefix prefix{};
+    // Frame units since IDR. Set on every picture of an explicitly reordered GOP.
+    std::optional<unsigned> display_order{};
 };
 
 struct NvencH264Result {
@@ -62,10 +65,15 @@ public:
                                     const NvencIdrParameters &parameters,
                                     std::shared_ptr<GemBuffer> reconstruction);
 
+    NvencH264Result encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+                            NvencH264Source source_layout, const NvencIdrParameters &parameters,
+                            std::shared_ptr<GemBuffer> reconstruction);
+
 private:
+    enum class PictureType : unsigned { p = 0, b = 1, idr = 3 };
     NvencH264Result encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                   NvencH264Source source_layout, const NvencIdrParameters &parameters,
-                                  std::shared_ptr<GemBuffer> reconstruction, bool predicted);
+                                  std::shared_ptr<GemBuffer> reconstruction, PictureType type);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
@@ -74,7 +82,8 @@ private:
     const std::optional<BlockLinear444> layout_444_;
     const std::optional<NvencH264RateControl> rate_;
     std::unique_ptr<Workspace> workspace_;
-    std::unique_ptr<ChannelMapping> pending_input_, pending_reconstruction_, pending_reference_;
+    std::unique_ptr<ChannelMapping> pending_input_, pending_reconstruction_;
+    std::array<std::unique_ptr<ChannelMapping>, 2> pending_references_;
     std::mutex mutex_;
     unsigned index_ = 0;
     std::optional<unsigned> last_idr_;
@@ -83,7 +92,10 @@ private:
         unsigned colocated_slot;
         std::int16_t poc_in_frames;
     };
-    std::optional<ReferencePicture> anchor_;
+    std::optional<ReferencePicture> anchor_, previous_anchor_;
+    unsigned next_me_slot_ = 1;
+    unsigned last_b_poc_ = 0;
+    bool reordered_ = false;
     unsigned gop_frame_ = 0;
     std::optional<NvencH264RateControl> active_rate_;
     std::vector<std::byte> active_headers_;

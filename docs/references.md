@@ -2592,3 +2592,25 @@ reference blocks from the one-third and two-thirds positions in the
 12 I/P pictures across two GOPs with no new media faults. The
 direct output and reconstruction match the previous I/P run
 byte for byte. Decoded VA pixels also match the previous run.
+
+The native transport can now construct reordered Main-profile CQP
+jobs at 320×240. Each B job binds the two reconstructed anchors
+and reads the future anchor's COLOC buffer. It writes to a separate
+disposable COLOC buffer. The codec frame number advances only when
+an anchor advances. The firmware index and ME scratch track coded
+submissions. An ambiguous submission poisons and retains both
+anchor mappings along with the input and reconstruction.
+
+The `tegra-nvenc-h264-references` host test exercises IDR, P,
+two disposable B pictures and the following P. It verifies the
+reference and scratch relocations, frame number, POC, B-picture
+flags, active list counts, temporal scaling and alias rejection.
+The test passes in the full 21-test suite and when run under the
+kernel's Tegra submit guard.
+
+The direct probe's `INPUT --b RECONSTRUCTION` mode reads complete
+eight-picture NV12 GOPs in coded order and writes reconstruction
+in display order. Live acceptance requires software decoding
+every B picture, byte-exact reconstruction comparison in display
+order and a clean kernel trace. VA-API B-picture negotiation and
+submission remain open.

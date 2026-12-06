@@ -35,6 +35,7 @@ public:
     struct Binding {
         std::uint32_t method, mapping, flags, shift, permissions;
         std::uint64_t offset;
+        off_t backing_offset;
     };
 
     Binding binding(unsigned method) const
@@ -227,10 +228,8 @@ private:
         const auto index_of_job = ++submits;
         if (engine == 0x5d)
             ++vic_submits;
-        else {
-            CHECK(engine == 0xf0);
+        else if (engine == 0xf0)
             ++nvdec_submits;
-        }
         syncpoints_.at(job.syncpt.id) = {index_of_job, mode};
         const auto *words = reinterpret_cast<const std::uint32_t *>(job.gather_data_ptr);
         const auto *relocs = reinterpret_cast<const drm_tegra_submit_buf *>(job.bufs_ptr);
@@ -245,7 +244,7 @@ private:
             const auto &mapping = mappings_.at(reloc.mapping);
             CHECK(mapping.context == job.context && reloc.reloc.target_offset < mapping.buffer.bytes);
             submitted_bindings_.push_back({method, reloc.mapping, reloc.flags, reloc.reloc.shift,
-                                           mapping.permissions, reloc.reloc.target_offset});
+                                           mapping.permissions, reloc.reloc.target_offset, mapping.buffer.offset});
             if (method == 0x424)
                 status = checked_offset(submitted_bindings_.back(), 0, 64);
         }
@@ -258,6 +257,11 @@ private:
         job.syncpt.value = index_of_job;
         if (engine == 0x5d)
             return 0;
+        if (engine == 0x21) {
+            if (mode == Outcome::success)
+                complete_nvenc();
+            return 0;
+        }
         CHECK(status >= 0);
         if (mode == Outcome::success || mode == Outcome::macroblock_error ||
             mode == Outcome::statistics_only) {
@@ -299,6 +303,30 @@ private:
             CHECK(pwrite(fd_, report.data(), report.size(), status) == static_cast<ssize_t>(report.size()));
         }
         return 0;
+    }
+
+    void complete_nvenc()
+    {
+        unsigned char flags = 0;
+        const auto config = checked_offset(binding_locked(0x710), 0x1a8, 1);
+        CHECK(pread(fd_, &flags, 1, config) == 1);
+        const unsigned picture_type = flags >> 2 & 3;
+        unsigned index = 0;
+        for (std::size_t i = 0; i + 2 < submitted_words_.size(); ++i)
+            if (submitted_words_[i] == 0x10100002 && submitted_words_[i + 1] == 0x704 / 4)
+                index = submitted_words_[i + 2];
+
+        const std::array<std::uint32_t, 16> report{
+            index, 2, 48, 0, 0x10000 | picture_type, 25 << 16, 0, 0, 0, 6,
+            picture_type == 3 ? 300U : 150U | 150U << 16
+        };
+        const std::array<unsigned char, 6> packet{
+            0, 0, 0, 1, static_cast<unsigned char>(picture_type == 3 ? 0x65 : picture_type == 1 ? 0x01 : 0x41), 0x80
+        };
+        const auto status = checked_offset(binding_locked(0x718), 0, sizeof(report));
+        const auto payload = checked_offset(binding_locked(0x71c), 0, packet.size());
+        CHECK(pwrite(fd_, report.data(), sizeof(report), status) == sizeof(report));
+        CHECK(pwrite(fd_, packet.data(), packet.size(), payload) == static_cast<ssize_t>(packet.size()));
     }
 
     struct Submission {

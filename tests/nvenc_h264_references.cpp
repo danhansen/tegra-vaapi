@@ -1,13 +1,82 @@
 #include "nvenc_h264_references.hpp"
+#include "nvenc_h264.hpp"
+
+#include "fake_nvdec.hpp"
 
 #include <algorithm>
 #include <cstdlib>
 #include <stdexcept>
 
-#define CHECK(expression) do { if (!(expression)) std::abort(); } while (false)
+
+namespace {
+
+void check_b_submission()
+{
+    tegra::test::FakeDrm fake;
+    {
+        const auto device = fake.device();
+        tegra::Vic42 vic(device);
+        tegra::NvencH264 encoder(device);
+        const tegra::Nv12Layout source_layout{320, 240, 512};
+        const auto source = std::make_shared<tegra::GemBuffer>(device, source_layout.size());
+        std::array<std::shared_ptr<tegra::GemBuffer>, 3> surfaces;
+        for (auto &surface : surfaces)
+            surface = std::make_shared<tegra::GemBuffer>(device,
+                tegra::NvencH264::reconstruction_size(tegra::NvencH264::input_layout()));
+        tegra::NvencIdrParameters picture;
+        picture.headers.max_references = 2;
+        picture.headers.default_l0_references = 1;
+
+        picture.display_order = 0;
+        encoder.encode_idr(vic, source, source_layout, picture, surfaces[0]);
+        const auto past = fake.binding(0x730).backing_offset;
+        picture.display_order = 3;
+        encoder.encode_p(vic, source, source_layout, picture, surfaces[1]);
+        const auto future = fake.binding(0x730).backing_offset;
+        const auto future_coloc = fake.binding(0x72c).backing_offset;
+        auto me_write = fake.binding(0x73c).backing_offset;
+
+        for (unsigned poc = 1; poc <= 2; ++poc) {
+            picture.display_order = poc;
+            const auto packet = encoder.encode_b(vic, source, source_layout, picture, surfaces[2]);
+            CHECK(packet.packet[4] == std::byte{1});
+            CHECK(fake.method_value(0x704) == poc + 1);
+            CHECK(fake.binding(0x400).backing_offset == past);
+            CHECK(fake.binding(0x404).backing_offset == future);
+            CHECK(fake.binding(0x728).backing_offset == future_coloc);
+            CHECK(fake.binding(0x72c).backing_offset != future_coloc);
+            CHECK(fake.binding(0x738).backing_offset == me_write);
+            me_write = fake.binding(0x73c).backing_offset;
+            const auto setup = fake.read_binding(0x710, 0x410);
+            CHECK(setup[0x17c] == std::byte{2});
+            CHECK(setup[0x17e] == static_cast<std::byte>(poc * 2));
+            CHECK(setup[0x1a8] == std::byte{0x84});
+            CHECK(setup[0x40c] == std::byte{3});
+            CHECK(setup[0xe8] == (poc == 1 ? std::byte{85} : std::byte{171}));
+        }
+        picture.display_order = 6;
+        encoder.encode_p(vic, source, source_layout, picture, surfaces[0]);
+        CHECK(fake.binding(0x404).backing_offset == future);
+        CHECK(fake.binding(0x728).backing_offset == future_coloc);
+        CHECK(fake.binding(0x738).backing_offset == me_write);
+
+        const auto submitted = fake.submits.load();
+        picture.display_order = 4;
+        try {
+            encoder.encode_b(vic, source, source_layout, picture, surfaces[1]);
+            std::abort();
+        } catch (const std::invalid_argument &) {}
+        CHECK(fake.submits == submitted);
+    }
+    CHECK(fake.empty());
+}
+
+}  // namespace
 
 int main()
 {
+    check_b_submission();
+
     using tegra::NvencH264Reference;
     using tegra::NvencH264ReferenceList;
     using tegra::pack_nvenc_h264_references;

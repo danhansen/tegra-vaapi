@@ -196,9 +196,11 @@ void make_rate_setup(std::byte *data, const Sizes &sizes, const NvencH264RateCon
 }
 
 void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes, unsigned chroma_pitch,
-                const NvencIdrParameters &parameters, unsigned idr_pic_id, unsigned frame,
-                const NvencH264ReferenceList &l0, const std::optional<NvencH264RateControl> &rate)
+                const NvencIdrParameters &parameters, unsigned idr_pic_id, unsigned frame, unsigned poc,
+                unsigned picture_type, const NvencH264ReferenceList &l0, const NvencH264ReferenceList &l1,
+                const std::optional<NvencH264RateControl> &rate)
 {
+    const bool bidirectional = picture_type == 1;
     const auto &headers = parameters.headers;
     const unsigned qp = parameters.qp;
     const auto cpu = config.backing->map_cpu();
@@ -226,7 +228,7 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
         set_le(data, 0x70, 2);
         set_le(data, 0x78, 0x03060000);
     } else {
-        set_le(data, 0x70, 2 | ((frame ? qp : 28U) << 8) | (30U << 16) | (qp << 24));
+        set_le(data, 0x70, 2 | ((frame ? qp : 28U) << 8) | ((bidirectional ? qp : 30U) << 16) | (qp << 24));
         set_le(data, 0x74, 51U << 24);
         set_le(data, 0x78, 0x03063333);
         set_le(data, 0x7c, 286);
@@ -250,12 +252,12 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     constexpr unsigned md_table = 0x300;
     constexpr unsigned slice_table = 0x400;
     constexpr unsigned quant_table = 0x1400;
-    const auto references = pack_nvenc_h264_references(frame, l0, {});
+    const auto references = pack_nvenc_h264_references(poc, l0, l1);
     std::copy(references.begin(), references.end(), data + 0xc8);
     set_le(data, 0x170, sizes.macroblocks);
     if (frame) {
         set_u16(data, 0x17c, frame);
-        set_u16(data, 0x17e, headers.poc_type == 0 ? frame * 2 : 0);
+        set_u16(data, 0x17e, headers.poc_type == 0 ? poc * 2 : 0);
     } else {
         set_u16(data, 0x180, idr_pic_id);
     }
@@ -265,7 +267,7 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     set_le(data, 0x198, quant_table);
     set_le(data, 0x19c, sizes.history);
     set_le(data, 0x1a0, sizes.packet_capacity);
-    set_le(data, 0x1a8, (frame ? 0U : 3U << 2) | (1U << 4) | (unsigned(headers.cabac()) << 7));
+    set_le(data, 0x1a8, (picture_type << 2) | (unsigned(!bidirectional) << 4) | (unsigned(headers.cabac()) << 7));
     set_le(data, 0x1b4, 128); // Slice status follows the picture status.
 
     make_intra_tables(data, me_table, md_table, quant_table, headers.transform8x8, headers.cabac() || lossless);
@@ -274,7 +276,8 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     const unsigned max_qp = rate && rate->max_qp ? rate->max_qp : 51U;
     set_le(data, slice_table + 8, (min_qp << 8) | (max_qp << 16));
     if (frame)
-        set_le(data, slice_table + 12, 1); // Override the active L0 count to one.
+        // Two active L0 entries and one L1 for B, one active L0 for P.
+        set_le(data, slice_table + 12, 1 | (unsigned(bidirectional) << 1));
 }
 
 void method(tegra::Gather &gather, unsigned reg, unsigned value)
@@ -365,7 +368,7 @@ struct NvencH264::Workspace {
     Buffer config, status, packet, history, rate_control, colocated;
     std::shared_ptr<GemBuffer> tiled, private_reconstruction;
     std::shared_ptr<GemBuffer> padded_input;
-    std::unique_ptr<Buffer> second_colocated;
+    std::unique_ptr<Buffer> second_colocated, disposable_colocated;
     std::array<std::unique_ptr<Buffer>, 2> me;
 
     const Buffer &colocated_for(unsigned slot) const
@@ -477,7 +480,7 @@ NvencH264Result NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> sou
                                              const NvencIdrParameters &parameters,
                                              std::shared_ptr<GemBuffer> reconstruction)
 {
-    return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), false);
+    return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), PictureType::idr);
 }
 
 NvencH264Result NvencH264::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source,
@@ -485,14 +488,24 @@ NvencH264Result NvencH264::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> sourc
                                           const NvencIdrParameters &parameters,
                                           std::shared_ptr<GemBuffer> reconstruction)
 {
-    return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), true);
+    return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), PictureType::p);
+}
+
+NvencH264Result NvencH264::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source,
+                                   NvencH264Source source_layout, const NvencIdrParameters &parameters,
+                                   std::shared_ptr<GemBuffer> reconstruction)
+{
+    return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), PictureType::b);
 }
 
 NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                         NvencH264Source source_layout,
                                         const NvencIdrParameters &parameters,
-                                        std::shared_ptr<GemBuffer> reconstruction, bool predicted)
+                                        std::shared_ptr<GemBuffer> reconstruction, PictureType type)
 {
+    const bool predicted = type != PictureType::idr;
+    const bool bidirectional = type == PictureType::b;
+    const bool reordered = parameters.display_order.has_value();
     const auto &layout = layout_;
     const auto &sizes = workspace_->sizes;
     const auto &headers = parameters.headers;
@@ -513,6 +526,14 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto uv_offset = layout_444_ ? layout_444_->uv_offset : layout.uv_offset;
     const auto uv_pitch = layout_444_ ? layout_444_->chroma_stride : layout.stride;
     const auto rate = validate_rate(parameters.rate ? parameters.rate : rate_, headers.lossless_444());
+    if ((bidirectional && !reordered) ||
+        (reordered && (rate || headers.profile_idc != 77 || headers.poc_type != 0 ||
+                       headers.poc_bits != 8 || headers.frame_number_bits != 8 ||
+                       headers.max_references != 2 || headers.default_l0_references != 1 ||
+                       layout.width != 320 || layout.height != 240 ||
+                       *parameters.display_order >= max_ip_frames ||
+                       (!predicted && *parameters.display_order != 0))))
+        throw std::invalid_argument("unsupported reordered H.264 picture configuration");
     auto header_bytes = h264_headers(headers, parameters.packed);
     auto output = parameters.prefix.aud;
     if (!predicted) {
@@ -526,9 +547,9 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     output.insert(output.end(), parameters.prefix.sei.begin(), parameters.prefix.sei.end());
     // Packet storage must exist before hardware can advance the reference chain.
     output.reserve(output.size() + sizes.packet_capacity);
-    const bool ip_compatible = (headers.poc_type == 2 || headers.poc_bits == 8) &&
+    const bool ip_compatible = reordered || ((headers.poc_type == 2 || headers.poc_bits == 8) &&
         headers.frame_number_bits == 8 && headers.max_references == 1 &&
-        headers.default_l0_references == 1;
+        headers.default_l0_references == 1);
 
     std::lock_guard lock(mutex_);
     if (pending_input_)
@@ -536,15 +557,36 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("NVENC picture index exhausted");
     if (predicted && (!ip_compatible || !ip_sequence_ || active_headers_ != header_bytes ||
-                      !anchor_ ||
-                      !reconstruction || anchor_->backing == reconstruction ||
-                      anchor_->backing == source || gop_frame_ >= max_ip_frames - 1))
-        throw std::invalid_argument("P picture requires a distinct previous reconstruction in a qualified IP sequence");
+                      reordered_ != reordered || !anchor_ || !reconstruction ||
+                      anchor_->backing == reconstruction || anchor_->backing == source ||
+                      gop_frame_ >= max_ip_frames - 1))
+        throw std::invalid_argument("inter picture requires a distinct reconstruction and active H.264 GOP");
+
     const unsigned frame = predicted ? gop_frame_ + 1 : 0;
+    const unsigned poc = parameters.display_order.value_or(frame);
+    if (reordered && predicted) {
+        const unsigned future = anchor_->poc_in_frames;
+        if (bidirectional) {
+            if (!previous_anchor_ || previous_anchor_->backing == reconstruction ||
+                previous_anchor_->backing == source || poc <= last_b_poc_ || poc >= future ||
+                poc <= static_cast<unsigned>(previous_anchor_->poc_in_frames))
+                throw std::invalid_argument("B picture requires two distinct anchors bracketing its display order");
+        } else if (poc <= future || poc - future > 3) {
+            throw std::invalid_argument("P picture display order must follow the previous H.264 anchor");
+        }
+    }
+
     const unsigned colocated_slot = predicted ? anchor_->colocated_slot ^ 1U : 0;
-    NvencH264ReferenceList l0{};
-    if (predicted)
-        l0[0] = NvencH264Reference{0, anchor_->poc_in_frames};
+    NvencH264ReferenceList l0{}, l1{};
+    if (predicted) {
+        const NvencH264Reference latest{reordered ? anchor_->colocated_slot : 0, anchor_->poc_in_frames};
+        if (bidirectional) {
+            l0[0] = NvencH264Reference{previous_anchor_->colocated_slot, previous_anchor_->poc_in_frames};
+            l0[1] = l1[0] = latest;
+        } else {
+            l0[0] = latest;
+        }
+    }
     const unsigned next_idr = last_idr_ == 0 ? 1 : 0;
     unsigned idr = parameters.idr_pic_id.value_or(next_idr);
     if (!predicted && gop_frame_ == 0 && last_idr_ == idr) {
@@ -563,17 +605,23 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw std::invalid_argument("invalid H.264 reconstructed surface");
     auto reconstruction_use = reconstruction->access_.reserve();
     auto reconstructed = std::make_unique<ChannelMapping>(channel_, reconstruction, write);
-    std::optional<BackingAccess::Reservation> reference_use;
-    std::unique_ptr<ChannelMapping> reference;
+    std::array<std::optional<BackingAccess::Reservation>, 2> reference_uses;
+    std::array<std::unique_ptr<ChannelMapping>, 2> references;
     if (predicted) {
-        reference_use.emplace(anchor_->backing->access_.reserve());
-        reference = std::make_unique<ChannelMapping>(channel_, anchor_->backing, read);
+        reference_uses[0].emplace(anchor_->backing->access_.reserve());
+        references[0] = std::make_unique<ChannelMapping>(channel_, anchor_->backing, read);
+        if (bidirectional) {
+            reference_uses[1].emplace(previous_anchor_->backing->access_.reserve());
+            references[1] = std::make_unique<ChannelMapping>(channel_, previous_anchor_->backing, read);
+            if (!memory.disposable_colocated)
+                memory.disposable_colocated = std::make_unique<Buffer>(device_, channel_, sizes.colocated, write);
+        }
         if (!memory.second_colocated)
             memory.second_colocated = std::make_unique<Buffer>(device_, channel_, sizes.colocated, write);
         for (auto &buffer : memory.me)
             if (!buffer)
                 buffer = std::make_unique<Buffer>(device_, channel_, sizes.me, write);
-        if (frame == 1)
+        if (gop_frame_ == 0)
             memory.me[0]->fill(std::byte{0});
     }
     if (memory.tiled->poisoned())
@@ -590,9 +638,10 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     auto input_use = memory.tiled->access_.reserve();
     auto input = std::make_unique<ChannelMapping>(channel_, memory.tiled, read);
     memory.status.fill(std::byte{0});
-    make_setup(memory.config, layout, sizes, uv_pitch, parameters, idr, frame, l0, rate);
+    make_setup(memory.config, layout, sizes, uv_pitch, parameters, idr, frame, poc,
+               static_cast<unsigned>(type), l0, l1, rate);
 
-    tegra::Gather gather(64);
+    tegra::Gather gather(bidirectional ? 72 : 64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
     method(gather, 0x700, const_qp_control | (rate ? static_cast<unsigned>(rate->mode) << 24 : 0U));
     method(gather, 0x704, index_);
@@ -606,14 +655,17 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto chroma = input->range(uv_offset, uv_bytes);
     address(gather, 0x740, chroma, sector);
     address(gather, 0x744, chroma, sector);
-    if (reference) {
-        address(gather, 0x738, *memory.me[(frame - 1) & 1]);
-        address(gather, 0x73c, *memory.me[frame & 1]);
-        address(gather, 0x400, reference->range(0, y_bytes), sector);
-        address(gather, 0x440, reference->range(uv_offset, uv_bytes), sector);
+    if (predicted) {
+        address(gather, 0x738, *memory.me[next_me_slot_ ^ 1U]);
+        address(gather, 0x73c, *memory.me[next_me_slot_]);
+        for (unsigned i = 0; i < references.size() && references[i]; ++i) {
+            const unsigned slot = reordered ? (i ? previous_anchor_ : anchor_)->colocated_slot : 0;
+            address(gather, 0x400 + 4 * slot, references[i]->range(0, y_bytes), sector);
+            address(gather, 0x440 + 4 * slot, references[i]->range(uv_offset, uv_bytes), sector);
+        }
         address(gather, 0x728, memory.colocated_for(anchor_->colocated_slot));
     }
-    address(gather, 0x72c, memory.colocated_for(colocated_slot));
+    address(gather, 0x72c, bidirectional ? *memory.disposable_colocated : memory.colocated_for(colocated_slot));
     address(gather, 0x730, reconstructed->range(0, y_bytes), sector);
     address(gather, 0x74c, reconstructed->range(uv_offset, uv_bytes), sector);
     method(gather, 0x300, 0x100);
@@ -637,7 +689,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         initialize_rate(memory.rate_control, *rate);
     pending_input_ = std::move(input);
     pending_reconstruction_ = std::move(reconstructed);
-    pending_reference_ = std::move(reference);
+    pending_references_ = std::move(references);
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit H.264 NVENC picture");
@@ -646,13 +698,14 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     } catch (...) {
         input_use.poison();
         reconstruction_use.poison();
-        if (reference_use)
-            reference_use->poison();
+        for (auto &use : reference_uses)
+            if (use)
+                use->poison();
         throw;
     }
 
     pending_reconstruction_.reset();
-    pending_reference_.reset();
+    pending_references_ = {};
     const auto report = memory.status.backing->map_cpu();
     const auto index = get_le(report.data(), 0);
     const auto code = get_le(report.data(), 4);
@@ -665,7 +718,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto inter = counts >> 16;
     const auto average_qp = get_le(report.data(), 20) >> 16;
     // The qualified Xavier path reports low status word 2 for valid output.
-    if (index != index_ || (code != 0 && code != 2) || type_and_slices != (predicted ? 0x10000U : 0x10003U) ||
+    if (index != index_ || (code != 0 && code != 2) || type_and_slices != (0x10000U | static_cast<unsigned>(type)) ||
         bits % 8 || bits / 8 < 5 || start || end != bits / 8 || end > sizes.packet_capacity ||
         intra + inter != sizes.macroblocks || (!predicted && inter) || average_qp > 51 || (full && average_qp))
         throw std::runtime_error("invalid NVENC packet status (index " + std::to_string(index) +
@@ -675,21 +728,32 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto *data = reinterpret_cast<const unsigned char *>(payload.data());
     const unsigned prefix = data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1 ? 4 : 3;
     if ((prefix == 3 && (data[0] != 0 || data[1] != 0 || data[2] != 1)) ||
-        end <= prefix + 1 || (data[prefix] & 0x9f) != (predicted ? 1U : 5U) || !(data[prefix] & 0x60))
+        end <= prefix + 1 || (data[prefix] & 0x9f) != (predicted ? 1U : 5U) || bool(data[prefix] & 0x60) == bidirectional)
         throw std::runtime_error("NVENC packet is missing the requested Annex B picture type");
     pending_input_.reset();
     active_rate_ = rate;
     ++index_;
     if (!predicted) {
         last_idr_ = idr;
+        reordered_ = reordered;
         ip_sequence_ = ip_compatible;
         active_headers_ = ip_sequence_ ? std::move(header_bytes) : std::vector<std::byte>{};
     }
-    gop_frame_ = frame;
-    if (ip_sequence_)
-        anchor_ = ReferencePicture{std::move(reconstruction), colocated_slot, static_cast<std::int16_t>(frame)};
-    else
-        anchor_.reset();
+    next_me_slot_ = predicted ? next_me_slot_ ^ 1U : 1U;
+    if (bidirectional) {
+        last_b_poc_ = poc;
+    } else {
+        gop_frame_ = frame;
+        last_b_poc_ = 0;
+        if (reordered && predicted)
+            previous_anchor_ = std::move(anchor_);
+        else
+            previous_anchor_.reset();
+        if (ip_sequence_)
+            anchor_ = ReferencePicture{std::move(reconstruction), colocated_slot, static_cast<std::int16_t>(poc)};
+        else
+            anchor_.reset();
+    }
     output.insert(output.end(), payload.data(), payload.data() + end);
     return {std::move(output), intra, inter, average_qp};
 }
