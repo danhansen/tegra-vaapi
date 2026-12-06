@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 2 && $# != 4 && ( $# != 3 || ${3-} != --8k ) ]]; then
-    printf 'usage: %s FFMPEG NEW_DISK_OUTPUT_DIR [--8k | KVAZAAR_8 KVAZAAR_10]\n' "$0" >&2
+if [[ $# != 2 && $# != 4 && ( $# != 3 || ( ${3-} != --8k && ${3-} != --main12 ) ) ]]; then
+    printf 'usage: %s FFMPEG NEW_DISK_OUTPUT_DIR [--8k | --main12 | KVAZAAR_8 KVAZAAR_10]\n' "$0" >&2
     exit 2
 fi
 ffmpeg=$(realpath -- "$1")
@@ -13,20 +13,32 @@ sizes=(2560x1440 3834x2150 3840x2160)
 boundary_sizes=(1280x1440 1920x1200 2048x1000 2048x1080 2304x896 2560x720 1920x1160 1920x1168 2056x1080 1344x1664)
 fps=24
 frames=12
+depths=(8 10)
 if [[ ${3-} == --8k ]]; then
     sizes=(7674x4310 7680x4320)
     boundary_sizes=()
     fps=30
     frames=6
     mkdir -m 700 -- "$out/direct"
+elif [[ ${3-} == --main12 ]]; then
+    sizes=(1920x1080 1920x1088)
+    boundary_sizes=()
+    depths=(12)
 fi
 for size in "${sizes[@]}"; do
-    for depth in 8 10; do
+    for depth in "${depths[@]}"; do
         format=yuv420p
+        input="testsrc2=size=$size:rate=$fps"
+        options=()
         if [[ $depth == 10 ]]; then format=yuv420p10le; fi
+        if [[ $depth == 12 ]]; then
+            format=yuv420p12le
+            input="$input,format=$format,geq=lum='min(p(X,Y)+mod(X+Y+N,16),4095)':cb='min(p(X,Y)+mod(X+N,16),4095)':cr='min(p(X,Y)+mod(Y+N,16),4095)'"
+            options=(-profile:v main12 -qp 1)
+        fi
         run="$out/$size-$depth"
-        "$ffmpeg" -nostdin -hide_banner -v warning -f lavfi -i "testsrc2=size=$size:rate=$fps" \
-            -an -frames:v "$frames" -pix_fmt "$format" -c:v libx265 -preset ultrafast \
+        "$ffmpeg" -nostdin -hide_banner -v warning -f lavfi -i "$input" \
+            -an -frames:v "$frames" -pix_fmt "$format" -c:v libx265 -preset ultrafast "${options[@]}" \
             -x265-params "$common:weightb=0:keyint=6:min-keyint=6:scenecut=0:bframes=2:b-adapt=0:b-pyramid=0" \
             "$run.mkv" > "$run.log" 2>&1
         if [[ ${3-} == --8k ]]; then
@@ -46,6 +58,10 @@ for size in "${boundary_sizes[@]}"; do
         -an -frames:v 4 -pix_fmt yuv420p -c:v libx265 -preset ultrafast \
         -x265-params "$common:bframes=0" "$run.mkv" > "$run.log" 2>&1
 done
+if [[ ${3-} == --main12 ]]; then
+    "$ffmpeg" -nostdin -v error -xerror -i "$out/1920x1088-12.mkv" -an -c:v copy \
+        -bsf:v hevc_metadata=crop_bottom=8 "$out/1920x1088-12-crop1080.mkv"
+fi
 if [[ $# == 4 ]]; then
     encoders=("$3" "$4")
     for depth in 8 10; do

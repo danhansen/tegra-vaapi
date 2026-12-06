@@ -20,7 +20,7 @@ families** and all four listed encode families.
 | Direction and family | Build exposure | Representative board evidence and scope |
 |---|---|---|
 | AVC decode | Default | Constrained Baseline, Main and High through 4K. MBAFF, PAFF and MVC have separate tests within their narrower limits. |
-| HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 | Main and Main10 match software through 8K. Main 4:4:4 and Main 4:4:4 10 match through 1080p at a 1088-line coded height. Main12 has separate lower-resolution evidence. |
+| HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 | Main and Main10 match software through 8K. Main 4:4:4 and Main 4:4:4 10 match through 1080p at a 1088-line coded height. Main12 matches native software at the 1920×1088 coded-size limit, with cropped and uncropped output. |
 | JPEG decode | Default | NVJPG baseline and mixed-header MJPEG. Tests include grayscale, 4:2:0, 4:2:2 and 4:4:4 and account for IDCT rounding. |
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
@@ -627,6 +627,17 @@ profile. Confirm
 that sample bits below P010 precision survive and that the four
 padding bits remain zero. Repeat the existing 8-bit and 10-bit
 fixtures as a functional regression.
+
+Generate the Main12 endpoint fixtures with
+`tools/generate-hevc-uhd-fixtures FFMPEG DIRECTORY --main12`. Run
+`tools/check-vaapi-hevc-main12-boundary` for 1920×1080 coded and
+visible, 1920×1088 coded and visible, and 1920×1088 coded with a
+conformance crop to 1920×1080. Each fixture has two closed GOPs
+and six B pictures. Require exact visible P012 output against
+native software, 12 successful VA pictures, 12 NVDEC and 12 VIC
+jobs, both sample bits below P010 precision on every plane in
+every frame, and zero padding bits. The independently guarded
+context check covers rejection above the advertised coded bounds.
 
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
 to test unadvertised profiles without submitting engine work. The basic gate generates MPEG-1 and AV1 fixtures, verifies the loaded

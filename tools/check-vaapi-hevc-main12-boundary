@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+native=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo)
+for row in '1920x1080-12 1080' '1920x1088-12 1088' '1920x1088-12-crop1080 1080'; do
+    read -r fixture height <<< "$row"
+    stem="$out/$fixture"
+    input="$fixtures/$fixture.mkv"
+    hardware=("${native[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi
+        -c:v hevc -i "$input" -vf hwdownload,format=p012le)
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+        TEGRA_DRM_BUFFERS=1 TEGRA_DRM_HEVC_SETUP=1 \
+        "${hardware[@]}" -frames:v 1 -f null - > "$stem.guard.log" 2>&1; then
+        printf '%s unexpectedly completed with submit blocked\n' "$fixture" >&2
+        exit 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$stem.guard.drm"
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm")" -eq 0
+
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    status=0
+    timeout -k 2 45 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" LIBVA_TRACE="$stem.va" \
+        "${hardware[@]}" "${output[@]}" "$stem.p012" > "$stem.va.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        exit 1
+    fi
+    if (( status != 0 )); then tail -40 "$stem.va.log" >&2; exit "$status"; fi
+
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 12
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 12
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
+        awk '{ sum += $1 } END { print sum }')" -eq 12
+    "${native[@]}" -hwaccel none -c:v hevc -i "$input" -pix_fmt p012le "${output[@]}" - \
+        2> "$stem.software.log" | cmp "$stem.p012" -
+    grep -Eq "Video: rawvideo.* p012le.* 1920x$height([[:space:]]|,)" "$stem.software.log"
+    python3 -I -B - "$stem.p012" "$height" <<'PY' | tee "$stem.precision"
+from pathlib import Path
+import sys
+
+width, height = 1920, int(sys.argv[2])
+luma, frame_bytes = 2 * width * height, 3 * width * height
+padding = bytes(i & 15 for i in range(256))
+below_p010 = bytes((i >> 4) & 3 for i in range(256))
+totals = [0, 0, 0]
+with Path(sys.argv[1]).open("rb") as stream:
+    for frame in range(12):
+        data = stream.read(frame_bytes)
+        if len(data) != frame_bytes:
+            raise ValueError(f"short P012 frame {frame}")
+        # Little-endian P012 stores four padding bits in each sample.
+        for plane, low_bytes in enumerate((data[:luma:2], data[luma::4], data[luma + 2::4])):
+            if low_bytes.translate(padding).count(0) != len(low_bytes):
+                raise ValueError(f"nonzero padding in frame {frame}, plane {plane}")
+            precision = low_bytes.translate(below_p010)
+            if not (1 in precision or 3 in precision) or not (2 in precision or 3 in precision):
+                raise ValueError(f"missing lower sample bits in frame {frame}, plane {plane}")
+            totals[plane] += len(precision) - precision.count(0)
+    if stream.read(1):
+        raise ValueError("extra P012 data after frame 12")
+print("Samples with bits below P010 precision")
+for name, count in zip(("Y", "U", "V"), totals):
+    print(name, count)
+PY
+    sha256sum "$input" "$stem.p012" "$stem.drm" >> "$out/manifest.txt"
+    gzip -n "$stem.p012"
+    gzip -t "$stem.p012.gz"
+    printf '%s: all twelve VA frames match software P012 at 1920x%s\n' "$fixture" "$height"
+done

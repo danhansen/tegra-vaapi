@@ -1221,6 +1221,25 @@ host tests pass. The qualification is native 4:2:0 readback on
 the tested fixtures. Separate range-extension tools, chroma
 formats, and P012 processing and encode remain open.
 
+### HEVC Main12 at the advertised coded-size endpoint
+
+`hevc-main12-boundary-20261206/qualified/` records three 12-picture
+streams using 12-bit 4:2:0 at 24 fps. They cover 1920×1080 coded and
+visible, 1920×1088 coded and visible, and the same 1088-line coded
+stream with its conformance-window crop set to 1080 visible lines.
+The retained headers confirm six B pictures per stream. Each run
+records 12 VA pictures, 12 NVDEC jobs and 12 VIC readbacks.
+The guarded controls submit no hardware work and the successful
+windows show no new media faults.
+
+All 36 P012 frames match native software in visible sample values
+and display order. Both significant bits below P010 precision occur
+on all three planes in every frame, and the four padding bits stay
+zero. The precision counts, compressed raw readbacks and hashes
+of the uncompressed streams are stored with the logs. The Main12
+profile reports its 1920×1088 upper bound in
+`hevc444-1080-20261206/bounds/bounds.tsv`.
+
 ### Xavier H.264 Constrained Baseline CAVLC encode
 
 `nvenc-h264-baseline-20261206T034957Z/` retains the vendor trace,
