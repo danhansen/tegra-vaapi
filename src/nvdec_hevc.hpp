@@ -15,17 +15,24 @@ struct HevcSequence {
     unsigned transform_depth_inter = 0, transform_depth_intra = 0;
     int initial_qp = 26;
     int cb_qp_offset = 0, cr_qp_offset = 0;
+    int beta_offset_div2 = 0, tc_offset_div2 = 0;
     unsigned default_l0 = 1, default_l1 = 1;
     unsigned qp_delta_depth = 1, parallel_merge_log2 = 2;
     bool sao = true, temporal_mvp = true, smooth_intra = true;
     bool sign_data_hiding = true, qp_delta = true, weighted_pred = true;
-    bool weighted_bipred = false;
+    bool weighted_bipred = false, slice_chroma_qp_offsets = false;
     bool entropy_sync = true, loop_filter_across_slices = true;
     unsigned chroma_format = 1;
-    bool amp = false, transform_skip = false, deblocking_control = false;
+    bool amp = false, transform_skip = false;
+    bool deblocking_control = false, deblocking_override = false;
     bool cabac_init = false, deblocking_disabled = false, list_modification = false, dependent_segments = false;
     unsigned extra_header_bits = 0, poc_bits = 8;
     bool loop_filter_across_tiles = false;
+    struct Pcm {
+        unsigned luma_depth, chroma_depth, min_cb, max_cb;
+        bool disable_filter;
+    };
+    std::optional<Pcm> pcm;
     HevcTileGrid tiles;
     HevcRpsSyntax rps;
 };

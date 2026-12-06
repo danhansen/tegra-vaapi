@@ -919,6 +919,24 @@ and B prediction occupy bits 1 and 2 of the setup word at
 `0x6c`. NVDEC reads the weighting tables from the submitted
 slice data.
 
+## HEVC decode filter and PCM controls
+
+Carry the PPS filter defaults in NVDEC's picture setup. The
+hardware expects signed beta and tC bytes at offsets `0x6a`
+and `0x6b`, twice the coded divided-by-two values. The PPS
+control and override bits enable the firmware to read the
+corresponding slice flags and offsets from the original slice
+headers. The slice chroma QP flag in the same word indicates
+whether the firmware should read chroma offsets before it
+reaches the filter syntax.
+
+For PCM, program the enable bit, actual sample bit depths,
+minimum and maximum log-two block sizes, and PCM filter disable
+bit in the SPS word at `0x60`. The VA picture supplies these
+fields even when individual coding units in the slice are
+encoded with the usual transform syntax.
+[NVIDIA NVDEC picture layout](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvdec_drv.h)
+
 ## HEVC encode geometry at 4K
 
 For Main and Main10, keep the visible width and height separate from

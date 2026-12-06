@@ -186,13 +186,12 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         (p.bit_depth_luma_minus8 != 0 && p.bit_depth_luma_minus8 != 2 && p.bit_depth_luma_minus8 != 4) ||
         p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
         (f.chroma_format_idc != 1 && (!full_chroma || p.bit_depth_luma_minus8 == 4)) ||
-        f.separate_colour_plane_flag || f.pcm_enabled_flag || f.scaling_list_enabled_flag ||
+        f.separate_colour_plane_flag || f.scaling_list_enabled_flag ||
         f.constrained_intra_pred_flag || f.transquant_bypass_enabled_flag ||
-        f.pcm_loop_filter_disabled_flag ||
         h.output_flag_present_flag ||
-        h.pps_slice_chroma_qp_offsets_present_flag || h.deblocking_filter_override_enabled_flag ||
         h.slice_segment_header_extension_present_flag ||
-        p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
+        p.pps_beta_offset_div2 < -6 || p.pps_beta_offset_div2 > 6 ||
+        p.pps_tc_offset_div2 < -6 || p.pps_tc_offset_div2 > 6 ||
         (h.IdrPicFlag != 0) != nal.idr || (h.RapPicFlag != 0) != (nal.idr || nal.cra))
         throw std::invalid_argument("VA picture is outside the qualified HEVC path");
 
@@ -221,14 +220,26 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     seq.qp_delta = f.cu_qp_delta_enabled_flag;
     seq.weighted_pred = f.weighted_pred_flag;
     seq.weighted_bipred = f.weighted_bipred_flag;
+    seq.slice_chroma_qp_offsets = h.pps_slice_chroma_qp_offsets_present_flag;
     seq.entropy_sync = f.entropy_coding_sync_enabled_flag;
     seq.loop_filter_across_slices = f.pps_loop_filter_across_slices_enabled_flag;
     seq.chroma_format = f.chroma_format_idc;
     seq.amp = f.amp_enabled_flag;
+    if (f.pcm_enabled_flag) {
+        const auto minimum = 3U + p.log2_min_pcm_luma_coding_block_size_minus3;
+        seq.pcm = HevcSequence::Pcm{1U + p.pcm_sample_bit_depth_luma_minus1,
+                                   1U + p.pcm_sample_bit_depth_chroma_minus1, minimum,
+                                   minimum + p.log2_diff_max_min_pcm_luma_coding_block_size,
+                                   f.pcm_loop_filter_disabled_flag != 0};
+    }
     seq.transform_skip = f.transform_skip_enabled_flag;
-    // VA omits the PPS control-present bit. With overrides and offsets absent,
-    // enabling the control preserves the baseline filter settings.
-    seq.deblocking_control = full_chroma || f.tiles_enabled_flag || h.pps_disable_deblocking_filter_flag;
+    seq.deblocking_override = h.deblocking_filter_override_enabled_flag;
+    seq.beta_offset_div2 = p.pps_beta_offset_div2;
+    seq.tc_offset_div2 = p.pps_tc_offset_div2;
+    // VA omits the PPS control-present bit. Enabled filtering and zero
+    // offsets have the same defaults when this bit is absent.
+    seq.deblocking_control = full_chroma || f.tiles_enabled_flag || h.pps_disable_deblocking_filter_flag ||
+                             seq.deblocking_override || seq.beta_offset_div2 || seq.tc_offset_div2;
     seq.cabac_init = h.cabac_init_present_flag;
     seq.dependent_segments = h.dependent_slice_segments_enabled_flag;
     seq.deblocking_disabled = h.pps_disable_deblocking_filter_flag;

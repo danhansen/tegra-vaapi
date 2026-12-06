@@ -3958,3 +3958,28 @@ The recorded kernel windows contain no new media faults.
 The driver covers slice-defined long-term references and at
 most one selected SPS long-term entry in a picture. Multiple
 simultaneously selected SPS entries remain open.
+
+
+### HEVC deblocking and PCM conformance
+
+`hevc-deblock-20261206/` retains the official Sony and revised
+VIXS streams, the synthetic Main10 input, the NVIDIA captures,
+and the staged-driver runs. In the 30 DBLK_A vendor setup
+records, signed beta and tC bytes span −12 to +12 in steps of two.
+DBLK_C programs the PPS override flag and alternates the
+slice filter enable state. DBLK_B enables the slice chroma QP
+syntax bit in all 30 vendor setups. The DBLK_D vendor trace
+records PCM enabled with eight-bit samples and blocks from 8×8
+through 32×32. That short vendor run provided setup evidence and
+returned zero display frames.
+[H.265.1 deblocking tests](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.265.1-201810-I%21%21PDF-E&lang=f&type=items#page=18)
+
+The staged decoder matches native software on all 146 frames
+across the three Sony streams, four revised VIXS streams and the
+Main10 test. The 90 Sony frames also match the separate NVIDIA
+reference hashes. All 600 short-term reference regression frames
+match native software. All 22 host tests pass, and the recorded
+kernel windows contain no new media faults. The official
+176×144 Main10 fixture is below the current advertised HEVC
+minimum. The signed-offset Main10 control runs at 320×256 and
+programs beta +6 and tC −8 in the captured setup.

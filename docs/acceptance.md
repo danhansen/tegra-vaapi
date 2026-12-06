@@ -778,6 +778,29 @@ slice-defined long-term entries. Run the same gate in its
 default mode to verify the short-term RPLM cases.
 [FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
 
+## HEVC deblocking and PCM
+
+Run `tools/check-vaapi-hevc-sps-reference-sets --deblocking`
+with `DBLK_{A,B,C}_SONY_3.bit`, `DBLK_{D,E,F,G}_VIXS_2.bit`
+and a 24-picture `main10-signed.bit`. The Sony tests exercise
+signed PPS and per-slice offsets, slice chroma QP offsets with
+inferred deblocking defaults, and slice-level disable.
+The revised VIXS streams exercise PCM and tile boundary filtering
+with and without dependent slices. Require exact NV12 or P010
+frame hashes and timing, one NVDEC submit and one VIC readback per
+picture, and no media faults. Use the revised VIXS streams for
+their Main profile declaration.
+[FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
+
+Generate the Main10 signed-offset control with x265.
+
+```sh
+ffmpeg -f lavfi -i 'testsrc2=size=320x256:rate=24,format=yuv420p10le' \
+  -frames:v 24 -c:v libx265 -profile:v main10 -preset medium \
+  -x265-params 'pools=2:frame-threads=1:ctu=32:wpp=0:deblock=-4,3:weightp=0:weightb=0:ref=1:open-gop=0:keyint=12:min-keyint=12:scenecut=0:bframes=2:b-adapt=0:b-pyramid=0:repeat-headers=1' \
+  -f hevc main10-signed.bit
+```
+
 ## Encode inventory
 
 | Family | Coverage required |

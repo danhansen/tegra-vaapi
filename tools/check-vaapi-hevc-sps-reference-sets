@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term]\n' "$0" >&2
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--deblocking]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -10,10 +10,18 @@ observer=$(realpath -- "$3")
 fixtures=$(realpath -- "$4")
 out=$(realpath -m -- "$5")
 cases=('RPLM_A_qualcomm_4 300' 'RPLM_B_qualcomm_4 300')
-if [[ $# == 6 ]]; then
-    if [[ $6 != --long-term ]]; then exit 2; fi
-    cases=('LTRPSPS_A_Qualcomm_1 500' 'RPS_E_qualcomm_5 300')
-fi
+case ${6:-} in
+    '') ;;
+    --long-term)
+        cases=('LTRPSPS_A_Qualcomm_1 500' 'RPS_E_qualcomm_5 300')
+        ;;
+    --deblocking)
+        cases=('DBLK_A_SONY_3 30' 'DBLK_B_SONY_3 30' 'DBLK_C_SONY_3 30'
+               'DBLK_D_VIXS_2 8' 'DBLK_E_VIXS_2 8' 'DBLK_F_VIXS_2 8' 'DBLK_G_VIXS_2 8'
+               'main10-signed 24 p010le')
+        ;;
+    *) printf 'unknown test group: %s\n' "$6" >&2; exit 2 ;;
+esac
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 mkdir -m 700 -- "$out" "$out/tmp"
@@ -23,12 +31,13 @@ sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" > "$out/mani
 common=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
 output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5)
 for test_case in "${cases[@]}"; do
-    read -r fixture frames <<< "$test_case"
+    read -r fixture frames format <<< "$test_case"
+    format=${format:-nv12}
     input="$fixtures/$fixture.bit"
     stem="$out/$fixture"
     sha256sum "$input" >> "$out/manifest.sha256"
     "${common[@]}" -err_detect crccheck+explode -hwaccel none -f hevc -c:v hevc \
-        -i "$input" -pix_fmt nv12 "${output[@]}" "$stem.software.frames" > "$stem.software.log" 2>&1
+        -i "$input" -pix_fmt "$format" "${output[@]}" "$stem.software.frames" > "$stem.software.log" 2>&1
     test "$(grep -c '^[0-9]' "$stem.software.frames")" -eq "$frames"
 
     cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
@@ -36,7 +45,7 @@ for test_case in "${cases[@]}"; do
     status=0
     timeout -k 2 90 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
         "${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
-        -f hevc -c:v hevc -i "$input" -vf hwdownload,format=nv12 "${output[@]}" "$stem.va.frames" \
+        -f hevc -c:v hevc -i "$input" -vf "hwdownload,format=$format" "${output[@]}" "$stem.va.frames" \
         > "$stem.va.log" 2>&1 || status=$?
     journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
     if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then exit 1; fi

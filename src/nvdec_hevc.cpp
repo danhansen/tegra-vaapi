@@ -88,9 +88,17 @@ void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice
         p.transform_depth_inter > p.max_cb - p.min_tb || p.transform_depth_intra > p.max_cb - p.min_tb ||
         p.initial_qp < -6 * (static_cast<int>(p.depth) - 8) || p.initial_qp > 51 ||
         p.cb_qp_offset < -12 || p.cb_qp_offset > 12 || p.cr_qp_offset < -12 || p.cr_qp_offset > 12 ||
+        p.beta_offset_div2 < -6 || p.beta_offset_div2 > 6 || p.tc_offset_div2 < -6 || p.tc_offset_div2 > 6 ||
+        (!p.deblocking_control && (p.deblocking_override || p.deblocking_disabled ||
+                                   p.beta_offset_div2 || p.tc_offset_div2)) ||
         !p.default_l0 || p.default_l0 > 15 || !p.default_l1 || p.default_l1 > 15 ||
         p.extra_header_bits > 7 || p.qp_delta_depth > p.max_cb - p.min_cb || p.parallel_merge_log2 < 2 || p.parallel_merge_log2 > 4)
         throw std::invalid_argument("unsupported Xavier HEVC sequence settings");
+    if (p.pcm && (!p.pcm->luma_depth || p.pcm->luma_depth > p.depth ||
+                  !p.pcm->chroma_depth || p.pcm->chroma_depth > p.depth ||
+                  p.pcm->min_cb < std::min(5U, p.min_cb) || p.pcm->min_cb > p.pcm->max_cb ||
+                  p.pcm->max_cb > std::min(5U, p.max_cb)))
+        throw std::invalid_argument("unsupported HEVC PCM settings");
     if (picture.idr != slice.idr || picture.cra != slice.cra || picture.reference != slice.reference ||
         (picture.idr ? picture.poc != 0 || !picture.references.empty()
                      : picture.references.size() > slice.short_term.size() + slice.long_term.size() ||
@@ -116,20 +124,27 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
     put(out, 0x58, p.width | (p.height << 16));
     put(out, 0x5c, p.chroma_format | (p.depth << 4) | (p.depth << 8) | (p.min_cb << 12) | (p.max_cb << 16) |
                    (p.min_tb << 20) | (p.max_tb << 24));
+    const unsigned pcm = p.pcm ? (1U << 9) | (p.pcm->luma_depth << 10) | (p.pcm->chroma_depth << 14) |
+                                 (p.pcm->min_cb << 18) | (p.pcm->max_cb << 22) |
+                                 (unsigned(p.pcm->disable_filter) << 26) : 0;
     put(out, 0x60, p.transform_depth_inter | (p.transform_depth_intra << 3) |
-                   (unsigned(p.amp) << 7) | (unsigned(p.sao) << 8) | (unsigned(p.temporal_mvp) << 27) |
+                   (unsigned(p.amp) << 7) | (unsigned(p.sao) << 8) | pcm | (unsigned(p.temporal_mvp) << 27) |
                    (unsigned(p.smooth_intra) << 28));
     put(out, 0x64, unsigned(p.dependent_segments) | (p.extra_header_bits << 2) | (unsigned(p.sign_data_hiding) << 5) | (unsigned(p.cabac_init) << 6) |
                    (p.default_l0 << 7) |
                    (p.default_l1 << 11) | (static_cast<unsigned>(p.initial_qp + (static_cast<int>(p.depth) - 8) * 6) << 15) |
                    (unsigned(p.transform_skip) << 23) | (unsigned(p.qp_delta) << 24) | (p.qp_delta_depth << 25));
+    // The firmware uses the actual filter offsets, twice the coded PPS values.
     put(out, 0x68, static_cast<std::uint8_t>(p.cb_qp_offset) |
-                   (unsigned(static_cast<std::uint8_t>(p.cr_qp_offset)) << 8));
-    put(out, 0x6c, (unsigned(p.weighted_pred) << 1) | (unsigned(p.weighted_bipred) << 2) |
+                   (unsigned(static_cast<std::uint8_t>(p.cr_qp_offset)) << 8) |
+                   (unsigned(static_cast<std::uint8_t>(2 * p.beta_offset_div2)) << 16) |
+                   (unsigned(static_cast<std::uint8_t>(2 * p.tc_offset_div2)) << 24));
+    put(out, 0x6c, unsigned(p.slice_chroma_qp_offsets) | (unsigned(p.weighted_pred) << 1) | (unsigned(p.weighted_bipred) << 2) |
                    (unsigned(!p.tiles.widths.empty()) << 4) |
                    (unsigned(p.entropy_sync) << 5) | (p.tiles.widths.size() << 6) | (p.tiles.heights.size() << 11) |
                    (unsigned(p.loop_filter_across_tiles) << 16) | (unsigned(p.loop_filter_across_slices) << 17) | (unsigned(p.deblocking_control) << 18) |
-                   (unsigned(p.deblocking_disabled) << 20) | (unsigned(p.list_modification) << 21) |
+                   (unsigned(p.deblocking_override) << 19) | (unsigned(p.deblocking_disabled) << 20) |
+                   (unsigned(p.list_modification) << 21) |
                    (p.parallel_merge_log2 << 22));
     const auto used = [](const auto &ref) { return ref.used; };
     const auto active = std::count_if(slice.short_term.begin(), slice.short_term.end(), used) +
