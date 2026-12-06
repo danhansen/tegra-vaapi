@@ -2045,6 +2045,24 @@ The verified client patch is in `tools/patches/ffmpeg-vp8-resize.patch`.
 
 [FFmpeg 9.0 VP8 decoder](https://ffmpeg.org/doxygen/9.0/vp8_8c_source.html)
 
+### VP8 bitstream versions 0 through 3
+
+`vp8-versions-20261206/live-arm/` records the four 160×120
+NV12 decode trials on the VP8-enabled build from `d594199`.
+Each stream begins with a key picture and contains five inter
+pictures. The parser verifies the version on every packet.
+Stock FFmpeg delivered six exact native-software matches
+per version, with six NVDEC and six VIC jobs per stream.
+The kernel logs contain no new media faults.
+
+On the same driver build, `resize-patched/` matches all 36
+pictures, timestamps and dimensions through three VA contexts.
+`resize-stock/` records the stock client keeping its original
+context and returning invalid parameter on the first size
+increase after 12 successful NVDEC jobs. The stock client has
+working fixed-size playback for all four tested versions. The
+resize limitation still warrants building VP8 opt-in.
+
 ### VP9 inter pictures with scaled references
 
 `vpx-resize/inter-frame/` holds a 24-picture VP9 Profile 0 stream with

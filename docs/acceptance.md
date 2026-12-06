@@ -433,6 +433,10 @@ partitions. For each clip, require six successful NVDEC and VIC
 jobs and byte-exact software readback after the blocked-submit
 control. Verify matching firmware dimensions, history span,
 partition lengths and pitches against the NVIDIA captures.
+Run the generator with `--versions` for the four VP8 bitstream
+versions exposed under the single VA profile. The same board gate
+must verify each packet's version and match all six software
+pictures, including five inter pictures, for each version.
 
 Generate keyframe-aligned VP8 and VP9 resize fixtures with
 `tools/generate-vpx-resize-fixtures`. Run `tools/check-vaapi-vpx-resize`

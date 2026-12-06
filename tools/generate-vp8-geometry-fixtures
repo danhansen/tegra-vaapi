@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 1 ]]; then
-    printf 'usage: %s NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 1 && ( $# != 2 || $2 != --versions ) ]]; then
+    printf 'usage: %s NEW_DISK_OUTPUT_DIR [--versions]\n' "$0" >&2
     exit 2
 fi
 out=$(realpath -m -- "$1")
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 ffmpeg -version > "$out/ffmpeg.version"
-cat > "$out/cases.txt" <<'CASES'
+if [[ ${2:-} == --versions ]]; then
+    printf '160x120 1 %s\n' 0 1 2 3 > "$out/cases.txt"
+else
+    cat > "$out/cases.txt" <<'CASES'
 48x16 1
 160x120 1
 320x242 2
@@ -22,9 +25,16 @@ cat > "$out/cases.txt" <<'CASES'
 4096x2160 8
 4096x4096 8
 CASES
-while read -r size partitions; do
+fi
+while read -r size partitions version; do
+    sample="$size-$partitions"
+    profile=()
+    if [[ -n $version ]]; then
+        sample="$sample-v$version"
+        profile=(-profile:v "$version")
+    fi
     ffmpeg -nostdin -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24" \
         -an -c:v libvpx -pix_fmt yuv420p -threads:v 1 -deadline good -cpu-used 5 -slices:v "$partitions" \
-        -crf 32 -b:v 3000k -g 6 -frames:v 6 -lag-in-frames 0 -auto-alt-ref 0 -f ivf "$out/$size-$partitions.ivf"
+        -crf 32 -b:v 3000k -g 6 -frames:v 6 -lag-in-frames 0 -auto-alt-ref 0 "${profile[@]}" -f ivf "$out/$sample.ivf"
 done < "$out/cases.txt"
 (cd "$out" && sha256sum ./*.ivf > inputs.sha256)

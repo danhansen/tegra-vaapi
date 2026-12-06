@@ -19,13 +19,16 @@ export TMPDIR="$out/tmp"
     "$ffmpeg" -version
     sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$inspector" "$fixtures/cases.txt" "$fixtures"/*.ivf
 } > "$out/manifest.txt"
-while read -r size partitions; do
+while read -r size partitions version; do
     sample="$size-$partitions"
+    if [[ -n $version ]]; then
+        sample="$sample-v$version"
+    fi
     src="$fixtures/$sample.ivf"
     run="$out/$sample"
     mkdir -m 700 -- "$run"
     "$inspector" "$src" > "$run/pictures.jsonl"
-    python3 -I -B - "$run/pictures.jsonl" "$size" "$partitions" <<'PY'
+    python3 -I -B - "$run/pictures.jsonl" "$size" "$partitions" "$version" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -36,6 +39,7 @@ if len(pictures) != 6:
 for index, picture in enumerate(pictures):
     if (f'{picture["width"]}x{picture["height"]}' != sys.argv[2] or
         len(picture['tokens']) != int(sys.argv[3]) or
+        (sys.argv[4] and picture['version'] != int(sys.argv[4])) or
         picture['key'] != (index == 0) or not picture['visible']):
         raise ValueError('unexpected VP8 fixture layout or frame type')
 PY
