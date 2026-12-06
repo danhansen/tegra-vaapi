@@ -67,6 +67,16 @@ void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &l
         vic_.detile_420(tiled.pixels, tiled.layout, linear, layout, region);
 }
 
+void Display::detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuffer> &linear,
+                         Linear444 layout)
+{
+    const VicRect region{0, 0, layout.width - 1, layout.height - 1};
+    if (tiled.avc_444)
+        vic_.detile_444(tiled.pixels, {}, *tiled.avc_444, linear, layout, region);
+    else
+        tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
+}
+
 std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
 {
     if (surface.backing)
@@ -75,8 +85,7 @@ std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
         const auto layout = surface.linear_444();
         auto linear = std::make_shared<GemBuffer>(device, layout.size());
         if (surface.tiled)
-            surface.tiled->hevc_reconstruction->detile(vic_, linear, layout,
-                VicRect{0, 0, layout.width - 1, layout.height - 1});
+            detile_444(*surface.tiled, linear, layout);
         return linear;
     }
     auto linear = allocate(surface.layout);
@@ -114,7 +123,7 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
     return staging;
 }
 
-std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Linear444 coded,
+std::shared_ptr<GemBuffer> Display::pad_444_source(const Surface &source, Linear444 coded,
                                                     std::shared_ptr<GemBuffer> &staging)
 {
     auto linear = linear_for_encode(source);
@@ -159,8 +168,7 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
             throw std::runtime_error("VIC readback staging buffer has an unresolved job");
         if (!readback_ || readback_->size() < layout.size())
             readback_ = std::make_shared<GemBuffer>(device, layout.size());
-        surface.tiled->hevc_reconstruction->detile(vic_, readback_, layout,
-            VicRect{0, 0, layout.width - 1, layout.height - 1});
+        detile_444(*surface.tiled, readback_, layout);
         linear = readback_;
     } else if (!linear) {
         linear = std::make_shared<GemBuffer>(device, layout.size());
@@ -301,8 +309,9 @@ VAStatus Display::enqueue_encode(Picture &picture)
     auto parameters = input.finish(*seq, picture.profile, session.coded_width, session.coded_height,
                                    picture.encode_frame_rate, picture.packed_headers, picture.encode_headers);
     const auto &source_layout = picture.destination->layout;
+    const auto &source_format = picture.destination->format;
     if (!reconstructed || reconstructed == picture.destination ||
-        reconstructed->format != NvencHevcFormat{Pixel420::nv12} ||
+        reconstructed->format != source_format ||
         reconstructed->layout.width != session.coded_width ||
         reconstructed->layout.height != session.coded_height ||
         source_layout.width < parameters.headers.width || source_layout.height < parameters.headers.height ||
@@ -313,7 +322,7 @@ VAStatus Display::enqueue_encode(Picture &picture)
     if (!input.picture->pic_fields.bits.idr_pic_flag) {
         reference = surfaces.lookup(input.picture->ReferenceFrames[0].picture_id);
         if (!reference || reference == reconstructed || reference == picture.destination ||
-            reference->format != NvencHevcFormat{Pixel420::nv12} || reference != session.scheduled_reference.lock() ||
+            reference->format != source_format || reference != session.scheduled_reference.lock() ||
             reference->write_epoch != session.reference_epoch ||
             (!reference->pending && reference->completed_status() != VA_STATUS_SUCCESS))
             return VA_STATUS_ERROR_INVALID_SURFACE;
@@ -721,7 +730,7 @@ void Display::process()
                     if (refresh && encoded.reference)
                         throw std::invalid_argument("HEVC encode session requires an IDR");
                     if (refresh) {
-                        session.hevc_upload.reset();
+                        session.encode_upload.reset();
                         session.hevc_encoder.reset();
                         session.hevc_encoder = std::make_unique<NvencHevc>(
                             device, params.width, params.height, source.format, params.level);
@@ -735,8 +744,8 @@ void Display::process()
                         throw std::invalid_argument("HEVC encode reference is not the preceding reconstruction");
                     auto &encoder = *session.hevc_encoder;
                     auto linear = source.full_chroma()
-                        ? pad_hevc_source(source, encoder.source_layout_444(), session.hevc_upload)
-                        : pad_hevc_source(source, encoder.source_layout(), session.hevc_upload);
+                        ? pad_444_source(source, encoder.source_layout_444(), session.encode_upload)
+                        : pad_hevc_source(source, encoder.source_layout(), session.encode_upload);
                     auto picture = encoded.reference ? encoder.encode_p(vic_, linear, params.qp)
                                                      : encoder.encode_idr(vic_, linear, params.qp);
                     packet = std::move(picture.packet);
@@ -758,25 +767,44 @@ void Display::process()
                     if (!encoder || encoded.session->needs_idr || new_size) {
                         // A fresh IDR replaces the prior prediction chain.
                         // Release that workspace before requesting contiguous memory.
+                        encoded.session->encode_upload.reset();
                         encoder.reset();
-                        encoder = std::make_unique<NvencH264>(device, headers.width, headers.height);
+                        encoder = std::make_unique<NvencH264>(device, headers.width, headers.height,
+                                                             headers.lossless_444());
                         encoded.session->encoder_width = headers.width;
                         encoded.session->encoder_height = headers.height;
                     }
                     // Clients receive the complete coded reconstruction. The
                     // crop is signalled in the encoded SPS.
-                    const auto layout = NvencH264::input_layout(headers.width, headers.height);
-                    auto reconstructed_layout = layout;
-                    reconstructed_layout.width = encoded.session->coded_width;
-                    reconstructed_layout.height = encoded.session->coded_height;
-                    auto pixels = std::make_shared<GemBuffer>(device, NvencH264::reconstruction_size(layout));
-                    auto linear = linear_for_encode(*job.source);
+                    const auto &source = *job.source;
+                    std::shared_ptr<GemBuffer> linear;
+                    NvencH264Source input_layout;
+                    TiledSurface reconstructed{};
+                    if (headers.lossless_444()) {
+                        const auto native = NvencH264::lossless_layout(headers.width, headers.height);
+                        const Linear444 coded{native.width, native.height, (native.width + 255U) & ~255U,
+                                             (2 * native.width + 255U) & ~255U, native.format};
+                        reconstructed.avc_444 = native;
+                        reconstructed.pixels = std::make_shared<GemBuffer>(
+                            device, NvencH264::reconstruction_size(native));
+                        linear = pad_444_source(source, coded, encoded.session->encode_upload);
+                        input_layout = coded;
+                    } else {
+                        const auto layout = NvencH264::input_layout(headers.width, headers.height);
+                        reconstructed.layout = layout;
+                        reconstructed.layout.width = encoded.session->coded_width;
+                        reconstructed.layout.height = encoded.session->coded_height;
+                        reconstructed.pixels = std::make_shared<GemBuffer>(
+                            device, NvencH264::reconstruction_size(layout));
+                        linear = linear_for_encode(source);
+                        input_layout = source.layout;
+                    }
                     auto output = encoded.reference
-                        ? encoder->encode_p(vic_, linear, job.source->layout, parameters, pixels)
-                        : encoder->encode_idr(vic_, linear, job.source->layout, parameters, pixels);
+                        ? encoder->encode_p(vic_, linear, input_layout, parameters, reconstructed.pixels)
+                        : encoder->encode_idr(vic_, linear, input_layout, parameters, reconstructed.pixels);
                     packet = std::move(output.packet);
                     average_qp = output.average_qp;
-                    tiled = TiledSurface{std::move(pixels), reconstructed_layout};
+                    tiled = std::move(reconstructed);
                 } else {
                     output = job.destination->backing;
                     if (!output || output->poisoned())

@@ -7,6 +7,9 @@
 
 namespace tegra::va {
 
+// VAProfileH264High444Predictive was added after the installed VA-API 1.24 headers.
+inline constexpr auto h264_high444_profile = static_cast<VAProfile>(41);
+
 struct H264EncodeInput {
     std::optional<VAEncSequenceParameterBufferH264> sequence;
     std::optional<VAEncPictureParameterBufferH264> picture;

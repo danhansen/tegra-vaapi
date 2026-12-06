@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 5 ]]; then
-    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG HEADER_FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 5 && $# != 6 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG HEADER_FFMPEG NEW_DISK_OUTPUT_DIR [DRIVER_DIR]\n' "$0" >&2
     exit 2
 fi
 probe=$(realpath -- "$1")
@@ -19,6 +19,7 @@ unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HE
     "$native" -version
     "$headers" -version
     sha256sum "$probe" "$observer" "$native" "$headers"
+    if [[ $# == 6 ]]; then sha256sum "$6/tegra_direct_drv_video.so"; fi
 } > "$out/manifest.txt"
 
 for size in 320x240 854x480; do
@@ -28,9 +29,16 @@ for size in 320x240 854x480; do
     cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
     test -n "$cursor"
     status=0
-    timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
-        "$probe" "$node" "$name.h264" --geometry "${size%x*}" "${size#*x}" 40 --lossless-444 \
-        "$name.input" --ip "$name.reconstructed" > "$name.probe.log" 2>&1 || status=$?
+    trace=(timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log")
+    if [[ $# == 6 ]]; then
+        "${trace[@]}" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$(realpath -- "$6")" \
+            "$probe" "$node" "${size%x*}" "${size#*x}" "$name.input" "$name.h264" "$name.reconstructed" \
+            > "$name.probe.log" 2>&1 || status=$?
+    else
+        "${trace[@]}" \
+            "$probe" "$node" "$name.h264" --geometry "${size%x*}" "${size#*x}" 40 --lossless-444 \
+            "$name.input" --ip "$name.reconstructed" > "$name.probe.log" 2>&1 || status=$?
+    fi
     journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
     if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
         exit 1

@@ -105,14 +105,16 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
                                             std::optional<std::uint32_t> previous_rate, unsigned packed_modes,
                                             const H264PackedHeaders &previous_headers) const
 {
+    const bool lossless = profile == h264_high444_profile;
+    const unsigned crop_unit = lossless ? 1 : 2;
     unsigned width = coded_width;
     unsigned height = coded_height;
     if (seq.frame_cropping_flag) {
         if (seq.frame_crop_left_offset || seq.frame_crop_top_offset ||
-            seq.frame_crop_right_offset > 7 || seq.frame_crop_bottom_offset > 7)
+            seq.frame_crop_right_offset >= 16 / crop_unit || seq.frame_crop_bottom_offset >= 16 / crop_unit)
             throw std::invalid_argument("unsupported H.264 encode crop");
-        width -= 2 * seq.frame_crop_right_offset;
-        height -= 2 * seq.frame_crop_bottom_offset;
+        width -= crop_unit * seq.frame_crop_right_offset;
+        height -= crop_unit * seq.frame_crop_bottom_offset;
     }
     const auto layout = NvencH264::input_layout(width, height);
     const bool ip = seq.intra_period > 1;
@@ -127,7 +129,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
         seq.picture_width_in_mbs * 16U != coded_width ||
         seq.picture_height_in_mbs * 16U != coded_height ||
         seq.bit_depth_luma_minus8 || seq.bit_depth_chroma_minus8 || seq.max_num_ref_frames > 4 ||
-        seq.seq_fields.bits.chroma_format_idc != 1 || !seq.seq_fields.bits.frame_mbs_only_flag ||
+        seq.seq_fields.bits.chroma_format_idc != (lossless ? 3U : 1U) || !seq.seq_fields.bits.frame_mbs_only_flag ||
         seq.seq_fields.bits.mb_adaptive_frame_field_flag || seq.seq_fields.bits.seq_scaling_matrix_present_flag ||
         (seq.seq_fields.bits.pic_order_cnt_type != 0 && seq.seq_fields.bits.pic_order_cnt_type != 2))
         throw std::invalid_argument("unsupported H.264 encode sequence");
@@ -139,8 +141,9 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     if (p.pic_parameter_set_id || p.seq_parameter_set_id || !p.pic_fields.bits.reference_pic_flag ||
         (idr ? p.frame_num != 0 : !ip || !p.frame_num || p.frame_num >= seq.intra_period) ||
         !progressive_picture(p.CurrPic, p.frame_num) ||
-        (bool(p.pic_fields.bits.entropy_coding_mode_flag) == baseline) ||
-        (!high && p.pic_fields.bits.transform_8x8_mode_flag) || p.pic_fields.bits.pic_order_present_flag ||
+        (bool(p.pic_fields.bits.entropy_coding_mode_flag) != !(baseline || lossless)) ||
+        ((!high && !lossless) && p.pic_fields.bits.transform_8x8_mode_flag) ||
+        (lossless && !p.pic_fields.bits.transform_8x8_mode_flag) || p.pic_fields.bits.pic_order_present_flag ||
         p.pic_fields.bits.weighted_pred_flag || p.pic_fields.bits.weighted_bipred_idc ||
         p.pic_fields.bits.constrained_intra_pred_flag || p.pic_fields.bits.redundant_pic_cnt_present_flag ||
         p.pic_fields.bits.pic_scaling_matrix_present_flag ||
@@ -163,7 +166,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
                   !std::all_of(std::begin(sl.RefPicList1), std::end(sl.RefPicList1), invalid_ref))) ||
         sl.disable_deblocking_filter_idc || sl.cabac_init_idc ||
         sl.slice_alpha_c0_offset_div2 || sl.slice_beta_offset_div2 ||
-        p.pic_init_qp > 51 || qp < 1 || qp > 51)
+        p.pic_init_qp > 51 || (lossless ? qp != 0 : qp < 1 || qp > 51))
         throw std::invalid_argument("unsupported H.264 encode slice fields");
     NvencIdrParameters parameters{
         {layout.width, layout.height, seq.level_idc,
@@ -204,7 +207,7 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
             vui.scale = 2 * numerator;
         }
     }
-    parameters.headers.profile_idc = baseline ? 66 : high ? 100 : 77;
+    parameters.headers.profile_idc = lossless ? 244 : baseline ? 66 : high ? 100 : 77;
     parameters.headers.transform8x8 = p.pic_fields.bits.transform_8x8_mode_flag;
     validate_h264_headers(parameters.headers);
     if (packed_parameter || ((packed_modes & VA_ENC_PACKED_HEADER_SEQUENCE) && sequence && packed.sps.empty()))

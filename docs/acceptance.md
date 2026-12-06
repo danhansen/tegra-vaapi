@@ -190,8 +190,13 @@ Run `tools/check-nvenc-h264-lossless` for direct AVC High 4:4:4
 Predictive. Verify one I and seven P pictures, profile 244, CAVLC,
 QP zero and transform bypass at 320×240 and cropped 854×480. The
 NV24 source, NVENC reconstruction and independent software decode
-must match byte for byte. VA-API profile negotiation and encoding
-require a separate client test.
+must match byte for byte. Pass the driver directory as the final
+argument and use the `va_h264_lossless_xavier` client in place of the
+direct probe to run the same gate through VA-API. The client negotiates
+High 4:4:4 Predictive with 444P images and CQP, checks rejection of
+nonzero QP, and reads every reconstruction after context teardown.
+Stock FFmpeg 9.0.2 can decode these streams. Its `h264_vaapi` encoder
+rejects non-4:2:0 input before VA submission.
 
 Run `tools/capture-nvenc-hevc-444` with the instrumented SDK
 `video_encode` binary that accepts NV24 and P410, the Xavier MMAPI

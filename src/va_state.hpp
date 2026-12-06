@@ -29,6 +29,7 @@ struct TiledSurface {
     std::shared_ptr<const Vp9Decoded> vp9{};
     std::shared_ptr<const Vp8Decoded> vp8{};
     std::shared_ptr<const Mpeg2Decoded> mpeg2{};
+    std::optional<BlockLinear444> avc_444{};
 
     bool poisoned() const
     {
@@ -111,7 +112,7 @@ struct EncodeSession {
     // These fields are used only by the display worker.
     std::unique_ptr<NvencH264> encoder;
     std::unique_ptr<NvencHevc> hevc_encoder;
-    std::shared_ptr<GemBuffer> hevc_upload;
+    std::shared_ptr<GemBuffer> encode_upload;
     unsigned hevc_level = 0;
     std::weak_ptr<const NvencHevcSurface> hevc_reference;
     bool needs_idr = false;
@@ -269,11 +270,12 @@ private:
     VAStatus enqueue_referenced(Picture &picture, Data data);
     H264Slots::PictureId next_picture_id_ = 0;
 
-    std::shared_ptr<GemBuffer> pad_hevc_source(const Surface &source, Linear444 coded,
+    std::shared_ptr<GemBuffer> pad_444_source(const Surface &source, Linear444 coded,
                                                std::shared_ptr<GemBuffer> &staging);
     std::shared_ptr<GemBuffer> linear_for_encode(const Surface &surface);
     std::shared_ptr<GemBuffer> pad_hevc_source(const Surface &source, Nv12Layout coded,
                                                 std::shared_ptr<GemBuffer> &staging);
+    void detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuffer> &linear, Linear444 layout);
     void detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear,
                 Nv12Layout layout, std::optional<VicRect> region);
 
