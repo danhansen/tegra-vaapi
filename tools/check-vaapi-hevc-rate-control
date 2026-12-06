@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG OBSERVER CAPTURE_ROOT NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || ${7-} != --b ) ]]; then
+    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG OBSERVER CAPTURE_ROOT NEW_DISK_OUTPUT_DIR [--b]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -12,6 +12,12 @@ reference=$(realpath -- "$5")
 out=$(realpath -m -- "$6")
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+prediction=(-g 24 -bf 0)
+gop=24
+if [[ ${7-} == --b ]]; then
+    gop=8
+    prediction=(-g "$gop" -bf 2 -b_depth 1)
+fi
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
 unset TEGRA_DRM_BLOCK_SUBMIT
@@ -41,16 +47,22 @@ for codec in hevc hevc10; do
         3840x2160) level=5.1; loops=14; timeout_seconds=120 ;;
         *) exit 2 ;;
     esac
+    if [[ ${7-} == --b ]]; then
+        [[ $size == 320x240 ]] || exit 2
+        loops=30
+        timeout_seconds=60
+    fi
     input="$reference/$codec/source.$format"
     sha256sum "$input" "$reference/$codec/cases.txt" >> "$out/manifest.txt"
     while read -r name mode target peak vbv fps; do
         run="$out/$codec-$name"
         frames=96
         if [[ $size == 3840x2160 && $mode == vbr ]]; then frames=240; fi
+        if [[ ${7-} == --b ]]; then frames=480; fi
         cmd=("$ffmpeg" -nostdin -v verbose -xerror -init_hw_device "vaapi=tegra:$node"
              -filter_hw_device tegra -f rawvideo -pix_fmt "$format" -video_size "$size" -framerate "$fps"
              -stream_loop "$loops" -i "$input" -vf hwupload -an -c:v hevc_vaapi -profile:v "$profile" -level:v "$level"
-             -rc_mode "${mode^^}" -g 24 -bf 0 -refs 1 -b:v "$target" -maxrate:v "$peak" -bufsize:v "$vbv"
+             -rc_mode "${mode^^}" "${prediction[@]}" -refs 1 -b:v "$target" -maxrate:v "$peak" -bufsize:v "$vbv"
              -rc_init_occupancy "$((vbv / 10))" -async_depth 1)
         if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
             env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
@@ -75,20 +87,26 @@ for codec in hevc hevc10; do
             exit "$status"
         fi
 
-        "$native" -nostdin -v info -xerror -c:v hevc -i "$run.hevc" -vf showinfo \
+        "$native" -nostdin -v info -xerror -c:v hevc -i "$run.hevc" -fps_mode passthrough \
             -f framemd5 "$run.framemd5" 2> "$run.decode.log"
         "$ffmpeg" -nostdin -v info -xerror -i "$run.hevc" -c copy -bsf:v trace_headers \
             -f null - > "$run.headers.log" 2>&1
         python3 -I -B "$tools/check-hevc-sps-timing.py" "$run.headers.log" "$fps"
         test "$(grep -c '^[0-9]' "$run.framemd5")" -eq "$frames"
-        test "$(grep 'iskey:' "$run.decode.log" | grep -c " s:$size ")" -eq "$frames"
-        test "$(grep 'iskey:' "$run.decode.log" | sed -n 's/.* n: *\([0-9]*\).*iskey:1.*/\1/p' | paste -sd,)" = "$(seq 0 24 "$((frames - 1))" | paste -sd,)"
+        grep -Fxq "#dimensions 0: $size" "$run.framemd5"
+        idrs=$(awk '/Slice Segment Header/ {seen=1; next}
+            seen && /nal_unit_type/ {if ($NF == 19 || $NF == 20) print n+0; ++n; seen=0}' \
+            "$run.headers.log" | paste -sd,)
+        test "$idrs" = "$(seq 0 "$gop" "$((frames - 1))" | paste -sd,)"
         test "$("$tools/count-engine-submits" 0x21 "$run.drm")" -eq "$frames"
         vic_jobs=$frames
         if ((${size%x*} % 32 || ${size#*x} % 32)); then vic_jobs=$((2 * frames)); fi
         test "$("$tools/count-engine-submits" 0x5d "$run.drm")" -eq "$vic_jobs"
         python3 -I -B "$tools/check-hevc-rate-trace.py" \
             "$run.drm" "$reference/$codec/$name/vendor.drm.log" "$mode" "$frames"
+        if [[ ${7-} == --b ]]; then
+            test "$(grep -Ec 'slice_type +[01]+ = 0$' "$run.headers.log")" -eq "$((frames / 2))"
+        fi
         actual=$(($(stat -c '%s' "$run.hevc") * 8 * fps / frames))
         awk -v target="$target" -v actual="$actual" 'BEGIN {
             if (actual * 100 < target * 85 || actual * 100 > target * 115) {

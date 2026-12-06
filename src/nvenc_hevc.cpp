@@ -218,7 +218,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     return output;
 }
 
-void initialize_rate(Buffer &state, const NvencRateControl &rate)
+void initialize_rate(Buffer &state, const NvencRateControl &rate, unsigned ip_period)
 {
     const auto mapped = state.backing->map_cpu();
     auto *data = mapped.data();
@@ -232,14 +232,16 @@ void initialize_rate(Buffer &state, const NvencRateControl &rate)
         for (unsigned sample = 0; sample < 3; ++sample)
             put(data, 0x14 + (type * 3 + sample) * 4, complexity[type]);
     }
-    put(data, 0x38, (rate.intra_period - 1) * 16);
+    const auto p_pictures = (rate.intra_period - 1) / ip_period;
+    put(data, 0x38, p_pictures * 16);
+    put(data, 0x3c, (rate.intra_period - 1 - p_pictures) * 16);
     // Use the published NVENC zero-centered VBR Bavg initialization.
     put(data, 0x50, 256);
     put(data, 0x54, std::clamp(rate.initial_qp ? rate.initial_qp : 26U,
                                rate.min_qp ? rate.min_qp : 1U, rate.max_qp ? rate.max_qp : 51U));
 }
 
-void setup_rate(std::byte *data, const Layout &layout, const NvencRateControl &rate)
+void setup_rate(std::byte *data, const Layout &layout, const NvencRateControl &rate, unsigned ip_period)
 {
     const bool cbr = rate.mode == NvencRateMode::cbr;
     const auto pixels = layout.ctbs * 1024ULL;
@@ -251,7 +253,11 @@ void setup_rate(std::byte *data, const Layout &layout, const NvencRateControl &r
     const auto seed = [&](unsigned qp) {
         return std::clamp(rate.initial_qp ? rate.initial_qp : qp, min_qp, max_qp);
     };
-    put(data, 0x74, 2 | (seed(28) << 8) | (seed(23) << 16) | (seed(25) << 24));
+    const bool reordered = ip_period > 1;
+    // The SDK uses different starting quantizers for reordered HEVC GOPs.
+    const bool reordered_cbr = cbr && reordered;
+    put(data, 0x74, 2 | (seed(reordered_cbr ? 22 : 28) << 8) |
+                    (seed(reordered ? 31 : 23) << 16) | (seed(reordered_cbr ? 21 : 25) << 24));
     put(data, 0x78, min_qp * 0x010101 | (max_qp << 24));
     put(data, 0x7c, 0x03060000 | max_qp * 0x0101);
     put(data, 0x80, cbr ? 268 : 286);
@@ -263,7 +269,7 @@ void setup_rate(std::byte *data, const Layout &layout, const NvencRateControl &r
     put(data, 0x9c, rate.buffer_bits);
     put(data, 0xa0, rate.peak_bps);
     put(data, 0xa4, rate.intra_period);
-    put(data, 0xa8, rate.intra_period - 1);
+    put(data, 0xa8, (rate.intra_period - 1) / ip_period);
     put(data, 0xac, static_cast<unsigned>(rate.buffer_bits * 256ULL / (pixels * 10)));
     put(data, 0xb0, cbr ? 0 : per_picture(rate.target_bps));
     put(data, 0xb4, per_picture(rate.peak_bps));
@@ -272,7 +278,7 @@ void setup_rate(std::byte *data, const Layout &layout, const NvencRateControl &r
 void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsigned qp, unsigned poc, unsigned type,
                    const std::optional<NvencHevcReference> &past,
                    const std::optional<NvencHevcReference> &future,
-                   const std::optional<NvencRateControl> &rate)
+                   const std::optional<NvencRateControl> &rate, unsigned ip_period)
 {
     const bool predicted = type != 3;
     const bool bidirectional = type == 1;
@@ -302,7 +308,7 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
     put(data, 0xac, 64000 / layout.ctbs);
     put(data, 0xb4, 10416 / layout.ctbs);
     if (rate)
-        setup_rate(data, layout, *rate);
+        setup_rate(data, layout, *rate, ip_period);
     const auto refs = pack_nvenc_hevc_references(poc, past, future);
     std::copy(refs.temporal.begin(), refs.temporal.end(), data + 0xd4);
     put(data, 0x17c, layout.ctbs);
@@ -459,7 +465,7 @@ struct NvencHevc::Workspace {
     std::array<std::unique_ptr<Buffer>, 2> me;
     unsigned anchor_poc = 0, anchor_slot = 0, output_slot = 0, next_me_slot = 1, last_b_poc = 0;
     std::optional<unsigned> previous_anchor_poc;
-    bool reordered = false;
+    unsigned ip_period = 1;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
               Layout selected)
@@ -523,7 +529,7 @@ NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, un
     }
     work_ = std::make_unique<Workspace>(device_, channel_, make_layout(width, height, format));
     if (rate_)
-        initialize_rate(work_->rate, *rate_);
+        initialize_rate(work_->rate, *rate_, 1);
 }
 
 NvencHevc::~NvencHevc() = default;
@@ -604,31 +610,33 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
 
 NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                      const std::optional<NvencRateControl> &rate, bool reset_rate, unsigned frame_rate,
-                                     std::optional<unsigned> display_order)
+                                     std::optional<NvencHevcOrder> order)
 {
-    return encode(vic, std::move(source), qp, PictureType::idr, rate, reset_rate, frame_rate, display_order);
+    return encode(vic, std::move(source), qp, PictureType::idr, rate, reset_rate, frame_rate, order);
 }
 
 NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                      const std::optional<NvencRateControl> &rate, bool reset_rate,
-                                     std::optional<unsigned> display_order)
+                                     std::optional<NvencHevcOrder> order)
 {
-    return encode(vic, std::move(source), qp, PictureType::p, rate, reset_rate, 0, display_order);
+    return encode(vic, std::move(source), qp, PictureType::p, rate, reset_rate, 0, order);
 }
 
-NvencHevcResult NvencHevc::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, unsigned display_order)
+NvencHevcResult NvencHevc::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, NvencHevcOrder order,
+                                   const std::optional<NvencRateControl> &rate, bool reset_rate)
 {
-    return encode(vic, std::move(source), qp, PictureType::b, std::nullopt, false, 0, display_order);
+    return encode(vic, std::move(source), qp, PictureType::b, rate, reset_rate, 0, order);
 }
 
 NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                         unsigned qp, PictureType type,
                                const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
-                               std::optional<unsigned> display_order)
+                               std::optional<NvencHevcOrder> order)
 {
     const bool predicted = type != PictureType::idr;
     const bool bidirectional = type == PictureType::b;
-    const bool reordered = display_order.has_value();
+    const bool reordered = order.has_value();
+    const unsigned ip_period = order ? order->ip_period : 1;
     if (qp > 51)
         throw std::invalid_argument("invalid HEVC constant QP");
     std::lock_guard lock(mutex_);
@@ -637,21 +645,21 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw std::logic_error("HEVC encoder requires a new session after a failed submission");
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("HEVC encoder picture index exhausted");
-    if (reordered && (update || rate_ || width_ != 320 || height_ != 240 || work.layout.full_chroma() ||
-                      *display_order > 255 || (!predicted && *display_order)))
+    if (reordered && (ip_period < 2 || ip_period > 3 || width_ != 320 || height_ != 240 ||
+                      work.layout.full_chroma() || order->poc > 255 || (!predicted && order->poc)))
         throw std::invalid_argument("unsupported reordered HEVC picture configuration");
-    if (predicted && (!index_ || work.anchor_poc == 255 || work.reordered != reordered ||
+    if (predicted && (!index_ || work.anchor_poc == 255 || work.ip_period != ip_period ||
                       work.recon[work.anchor_slot]->poisoned()))
         throw std::invalid_argument("HEVC inter picture needs an active IDR prediction chain");
 
-    const unsigned poc = display_order.value_or(predicted ? work.anchor_poc + 1 : 0);
+    const unsigned poc = order ? order->poc : predicted ? work.anchor_poc + 1 : 0;
     const unsigned previous_slot = (work.anchor_slot + 2) % 3;
     const unsigned target = !predicted ? 0 : reordered ? (work.anchor_slot + 1) % 3 : work.anchor_slot ^ 1U;
     if (bidirectional && (!work.previous_anchor_poc || poc <= *work.previous_anchor_poc ||
                           poc >= work.anchor_poc || poc <= work.last_b_poc ||
                           work.recon[previous_slot]->poisoned()))
         throw std::invalid_argument("HEVC B picture requires past and future anchors");
-    if (predicted && !bidirectional && (poc <= work.anchor_poc || poc - work.anchor_poc > 3))
+    if (predicted && !bidirectional && (poc <= work.anchor_poc || poc - work.anchor_poc > ip_period))
         throw std::invalid_argument("HEVC P picture must advance display order");
     const auto &layout = work.layout;
     if (update) {
@@ -694,7 +702,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         const unsigned scale = frame_rate ? frame_rate & 0xffffU : rate ? rate->fps_256 : 0;
         const unsigned tick = frame_rate ? std::max(1U, frame_rate >> 16) : 256U;
         const unsigned divisor = std::gcd(scale, tick);
-        result = parameter_sets(layout, width_, height_, level_, scale / divisor, tick / divisor, reordered ? 2 : 0);
+        result = parameter_sets(layout, width_, height_, level_, scale / divisor, tick / divisor, ip_period - 1);
     }
     if (layout.full_chroma()) {
         vic.tile_444(std::move(source), source_layout_444(), work.input.backing, layout.tiled_444(false));
@@ -710,7 +718,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     {
         const auto mapped = work.setup.backing->map_cpu();
         setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, poc,
-                      static_cast<unsigned>(type), past, future, rate);
+                      static_cast<unsigned>(type), past, future, rate, ip_period);
         const auto status = work.status.backing->map_cpu();
         std::fill_n(status.data(), 144, std::byte{0});
     }
@@ -771,8 +779,8 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
     submit.syncpt.id = sync_.id();
     submit.syncpt.increments = 1;
-    if (rate && (rate != rate_ || reset_rate))
-        initialize_rate(work.rate, *rate);
+    if (rate && (rate != rate_ || work.ip_period != ip_period || reset_rate))
+        initialize_rate(work.rate, *rate, ip_period);
     failed_ = true;
     work.pending = std::move(replacement);
     try {
@@ -840,7 +848,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         work.previous_anchor_poc = reordered && predicted ? std::optional{work.anchor_poc} : std::nullopt;
         work.anchor_slot = target;
         work.anchor_poc = poc;
-        work.reordered = reordered;
+        work.ip_period = ip_period;
         work.last_b_poc = 0;
     }
     rate_ = rate;

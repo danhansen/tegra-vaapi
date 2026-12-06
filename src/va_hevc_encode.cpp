@@ -137,7 +137,8 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
             throw std::invalid_argument("unsupported HEVC reference picture lists");
     }
     HevcEncodeParameters result{width, height, seq.general_level_idc, unsigned(qp), unsigned(poc)};
-    result.reordered = reordered;
+    if (reordered)
+        result.order = NvencHevcOrder{result.poc, seq.ip_period};
     return result;
 }
 

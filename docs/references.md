@@ -2754,8 +2754,7 @@ playback from the second IDR. Both depths pass with the
 kernel submit guard before live execution and report no new
 media faults. All 22 host tests pass. The six I/P controls
 through 1920×1080 match the previous bitstreams byte for byte.
-HEVC B-picture bitrate control still needs implementation
-and qualification.
+The native gate here uses constant QP.
 
 The VA-API path is available in builds with
 `TEGRA_EXPERIMENTAL_HEVC_B=ON`. Stock FFmpeg 9.0.2 ran
@@ -2775,3 +2774,32 @@ They check the guarded submission, decoded pixels, picture order,
 short-term reference syntax and absence of kernel media faults.
 The existing I/P tests, two SDK reconstruction readbacks after
 context teardown, and all 22 host tests pass.
+
+### Bitrate control for reordered HEVC GOPs
+
+`hevc-b-rate-reference-20261206/` retains the SDK Main and
+Main10 references at 320×240, 24 fps, with two B pictures
+between anchors and an eight-picture GOP. Use the SDK command
+above with `-nbf 2 -rc MODE -br TARGET -pbr 750000 -vbs 1500000`.
+For CBR use 750,000 bit/s. For VBR use 397,500 bit/s, exactly
+53% of the peak, which the VA misc rate-control field can
+represent as an integer percentage.
+
+The controller state at 0x38 and 0x3c starts with P and B
+counts of 32 and 80 in Q4. The firmware setup at 0xa8
+records two P pictures per nominal GOP. The initial complexity
+entries remain 24, 0 and 19. The captured reordered CBR
+quantizer seeds are P22, B31 and I21. VBR uses P28, B31 and
+I25. The independent implementation retains the existing
+zero-centered VBR Bavg initialization.
+
+`hevc-b-rate-20261206/qualified/` contains four 480-picture
+stock VA-API runs with matching setup and uninterrupted firmware
+rate state. Each independently decodes 480 pictures and has
+240 disposable B slices. CBR averages 751,125 bit/s in Main
+and 757,975 bit/s in Main10. VBR averages 412,364 bit/s in
+Main and 412,597 bit/s in Main10. The guarded tests submitted
+no hardware work. The live runs show no new media faults.
+All 22 host tests, four I/P CBR and VBR controls, the four
+stock VA CQP B-picture controls, and both native CQP
+reconstruction checks also passed after the rate change.

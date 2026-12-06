@@ -486,11 +486,9 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     auto parameters = input.finish(*sequence, source.hevc_format(), source.layout.width,
                                    source.layout.height, frame_rate);
 #ifndef TEGRA_EXPERIMENTAL_HEVC_B
-    if (parameters.reordered)
+    if (parameters.order)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
 #endif
-    if (parameters.reordered && session.rc_mode != VA_RC_CQP)
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
     const bool bidirectional = input.slice->slice_type == 0;
     const auto &rate = input.rate_control ? input.rate_control : picture.encode_rate;
     const auto &hrd = input.hrd ? input.hrd : picture.encode_hrd;
@@ -547,7 +545,7 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
         if (bidirectional) {
             session.last_b_poc = parameters.poc;
         } else {
-            session.scheduled_past_anchor = parameters.reordered ? reference : nullptr;
+            session.scheduled_past_anchor = parameters.order ? reference : nullptr;
             session.past_anchor_epoch = session.reference_epoch;
             session.past_anchor_poc = session.anchor_poc;
             session.scheduled_reference = reconstructed;
@@ -1305,17 +1303,16 @@ void Display::process()
                     auto linear = source.full_chroma()
                         ? pad_444_source(source, encoder.source_layout_444(), session.encode_upload)
                         : pad_hevc_source(source, encoder.source_layout(), session.encode_upload);
-                    const auto display_order = params.reordered ? std::optional{params.poc} : std::nullopt;
                     auto picture = encoded.past_anchor
-                        ? encoder.encode_b(vic_, linear, params.qp, params.poc)
+                        ? encoder.encode_b(vic_, linear, params.qp, *params.order, params.rate, params.reset_rate)
                         : encoded.reference
-                            ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate, display_order)
+                            ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate, params.order)
                             : encoder.encode_idr(vic_, linear, params.qp, params.rate, params.reset_rate,
-                                                 params.frame_rate, display_order);
+                                                 params.frame_rate, params.order);
                     packet = std::move(picture.packet);
                     average_qp = picture.average_qp;
                     if (!encoded.past_anchor) {
-                        session.hevc_past_reference = params.reordered && encoded.reference
+                        session.hevc_past_reference = params.order && encoded.reference
                             ? session.hevc_reference : std::weak_ptr<const NvencHevcSurface>{};
                         session.hevc_reference = picture.reconstruction;
                     }

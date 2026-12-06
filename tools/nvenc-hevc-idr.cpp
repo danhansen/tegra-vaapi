@@ -122,7 +122,7 @@ int main(int argc, char **argv)
         for (unsigned frame = 0; frame < frames; ++frame) {
             const unsigned position = frame % gop;
             const unsigned display_frame = reordered ? frame - position + order[position] : frame;
-            const auto display_order = reordered ? std::optional{order[position]} : std::nullopt;
+            const auto display_order = reordered ? std::optional{tegra::NvencHevcOrder{order[position], 3}} : std::nullopt;
             const bool b = reordered && (position == 2 || position == 3 || position == 5 || position == 6);
             if (rate) {
                 auto pixels = source->map_cpu();
