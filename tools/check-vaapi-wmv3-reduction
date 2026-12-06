@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_WMV3_FFMPEG OBSERVER RCV_FIXTURES OMX_RESULTS NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+native_ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+vendor=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVERS_PATH="$driver" LIBVA_DRIVER_NAME=tegra_direct
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$native_ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$native_ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+for row in 'skip SMM0015 skip' 'inactive SMM0015 inactive' \
+    'active SMM0015 active' 'b-active SMM0005-clean active'; do
+    read -r name fixture mode <<< "$row"
+    python3 -I -B "$tools/signal-wmv3-reduction-fixture.py" \
+        "$fixtures/$fixture.rcv" "$out/$name.rcv" --mode "$mode"
+    # The full FFmpeg build supplies the RCV demuxer. It may report an
+    # end-of-input error for SMM0005 after writing all declared packets.
+    ffmpeg -nostdin -v warning -i "$out/$name.rcv" -map 0:v:0 -c:v copy \
+        "$out/$name.mkv" > "$out/$name.remux.log" 2>&1
+done
+ffmpeg -nostdin -v error -i "$fixtures/SMM0015.rcv" -map 0:v:0 -c:v copy "$out/original.mkv"
+
+native=("$native_ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+decode=("${native[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v wmv3)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo)
+if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+    env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+    "${decode[@]}" -i "$out/skip.mkv" -an -frames:v 1 -vf hwdownload,format=nv12 \
+    -f null - > "$out/guard.log" 2>&1; then
+    printf 'WMV3 range reduction unexpectedly completed a guarded decode\n' >&2
+    exit 1
+fi
+grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+
+"${native[@]}" -c:v wmv3 -i "$out/original.mkv" -pix_fmt nv12 "${output[@]}" \
+    "$out/original.nv12" > "$out/original.log" 2>&1
+python3 -I -B - "$out" <<'PY'
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+states = (1, 1, 0, 1, 0, 0, 1, 1)
+expand = bytes(max(0, min(255, 2 * x - 128)) for x in range(256))
+reduce = bytes((x - 128) // 2 + 128 for x in range(256))
+with (out / 'original.nv12').open('rb') as original:
+    anchor = original.read(720 * 576 * 3 // 2)
+assert len(anchor) == 720 * 576 * 3 // 2
+previous = states[0]
+with (out / 'skip.expected.nv12').open('wb') as expected:
+    for state in states:
+        # An all-skipped P picture copies its anchor after conversion
+        # into the current picture's coding range. Expansion for display
+        # does not replace the retained prediction samples.
+        if state != previous:
+            anchor = anchor.translate(reduce if state else expand)
+        expected.write(anchor.translate(expand) if state else anchor)
+        previous = state
+PY
+
+for row in 'skip 8 skip' 'inactive 25 original' 'active 25 vendor' 'b-active 24 vendor'; do
+    read -r name count oracle <<< "$row"
+    stem="$out/$name"
+    case $oracle in
+        skip) expected="$out/skip.expected.nv12";;
+        original) expected="$out/original.nv12";;
+        vendor) expected="$vendor/$name/frames.yuv";;
+    esac
+    timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" TEGRA_DRM_BUFFERS=1 \
+        TEGRA_DRM_VC1_SETUP=1 LIBVA_TRACE="$stem.va" "${decode[@]}" -i "$stem.mkv" \
+        -vf hwdownload,format=nv12 "${output[@]}" "$stem.nv12" > "$stem.log" 2>&1
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$count"
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$count"
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
+             awk '{sum += $1} END {print sum}')" -eq "$count"
+    cmp "$stem.nv12" "$expected"
+    sha256sum "$stem.rcv" "$stem.mkv" "$expected" "$stem.nv12" "$stem.drm.log" >> "$out/manifest.txt"
+    printf '%s: %s exact WMV3 pictures\n' "$name" "$count"
+done

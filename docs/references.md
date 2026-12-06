@@ -1727,3 +1727,33 @@ the failure when the luma flag was present.
 | Combined, 1920×1080 mixed frame and field coding | 13 | 19 |
 
 [VC-1 range mapping formula and syntax](https://pub.smpte.org/doc/st421/20060224-pub/st0421-2006.pdf#page=45) · [NVDEC register ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/clc5b0.h) · [Public NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+
+### WMV3 Main range reduction through VA-API
+
+`wmv3-rangered-Pzki2zqe/` retains the fixtures, NVIDIA OMX
+captures, independent prediction oracle and guarded VA test.
+The decoder setup restores the sequence flag at byte 0x6e.
+Reduced pictures program both transform coefficients to 7 and
+bind two display planes. Pictures with the per-frame flag clear
+retain their regular output path. The reference register bindings
+continue to use the reconstructed pixels in their coding range.
+
+| Fixture | Motion and range conditions | Exact output |
+|---|---|---:|
+| SMM0015 inactive | I/P, syntax enabled, all frame flags clear, native baseline comparison | 25 |
+| SMM0015 active | I/P, alternating range groups, NVIDIA OMX comparison | 25 |
+| SMM0005 active | I/P/B, B pictures follow the next display-order anchor, NVIDIA OMX comparison | 24 |
+| SMM0015 analytical | One original I picture and seven all-skipped P pictures, both directions of range transition | 8 |
+
+The analytical sequence starts from the native software
+reconstruction of the unmodified I picture. The oracle converts
+the raw anchor before prediction if the range changes and applies
+display expansion independently. All eight VA outputs matched.
+Native FFmpeg matched the first reduced I frame and diverged on
+the seven subsequent skipped pictures. Its software motion path
+scales the displayed reference when the current reduction flag
+is set. The firmware passed the independent oracle while matching
+NVIDIA on both real-motion sequences.
+
+[VC-1 picture syntax and range-reduction rules](https://pub.smpte.org/doc/st421/20060224-pub/st0421-2006.pdf#page=140) · [Published Tegra VC-1 decode reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328560.html) · [FATE VC-1 fixtures](https://fate-suite.ffmpeg.org/vc1/)

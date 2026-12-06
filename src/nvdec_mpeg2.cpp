@@ -134,8 +134,8 @@ struct Mpeg2Backing {
         : owner(channel.get()), version(version),
           picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw)
     {
-        if (vc1 && vc1->maps_range())
-            display.emplace(device, channel, layout, vc1->luma_range.has_value());
+        if (vc1 && vc1->transforms_display())
+            display.emplace(device, channel, layout, vc1->reduced_range || vc1->luma_range.has_value());
     }
 };
 
@@ -261,7 +261,7 @@ Mpeg2Decoded NvdecMpeg2::decode(const Vc1Picture &picture, const std::vector<std
     std::lock_guard lock(mutex_);
     const auto version = picture.profile == Vc1Profile::advanced ? MpegVersion::vc1_advanced
         : picture.profile == Vc1Profile::main ? MpegVersion::vc1_main : MpegVersion::vc1_simple;
-    auto display = picture.maps_range() ? std::make_shared<Mpeg2Backing>(device_, channel_, layout, version, &picture) : nullptr;
+    auto display = picture.transforms_display() ? std::make_shared<Mpeg2Backing>(device_, channel_, layout, version, &picture) : nullptr;
     return submit_picture(version, picture.type, layout, setup, stream.bytes, stream.offsets,
                           {forward, backward}, std::move(display));
 }
@@ -284,7 +284,7 @@ Mpeg2Decoded NvdecMpeg2::decode_fields(const Vc1Picture &picture, const std::vec
     constexpr auto version = MpegVersion::vc1_advanced;
     const std::array<const Mpeg2Decoded *, 2> refs{forward, backward};
     std::lock_guard lock(mutex_);
-    auto display = picture.maps_range() ? std::make_shared<Mpeg2Backing>(device_, channel_, layout, version, &picture) : nullptr;
+    auto display = picture.transforms_display() ? std::make_shared<Mpeg2Backing>(device_, channel_, layout, version, &picture) : nullptr;
     auto half = submit_picture(version, picture.type, layout, first_setup, first_stream.bytes,
                                first_stream.offsets, refs, std::move(display));
     try {

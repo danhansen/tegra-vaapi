@@ -19,8 +19,9 @@ struct Vc1Picture {
     bool postproc = false, pulldown = false, tfcntr = false, finterp = false, psf = false;
     bool panscan = false, refdist = false, extended_mv = false, overlap = false, vstransform = false;
     bool loopfilter = false, fastuvmc = false, interlace = false, extended_dmv = false;
+    bool range_reduction = false, reduced_range = false;
     std::optional<unsigned> luma_range, chroma_range;
-    bool maps_range() const { return luma_range.has_value() || chroma_range.has_value(); }
+    bool transforms_display() const { return reduced_range || luma_range.has_value() || chroma_range.has_value(); }
 };
 
 constexpr bool vc1_extent(unsigned width, unsigned height)

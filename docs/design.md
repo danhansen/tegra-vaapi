@@ -487,8 +487,17 @@ enables the firmware luma transform because Xavier rejects the
 chroma flag on its own. VIC reads unscaled reference luma in that
 case and combines it with the mapped chroma. Both fields must
 agree on their coefficients. Their two jobs share the same raw
-and display allocations. BI field pairs and WMV3 Main range
-reduction have separate qualification requirements.
+and display allocations.
+
+Main range reduction enables the sequence syntax bit on every
+picture in the sequence. The firmware parses the per-picture
+flag and retains the reconstructed samples in their coding
+range. It converts a reference when the current picture and
+anchor use different ranges. Only a range-reduced picture
+needs separate display planes. The display transform expands
+both components by a factor of two around 128 while the
+original reference stays resident. BI field pairs have separate
+qualification requirements.
 [VC-1 VA buffer interface](https://intel.github.io/libva/va_8h_source.html) · [NVIDIA VC-1 picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
 
 ## MPEG-4 Part 2 picture submission

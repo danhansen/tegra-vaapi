@@ -105,6 +105,18 @@ NVIDIA OMX comparison for SMM0005. Check output and hardware counts
 for both. Compare SMM0005 against software as a separate check and
 record the known B-picture differences.
 
+Run `tools/check-vaapi-wmv3-reduction` with SMM0015 and the
+normalized SMM0005 RCV fixtures. Generate the variants using
+`tools/signal-wmv3-reduction-fixture.py`. The frame flags in the
+I/P/B variant follow the subsequent display-order anchor for
+each B picture. Require exact native baseline output when range
+reduction is enabled in the sequence but off for every picture.
+Require exact NVIDIA OMX output for both real-motion sequences
+with range switches. Independently calculate the all-skipped
+P-picture outputs from the first native I picture using the
+reference conversion and display expansion rules of SMPTE 421M.
+Require one VA picture, NVDEC job and VIC readback per output.
+
 Use `tools/check-vaapi-vc1 --simple` for the three archived
 `sb-spl` sequences, remuxed to Matroska using
 `ffmpeg -i INPUT.avi -map 0:v:0 -c:v copy OUTPUT.mkv`.
