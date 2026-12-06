@@ -296,6 +296,21 @@ code values, and worst frame-plane mean error of at most 0.25
 against native software. Keep the original exact 320×240 vendor
 comparison as a regression.
 
+For packetized progressive MPEG-4 Part 2, generate twelve
+pictures at 6 fps with `testsrc2`, geometry 320×240 or 854×480,
+`-c:v mpeg4 -threads:v 1 -g 6 -q:v 4 -ps 600`. Use
+`-bf 0 -mpeg_quant 0 -profile:v 0` for Simple and
+`-bf 2 -mpeg_quant 1 -profile:v 15` for Advanced Simple,
+then repeat Advanced Simple with `-flags +qpel`. Extract the
+elementary stream using `-c:v copy -bsf:v dump_extra=freq=keyframe
+-f m4v`. Run the standard submit guard and live VA path. Use
+`tegra-mpeg4-setup` to generate the independent firmware replay
+and `tools/check-mpeg2-reference.py --mpeg4 --mpeg4-resync`
+to check setup, coded bytes after the synthesized VOP header,
+and packet macroblock addresses. Require exact equality against
+the direct NVDEC readback and check native software pixels with
+`tools/check-mpeg2-pixels.py --mpeg4`.
+
 Capture the 1280×720 Main12 and Profile 2 12-bit references with
 `tools/capture-p012-decode` and the pinned P012-capable vendor build.
 Verify native first commands under the submit guard, then compare

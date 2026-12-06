@@ -1,5 +1,6 @@
 #include "va_mpeg4.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -73,7 +74,19 @@ int main()
     add(partial, VASliceParameterBufferType, slice);
     CHECK(partial.append(VASliceDataBufferType, 1, payload) == VA_STATUS_ERROR_INVALID_PARAMETER);
 
-    Mpeg4Input unsupported;
+    Mpeg4Input packetized;
     picture.vol_fields.bits.resync_marker_disable = 0;
-    add(unsupported, VAPictureParameterBufferType, picture, VA_STATUS_ERROR_INVALID_PARAMETER);
+    slice.slice_data_flag = VA_SLICE_DATA_FLAG_ALL;
+    slice.slice_data_size = 6;
+    const std::vector<byte> packets{byte{0xff}, byte{0xed}, byte{0x42}, byte{0}, byte{0}, byte{0x80}, byte{0x47}};
+    add(packetized, VAPictureParameterBufferType, picture);
+    add(packetized, VASliceParameterBufferType, slice);
+    CHECK(packetized.append(VASliceDataBufferType, 1, packets) == VA_STATUS_SUCCESS);
+    const auto resync = packetized.finish(320, 240);
+    CHECK(!resync.picture.resync_disabled &&
+          std::equal(resync.vop.end() - 4, resync.vop.end(), packets.end() - 4));
+
+    Mpeg4Input partitioned;
+    picture.vol_fields.bits.data_partitioned = 1;
+    add(partitioned, VAPictureParameterBufferType, picture, VA_STATUS_ERROR_INVALID_PARAMETER);
 }

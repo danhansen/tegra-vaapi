@@ -553,12 +553,12 @@ qualification. [NVIDIA firmware record](https://raw.githubusercontent.com/NVIDIA
 ### MPEG-4 Part 2 for VA clients
 
 `TEGRA_EXPERIMENTAL_MPEG4` exposes Simple and Advanced Simple
-decode at 320×240 with NV12 surfaces. It uses the existing VA
-surface generation checks for the forward and backward anchors.
-VA supplies one complete macroblock payload in the qualified
-resync-disabled path. Stock FFmpeg starts its buffer at the byte
-containing the first macroblock bit and supplies that bit's offset.
-It sends layer and picture metadata separately. [Stock FFmpeg MPEG-4 VA callback](https://ffmpeg.org/doxygen/trunk/vaapi__mpeg4_8c_source.html)
+with NV12 surfaces. It uses the existing VA surface generation
+checks for the forward and backward anchors. Stock FFmpeg sends
+one complete macroblock payload with the in-band video packets.
+The buffer starts at the byte containing the first macroblock
+bit and carries that bit's offset. FFmpeg sends layer and picture
+metadata separately. [Stock FFmpeg MPEG-4 VA callback](https://ffmpeg.org/doxygen/trunk/vaapi__mpeg4_8c_source.html)
 
 Reconstruct the VOP prefix and coded header from the picture and
 slice fields, including the quantizer, rounding and motion codes.
@@ -567,9 +567,11 @@ the absolute VOP time. Use a synthetic increment and choose
 the time-base code size so the header ends at the original bit
 offset. Preserve the macroblock bits and the original trailing
 padding. The shared NVDEC path appends its measured end records.
-The frontend rejects data partitioning, sprites, interlaced
-pictures, resync-enabled streams and partial slices outside the
-qualified path.
+When resynchronization is enabled, the packet markers and their
+headers stay in-band. The firmware takes one picture submission
+and parses the packet boundaries internally. The frontend rejects
+data partitioning, sprites, interlaced pictures and partial
+VOP payloads. Video-packet header extensions remain unqualified.
 
 ## Native 12-bit 4:2:0 readback
 

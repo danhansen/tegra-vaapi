@@ -94,7 +94,7 @@ VAStatus Mpeg4Input::append(VABufferType type, unsigned element_size, const std:
         if (!NvdecMpeg2::supports_mpeg4_extent(p.vop_width, p.vop_height) || !p.vop_time_increment_resolution ||
             p.quant_precision != 5 || vol.short_video_header || vol.chroma_format != 1 ||
             vol.interlaced || !vol.obmc_disable || vol.sprite_enable || p.no_of_sprite_warping_points ||
-            vol.data_partitioned || vol.reversible_vlc || !vol.resync_marker_disable ||
+            vol.data_partitioned || vol.reversible_vlc ||
             vop.vop_coding_type > 2 || vop.top_field_first || vop.alternate_vertical_scan_flag)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if ((vop.vop_coding_type != 0 && p.forward_reference_picture == VA_INVALID_SURFACE) ||
@@ -180,6 +180,8 @@ Mpeg4DecodeData Mpeg4Input::finish(unsigned width, unsigned height) const
         picture.non_intra.fill(16);
     }
 
+    // A complete VOP payload includes any MPEG-4 video-packet headers.
+    // NVDEC consumes their resync markers in-band.
     auto coded = make_vop(picture, *slice_, vop.intra_dc_vlc_thr, payload_);
     if (coded.size() > NvdecMpeg2::max_mpeg4_payload_bytes(width, height))
         throw std::invalid_argument("VA MPEG-4 VOP exceeds the transport buffer");

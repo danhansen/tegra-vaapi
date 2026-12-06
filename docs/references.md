@@ -1812,3 +1812,27 @@ at 160×120 Simple, 322×242 Advanced Simple and 1920×1080
 Advanced Simple. The original 320×240 NVMPi comparison
 remains byte-exact.
 [NVIDIA Xavier NX decode features](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html)
+
+
+### MPEG-4 Part 2 video packets and resynchronization through VA-API
+
+`mpeg4-resync-4xdlWSSi/` retains the original elementary and
+Matroska streams, direct and VA traces, and replay and pixel
+comparisons. The six fixtures are progressive 4:2:0 Simple,
+Advanced Simple and Advanced Simple with quarter-pixel motion,
+at 320×240 and 854×480. All use FFmpeg's 600-byte packet target.
+The replay checker found 6–18 additional video-packet markers
+per VOP at 320×240 and 25–54 at 854×480, with strictly
+increasing macroblock addresses. The fixtures use the basic
+video-packet header without a header extension.
+
+Stock FFmpeg supplies the remainder of the VOP in one VA
+slice-data buffer. The native and VA paths each complete one
+NVDEC job per picture. Firmware setup uses an enabled resync
+flag and one submitted slice. All 72 VA setups matched the
+independent direct replay. After the synthesized VOP header,
+the macroblock and packet bytes matched exactly. All 72 VA
+pictures matched direct NVDEC byte for byte. Against native
+FFmpeg software the largest pixel error was three code values
+and the largest mean for any frame plane was 0.033.
+[Stock FFmpeg MPEG-4 VA callback](https://www.ffmpeg.org/doxygen/trunk/vaapi__mpeg4_8c_source.html) · [Published Tegra MPEG-4 submission reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328559.html)
