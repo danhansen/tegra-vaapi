@@ -919,6 +919,17 @@ and B prediction occupy bits 1 and 2 of the setup word at
 `0x6c`. NVDEC reads the weighting tables from the submitted
 slice data.
 
+## HEVC decode minimum extent
+
+The VA decode minimum is a 136×104 coded picture for all five
+HEVC profiles. The same limits apply when querying attributes,
+creating contexts and validating coded picture parameters.
+Surface storage can describe smaller visible dimensions where the
+HEVC conformance window crops a supported coded surface. The
+existing tiled pitch and 64-aligned scratch calculations cover
+the lower bound. The boundary comes from Xavier vendor tests and
+independent decode of all five advertised profiles.
+
 ## HEVC decode filter and PCM controls
 
 Carry the PPS filter defaults in NVDEC's picture setup. The

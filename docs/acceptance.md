@@ -801,6 +801,25 @@ ffmpeg -f lavfi -i 'testsrc2=size=320x256:rate=24,format=yuv420p10le' \
   -f hevc main10-signed.bit
 ```
 
+## HEVC small coded pictures
+
+Run `tools/generate-hevc-small-fixtures` with an FFmpeg build
+that includes libx265. Add `DBLK_A_MAIN10_VIXS_3.bit` from FATE
+to the fixture directory and run
+`tools/check-vaapi-hevc-sps-reference-sets` with `--small`.
+Require exact native software matches at the 136×104 coded minimum
+for Main, Main10, Main12, Main 4:4:4 and Main 4:4:4 10. Also check
+134×102 visible P010 output cropped from 136×104 coded dimensions
+and the official 176×144 Main10 deblocking stream. Verify
+one NVDEC and one VIC job per picture in the hardware runs.
+Below-width and below-height software fallback must produce all
+12 expected frames with no attempted engine job.
+
+Run `tools/check-installed-va-driver` and verify the advertised
+136×104 minimum for the five HEVC VLD pairs. Its guarded context
+tests must accept the advertised endpoints and issue no engine jobs.
+[FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
+
 ## Encode inventory
 
 | Family | Coverage required |

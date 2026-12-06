@@ -3979,7 +3979,32 @@ across the three Sony streams, four revised VIXS streams and the
 Main10 test. The 90 Sony frames also match the separate NVIDIA
 reference hashes. All 600 short-term reference regression frames
 match native software. All 22 host tests pass, and the recorded
-kernel windows contain no new media faults. The official
-176×144 Main10 fixture is below the current advertised HEVC
-minimum. The signed-offset Main10 control runs at 320×256 and
-programs beta +6 and tC −8 in the captured setup.
+kernel windows contain no new media faults. The official 176×144 Main10 fixture was below the minimum for this
+initial qualification. It now passes the [small-picture gate](#hevc-small-coded-picture-boundary).
+The signed-offset Main10 control at 320×256 programs beta +6 and
+tC −8 in the captured setup.
+
+
+### HEVC small coded picture boundary
+
+`hevc-small-geometry-20261206/` contains the vendor captures,
+fixture hashes and staged-driver results. The R36 vendor path
+delivers all 12 frames at 136×104. It rejects 128×144 and
+176×96 at sequence initialization with an invalid-resolution error
+and zero engine jobs. The probes test the width and height
+independently on the driver's eight-pixel coded grid. NVIDIA's
+public Video Codec SDK table lists 144×144 for its documented
+platforms. The lower, asymmetric bound here comes from
+Xavier tests.
+[NVIDIA NVDEC capabilities](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvdec-video-decoder-api-prog-guide/index.html#video-decoder-capabilities)
+
+The staged module exposes and accepts 136×104 for each of the five
+HEVC VLD profiles. At the new bound, all 60 hardware frames match
+native software, as do 12 cropped 134×102 Main10 frames and the
+eight official 176×144 Main10 deblocking frames. Each frame records
+one NVDEC and one VIC job. Both below-bound probes fall back to
+software and match all 24 software frames with zero attempted engine
+jobs. The official Main10 frames also match the vendor P010
+hashes. The host suite passes all 22 tests and the installed-driver
+gate still passes all 29 capability pairs and the exact high-end
+Main12 readback.

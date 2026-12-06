@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--deblocking]\n' "$0" >&2
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--deblocking|--small]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -20,6 +20,12 @@ case ${6:-} in
                'DBLK_D_VIXS_2 8' 'DBLK_E_VIXS_2 8' 'DBLK_F_VIXS_2 8' 'DBLK_G_VIXS_2 8'
                'main10-signed 24 p010le')
         ;;
+    --small)
+        cases=('main 12 nv12 136x104' 'main10 12 p010le 136x104'
+               'main12 12 p012le 136x104' 'main444-8 12 yuv444p 136x104'
+               'main444-10 12 xv30le 136x104' 'crop-main10 12 p010le 134x102'
+               'DBLK_A_MAIN10_VIXS_3 8 p010le 176x144')
+        ;;
     *) printf 'unknown test group: %s\n' "$6" >&2; exit 2 ;;
 esac
 tools=$(dirname "$(realpath -- "$0")")
@@ -31,7 +37,7 @@ sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" > "$out/mani
 common=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
 output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5)
 for test_case in "${cases[@]}"; do
-    read -r fixture frames format <<< "$test_case"
+    read -r fixture frames format extent <<< "$test_case"
     format=${format:-nv12}
     input="$fixtures/$fixture.bit"
     stem="$out/$fixture"
@@ -52,6 +58,30 @@ for test_case in "${cases[@]}"; do
     if (( status != 0 )); then tail -35 "$stem.va.log" >&2; exit "$status"; fi
     test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq "$frames"
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq "$frames"
+    if [[ -n $extent ]]; then grep -Fxq "#dimensions 0: $extent" "$stem.va.frames"; fi
     cmp "$stem.software.frames" "$stem.va.frames"
     printf '%s: all %s hardware frames match native software in display order\n' "$fixture" "$frames"
 done
+
+if [[ ${6:-} == --small ]]; then
+    for fixture in below-width below-height; do
+        input="$fixtures/$fixture.bit"
+        stem="$out/$fixture"
+        sha256sum "$input" >> "$out/manifest.sha256"
+        base=(-f hevc -c:v hevc -i "$input" -pix_fmt p010le "${output[@]}")
+        "${common[@]}" -hwaccel none "${base[@]}" "$stem.software.frames" > "$stem.software.log" 2>&1
+        timeout -k 2 30 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+            env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+            "${common[@]}" -hwaccel vaapi -hwaccel_device "$node" \
+            "${base[@]}" "$stem.fallback.frames" > "$stem.fallback.log" 2>&1
+        grep -Fq "Trying to open $driver/tegra_direct_drv_video.so" "$stem.fallback.log"
+        test -s "$stem.drm"
+        if grep -q 'submit.begin' "$stem.drm"; then
+            printf '%s attempted a hardware job below the coded minimum\n' "$fixture" >&2
+            exit 1
+        fi
+        test "$(grep -c '^[0-9]' "$stem.software.frames")" -eq 12
+        cmp "$stem.software.frames" "$stem.fallback.frames"
+        printf '%s: 12 software fallback frames with zero hardware submits\n' "$fixture"
+    done
+fi
