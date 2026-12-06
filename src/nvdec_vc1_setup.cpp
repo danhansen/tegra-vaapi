@@ -50,6 +50,7 @@ Mpeg2FirmwareSetup vc1_picture_setup(const Vc1Picture &p, const Mpeg2SliceStream
     constexpr unsigned picture_scratch_bytes = 0x400;
     const bool advanced = p.profile == Vc1Profile::advanced;
     if (!vc1_extent(p.width, p.height) || p.type < 1 || p.type > 3 || p.dquant > 2 || p.quantizer > 3 || p.max_b_frames > 7 ||
+        (p.maps_range() && !advanced) || p.luma_range.value_or(0) > 7 || p.chroma_range.value_or(0) > 7 ||
         pitch < p.width || pitch % 64 || stream.bytes.size() < 25 || stream.offsets.empty() ||
         stream.offsets.size() > ((p.width + 15) / 16) * ((p.height + 15) / 16))
         throw std::invalid_argument("invalid VC-1 hardware picture");
@@ -87,7 +88,18 @@ Mpeg2FirmwareSetup vc1_picture_setup(const Vc1Picture &p, const Mpeg2SliceStream
     put(setup, 0x162, 2, height);
     put(setup, 0x164, 1, p.loopfilter);
     put(setup, 0x165, 1, p.fastuvmc);
-    put(setup, 0x16c, 4, advanced); // Advanced-profile transform output.
+    auto display_flags = unsigned(advanced); // Advanced-profile transform output.
+    if (p.maps_range()) {
+        // Xavier cannot transform chroma alone. Enable luma processing
+        // too and use the untouched reconstruction for display luma.
+        display_flags |= (1U << 1) | (p.luma_range.value_or(0) << 2);
+        if (p.chroma_range)
+            display_flags |= (1U << 5) | (*p.chroma_range << 6);
+        // The firmware gets the full pitch from FrameStride and its
+        // low byte from the transform-output field.
+        display_flags |= (pitch & 0xffU) << 9;
+    }
+    put(setup, 0x16c, 4, display_flags);
     return setup;
 }
 

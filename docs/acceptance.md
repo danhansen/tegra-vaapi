@@ -123,6 +123,15 @@ The direct SA10143 probe must also match those 30 pictures after
 drain. Verify both field jobs return zero firmware errors and
 check kernel logs.
 
+Run `tools/check-vaapi-vc1-range` for luma-only, chroma-only and
+combined maps. Include the wider SA10091 and both interlaced
+fixtures. The fixture generator changes only entry-point mapping
+flags. Apply the SMPTE 421M integer transform to native software
+decodes of the original clips for the exact NV12 oracle. Verify
+one VIC readback per display frame and two NVDEC jobs per paired
+field. The chroma-only fixture must retain exact unscaled luma
+through all inter-predicted pictures.
+
 Use `tools/check-vaapi-hevc-base-view` with the two-layer 1280×720
 MV-HEVC Annex B fixture. Keep the views distinct in the native
 software oracle. Require the base view to reach a blocked gather,

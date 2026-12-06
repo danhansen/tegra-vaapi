@@ -113,15 +113,30 @@ struct NvdecMpeg2::Workspace {
     }
 };
 
+struct Vc1Display {
+    const bool use_luma;
+    Buffer luma, chroma;
+
+    Vc1Display(const std::shared_ptr<const DrmDevice> &device,
+               const std::shared_ptr<EngineChannel> &channel, const BlockLinear420 &layout, bool use_luma)
+        : use_luma(use_luma), luma(device, channel, align(layout.luma_size(), plane_alignment), rw),
+          chroma(device, channel, align(layout.chroma_size(), plane_alignment), rw) {}
+};
+
 struct Mpeg2Backing {
     const EngineChannel *const owner;
     const MpegVersion version;
     Buffer picture;
+    std::optional<Vc1Display> display;
 
     Mpeg2Backing(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
-                 const BlockLinear420 &layout, MpegVersion version)
+                 const BlockLinear420 &layout, MpegVersion version, const Vc1Picture *vc1 = nullptr)
         : owner(channel.get()), version(version),
-          picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw) {}
+          picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw)
+    {
+        if (vc1 && vc1->maps_range())
+            display.emplace(device, channel, layout, vc1->luma_range.has_value());
+    }
 };
 
 bool Mpeg2Decoded::poisoned() const
@@ -132,7 +147,14 @@ bool Mpeg2Decoded::poisoned() const
 void Mpeg2Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
                          std::optional<VicRect> region) const
 {
-    vic.detile_420(backing_->picture.pixels, layout, destination, target, region);
+    if (const auto &display = backing_->display) {
+        auto planes = layout;
+        planes.uv_offset = 0;
+        const auto &luma = display->use_luma ? display->luma : backing_->picture;
+        vic.detile_planes_420(luma.pixels, display->chroma.pixels, planes, destination, target, region);
+    } else {
+        vic.detile_420(backing_->picture.pixels, layout, destination, target, region);
+    }
 }
 
 bool NvdecMpeg2::supports_extent(unsigned width, unsigned height)
@@ -239,8 +261,9 @@ Mpeg2Decoded NvdecMpeg2::decode(const Vc1Picture &picture, const std::vector<std
     std::lock_guard lock(mutex_);
     const auto version = picture.profile == Vc1Profile::advanced ? MpegVersion::vc1_advanced
         : picture.profile == Vc1Profile::main ? MpegVersion::vc1_main : MpegVersion::vc1_simple;
+    auto display = picture.maps_range() ? std::make_shared<Mpeg2Backing>(device_, channel_, layout, version, &picture) : nullptr;
     return submit_picture(version, picture.type, layout, setup, stream.bytes, stream.offsets,
-                          {forward, backward});
+                          {forward, backward}, std::move(display));
 }
 
 Mpeg2Decoded NvdecMpeg2::decode_fields(const Vc1Picture &picture, const std::vector<std::byte> &first,
@@ -261,8 +284,9 @@ Mpeg2Decoded NvdecMpeg2::decode_fields(const Vc1Picture &picture, const std::vec
     constexpr auto version = MpegVersion::vc1_advanced;
     const std::array<const Mpeg2Decoded *, 2> refs{forward, backward};
     std::lock_guard lock(mutex_);
+    auto display = picture.maps_range() ? std::make_shared<Mpeg2Backing>(device_, channel_, layout, version, &picture) : nullptr;
     auto half = submit_picture(version, picture.type, layout, first_setup, first_stream.bytes,
-                               first_stream.offsets, refs);
+                               first_stream.offsets, refs, std::move(display));
     try {
         return submit_picture(version, picture.type, layout, second_setup, second_stream.bytes,
                               second_stream.offsets, refs, std::move(half.backing_));
@@ -327,7 +351,8 @@ Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, cons
 
     const bool is_vc1 = is_vc1_version(version);
     const auto codec = is_vc1 ? 2U : static_cast<unsigned>(version);
-    Gather gather(is_vc1 ? 56 : is_mpeg4 ? 53 : 47);
+    const auto words = is_vc1 ? 56U : is_mpeg4 ? 53U : 47U;
+    Gather gather(words + (output->display ? 6 : 0));
     if (is_vc1)
         method(gather, 0x200, codec);
     method(gather, 0x400, 0x2050 | codec);
@@ -357,6 +382,11 @@ Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, cons
     bind_picture(0, *output);
     bind_picture(1, anchors[0] ? *anchors[0] : *output);
     bind_picture(2, anchors[1] ? *anchors[1] : !is_mpeg4 && anchors[0] ? *anchors[0] : *output);
+    // The transform output must never replace the unscaled reference.
+    if (output->display) {
+        bind(gather, 0x428, output->display->luma.mapping.range(0, layout.luma_size()), sector);
+        bind(gather, 0x42c, output->display->chroma.mapping.range(0, layout.chroma_size()), sector);
+    }
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync_.id());

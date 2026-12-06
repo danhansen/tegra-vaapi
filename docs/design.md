@@ -456,8 +456,7 @@ the picture and bitplanes directly from those bytes. The driver
 accepts VA bitplane buffers for client compatibility while using
 the coded bitplanes in the original payload. Validate the NVDEC
 status and frame macroblock count before an output can become a
-reference. The verified path covers progressive Advanced and Main frames
-without range remapping. Main uses its own sequence flags and
+reference. Main uses its own sequence flags and
 firmware profile value. WMV3 packets are container-delimited and
 can contain byte sequences that would look like Advanced start
 codes. Frame their raw payloads without rescanning for slices.
@@ -477,8 +476,19 @@ second with 0x0c. Firmware reports a full-frame macroblock count
 for each field job. The completed pair produces one VIC readback.
 An I/P pair can predict its second field from the first in the
 shared destination. A failed second job invalidates the pair and
-requires an intra restart. BI field pairs and range remapping
-have separate qualification requirements.
+requires an intra restart.
+
+For Advanced range mapping, allocate two extra tiled display
+planes only when an entry point enables mapping. Keep the unscaled
+reconstruction as the prediction reference. NVDEC's transform
+writes the display planes in the same submission and VIC combines
+the selected planes in one readback. A chroma-only request also
+enables the firmware luma transform because Xavier rejects the
+chroma flag on its own. VIC reads unscaled reference luma in that
+case and combines it with the mapped chroma. Both fields must
+agree on their coefficients. Their two jobs share the same raw
+and display allocations. BI field pairs and WMV3 Main range
+reduction have separate qualification requirements.
 [VC-1 VA buffer interface](https://intel.github.io/libva/va_8h_source.html) · [NVIDIA VC-1 picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
 
 ## MPEG-4 Part 2 picture submission

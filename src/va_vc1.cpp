@@ -49,7 +49,8 @@ VAStatus Vc1Input::append(VABufferType type, unsigned element_size, const std::v
         if (!vc1_extent(p.coded_width, p.coded_height) || s.profile != expected_profile ||
             (s.interlace && profile_ != Vc1Profile::advanced) ||
             f.frame_coding_mode > field_interlace || (f.frame_coding_mode && !s.interlace) ||
-            s.rangered || p.range_reduction_frame || p.range_mapping_fields.value || p.picture_resolution_index ||
+            s.rangered || p.range_reduction_frame ||
+            (p.range_mapping_fields.value && profile_ != Vc1Profile::advanced) || p.picture_resolution_index ||
             (field ? f.picture_type > 4 : (f.picture_type > 2 && f.picture_type != 4)) ||
             p.inloop_decoded_picture != VA_INVALID_SURFACE)
             return invalid;
@@ -162,6 +163,10 @@ Vc1DecodeData Vc1Input::finish(unsigned width, unsigned height)
     picture.fastuvmc = p.fast_uvmc_flag;
     picture.interlace = s.interlace;
     picture.extended_dmv = p.mv_fields.bits.extended_dmv_flag;
+    if (p.range_mapping_fields.bits.luma_flag)
+        picture.luma_range = p.range_mapping_fields.bits.luma;
+    if (p.range_mapping_fields.bits.chroma_flag)
+        picture.chroma_range = p.range_mapping_fields.bits.chroma;
     const auto &f = p.picture_fields.bits;
     const auto field = f.frame_coding_mode != field_interlace ? Vc1Field::none
         : f.is_first_field ? Vc1Field::first : Vc1Field::second;

@@ -1689,3 +1689,41 @@ the normative level matrix. The early 352×288 SP@ML sample above
 continues to record a vendor failure with its pre-standard
 sequence value.
 [Archived Simple Profile sequences](https://samples.ffmpeg.org/V-codecs/WMV9/sb_wmv9_samples/) · [SMPTE RP 228 conformance matrix](https://pub.smpte.org/pub/rp228/rp0228-2008.pdf#page=9) · [DVB VC-1 decoder levels](https://www.etsi.org/deliver/etsi_ts/102000_102099/102005/01.02.01_60/ts_102005v010201p.pdf#page=30)
+
+
+### Advanced VC-1 range mapping through VA-API
+
+`vc1-range-Vv7l3pP4/` retains the original clips, entry-point
+variants, the NVIDIA OMX traces, and the direct driver's guarded
+and live VA outputs. The source pictures are unchanged. The
+oracle applies SMPTE 421M sections 6.2.15 and 6.2.16 to native
+software NV12, whose decoder does not apply these Advanced marks.
+
+The NVIDIA R36.5.2 path binds display luma at 0x428 and display
+chroma at 0x42c. The prediction buffers remain in the usual
+picture slots. With both maps enabled, the first twelve output
+pictures at 176×144 and 720×480 matched the formula byte for
+byte. The transform field stores the low byte of the pitch.
+The full FrameStride carries the 768-byte pitch for the wide
+fixture. The VA path verified that the progressive and woven
+display planes need no separate bottom-field offsets.
+
+On the chroma-only fixture, OMX returned buffers after NVDEC
+reported zero decoded macroblocks, 99 macroblock errors and
+firmware error 11. The initial direct trial also reported zero
+decoded macroblocks and 99 errors. Enabling luma transform in
+the firmware setup, then pairing the unchanged reference luma
+with the mapped chroma in VIC, gave exact results and clean
+firmware completion. Varying map values through 7 did not cause
+the failure when the luma flag was present.
+
+| VA case | Output pictures | NVDEC jobs |
+|---|---:|---:|
+| Luma only | 15 | 15 |
+| Chroma only | 15 | 15 |
+| Combined, both coefficients 7 | 15 | 15 |
+| Combined, 720×480 progressive | 30 | 30 |
+| Combined, 720×480 paired fields | 30 | 60 |
+| Combined, 1920×1080 mixed frame and field coding | 13 | 19 |
+
+[VC-1 range mapping formula and syntax](https://pub.smpte.org/doc/st421/20060224-pub/st0421-2006.pdf#page=45) · [NVDEC register ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/clc5b0.h) · [Public NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)

@@ -2,6 +2,8 @@
 
 #include "nvdec_mpeg2_setup.hpp"
 
+#include <optional>
+
 namespace tegra {
 
 enum class Vc1Profile : unsigned { simple = 0, main = 1, advanced = 3 };
@@ -17,6 +19,8 @@ struct Vc1Picture {
     bool postproc = false, pulldown = false, tfcntr = false, finterp = false, psf = false;
     bool panscan = false, refdist = false, extended_mv = false, overlap = false, vstransform = false;
     bool loopfilter = false, fastuvmc = false, interlace = false, extended_dmv = false;
+    std::optional<unsigned> luma_range, chroma_range;
+    bool maps_range() const { return luma_range.has_value() || chroma_range.has_value(); }
 };
 
 constexpr bool vc1_extent(unsigned width, unsigned height)

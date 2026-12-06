@@ -765,7 +765,8 @@ VAStatus Display::enqueue_vc1(Picture &picture, Vc1DecodeData data)
         return reserve_field(picture, std::move(data));
 
     auto *first = pending ? std::get_if<Vc1DecodeData>(&pending->data) : nullptr;
-    if (!first || pending->destination != destination || first->top_field_first != data.top_field_first)
+    if (!first || pending->destination != destination || first->top_field_first != data.top_field_first ||
+        first->picture.luma_range != data.picture.luma_range || first->picture.chroma_range != data.picture.chroma_range)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     const auto pair_type = (std::to_integer<unsigned>(first->stream[4]) >> 3) & 7;
     const auto first_type = pair_type >= 4 ? 3 : 1 + (pair_type >> 1);

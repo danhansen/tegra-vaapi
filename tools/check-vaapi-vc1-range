@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_VC1_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVERS_PATH="$driver" LIBVA_DRIVER_NAME=tegra_direct
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+native=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+decode=("${native[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -f vc1 -c:v vc1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo)
+source="$fixtures/SA00040.vc1"
+python3 -I -B "$tools/signal-vc1-range-fixture.py" "$source" "$out/guard.vc1" --chroma 7
+if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+    env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+    "${decode[@]}" -i "$out/guard.vc1" -an -frames:v 1 -vf hwdownload,format=nv12 \
+    -f null - > "$out/guard.log" 2>&1; then
+    printf 'VC-1 range mapping unexpectedly completed a guarded decode\n' >&2
+    exit 1
+fi
+grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+
+for row in 'luma SA00040 176 144 15 15 0 -' 'chroma SA00040 176 144 15 15 - 7' \
+    'combined SA00040 176 144 15 15 7 7' 'wide SA10091 720 480 30 30 2 5' \
+    'fields SA10143 720 480 30 60 2 5' 'mixed ilaced_twomv 1920 1080 13 19 2 5'; do
+    read -r label fixture width height frames jobs luma chroma <<< "$row"
+    stem="$out/$label"
+    source="$fixtures/$fixture.vc1"
+    flags=()
+    if [[ $luma != - ]]; then flags+=(--luma "$luma"); fi
+    if [[ $chroma != - ]]; then flags+=(--chroma "$chroma"); fi
+    python3 -I -B "$tools/signal-vc1-range-fixture.py" "$source" "$stem.vc1" "${flags[@]}"
+    "${native[@]}" -f vc1 -c:v vc1 -i "$source" -pix_fmt nv12 "${output[@]}" \
+        "$stem.unmapped.nv12" > "$stem.software.log" 2>&1
+    grep -Fq 'vc1 (native)' "$stem.software.log"
+    python3 -I -B - "$stem" "$width" "$height" "$frames" "$luma" "$chroma" <<'PY'
+from pathlib import Path
+import sys
+
+stem, width, height, frames, luma, chroma = sys.argv[1:]
+size = int(width) * int(height)
+
+
+def table(value):
+    if value == '-':
+        return bytes(range(256))
+    multiplier = int(value) + 9
+    return bytes(max(0, min(255, ((sample - 128) * multiplier + 4) // 8 + 128))
+                 for sample in range(256))
+
+
+planes = ((size, table(luma)), (size // 2, table(chroma)))
+with Path(stem + '.unmapped.nv12').open('rb') as unscaled, Path(stem + '.expected.nv12').open('wb') as expected:
+    for _ in range(int(frames)):
+        for count, mapping in planes:
+            samples = unscaled.read(count)
+            if len(samples) != count:
+                raise ValueError('software oracle ended early')
+            expected.write(samples.translate(mapping))
+    if unscaled.read(1):
+        raise ValueError('software oracle contains unexpected extra frames')
+PY
+    timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" TEGRA_DRM_BUFFERS=1 \
+        TEGRA_DRM_VC1_SETUP=1 LIBVA_TRACE="$stem.va" "${decode[@]}" -i "$stem.vc1" \
+        -vf hwdownload,format=nv12 "${output[@]}" "$stem.nv12" > "$stem.log" 2>&1
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$jobs"
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$frames"
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
+             awk '{sum += $1} END {print sum}')" -eq "$jobs"
+    cmp "$stem.nv12" "$stem.expected.nv12"
+    sha256sum "$source" "$stem.vc1" "$stem.expected.nv12" "$stem.nv12" "$stem.drm.log" >> "$out/manifest.txt"
+    printf '%s: %s exact VC-1 range-mapped pictures, %s NVDEC jobs\n' "$label" "$frames" "$jobs"
+done
