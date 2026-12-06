@@ -77,6 +77,20 @@ surface and display teardown. Compare `tests/va_hevc_encode_xavier.c`
 with and without `--prime` at each depth. Require matching
 bitstreams and reconstructions from imported and native sources.
 
+For codec PRIME2 export, run the HEVC SDK test at each depth with
+`--prime-recon`. Export a completed reconstruction as read-only,
+then submit another IDR into that surface. Compare the original
+DMA-BUF bytes with a tiled-only control for the new IDR, and
+check the object identity again after re-export. Require write-only
+export to fail. For decode, build `tests/va_prime_decode_readback.c`
+as a shared library linked to libva and libdl. Preload it into stock
+FFmpeg using VA decode and `hwdownload`, and redirect its standard
+output to a file. Send the normal FFmpeg output to `-f null -`.
+Decode a finite AVC NV12 clip and a finite HEVC Main10 P010 clip
+with `-fps_mode passthrough`. Require the exported planes to match
+native software decode for every presented frame. Require no
+output with submissions blocked and no new media faults live.
+
 The host `tegra-nvdec-faults` test checks a successful reference
 followed by an untouched picture status for all three NVDEC codecs.
 It also covers submit failure after possible acceptance, wait timeout,
@@ -878,3 +892,34 @@ Audit the build without libvpx separately to verify that it
 offers CQP. Pass the 3840×2160 NV12 fixture as the final
 argument for 240 pictures at 30 fps. Test 12 Mbit/s CBR and
 6 Mbit/s VBR with a 12 Mbit/s peak.
+
+## Standalone fault reproducers for hardening
+
+After functional acceptance, isolate each credible mechanism from a
+prior hardware fault. Reduce the case to the fewest allocations,
+commands and fences that still reach the suspected condition. Keep
+a matched control and vary one input at a time. Record the kernel
+and firmware identity, device maps and permissions, submitted geometry,
+last successful fence, kernel timestamp and cleanup outcome. A
+failure to reproduce under matched conditions leaves the cause open.
+
+- For the VP9 segmentation fault, reduce to the shortest input/map
+  sequence that exercises the suspect mapping. Vary permissions,
+  initialization and reuse after the fence independently. Compare
+  the methods, ranges and relocation flags against the known-good
+  vendor submission and corrected direct submission.
+- For the 3834×2150 H.264 fault, issue the VIC upload on its own.
+  Keep the backing size, plane geometry and source bytes fixed while
+  comparing the cropped upload against the 3840×2160 coded upload.
+  Vary allocations independently if geometry alone fails to reproduce.
+- Track low-contiguous-memory failures separately. Reproduce allocation
+  failure with a deterministic allocator injection and, on an isolated
+  board, with a bounded reservation. Exercise fallback, retry and cleanup
+  after releasing the reservation. Record CMA and DMA-BUF accounting
+  alongside any return code and kernel evidence.
+
+Review the reproducer with engine submissions blocked before any
+live fault attempt. Reintroduce a suspected bad submission only on
+an isolated board with an agreed recovery window. Stop on the first
+media fault and preserve the trace. Run the matched reproducer and
+then sustained concurrent workloads against the hardened driver.

@@ -83,6 +83,7 @@ struct Surface {
     }
     std::shared_ptr<GemBuffer> backing;
     bool prime_shared = false;
+    bool prime_projection = false;
     std::optional<TiledSurface> tiled;
     H264Slots::PictureId scheduled = 0, resident = 0;
     std::weak_ptr<DecodeSession> scheduled_owner;
@@ -298,6 +299,7 @@ public:
     void download_jpeg(const Surface &surface, Image &image);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
+    std::shared_ptr<GemBuffer> make_prime_projection(const Surface &surface);
     void completed_cpu_access() { ready_.notify_all(); }
     VAStatus wait(Surface &surface, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
 
@@ -354,6 +356,8 @@ private:
     std::shared_ptr<GemBuffer> pad_hevc_source(const Surface &source, Nv12Layout coded,
                                                 std::shared_ptr<GemBuffer> &staging);
     void detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuffer> &linear, Linear444 layout);
+    void detile(const TiledSurface &tiled, SurfaceFormat format, const std::shared_ptr<GemBuffer> &linear,
+                Nv12Layout layout, std::optional<VicRect> region);
     void detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear,
                 Nv12Layout layout, std::optional<VicRect> region);
 

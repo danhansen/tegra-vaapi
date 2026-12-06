@@ -3077,3 +3077,23 @@ The exposed PRIME2 path covers linear source and VideoProc
 surfaces. Writes keep the original shared backing. Separately
 allocated planes, block-linear descriptors, and exporting
 tiled codec destinations still need independent qualification.
+
+### Read-only PRIME2 export of video codec surfaces
+
+`prime-codec-20261206/` retains the driver, libva tests, input and
+output files, and guard, engine and kernel logs. The host suite passes
+all 22 tests. AVC NV12 and HEVC Main10 P010 each export 12 presented
+frames that match software decode byte for byte. The HEVC Main and
+Main10 SDK tests each submit six encode jobs and verify that an
+already exported DMA-BUF changes to match an independent tiled-only
+control when the codec reuses the reconstruction surface. Re-export
+preserves object identity, and a write export is rejected. The
+existing one-object linear imports pass the NV12 and P010 VIC and
+lifetime checks. No new media-controller fault appears in these runs.
+
+The exported object is a linear view updated by VIC before the job
+reports success. Tiled buffers remain private to the codec's reference
+pictures. Codec-surface export is read-only and requires synchronized
+access by the consumer. This qualification covers NV12 and P010 and
+one object per surface. It leaves separately backed planes, native
+modifier exports and stock FFmpeg `hwmap` negotiation for other tests.

@@ -1,9 +1,13 @@
 // Validate public HEVC encode, coded buffers, and late coded reconstruction reads.
 #include <fcntl.h>
+#include <linux/dma-buf.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <va/va.h>
 #include <va/va_drm.h>
@@ -148,14 +152,86 @@ static void write_444(FILE *raw, const unsigned char *data, const VAImage *image
     }
 }
 
+static int projection_matches(VADisplay va, VASurfaceID surface, VAImage image, struct geometry g,
+                              const VADRMPRIMESurfaceDescriptor *desc)
+{
+    const int fd = desc->objects[0].fd;
+    const size_t size = desc->objects[0].size;
+    VA(vaGetImage(va, surface, 0, 0, g.coded_width, g.coded_height, image.image_id));
+    void *reference;
+    VA(vaMapBuffer(va, image.buf, &reference));
+    const unsigned char *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    CHECK(map != MAP_FAILED);
+    struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+    CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+    const unsigned bytes = g.coded_width * (g.depth == 10 ? 2 : 1);
+    int matches = 1;
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        const unsigned rows = g.coded_height >> plane;
+        const unsigned pitch = desc->layers[0].pitch[plane];
+        const unsigned offset = desc->layers[0].offset[plane];
+        CHECK(pitch >= bytes && offset + (rows - 1) * pitch + bytes <= size);
+        for (unsigned row = 0; row < rows; ++row) {
+            const unsigned char *expected = (const unsigned char *)reference + image.offsets[plane] + row * image.pitches[plane];
+            matches &= memcmp(expected, map + offset + row * pitch, bytes) == 0;
+        }
+    }
+    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+    CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+    CHECK(munmap((void *)map, size) == 0);
+    VA(vaUnmapBuffer(va, image.buf));
+    return matches;
+}
+
+static void check_projection(VADisplay va, VAProfile profile, VASurfaceID source, VASurfaceID recon[frames],
+                             VAImage image, struct geometry g)
+{
+    const unsigned memory = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
+    const unsigned flags = VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS;
+    VADRMPRIMESurfaceDescriptor exported, again;
+    CHECK(vaExportSurfaceHandle(va, recon[0], memory, VA_EXPORT_SURFACE_WRITE_ONLY, &again) ==
+          VA_STATUS_ERROR_INVALID_SURFACE);
+    VA(vaExportSurfaceHandle(va, recon[0], memory, flags, &exported));
+    CHECK(exported.num_objects == 1 && exported.num_layers == 1 && exported.layers[0].num_planes == 2);
+    CHECK(exported.width == g.coded_width && exported.height == g.coded_height && exported.fourcc == image.format.fourcc);
+
+    // Use two independent IDR submissions and retain the tiled-only control.
+    VAConfigAttrib rc = {.type = VAConfigAttribRateControl, .value = VA_RC_CQP};
+    VAConfigID cfg;
+    VA(vaCreateConfig(va, profile, VAEntrypointEncSlice, &rc, 1, &cfg));
+    const VASurfaceID targets[] = {recon[3], recon[0]};
+    for (unsigned i = 0; i < 2; ++i) {
+        VAContextID ctx;
+        VABufferID coded;
+        VASurfaceID target = targets[i];
+        VA(vaCreateContext(va, cfg, g.coded_width, g.coded_height, VA_PROGRESSIVE, &target, 1, &ctx));
+        VA(vaCreateBuffer(va, ctx, VAEncCodedBufferType, 3 * g.coded_width * g.coded_height + 65536, 1, NULL, &coded));
+        VA(submit(va, ctx, source, target, VA_INVALID_SURFACE, coded, 0, g, 120, 0, 24, 0));
+        VA(vaSyncBuffer(va, coded, VA_TIMEOUT_INFINITE));
+        VA(vaSyncSurface(va, target));
+        VA(vaDestroyBuffer(va, coded));
+        VA(vaDestroyContext(va, ctx));
+        CHECK(projection_matches(va, recon[3], image, g, &exported) == (i == 1));
+    }
+    VA(vaDestroyConfig(va, cfg));
+    VA(vaExportSurfaceHandle(va, recon[0], memory, flags, &again));
+    struct stat first, second;
+    CHECK(fstat(exported.objects[0].fd, &first) == 0 && fstat(again.objects[0].fd, &second) == 0);
+    CHECK(first.st_dev == second.st_dev && first.st_ino == second.st_ino);
+    close(again.objects[0].fd);
+    close(exported.objects[0].fd);
+    printf("HEVC %u-bit reconstruction updated the original DMA-BUF byte for byte.\n", g.depth);
+}
+
 int main(int argc, char **argv)
 {
     const int update = argc == 6 && !strcmp(argv[5], "--rate-reset");
     const int prime = argc == 6 && !strcmp(argv[5], "--prime");
-    CHECK(argc == 5 || argc == 7 || update || prime);
+    const int prime_recon = argc == 6 && !strcmp(argv[5], "--prime-recon");
+    CHECK(argc == 5 || argc == 7 || update || prime || prime_recon);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
-    CHECK((depth == 8 || depth == 10) && (!(update || prime) || !full));
+    CHECK((depth == 8 || depth == 10) && (!(update || prime || prime_recon) || !full));
     const unsigned width = argc == 7 ? atoi(argv[5]) : 320;
     const unsigned height = argc == 7 ? atoi(argv[6]) : 240;
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
@@ -244,7 +320,6 @@ int main(int argc, char **argv)
                   coded[frame], frame, g, 120, 0, 24, update));
     }
     VA(vaDestroyContext(va, ctx));
-    VA(vaDestroySurfaces(va, &source, 1));
 
     FILE *encoded = fopen(argv[3], "wb"), *raw = fopen(argv[4], "wb");
     CHECK(encoded && raw);
@@ -270,6 +345,9 @@ int main(int argc, char **argv)
         VA(vaUnmapBuffer(va, output.buf));
     }
     CHECK(fclose(encoded) == 0 && fclose(raw) == 0);
+    if (prime_recon)
+        check_projection(va, profile, source, recon, output, g);
+    VA(vaDestroySurfaces(va, &source, 1));
     VA(vaDestroySurfaces(va, recon, frames));
     VA(vaDestroyImage(va, input.image_id));
     VA(vaDestroyImage(va, output.image_id));

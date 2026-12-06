@@ -743,20 +743,23 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         const auto status = state.wait(*surface, lock, VA_TIMEOUT_INFINITE);
         if (status != VA_STATUS_SUCCESS)
             return status;
-        if (surface->tiled)
+        const bool projection = surface->prime_projection || surface->tiled.has_value();
+        if (projection && (flags & VA_EXPORT_SURFACE_READ_WRITE) != VA_EXPORT_SURFACE_READ_ONLY)
             return VA_STATUS_ERROR_INVALID_SURFACE;
 
         const auto layout = surface->layout;
         auto backing = surface->backing;
         surface->cpu_busy = true;
         const auto shared = surface->prime_shared;
+        const auto projected = surface->prime_projection;
         surface->prime_shared = true;
+        surface->prime_projection = projection;
         lock.unlock();
         int fd = -1;
         off_t size = 0;
         try {
             if (!backing)
-                backing = state.allocate(layout);
+                backing = surface->tiled ? state.make_prime_projection(*surface) : state.allocate(layout);
             fd = backing->export_dma_buf();
             size = lseek(fd, 0, SEEK_END);
             if (size <= 0 || std::uint64_t(size) > UINT32_MAX)
@@ -766,6 +769,7 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
                 close(fd);
             lock.lock();
             surface->prime_shared = shared;
+            surface->prime_projection = projected;
             surface->cpu_busy = false;
             state.completed_cpu_access();
             throw;
@@ -1077,7 +1081,7 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     if (!destination || !(picture->formats & rt_format(destination->format)))
         return VA_STATUS_ERROR_INVALID_SURFACE;
-    if (picture->decode && destination->prime_shared)
+    if (picture->decode && destination->prime_shared && !destination->prime_projection)
         return VA_STATUS_ERROR_INVALID_SURFACE;
     if (picture->active || (picture->decode &&
         (destination->layout.width != picture->decode->width ||
@@ -1270,7 +1274,8 @@ VAStatus end_picture(VADriverContextP ctx, VAContextID id)
             return VA_STATUS_ERROR_INVALID_CONTEXT;
         VAStatus result = VA_STATUS_ERROR_INVALID_PARAMETER;
         try {
-            if (picture->decode && picture->destination && picture->destination->prime_shared)
+            if (picture->decode && picture->destination && picture->destination->prime_shared &&
+                !picture->destination->prime_projection)
                 result = VA_STATUS_ERROR_INVALID_SURFACE;
             else if (picture->h264)
                 result = state.enqueue_h264(*picture, picture->h264->finish(picture->destination_id,

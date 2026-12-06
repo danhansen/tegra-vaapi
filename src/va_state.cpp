@@ -72,10 +72,23 @@ std::shared_ptr<GemBuffer> Display::allocate(Nv12Layout layout)
     return std::make_shared<GemBuffer>(device, layout.size());
 }
 
+std::shared_ptr<GemBuffer> Display::make_prime_projection(const Surface &surface)
+{
+    auto linear = allocate(surface.layout);
+    const auto layout = surface.layout;
+    detile(surface, linear, layout, VicRect{0, 0, layout.width - 1, layout.height - 1});
+    return linear;
+}
+
 void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear,
                      Nv12Layout layout, std::optional<VicRect> region)
 {
-    const auto &tiled = *surface.tiled;
+    detile(*surface.tiled, surface.format, linear, layout, region);
+}
+
+void Display::detile(const TiledSurface &tiled, SurfaceFormat format, const std::shared_ptr<GemBuffer> &linear,
+                     Nv12Layout layout, std::optional<VicRect> region)
+{
     if (tiled.vp9)
         tiled.vp9->detile(vic_, linear, layout, region);
     else if (tiled.vp8)
@@ -86,9 +99,9 @@ void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &l
         tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
     else if (tiled.vp9_encode_chroma)
         vic_.detile_planes_420(tiled.pixels, tiled.vp9_encode_chroma, tiled.layout, linear, layout, region);
-    else if (surface.format == SurfaceFormat{Pixel420::p012})
+    else if (format == SurfaceFormat{Pixel420::p012})
         vic_.detile_p012(tiled.pixels, tiled.layout, linear, p010_layout(layout), region);
-    else if (surface.format == SurfaceFormat{Pixel420::p010})
+    else if (format == SurfaceFormat{Pixel420::p010})
         vic_.detile_p010(tiled.pixels, tiled.layout, linear, p010_layout(layout), region);
     else
         vic_.detile_420(tiled.pixels, tiled.layout, linear, layout, region);
@@ -327,7 +340,8 @@ VAStatus Display::queue(Job job)
         return VA_STATUS_ERROR_HW_BUSY;
     if (job.destination && job.destination->awaiting_field())
         return VA_STATUS_ERROR_SURFACE_BUSY;
-    if (job.destination && job.destination->prime_shared && (job.decode || job.encode))
+    if (job.destination && job.destination->prime_shared && !job.destination->prime_projection &&
+        (job.decode || job.encode))
         return VA_STATUS_ERROR_INVALID_SURFACE;
     if (job.source && (job.source->field_incomplete ||
                        (!job.source->pending && job.source->completed_status() != VA_STATUS_SUCCESS)))
@@ -1248,7 +1262,8 @@ void Display::process()
                     NvjpgDecoder decoder(device);
                     auto decoded = decoder.decode(jpeg.packet, jpeg.image);
                     if (jpeg.image.sampling == JpegSampling::yuv420) {
-                        output = allocate(job.destination->layout);
+                        output = job.destination->prime_projection ? job.destination->backing
+                                                                   : allocate(job.destination->layout);
                         const auto layout = job.destination->layout;
                         jpeg_to_semiplanar(decoded, output, layout.stride, layout.stride,
                                            layout.stride * layout.height);
@@ -1407,13 +1422,24 @@ void Display::process()
                     const auto target = job.destination->layout;
                     const auto region = job.source_region.value_or(
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
-                    if (source.tiled) {
+                    if (source.tiled && !source.backing) {
                         detile(source, output, target, region);
                     } else if (source.format == SurfaceFormat{Pixel420::p010}) {
                         vic_.blit_p010(source.backing, p010_layout(source.layout), output,
                                       p010_layout(target), region);
                     } else {
                         vic_.blit_nv12(source.backing, source.layout, output, target, job.source_region);
+                    }
+                }
+                if (job.destination && job.destination->prime_projection) {
+                    const auto backing = job.destination->backing;
+                    if (tiled) {
+                        const auto layout = job.destination->layout;
+                        detile(*tiled, job.destination->format, backing, layout,
+                               VicRect{0, 0, layout.width - 1, layout.height - 1});
+                        output = backing;
+                    } else if (output != backing) {
+                        throw std::logic_error("PRIME2 projection was not updated");
                     }
                 }
             } catch (const std::bad_alloc &) {
@@ -1440,7 +1466,8 @@ void Display::process()
         if (result != VA_STATUS_SUCCESS && job.decode) {
             if (job.decode->vp9)
                 job.decode->vp9->failed = true;
-            else if (std::holds_alternative<Vp8DecodeData>(job.decode->data) ||
+            else if (job.destination->prime_projection ||
+                     std::holds_alternative<Vp8DecodeData>(job.decode->data) ||
                      std::holds_alternative<Mpeg2DecodeData>(job.decode->data) ||
                      std::holds_alternative<Mpeg4DecodeData>(job.decode->data) ||
                      std::holds_alternative<Vc1DecodeData>(job.decode->data))
