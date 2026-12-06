@@ -759,6 +759,26 @@ units. Preserve packed buffering-period and picture-timing SEI in
 the corresponding access unit. If supplied, write the packed access
 unit delimiter before the parameter sets. [NVIDIA NVENC rate-control ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvenc_drv.h)
 
+## HEVC decode geometry at 4K
+
+Main and Main10 accept a coded extent through 3840×2176.
+Keep the narrower limits for the separate 4:4:4 and Main12 paths.
+For scratch sizing, round each coded dimension up to 64. The
+motion slots and the first three filter regions use the full
+aligned dimensions. When that area exceeds 2,228,224 luma
+samples, the two remaining regions use one quarter of the
+aligned height. In that layout the filter-above region consumes
+`11*W + 352` bytes per scratch row, while the SAO-above region
+consumes `3*W`. On the smaller layout the full aligned height
+applies and the filter-above overhead is 176 bytes per row.
+Both layouts preserve the writeback and fence checks.
+
+The HEVC decode setup carries the PPS disable-deblocking flag
+and the reference-list syntax flag for Main and Main10. Slice
+reference ordering is still checked against the default short-term
+lists. The NVENC-produced streams exercise the AMP, transform-skip,
+CABAC-init, and PPS fields together.
+
 ## HEVC encode geometry at 4K
 
 For Main and Main10, keep the visible width and height separate from

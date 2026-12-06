@@ -108,9 +108,10 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     if (!parameters || slices.empty() || !pending.empty() || stream.empty())
         throw std::invalid_argument("incomplete VA HEVC picture");
     const auto &p = *parameters;
-    if (!NvdecHevc::valid_extent(p.pic_width_in_luma_samples, p.pic_height_in_luma_samples))
-        throw std::invalid_argument("unsupported VA HEVC coded extent");
     const auto &f = p.pic_fields.bits;
+    const bool uhd = f.chroma_format_idc == 1 && p.bit_depth_luma_minus8 <= 2;
+    if (!NvdecHevc::valid_extent(p.pic_width_in_luma_samples, p.pic_height_in_luma_samples, uhd))
+        throw std::invalid_argument("unsupported VA HEVC coded extent");
     const auto &h = p.slice_parsing_fields.bits;
     const bool full_chroma = f.chroma_format_idc == 3;
     std::vector<HevcShortRef> sps_refs;
@@ -166,13 +167,10 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
         (f.chroma_format_idc != 1 && (!full_chroma || p.bit_depth_luma_minus8 == 4)) ||
         f.separate_colour_plane_flag || f.pcm_enabled_flag || f.scaling_list_enabled_flag ||
-        (!full_chroma && (f.amp_enabled_flag || f.transform_skip_enabled_flag)) ||
         f.constrained_intra_pred_flag || f.weighted_bipred_flag || f.transquant_bypass_enabled_flag ||
         f.pcm_loop_filter_disabled_flag ||
         h.long_term_ref_pics_present_flag || h.output_flag_present_flag ||
-        (!full_chroma && h.cabac_init_present_flag) ||
         h.pps_slice_chroma_qp_offsets_present_flag || h.deblocking_filter_override_enabled_flag ||
-        (!full_chroma && (h.pps_disable_deblocking_filter_flag || h.lists_modification_present_flag)) ||
         h.slice_segment_header_extension_present_flag ||
         p.num_short_term_ref_pic_sets > 1 || p.num_long_term_ref_pic_sps ||
         p.pps_cb_qp_offset || p.pps_cr_qp_offset || p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
@@ -209,10 +207,12 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     seq.transform_skip = f.transform_skip_enabled_flag;
     // VA omits the PPS control-present bit. With overrides and offsets absent,
     // enabling the control preserves the baseline filter settings.
-    seq.deblocking_control = full_chroma || f.tiles_enabled_flag;
+    seq.deblocking_control = full_chroma || f.tiles_enabled_flag || h.pps_disable_deblocking_filter_flag;
     seq.cabac_init = h.cabac_init_present_flag;
     seq.dependent_segments = h.dependent_slice_segments_enabled_flag;
     seq.deblocking_disabled = h.pps_disable_deblocking_filter_flag;
+    // Carry the PPS syntax flag. The reference checks below still require
+    // the default short-term ordering for every independent slice.
     seq.list_modification = h.lists_modification_present_flag;
     seq.sps_rps_count = p.num_short_term_ref_pic_sets;
     seq.extra_header_bits = p.num_extra_slice_header_bits;

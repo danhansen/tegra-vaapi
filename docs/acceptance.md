@@ -494,6 +494,20 @@ segments and the 336-picture progressive file to decode with
 stereo AAC. Each rendition must submit zero NVDEC jobs and
 use both VIC scaling and NVENC encoding.
 
+## HEVC decode at 4K
+
+Generate Main and Main10 fixtures with `tools/generate-hevc-uhd-fixtures`.
+Compare the guarded VA setup with a vendor trace using
+`tools/check-hevc-scratch-trace.py` before enabling submissions.
+Run `tools/check-vaapi-hevc` with `--hash-only` for 2560×1440,
+cropped 3834×2150, and 3840×2160. Require 12 software-matching
+frames per profile and size, including reordered B pictures.
+Exercise both scratch layouts around the 2,228,224-sample
+aligned-area boundary. Run a 4K stream from NVENC at each depth
+and an independent 4K tiled stream with six slices per picture.
+Count NVDEC and VIC jobs separately and compare visible pixel
+hashes in display order.
+
 ## Encode inventory
 
 | Family | Coverage required |

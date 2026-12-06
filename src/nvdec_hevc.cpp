@@ -34,8 +34,12 @@ struct HevcScratch {
         sao = 608 * h;
         bsd = sao + 4864 * h;
         filter_above = bsd + 76 * h;
-        sao_above = filter_above + h * (11 * w + 176);
-        slice_edge = sao_above + 3 * w * h;
+        // Vendor traces switch the above-filter regions once the
+        // 64-aligned picture exceeds the HEVC Level 4 luma area.
+        const bool partitioned = w * h > 2'228'224;
+        const auto above_rows = partitioned ? h / 4 : h;
+        sao_above = filter_above + above_rows * (11 * w + (partitioned ? 352 : 176));
+        slice_edge = sao_above + 3 * w * above_rows;
         filter_bytes = align(slice_edge + 4 * h, page);
     }
 
@@ -75,7 +79,8 @@ void address(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0
 
 void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice &slice)
 {
-    if (!NvdecHevc::valid_extent(p.width, p.height) || (p.depth != 8 && p.depth != 10 && p.depth != 12) ||
+    const bool uhd = p.chroma_format == 1 && p.depth <= 10;
+    if (!NvdecHevc::valid_extent(p.width, p.height, uhd) || (p.depth != 8 && p.depth != 10 && p.depth != 12) ||
         (p.chroma_format != 1 && (p.chroma_format != 3 || p.depth == 12)) ||
         p.min_cb < 3 || (p.max_cb != 5 && p.max_cb != 6) || p.min_cb > p.max_cb ||
         p.width % (1U << p.min_cb) || p.height % (1U << p.min_cb) || p.min_tb < 2 || p.max_tb > 5 ||
@@ -138,9 +143,10 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
     put(out, 0x104, scratch.slice_edge / 256);
 }
 
-BlockLinear420 hevc_layout(unsigned depth, unsigned width, unsigned height)
+BlockLinear420 hevc_layout(unsigned depth, unsigned width, unsigned height, unsigned chroma_format)
 {
-    if ((depth != 8 && depth != 10 && depth != 12) || !NvdecHevc::valid_extent(width, height))
+    const bool uhd = chroma_format == 1 && depth <= 10;
+    if ((depth != 8 && depth != 10 && depth != 12) || !NvdecHevc::valid_extent(width, height, uhd))
         throw std::invalid_argument("invalid Xavier HEVC dimensions or bit depth");
     const auto format = depth == 8 ? Pixel420::nv12 : depth == 10 ? Pixel420::p010 : Pixel420::p012;
     const unsigned pitch = align(width * (depth == 8 ? 1 : 2), 64);
@@ -182,16 +188,17 @@ struct NvdecHevc::Output {
         : buffer(device, channel, size, rw) {}
 };
 
-bool NvdecHevc::valid_extent(unsigned width, unsigned height)
+bool NvdecHevc::valid_extent(unsigned width, unsigned height, bool uhd)
 {
-    return width >= min_width && width <= max_width && height >= min_height &&
-           height <= max_coded_height && width % 8 == 0 && height % 8 == 0;
+    return width >= min_width && width <= (uhd ? max_width : narrow_max_width) &&
+           height >= min_height && height <= (uhd ? max_coded_height : narrow_max_height) &&
+           width % 8 == 0 && height % 8 == 0;
 }
 
 NvdecHevc::NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth,
                      unsigned width, unsigned height, unsigned chroma_format)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
-      sync_(device_->ioctl()), depth_(depth), layout_(hevc_layout(depth, width, height)),
+      sync_(device_->ioctl()), depth_(depth), layout_(hevc_layout(depth, width, height, chroma_format)),
       layout_444_(hevc_full_chroma_layout(chroma_format, depth, layout_))
 {
     if (channel_->channel().version() != 0x19 ||

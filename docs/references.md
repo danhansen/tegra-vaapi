@@ -2371,3 +2371,24 @@ The eight 854×480 and eight 1920×1080 rate-control runs also
 match the CPU-padding bitstreams byte for byte. The 320×240
 and 854×480 VA constant-QP gates, retained reconstruction
 checks, NV12 and P010 VPP regressions, and 20 host tests pass.
+
+### HEVC decoding through 4K
+
+`hevc-decode-4k-20261206T123053Z/` includes the vendor DRM traces,
+the guarded setup comparisons and the software frame checksums.
+The largest tested unpartitioned aligned area was the 2048×1080
+fixture, which aligns to 2048×1088. At 1344×1664, the closest
+larger aligned area representable within the qualified limits,
+both implementations use the quarter-height filter layout.
+The 2056×1080 and 1920×1160 cases show that the switch uses the
+aligned area, since their unaligned areas remain below Level 4's
+luma limit.
+
+The 15 final cases yield 124 matched pictures. They include
+1440p, cropped 4K, full 4K, B-picture reorder, two 4K NVENC
+streams, and 4K streams with six tile slices per picture.
+NVIDIA's tiled captures supplied the firmware setup, while its
+MMAPI wrapper returned zero pictures for those two inputs. The
+direct VA driver reproduced all sixteen tiled pictures against
+software. The older 1080p, tiled, and 4:4:4 regressions and all
+20 host tests pass. [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)

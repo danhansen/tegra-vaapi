@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 5 && $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR NATIVE_VA_HEVC_FFMPEG DRM_OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR [SIZE]\n' "$0" >&2
+if [[ $# -lt 5 || $# -gt 7 || ( $# == 7 && $7 != --hash-only ) ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_VA_HEVC_FFMPEG DRM_OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR [SIZE [--hash-only]]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -12,6 +12,8 @@ out=$(realpath -m -- "$5")
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 size=${6:-1280x720}
+output=rawvideo
+if [[ $# == 7 ]]; then output=framemd5; fi
 if [[ ! $size =~ ^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$ ]]; then
     printf 'invalid visible HEVC fixture size: %s\n' "$size" >&2
     exit 2
@@ -31,13 +33,13 @@ unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HE
 for item in 'main 8 nv12' 'main10 10 p010le'; do
     read -r profile depth format <<< "$item"
     input="$fixtures/hevc-420-$depth.mkv"
-    if [[ $# == 6 ]]; then input="$fixtures/$size-$depth.mkv"; fi
+    if [[ $# -ge 6 ]]; then input="$fixtures/$size-$depth.mkv"; fi
     run="$out/$profile"
     sha256sum "$input" >> "$out/manifest.txt"
     timeout --kill-after=2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
         LIBVA_TRACE="$run.va" "$ffmpeg" -nostdin -hide_banner -xerror -v verbose \
         -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -threads 1 -c:v hevc -i "$input" \
-        -an -frames:v 12 -vf "hwdownload,format=$format" -f rawvideo "$run.hardware" \
+        -an -frames:v 12 -vf "hwdownload,format=$format" -c:v rawvideo -threads:v 1 -f "$output" "$run.hardware" \
         > "$run.hardware.log" 2>&1 || { tail -40 "$run.hardware.log" >&2; exit 1; }
     grep -q 'pixfmt:vaapi' "$run.hardware.log"
     test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 12
@@ -46,10 +48,15 @@ for item in 'main 8 nv12' 'main10 10 p010le'; do
              awk '{ sum += $1 } END { print sum }')" -eq 12
 
     "$ffmpeg" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$input" \
-        -an -frames:v 12 -pix_fmt "$format" -f rawvideo "$run.software"
-    bytes=$((width * height * 3 / 2 * 12))
-    if [[ "$depth" == 10 ]]; then bytes=$((bytes * 2)); fi
-    test "$(wc -c < "$run.hardware")" -eq "$bytes"
+        -an -frames:v 12 -pix_fmt "$format" -c:v rawvideo -threads:v 1 -f "$output" "$run.software"
+    frame_bytes=$((width * height * 3 / 2))
+    if [[ "$depth" == 10 ]]; then frame_bytes=$((frame_bytes * 2)); fi
+    if [[ $output == framemd5 ]]; then
+        grep -Fxq "#dimensions 0: $size" "$run.hardware"
+        test "$(awk -F, -v bytes="$frame_bytes" '$0 ~ /^[0-9]/ && $5 == bytes { ++n } END {print n+0}' "$run.hardware")" -eq 12
+    else
+        test "$(wc -c < "$run.hardware")" -eq "$((frame_bytes * 12))"
+    fi
     cmp "$run.hardware" "$run.software"
     sha256sum "$run.hardware" "$run.software" "$run.drm.log" >> "$out/manifest.txt"
     printf '%s %s: 12 VA-decoded pictures match native software at %s\n' "$size" "$profile" "$format"

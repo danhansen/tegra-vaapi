@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 4 ]]; then
-    printf 'usage: %s DRM_OBSERVER MAIN_HEVC MAIN10_HEVC NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 4 && $# != 5 ]]; then
+    printf 'usage: %s DRM_OBSERVER MAIN_HEVC MAIN10_HEVC NEW_DISK_OUTPUT_DIR [FRAMES]\n' "$0" >&2
     exit 2
 fi
 observer=$(realpath -- "$1")
 main=$(realpath -- "$2")
 main10=$(realpath -- "$3")
 out=$(realpath -m -- "$4")
+frames=${5:-12}
+if [[ ! $frames =~ ^[1-9][0-9]*$ ]]; then exit 2; fi
 image=ghcr.io/danhansen/go-vod-jetson@sha256:69e8600ccff3c4a0a60eb4296000b522db29f987f672a2913c8b263137051ee7
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
@@ -38,19 +40,23 @@ for profile in main main10; do
         fi
         "${run[@]}" /usr/bin/env "${observe[@]}" /usr/bin/jetson-ffmpeg \
             -nostdin -hide_banner -loglevel verbose -xerror -c:v "$codec" "${decoder_options[@]}" -i "/$profile.mkv" -an \
-            -c:v rawvideo -threads 1 -frames:v 12 -pix_fmt "$format" -f framemd5 \
+            -c:v rawvideo -threads 1 -frames:v "$frames" -pix_fmt "$format" -f framemd5 \
             "/out/$profile.$codec.framemd5" > "$out/$profile.$codec.log" 2>&1
     done
     if [[ "$profile" == main10 ]]; then
         grep -q 'pixfmt:p010le' "$out/$profile.hevc_nvmpi.log"
     fi
-    if cmp -s "$out/$profile.hevc.framemd5" "$out/$profile.hevc_nvmpi.framemd5"; then
-        printf '%s hardware and software match for 12 %s pictures\n' "$profile" "$format"
+    vendor_frames=$(awk '/^[0-9]/{++n} END{print n+0}' "$out/$profile.hevc_nvmpi.framemd5")
+    if ((vendor_frames != frames)); then
+        printf '%s hardware returned %s of %s requested pictures\n' "$profile" "$vendor_frames" "$frames" >&2
+        result=1
+    elif cmp -s "$out/$profile.hevc.framemd5" "$out/$profile.hevc_nvmpi.framemd5"; then
+        printf '%s hardware and software match for %s %s pictures\n' "$profile" "$frames" "$format"
     else
         printf '%s hardware differs from software at %s\n' "$profile" "$format" >&2
         result=1
     fi
-    test "$(grep -c '^[0-9]' "$out/$profile.hevc.framemd5")" -eq 12
+    test "$(grep -c '^[0-9]' "$out/$profile.hevc.framemd5")" -eq "$frames"
     grep -q 'config.before.*method=0x404 .*data 00' "$out/$profile.drm.log"
     grep -q 'scaling.before.*method=0x580' "$out/$profile.drm.log"
     grep -q 'status.after.*method=0x424' "$out/$profile.drm.log"
