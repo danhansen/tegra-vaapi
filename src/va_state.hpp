@@ -93,8 +93,10 @@ struct Surface {
         return split ? Linear420View{split->layout, luma, split->chroma, split->chroma_pitch}
                      : Linear420View{layout, luma};
     }
-    bool prime_shared = false;
-    bool prime_projection = false;
+    enum class Sharing { private_surface, exported_linear, imported, exported_projection };
+    Sharing sharing = Sharing::private_surface;
+    bool prime_shared() const { return sharing != Sharing::private_surface; }
+    bool codec_target() const { return sharing != Sharing::exported_linear; }
     std::optional<TiledSurface> tiled;
     H264Slots::PictureId scheduled = 0, resident = 0;
     std::weak_ptr<DecodeSession> scheduled_owner;

@@ -3,11 +3,51 @@
 #include <dlfcn.h>
 #include <linux/dma-buf.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <va/va.h>
 #include <va/va_drmcommon.h>
+
+typedef VAStatus (*CreateSurfaces)(VADisplay, unsigned, unsigned, unsigned, VASurfaceID *,
+                                   unsigned, VASurfaceAttrib *, unsigned);
+
+static VAStatus real_create_surfaces(VADisplay va, unsigned format, unsigned width, unsigned height,
+                                    VASurfaceID *surfaces, unsigned count, VASurfaceAttrib *attrs,
+                                    unsigned attr_count)
+{
+    CreateSurfaces original = (CreateSurfaces)dlsym(RTLD_NEXT, "vaCreateSurfaces");
+    return original ? original(va, format, width, height, surfaces, count, attrs, attr_count)
+                    : VA_STATUS_ERROR_OPERATION_FAILED;
+}
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+#define VA(x) CHECK((x) == VA_STATUS_SUCCESS)
+#define vaCreateSurfaces real_create_surfaces
+#include "va_prime_fixture.h"
+#undef vaCreateSurfaces
+
+VAStatus vaCreateSurfaces(VADisplay va, unsigned format, unsigned width, unsigned height,
+                          VASurfaceID *surfaces, unsigned count, VASurfaceAttrib *attrs, unsigned attr_count)
+{
+    const char *targets = getenv("VA_PRIME_TEST_TARGETS");
+    if (!targets)
+        return real_create_surfaces(va, format, width, height, surfaces, count, attrs, attr_count);
+    CHECK((format == VA_RT_FORMAT_YUV420 || format == VA_RT_FORMAT_YUV420_10) && count);
+    const int split = !strcmp(targets, "split");
+    CHECK(split || !strcmp(targets, "single"));
+    for (unsigned i = 0; i < count; ++i) {
+        VADRMPRIMESurfaceDescriptor descriptor = split ? prime_fixture_split(va, format, width, height)
+                                                       : prime_fixture_object(va, format, width, height);
+        VA(prime_fixture_import(va, format, &descriptor, &surfaces[i]));
+        for (unsigned j = 0; j < descriptor.num_objects; ++j)
+            close(descriptor.objects[j].fd);
+    }
+    fprintf(stderr, "Imported %u %s PRIME2 surfaces at %ux%u.\n", count, targets, width, height);
+    return VA_STATUS_SUCCESS;
+}
 
 VAStatus vaGetImage(VADisplay va, VASurfaceID id, int x, int y, unsigned width, unsigned height, VAImageID image)
 {
@@ -21,40 +61,33 @@ VAStatus vaGetImage(VADisplay va, VASurfaceID id, int x, int y, unsigned width, 
         return status;
     // The test consumes the actual export without routing it back through VA.
     unsigned sample = desc.fourcc == VA_FOURCC_NV12 ? 1 : desc.fourcc == VA_FOURCC_P010 ? 2 : 0;
-    if (desc.num_objects != 1 || desc.num_layers != 1 || desc.layers[0].num_planes != 2 || !sample ||
+    const char *targets = getenv("VA_PRIME_TEST_TARGETS");
+    const unsigned objects = targets && !strcmp(targets, "split") ? 2 : 1;
+    if (desc.num_objects != objects || desc.num_layers != 1 || desc.layers[0].num_planes != 2 || !sample ||
         x || y || width != desc.width || height != desc.height) {
         status = VA_STATUS_ERROR_INVALID_PARAMETER;
-    } else {
-        const int fd = desc.objects[0].fd;
-        const size_t size = desc.objects[0].size;
+    }
+    // Save the DMA-BUF bytes independently of the ordinary VA image transfer.
+    for (unsigned plane = 0; plane < 2 && status == VA_STATUS_SUCCESS; ++plane) {
+        const unsigned object = desc.layers[0].object_index[plane];
+        CHECK(object == (objects == 2 ? plane : 0));
+        const int fd = desc.objects[object].fd;
+        const size_t size = desc.objects[object].size;
+        const unsigned pitch = desc.layers[0].pitch[plane];
+        const unsigned offset = desc.layers[0].offset[plane];
+        const unsigned rows = height >> plane;
+        CHECK(rows && pitch >= width * sample && offset + (rows - 1) * (size_t)pitch + width * sample <= size);
+        if (targets)
+            CHECK(offset != 0);
         const unsigned char *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+        CHECK(map != MAP_FAILED);
         struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
-        if (map == MAP_FAILED || ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) != 0) {
-            status = VA_STATUS_ERROR_OPERATION_FAILED;
-        } else {
-            // vaImage IDs do not expose the VAImage buffer or layout here.
-            // Rely on FFmpeg's normal download for its image and save the raw
-            // export independently for the software byte oracle.
-            for (unsigned plane = 0; plane < 2 && status == VA_STATUS_SUCCESS; ++plane) {
-                const unsigned pitch = desc.layers[0].pitch[plane];
-                const unsigned offset = desc.layers[0].offset[plane];
-                const unsigned rows = height >> plane;
-                if (!rows || pitch < width * sample || offset + (rows - 1) * (size_t)pitch + width * sample > size) {
-                    status = VA_STATUS_ERROR_INVALID_PARAMETER;
-                    break;
-                }
-                for (unsigned row = 0; row < rows; ++row)
-                    if (fwrite(map + offset + row * (size_t)pitch, sample, width, stdout) != width) {
-                        status = VA_STATUS_ERROR_OPERATION_FAILED;
-                        break;
-                    }
-            }
-            sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
-            if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) != 0)
-                status = VA_STATUS_ERROR_OPERATION_FAILED;
-        }
-        if (map != MAP_FAILED)
-            munmap((void *)map, size);
+        CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+        for (unsigned row = 0; row < rows; ++row)
+            CHECK(fwrite(map + offset + row * (size_t)pitch, sample, width, stdout) == width);
+        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+        CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+        CHECK(munmap((void *)map, size) == 0);
     }
     for (unsigned i = 0; i < desc.num_objects; ++i)
         close(desc.objects[i].fd);

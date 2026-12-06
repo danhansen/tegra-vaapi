@@ -577,7 +577,7 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     const bool vc1 = vc1_profile(config->profile);
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA |
-            (!decode && (config->formats & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10))
+            (config->formats & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10)
                 ? VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 : 0)),
         attribute(VASurfaceAttribMinWidth, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_width : encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg4 ? NvdecMpeg2::mpeg4_min_width : mpeg2 ? NvdecMpeg2::min_width : vp9 ? NvdecVp9::min_width : vp8 ? NvdecVp8::min_width : vc1 ? vc1_min_width : decode ? h264_min_width : 16),
         attribute(VASurfaceAttribMinHeight, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_height : encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg4 ? NvdecMpeg2::mpeg4_min_height : mpeg2 ? NvdecMpeg2::min_height : vp9 ? NvdecVp9::min_height : vp8 ? NvdecVp8::min_height : vc1 ? vc1_min_height : decode ? h264_min_height : 16),
@@ -668,7 +668,7 @@ void import_prime_surface(Surface &surface, const std::shared_ptr<const DrmDevic
         surface.backing = import(yi, layout.size());
         surface.layout = layout;
     }
-    surface.prime_shared = true;
+    surface.sharing = Surface::Sharing::imported;
 }
 
 VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, unsigned height,
@@ -770,7 +770,8 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         const auto status = state.wait(*surface, lock, VA_TIMEOUT_INFINITE);
         if (status != VA_STATUS_SUCCESS)
             return status;
-        const bool projection = surface->prime_projection || surface->tiled.has_value();
+        const bool projection = surface->sharing == Surface::Sharing::exported_projection ||
+                                surface->tiled.has_value();
         if (projection && (flags & VA_EXPORT_SURFACE_READ_WRITE) != VA_EXPORT_SURFACE_READ_ONLY)
             return VA_STATUS_ERROR_INVALID_SURFACE;
 
@@ -778,10 +779,11 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         const auto layout = view.layout;
         auto backing = view.luma;
         surface->cpu_busy = true;
-        const auto shared = surface->prime_shared;
-        const auto projected = surface->prime_projection;
-        surface->prime_shared = true;
-        surface->prime_projection = projection;
+        const auto sharing = surface->sharing;
+        if (projection)
+            surface->sharing = Surface::Sharing::exported_projection;
+        else if (!surface->prime_shared())
+            surface->sharing = Surface::Sharing::exported_linear;
         lock.unlock();
         VADRMPRIMESurfaceDescriptor result{};
         result.num_objects = view.chroma ? 2 : 1;
@@ -807,8 +809,7 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
                 if (result.objects[i].fd >= 0)
                     close(result.objects[i].fd);
             lock.lock();
-            surface->prime_shared = shared;
-            surface->prime_projection = projected;
+            surface->sharing = sharing;
             surface->cpu_busy = false;
             state.completed_cpu_access();
             throw;
@@ -1118,7 +1119,7 @@ VAStatus begin_picture(VADriverContextP ctx, VAContextID id, VASurfaceID target)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
     if (!destination || !(picture->formats & rt_format(destination->format)))
         return VA_STATUS_ERROR_INVALID_SURFACE;
-    if (picture->decode && destination->prime_shared && !destination->prime_projection)
+    if (picture->decode && !destination->codec_target())
         return VA_STATUS_ERROR_INVALID_SURFACE;
     if (picture->active || (picture->decode &&
         (destination->layout.width != picture->decode->width ||
@@ -1311,8 +1312,7 @@ VAStatus end_picture(VADriverContextP ctx, VAContextID id)
             return VA_STATUS_ERROR_INVALID_CONTEXT;
         VAStatus result = VA_STATUS_ERROR_INVALID_PARAMETER;
         try {
-            if (picture->decode && picture->destination && picture->destination->prime_shared &&
-                !picture->destination->prime_projection)
+            if (picture->decode && picture->destination && !picture->destination->codec_target())
                 result = VA_STATUS_ERROR_INVALID_SURFACE;
             else if (picture->h264)
                 result = state.enqueue_h264(*picture, picture->h264->finish(picture->destination_id,
@@ -1521,7 +1521,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
             } else if (upload) {
                 linear = surface->backing;
                 if (!linear || linear->poisoned() || (surface->split && surface->split->chroma->poisoned())) {
-                    if (surface->prime_shared)
+                    if (surface->prime_shared())
                         throw std::runtime_error("DMA-BUF upload target has unresolved work");
                     linear = state.allocate(surface->layout);
                 }

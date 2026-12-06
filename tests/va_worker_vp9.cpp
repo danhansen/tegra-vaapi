@@ -214,6 +214,42 @@ void check_failed_dependency()
     CHECK(fake.empty());
 }
 
+void check_imported_output(bool timeout)
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        auto session = std::make_shared<DecodeSession>(width, height);
+        const auto dest = target(display);
+        auto &surface = *dest.surface;
+        surface.sharing = Surface::Sharing::imported;
+        const auto luma = display.allocate(surface.layout);
+        const auto chroma = display.allocate({width, height, 768});
+        surface.backing = luma;
+        surface.split = Surface::SplitPlanes{{width, height, 512, 4096, 8192}, 768, chroma};
+
+        // Pause the detile when injecting a timeout on the following copy.
+        // On success pause the copy itself to verify its fence gates readiness.
+        fake.hold_wait(timeout ? 2 : 3);
+        queue(display, picture(session, dest, true));
+        fake.await_held_wait();
+        CHECK(wait(display, dest, 0) == VA_STATUS_ERROR_TIMEDOUT);
+        {
+            std::lock_guard lock(display.mutex);
+            CHECK(!surface.resident && !surface.tiled);
+        }
+        if (timeout)
+            fake.outcome = Outcome::timeout;
+        fake.release_wait();
+        CHECK(wait(display, dest) == (timeout ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_SUCCESS));
+        CHECK(fake.nvdec_submits == 1 && fake.vic_submits == 2);
+        CHECK(surface.backing == luma && surface.split->chroma == chroma);
+        CHECK(surface.tiled.has_value() == !timeout);
+        CHECK(luma->poisoned() == timeout && chroma->poisoned() == timeout);
+    }
+    CHECK(fake.empty());
+}
+
 void check_poisoned_readback()
 {
     FakeDrm fake;
@@ -381,5 +417,7 @@ int main()
     check_context_replacement();
     check_failed_dependency();
     check_poisoned_readback();
+    check_imported_output(false);
+    check_imported_output(true);
     check_mpeg2_field_lifetime();
 }

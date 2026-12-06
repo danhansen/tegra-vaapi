@@ -3132,3 +3132,23 @@ reuse, and stock FFmpeg DRM mapping regressions also pass. The live
 kernel logs contain no new media faults. This covers split linear
 imports for image transfer, VPP and encode input. Imported codec
 write targets and native block-linear PRIME2 modifiers remain open.
+
+### Imported linear PRIME2 codec destinations
+
+`prime-codec-target-20261206/final/` retains guarded and live
+engine logs, per-run kernel logs and exact output. Single- and
+two-object NV12 and P010 imports matched all 12 AVC and 12
+HEVC Main10 decoded frames against native software at each layout.
+Both imported layouts for baseline JPEG matched the qualified
+NVJPG reference across two pictures. The single-object video
+cases use one VIC detile per picture. The split cases add one VIC
+copy to distribute the two planes. JPEG writes straight into the
+single-object offsets and adds one copy for split objects.
+
+The HEVC Main and Main10 SDK encoder produced four complete
+pictures for each imported layout. The coded bitstreams and bytes
+from the original reconstruction descriptors match native surfaces.
+Submit guards passed and the live kernel logs report no new media
+faults. All 22 host tests pass, including a split output case that
+holds the final copy fence and a timeout case that leaves both
+output GEMs poisoned and does not publish a decoded reference.

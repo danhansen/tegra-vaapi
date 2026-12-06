@@ -22,11 +22,11 @@ void copy_jpeg_plane(const std::shared_ptr<GemBuffer> &plane, unsigned pitch, un
 }
 
 void jpeg_to_semiplanar(const NvjpgDecoded &jpeg, const std::shared_ptr<GemBuffer> &linear,
-                        unsigned y_pitch, unsigned uv_pitch, unsigned uv_offset)
+                        unsigned y_pitch, unsigned uv_pitch, std::size_t uv_offset, std::size_t y_offset = 0)
 {
     const auto out = linear->map_cpu();
     const auto &native = jpeg.layout;
-    copy_jpeg_plane(jpeg.y, native.y_pitch, native.width, native.height, out.data(), y_pitch);
+    copy_jpeg_plane(jpeg.y, native.y_pitch, native.width, native.height, out.data() + y_offset, y_pitch);
     const auto u = jpeg.u->map_cpu();
     const auto v = jpeg.v->map_cpu();
     auto *uv = out.data() + uv_offset;
@@ -363,8 +363,7 @@ VAStatus Display::queue(Job job)
         return VA_STATUS_ERROR_HW_BUSY;
     if (job.destination && job.destination->awaiting_field())
         return VA_STATUS_ERROR_SURFACE_BUSY;
-    if (job.destination && job.destination->prime_shared && !job.destination->prime_projection &&
-        (job.decode || job.encode))
+    if (job.destination && !job.destination->codec_target() && (job.decode || job.encode))
         return VA_STATUS_ERROR_INVALID_SURFACE;
     if (job.source && (job.source->field_incomplete ||
                        (!job.source->pending && job.source->completed_status() != VA_STATUS_SUCCESS)))
@@ -1269,6 +1268,9 @@ void Display::process()
             check_source(*job.encode->reference);
         if (job.encode && job.encode->past_anchor)
             check_source(*job.encode->past_anchor);
+        const bool project = job.destination && job.destination->prime_shared() && (job.decode || job.encode);
+        if (project && job.destination->poisoned())
+            result = job.decode ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_ERROR_ENCODING_ERROR;
         lock.unlock();
         std::optional<TiledSurface> tiled;
         std::vector<std::byte> packet;
@@ -1285,11 +1287,10 @@ void Display::process()
                     NvjpgDecoder decoder(device);
                     auto decoded = decoder.decode(jpeg.packet, jpeg.image);
                     if (jpeg.image.sampling == JpegSampling::yuv420) {
-                        output = job.destination->prime_projection ? job.destination->backing
-                                                                   : allocate(job.destination->layout);
                         const auto layout = job.destination->layout;
+                        output = project && !job.destination->split ? job.destination->backing : allocate(layout);
                         jpeg_to_semiplanar(decoded, output, layout.stride, layout.stride,
-                                           layout.stride * layout.height);
+                                           layout.uv_offset(), layout.luma_offset);
                     } else {
                         tiled.emplace();
                         tiled->jpeg = std::make_shared<NvjpgDecoded>(std::move(decoded));
@@ -1438,7 +1439,7 @@ void Display::process()
                     output = job.destination->backing;
                     if (!output || output->poisoned() ||
                         (job.destination->split && job.destination->split->chroma->poisoned())) {
-                        if (job.destination->prime_shared)
+                        if (job.destination->prime_shared())
                             throw std::runtime_error("DMA-BUF destination has unresolved work");
                         output = allocate(job.destination->layout);
                     }
@@ -1459,16 +1460,20 @@ void Display::process()
                         vic_.blit_nv12(source.backing, source.layout, output, target, job.source_region);
                     }
                 }
-                if (job.destination && job.destination->prime_projection) {
-                    const auto backing = job.destination->backing;
+                if (project && output != job.destination->backing) {
+                    const auto &destination = *job.destination;
+                    const auto layout = destination.layout;
                     if (tiled) {
-                        const auto layout = job.destination->layout;
-                        detile(*tiled, job.destination->format, backing, layout,
+                        output = destination.split ? allocate(layout) : destination.backing;
+                        detile(*tiled, destination.format, output, layout,
                                VicRect{0, 0, layout.width - 1, layout.height - 1});
-                        output = backing;
-                    } else if (output != backing) {
-                        throw std::logic_error("PRIME2 projection was not updated");
                     }
+                    if (!output || (!destination.split && output != destination.backing))
+                        throw std::logic_error("PRIME2 projection was not updated");
+                    if (destination.split)
+                        vic_.blit_linear_420({layout, output}, destination.linear_view(destination.backing),
+                                            std::get<Pixel420>(destination.format));
+                    output = destination.backing;
                 }
             } catch (const std::bad_alloc &) {
                 result = VA_STATUS_ERROR_ALLOCATION_FAILED;
@@ -1494,7 +1499,7 @@ void Display::process()
         if (result != VA_STATUS_SUCCESS && job.decode) {
             if (job.decode->vp9)
                 job.decode->vp9->failed = true;
-            else if (job.destination->prime_projection ||
+            else if (project ||
                      std::holds_alternative<Vp8DecodeData>(job.decode->data) ||
                      std::holds_alternative<Mpeg2DecodeData>(job.decode->data) ||
                      std::holds_alternative<Mpeg4DecodeData>(job.decode->data) ||

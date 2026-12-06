@@ -84,6 +84,17 @@ teardown. Reject aliased descriptors, missing chroma storage and bad
 object indices without submitting jobs for those inputs. Compare
 split-source HEVC output and reconstruction with the native control.
 
+Test caller-imported codec destinations by setting
+`VA_PRIME_TEST_TARGETS=single` or `split` with the FFmpeg preload
+probe below. Use AVC NV12 and HEVC Main10 P010 clips and the
+baseline 4:2:0 JPEG libva client. Require each hardware decoder
+to match its software or qualified native control in the exported
+DMA-BUF. For the HEVC SDK encoder, use `--prime-target` and
+`--prime-split-target` and compare both the coded stream and bytes
+read from the original imported FDs. The host worker test pauses
+and faults the final split VIC copy to check that it gates readiness
+and invalidates both plane backings on a timeout.
+
 For codec PRIME2 export, run the HEVC SDK test at each depth with
 `--prime-recon`. Export a completed reconstruction as read-only,
 then submit another IDR into that surface. Compare the original

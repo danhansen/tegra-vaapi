@@ -63,8 +63,16 @@ original plane offsets and pitches in both layer representations.
 VA image transfers reserve both backing objects during CPU access.
 Video encode gathers split inputs into contiguous linear staging via
 VIC before the existing codec upload. Decode and reconstruction keep
-private tiled storage and can project completed pictures to a linear
-DMA-BUF through the read-only export path.
+private tiled storage. They can project completed pictures to a
+linear DMA-BUF through read-only export or into a caller-imported
+destination. A single-object import receives the detile directly at
+its plane offsets. A split destination receives a VIC copy from a
+linear staging image. The worker keeps the codec reconstruction
+private and signals surface and coded-buffer completion only after
+the copy finishes. On a projection error the picture is unavailable
+for prediction and the decode session or encoder prediction chain
+requires recovery. External access to imported codec targets must
+respect VA synchronization and the codec's reference lifetime.
 
 For each import, validate plane/object counts, ranges and pitch arithmetic, alignment, recognized modifier and permitted use. Start with linear NV12 and add validated 10- and 12-bit and block-linear layouts. Validate both decode reference layout and displayed output layout where they differ. Only advertise a linear CPU view of a layout we can actually map. Perform explicit VIC conversion to a compatible layout when required. Never reinterpret a different storage layout or narrow sample depth silently. A correct staged path can qualify separately from DMA-BUF zero-copy.
 

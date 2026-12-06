@@ -223,16 +223,41 @@ static void check_projection(VADisplay va, VAProfile profile, VASurfaceID source
     printf("HEVC %u-bit reconstruction updated the original DMA-BUF byte for byte.\n", g.depth);
 }
 
+static void write_prime_reconstruction(FILE *raw, const VADRMPRIMESurfaceDescriptor *desc, struct geometry g)
+{
+    const unsigned bytes = g.coded_width * (g.depth == 10 ? 2 : 1);
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        const unsigned object = desc->layers[0].object_index[plane];
+        const int fd = desc->objects[object].fd;
+        const unsigned offset = desc->layers[0].offset[plane];
+        const unsigned pitch = desc->layers[0].pitch[plane];
+        const unsigned rows = g.coded_height >> plane;
+        const size_t size = desc->objects[object].size;
+        CHECK(pitch >= bytes && offset + (rows - 1) * (size_t)pitch + bytes <= size);
+        const unsigned char *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+        CHECK(map != MAP_FAILED);
+        struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+        CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+        for (unsigned row = 0; row < rows; ++row)
+            CHECK(fwrite(map + offset + row * (size_t)pitch, 1, bytes, raw) == bytes);
+        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+        CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+        CHECK(munmap((void *)map, size) == 0);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const int update = argc == 6 && !strcmp(argv[5], "--rate-reset");
     const int split = argc == 6 && !strcmp(argv[5], "--prime-split");
     const int prime = split || (argc == 6 && !strcmp(argv[5], "--prime"));
     const int prime_recon = argc == 6 && !strcmp(argv[5], "--prime-recon");
-    CHECK(argc == 5 || argc == 7 || update || prime || prime_recon);
+    const int split_target = argc == 6 && !strcmp(argv[5], "--prime-split-target");
+    const int prime_target = split_target || (argc == 6 && !strcmp(argv[5], "--prime-target"));
+    CHECK(argc == 5 || argc == 7 || update || prime || prime_recon || prime_target);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
-    CHECK((depth == 8 || depth == 10) && (!(update || prime || prime_recon) || !full));
+    CHECK((depth == 8 || depth == 10) && (!(update || prime || prime_recon || prime_target) || !full));
     const unsigned width = argc == 7 ? atoi(argv[5]) : 320;
     const unsigned height = argc == 7 ? atoi(argv[6]) : 240;
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
@@ -280,7 +305,16 @@ int main(int argc, char **argv)
     } else {
         VA(vaCreateSurfaces(va, rt, width, height, &source, 1, NULL, 0));
     }
-    VA(vaCreateSurfaces(va, rt, coded_width, coded_height, recon, frames, NULL, 0));
+    VADRMPRIMESurfaceDescriptor targets[frames];
+    if (prime_target) {
+        for (unsigned i = 0; i < frames; ++i) {
+            targets[i] = split_target ? prime_fixture_split(va, rt, coded_width, coded_height)
+                                      : prime_fixture_object(va, rt, coded_width, coded_height);
+            VA(prime_fixture_import(va, rt, &targets[i], &recon[i]));
+        }
+    } else {
+        VA(vaCreateSurfaces(va, rt, coded_width, coded_height, recon, frames, NULL, 0));
+    }
     VAContextID ctx;
     VA(vaCreateContext(va, cfg, coded_width, coded_height, VA_PROGRESSIVE, recon, frames, &ctx));
     VA(vaDestroyConfig(va, cfg));
@@ -335,6 +369,13 @@ int main(int argc, char **argv)
         CHECK(fwrite(segment->buf, 1, segment->size, encoded) == segment->size);
         VA(vaUnmapBuffer(va, coded[frame]));
         VA(vaDestroyBuffer(va, coded[frame]));
+        if (prime_target) {
+            VA(vaSyncSurface(va, recon[frame]));
+            write_prime_reconstruction(raw, &targets[frame], g);
+            for (unsigned i = 0; i < targets[frame].num_objects; ++i)
+                close(targets[frame].objects[i].fd);
+            continue;
+        }
         VA(vaGetImage(va, recon[frame], 0, 0, coded_width, coded_height, output.image_id));
         VA(vaMapBuffer(va, output.buf, &mapped));
         if (full) {
