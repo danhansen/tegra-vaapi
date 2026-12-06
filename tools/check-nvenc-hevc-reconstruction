@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 4 ]]; then
-    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 4 && ( $# != 5 || $5 != --444 ) ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR [--444]\n' "$0" >&2
     exit 2
 fi
 probe=$(realpath -- "$1")
@@ -19,28 +19,74 @@ unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HE
     sha256sum "$probe" "$observer" "$native"
 } > "$out/manifest.txt"
 
-for size in 320x240 854x480 1920x1080; do
+sizes=(320x240 854x480 1920x1080)
+modes=(8 10)
+frames=1
+if [[ ${5:-} == --444 ]]; then
+    sizes=(320x240 854x480)
+    modes=(nv24 p410)
+    frames=4
+fi
+for size in "${sizes[@]}"; do
     width=${size%x*}
     height=${size#*x}
-    for depth in 8 10; do
-        name="$out/$size-$depth"
-        format=nv12
-        bytes=$((width * height * 3 / 2))
-        if [[ $depth == 10 ]]; then
-            format=p010le
-            bytes=$((bytes * 2))
-        fi
+    for mode in "${modes[@]}"; do
+        name="$out/$size-$mode"
+        case "$mode" in
+            8) format=nv12; expected=yuv420p; bytes=$((width * height * 3 / 2)) ;;
+            10) format=p010le; expected=yuv420p10le; bytes=$((width * height * 3)) ;;
+            nv24) format=nv24; expected=yuv444p; bytes=$((width * height * 3)) ;;
+            p410) format=p410le; expected=yuv444p10le; bytes=$((width * height * 6)) ;;
+        esac
         rg 'MemAvailable|CmaFree' /proc/meminfo > "$name.meminfo"
+        cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        status=0
         timeout -k 2 12 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
-            "$probe" "$node" "$name.hevc" "$width" "$height" "$depth" 17 "$name" \
-            > "$name.probe.log" 2>&1 || { cat "$name.probe.log" >&2; exit 1; }
-        "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
-            -pix_fmt "$format" -f rawvideo "$name.software"
-        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 1
-        test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 2
-        test "$(wc -c < "$name.linear")" -eq "$bytes"
+            "$probe" "$node" "$name.hevc" "$width" "$height" "$mode" 17 "$name" "$frames" \
+            > "$name.probe.log" 2>&1 || status=$?
+        journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+        if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' \
+                "$name.kernel.log"; then
+            exit 1
+        fi
+        if ((status)); then
+            cat "$name.probe.log" >&2
+            exit "$status"
+        fi
+        "$native" -nostdin -hide_banner -loglevel info -xerror -threads 1 -c:v hevc -i "$name.hevc" \
+            -pix_fmt "$format" -f rawvideo "$name.software" > "$name.decode.log" 2>&1
+        grep -Eq "Video: hevc .* $expected[(,].* $size," "$name.decode.log"
+        if [[ ${5:-} == --444 ]]; then
+            grep -q 'Video: hevc (Rext)' "$name.decode.log"
+            test "$(grep -c 'HEVC IDR ' "$name.probe.log")" -eq 1
+            test "$(grep -c 'HEVC P ' "$name.probe.log")" -eq "$((frames - 1))"
+        fi
+        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
+        test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$((2 * frames))"
+        test "$(wc -c < "$name.linear")" -eq "$((bytes * frames))"
         cmp "$name.linear" "$name.software"
+        if [[ $mode == p410 ]]; then
+            python3 - "$name.software" "$width" "$height" "$frames" <<'CHECK_PRECISION'
+import sys
+from pathlib import Path
+
+source, width, height, frames = sys.argv[1:]
+samples = int(width) * int(height)
+frame_bytes = 6 * samples
+data = Path(source).read_bytes()
+for frame in range(int(frames)):
+    offset = frame * frame_bytes
+    for component, first, end, step in (
+        ("Y", offset, offset + 2 * samples, 2),
+        ("U", offset + 2 * samples, offset + frame_bytes, 4),
+        ("V", offset + 2 * samples + 2, offset + frame_bytes, 4),
+    ):
+        if not any(byte & 0xc0 for byte in data[first:end:step]):
+            raise SystemExit(f"frame {frame} {component} lost both bits below eight-bit precision")
+CHECK_PRECISION
+        fi
         sha256sum "$name.hevc" "$name.luma" "$name.chroma" "$name.linear" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
-        printf '%s %s-bit reconstruction matches native software decode in %s\n' "$size" "$depth" "$format"
+        printf '%s %s matches native software decode for %s frame(s)\n' "$size" "$format" "$frames"
     done
 done

@@ -31,31 +31,56 @@ unsigned ceil_log2(unsigned value)
 }
 
 struct Layout {
-    BlockLinear420 input;
-    unsigned pitch_samples, input_uv_bytes, recon_uv_bytes, history, capacity, ctbs, me;
+    NvencHevcFormat format;
+    unsigned width, height, sample_bytes, luma_pitch, source_uv_pitch, recon_uv_pitch;
+    unsigned y_bytes, input_uv_bytes, recon_uv_bytes, history, capacity, ctbs, me;
+
+    bool full_chroma() const { return std::holds_alternative<Pixel444>(format); }
+    unsigned depth_offset() const { return sample_bytes == 2 ? 2U : 0U; }
+    unsigned y_stride() const { return sample_bytes * luma_pitch; }
+
+    BlockLinear420 tiled_420(bool reconstruction) const
+    {
+        const auto stride = (reconstruction ? recon_uv_pitch : source_uv_pitch) * sample_bytes;
+        return {width, height, y_stride(), 1, reconstruction ? 0U : y_bytes, false,
+                std::get<Pixel420>(format), stride};
+    }
+
+    BlockLinear444 tiled_444(bool reconstruction) const
+    {
+        const auto pitch = reconstruction ? recon_uv_pitch : source_uv_pitch;
+        return {width, height, y_stride(), pitch * sample_bytes, 1, reconstruction ? 0U : y_bytes,
+                std::get<Pixel444>(format)};
+    }
+
+    Linear444 linear_444(unsigned w, unsigned h) const
+    {
+        return {w, h, align(w * sample_bytes, 256), align(2 * w * sample_bytes, 256),
+                std::get<Pixel444>(format)};
+    }
 };
 
-Layout make_layout(unsigned width, unsigned height, Pixel420 format)
+Layout make_layout(unsigned width, unsigned height, NvencHevcFormat format)
 {
     if (!NvencHevc::valid_extent(width, height))
         throw std::invalid_argument("unsupported Xavier HEVC encode dimensions");
     const auto w = align(width, 32), h = align(height, 32), samples = align(w, 64);
-    const bool main10 = format == Pixel420::p010;
-    const auto pitch = samples * (main10 ? 2 : 1);
+    const auto *full = std::get_if<Pixel444>(&format);
+    if (!full && format != NvencHevcFormat{Pixel420::nv12} && format != NvencHevcFormat{Pixel420::p010})
+        throw std::invalid_argument("unsupported HEVC encode format");
+    const auto bytes = full ? sample_bytes(*full) : std::get<Pixel420>(format) == Pixel420::p010 ? 2U : 1U;
+    const auto pitch = samples * bytes;
+    // The 4:4:4 source uses the coded width, while reference surfaces
+    // use the aligned luma pitch. Both firmware fields count samples.
+    const auto src_uv = full ? 2 * w : samples;
+    const auto recon_uv = full ? 2 * samples : pitch;
     const auto y = align(pitch * align(h, 64), plane_alignment);
-    const auto uv = align(pitch * align(h / 2, 64), plane_alignment);
-    const auto recon_uv = main10 ? align(2 * pitch * align(h, 64), plane_alignment) : uv;
-    return {{w, h, pitch, 1, y, false, format}, samples, uv, recon_uv,
+    const auto uv = align(src_uv * bytes * align(full ? h : h / 2, 64), plane_alignment);
+    const auto recon_uv_bytes = full ? align(recon_uv * bytes * align(h, 64), plane_alignment) :
+        bytes == 2 ? align(2 * pitch * align(h, 64), plane_alignment) : uv;
+    return {format, w, h, bytes, samples, src_uv, recon_uv, y, uv, recon_uv_bytes,
             align(192 * (w / 16) * (h / 16 + 1), 256), 3 * w * h, w * h / 1024,
             align(4 * align(w / 16, 16) * (h / 16), page)};
-}
-
-BlockLinear420 reconstruction_layout(const Layout &layout)
-{
-    auto native = layout.input;
-    native.uv_offset = 0;
-    native.chroma_stride = native.stride * (native.format == Pixel420::p010 ? 2 : 1);
-    return native;
 }
 
 struct Buffer {
@@ -103,8 +128,8 @@ void ordering(Rbsp &out)
 
 std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsigned height, unsigned level)
 {
-    const auto depth_offset = layout.input.format == Pixel420::p010 ? 2U : 0U;
-    const auto profile = depth_offset ? 2U : 1U;
+    const auto depth_offset = layout.depth_offset();
+    const auto profile = layout.full_chroma() ? 4U : depth_offset ? 2U : 1U;
     std::vector<std::byte> output;
     Rbsp vps;
     vps.bits(0, 4); // VPS ID.
@@ -123,11 +148,14 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     sps.bits(1, 8); // VPS ID zero, one sub-layer, temporal nesting.
     profile_tier_level(sps, profile, level);
     sps.ue(0); // SPS ID.
-    sps.ue(1); // 4:2:0.
-    sps.ue(layout.input.width);
-    sps.ue(layout.input.height);
-    const auto right = (layout.input.width - width) / 2;
-    const auto bottom = (layout.input.height - height) / 2;
+    sps.ue(layout.full_chroma() ? 3 : 1);
+    if (layout.full_chroma())
+        sps.bit(false); // Code the colour components together.
+    sps.ue(layout.width);
+    sps.ue(layout.height);
+    const unsigned crop_unit = layout.full_chroma() ? 1 : 2;
+    const auto right = (layout.width - width) / crop_unit;
+    const auto bottom = (layout.height - height) / crop_unit;
     sps.bit(right || bottom);
     if (right || bottom) {
         sps.ue(0);
@@ -181,13 +209,14 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
     std::fill_n(data, size, std::byte{0});
     put(data, 0, 0xc5b70006);
     for (const unsigned offset : {0x04, 0x24, 0x44}) {
-        put(data, offset, (layout.input.width - 1) | ((layout.input.height - 1) << 16));
-        const auto chroma_pitch = offset == 0x24 ? layout.pitch_samples : layout.input.stride;
-        put(data, offset + 4, layout.pitch_samples | (chroma_pitch << 16));
-        put(data, offset + 28, 2); // 2 GOBs per block.
+        put(data, offset, (layout.width - 1) | ((layout.height - 1) << 16));
+        const auto chroma_pitch = offset == 0x24 ? layout.source_uv_pitch : layout.recon_uv_pitch;
+        put(data, offset + 4, layout.luma_pitch | (chroma_pitch << 16));
+        put(data, offset + 28, layout.full_chroma() ? 0x302 : 2);
     }
-    put(data, 0x64, 0x028f6421); // 4:2:0, 8 POC bits, 8–32 CUs, 4–32 TUs, AMP, one short-term RPS.
-    put(data, 0x68, 0x200 | (layout.input.format == Pixel420::p010 ? 0x40 : 0)); // SAO, bit depth.
+    // Chroma IDC, eight POC bits, 8–32 CUs, 4–32 TUs, AMP, one short-term RPS.
+    put(data, 0x64, 0x028f6420 | (layout.full_chroma() ? 3 : 1));
+    put(data, 0x68, 0x200 | (layout.depth_offset() << 5)); // SAO and bit depth.
     put(data, 0x6c, 0x05d00300); // PPS tool flags and four default L0 entries.
 
     // Firmware's CQP comes from the slice table. Retain the measured
@@ -277,7 +306,13 @@ bool NvencHevcSurface::poisoned() const
 void NvencHevcSurface::detile(Vic42 &vic, std::shared_ptr<GemBuffer> destination,
                               Nv12Layout destination_layout, std::optional<VicRect> source_region) const
 {
-    vic.detile_planes_420(luma_, chroma_, layout_, std::move(destination), destination_layout, source_region);
+    vic.detile_planes_420(luma_, chroma_, layout(), std::move(destination), destination_layout, source_region);
+}
+
+void NvencHevcSurface::detile(Vic42 &vic, std::shared_ptr<GemBuffer> destination,
+                              Linear444 destination_layout, std::optional<VicRect> source_region) const
+{
+    vic.detile_444(luma_, chroma_, layout_444(), std::move(destination), destination_layout, source_region);
 }
 
 struct NvencHevc::Workspace {
@@ -287,7 +322,7 @@ struct NvencHevc::Workspace {
 
         Reconstruction(const std::shared_ptr<const DrmDevice> &device,
                        const std::shared_ptr<EngineChannel> &channel, const Layout &layout)
-            : y(device, channel, layout.input.uv_offset, rw), uv(device, channel, layout.recon_uv_bytes, rw) {}
+            : y(device, channel, layout.y_bytes, rw), uv(device, channel, layout.recon_uv_bytes, rw) {}
 
         bool poisoned() const { return y.backing->poisoned() || uv.backing->poisoned(); }
     };
@@ -304,8 +339,9 @@ struct NvencHevc::Workspace {
         : layout(selected), setup(device, channel, 2 * page, read),
           status(device, channel, 1052672, rw), packet(device, channel, align(layout.capacity, page), rw),
           history(device, channel, align(layout.history, page), rw), rate(device, channel, page, rw),
-          input(device, channel, std::max(layout.input.uv_offset + layout.input_uv_bytes,
-                Nv12Layout{layout.input.width, layout.input.height, align(layout.input.stride, 256)}.size()), read)
+          input(device, channel, std::max<std::size_t>(layout.y_bytes + layout.input_uv_bytes,
+                layout.full_chroma() ? layout.linear_444(layout.width, layout.height).size() :
+                    Nv12Layout{layout.width, layout.height, align(layout.y_stride(), 256)}.size()), read)
     {}
 
     const Reconstruction &latest() const { return *recon[frame & 1]; }
@@ -341,7 +377,7 @@ bool NvencHevc::valid_level(unsigned level, unsigned width, unsigned height, uns
            (!frame_rate || (rate_num && area * rate_num <= std::uint64_t(match->rate) * rate_den));
 }
 
-NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, Pixel420 format,
+NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, NvencHevcFormat format,
                      unsigned level)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0x21)),
       sync_(device_->ioctl()), width_(width), height_(height), level_(level)
@@ -359,8 +395,16 @@ NvencHevc::~NvencHevc() = default;
 
 Nv12Layout NvencHevc::source_layout() const
 {
-    const auto &input = work_->layout.input;
-    return {input.width, input.height, align(input.stride, 256)};
+    const auto &layout = work_->layout;
+    if (layout.full_chroma())
+        throw std::logic_error("HEVC encoder requires a 4:4:4 source layout");
+    return {layout.width, layout.height, align(layout.y_stride(), 256)};
+}
+
+Linear444 NvencHevc::source_layout_444() const
+{
+    const auto &layout = work_->layout;
+    return layout.linear_444(layout.width, layout.height);
 }
 
 NvencHevcReconstruction NvencHevc::snapshot_reconstruction()
@@ -383,15 +427,35 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
         throw std::logic_error("HEVC encoder has no validated reconstruction");
     auto &work = *work_;
     const auto &latest = work.latest();
-    const NvencHevcSurface current(latest.y.backing, latest.uv.backing, reconstruction_layout(work.layout),
-                                  width_, height_);
+    const auto &configured = work.layout;
+    const NvencHevcSurface current(latest.y.backing, latest.uv.backing,
+        configured.full_chroma() ? NvencHevcSurface::Layout{configured.tiled_444(true)} :
+                                   NvencHevcSurface::Layout{configured.tiled_420(true)}, width_, height_);
     const auto &recon = retained ? *retained : current;
-    const auto layout = recon.layout();
-    if (layout.width != work.layout.input.width || layout.height != work.layout.input.height ||
-        layout.format != work.layout.input.format ||
-        recon.visible_width() != width_ || recon.visible_height() != height_)
+    if (recon.visible_width() != width_ || recon.visible_height() != height_)
         throw std::invalid_argument("HEVC reconstruction does not match this encoder geometry");
-    const auto row_bytes = width_ * (layout.format == Pixel420::p010 ? 2 : 1);
+    const auto row_bytes = width_ * configured.sample_bytes;
+    if (configured.full_chroma()) {
+        const auto layout = recon.layout_444();
+        if (layout.width != configured.width || layout.height != configured.height ||
+            layout.format != std::get<Pixel444>(configured.format))
+            throw std::invalid_argument("HEVC 4:4:4 reconstruction does not match this encoder format");
+        const auto output = configured.linear_444(width_, height_);
+        recon.detile(vic, work.input.backing, output, VicRect{0, 0, width_ - 1, height_ - 1});
+        const auto pixels = work.input.backing->map_cpu();
+        std::vector<std::byte> visible(3 * row_bytes * height_);
+        const auto uv = output.luma_size();
+        for (unsigned y = 0; y < height_; ++y) {
+            std::copy_n(pixels.data() + y * output.stride, row_bytes, visible.data() + y * row_bytes);
+            std::copy_n(pixels.data() + uv + y * output.chroma_stride, 2 * row_bytes,
+                        visible.data() + (height_ + 2 * y) * row_bytes);
+        }
+        return visible;
+    }
+    const auto layout = recon.layout();
+    if (layout.width != configured.width || layout.height != configured.height ||
+        layout.format != std::get<Pixel420>(configured.format))
+        throw std::invalid_argument("HEVC 4:2:0 reconstruction does not match this encoder format");
     const Nv12Layout output{width_, height_, align(row_bytes, 256)};
     // The source tile is private and idle after NVENC completion. VIC
     // overwrites it again on the next encode.
@@ -447,12 +511,17 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         }
     }
     auto result = predicted ? std::vector<std::byte>{} : parameter_sets(layout, width_, height_, level_);
-    const auto source_geometry = source_layout();
-    if (layout.input.format == Pixel420::p010)
-        vic.tile_p010(std::move(source), {source_geometry.width, source_geometry.height, source_geometry.stride},
-                      work.input.backing, layout.input);
-    else
-        vic.tile_420(std::move(source), source_geometry, work.input.backing, layout.input);
+    if (layout.full_chroma()) {
+        vic.tile_444(std::move(source), source_layout_444(), work.input.backing, layout.tiled_444(false));
+    } else {
+        const auto geometry = source_layout();
+        const auto input = layout.tiled_420(false);
+        if (input.format == Pixel420::p010)
+            vic.tile_p010(std::move(source), {geometry.width, geometry.height, geometry.stride},
+                          work.input.backing, input);
+        else
+            vic.tile_420(std::move(source), geometry, work.input.backing, input);
+    }
     {
         const auto mapped = work.setup.backing->map_cpu();
         setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, frame);
@@ -476,8 +545,8 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     bind(gather, 0x71c, work.packet.range());
     bind(gather, 0x720, work.history.range());
     bind(gather, 0x724, work.rate.range());
-    bind(gather, 0x734, work.input.map.range(0, layout.input.uv_offset), sector);
-    const auto uv = work.input.map.range(layout.input.uv_offset, layout.input_uv_bytes);
+    bind(gather, 0x734, work.input.map.range(0, layout.y_bytes), sector);
+    const auto uv = work.input.map.range(layout.y_bytes, layout.input_uv_bytes);
     bind(gather, 0x740, uv, sector);
     bind(gather, 0x744, uv, sector);
     if (reference) {
@@ -549,7 +618,9 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     // Commit prediction state only after the caller's access unit is ready.
     result.insert(result.end(), payload.data(), payload.data() + bytes);
     auto published = std::shared_ptr<const NvencHevcSurface>(new NvencHevcSurface(
-        recon.y.backing, recon.uv.backing, reconstruction_layout(layout), width_, height_));
+        recon.y.backing, recon.uv.backing, layout.full_chroma() ?
+        NvencHevcSurface::Layout{layout.tiled_444(true)} : NvencHevcSurface::Layout{layout.tiled_420(true)},
+        width_, height_));
     recon.published = published;
     if (work.pending)
         slot = std::move(work.pending);
