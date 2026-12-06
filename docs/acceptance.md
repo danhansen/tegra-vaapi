@@ -949,7 +949,13 @@ For each encode test use a software decoder to confirm independent playback, fra
   mirror and both rotated mirror directions byte for byte through stock
   FFmpeg. Require one VIC job for the transform on linear and tiled
   sources. Run `tests/va_vpp_xavier.c` for the exact cropped NV12 rotation.
-- For HDR10 Go-VOD playback, pass `--expect-hdr10-tonemap` to the existing loopback gate. Use `--expect-width 480 --expect-height 854` for the 90-degree portrait fixture and verify the display rotation has been baked into the frames.
+- For a rotated Go-VOD request, pass `--transpose vaapi --drm-trace-only`
+  and `--expect-width 480 --expect-height 854` on a 90-degree portrait
+  fixture. Require explicit `transpose_vaapi` in the actual rendition
+  workers and cleared output rotation metadata. Compare every SDR
+  decoded frame with the `--transpose software` control. For the HDR10
+  fixture add `--expect-hdr10-tonemap` and verify BT.709 output from CPU
+  tone mapping followed by hardware transpose.
 - Use Go-VOD with generated fixtures for HLS and progressive MP4. Verify forward and backward seeks, independently decodable HLS segments, clean EOF and truncated or stalled pipeline handling. Check that incomplete output is not published as a successful rendition.
 - Run the Go-VOD gate with `--origin-fault truncate` and `--origin-fault stall` on the fast-start H.264/AAC fixture. Allow source probes to read the complete fixture. Cut the rendition workers off at the first media-data box and require empty HLS HTTP 408 and progressive HTTP 500 responses, with zero encode submissions from those workers. Verify that worker processes are gone after teardown and that healthy playback still passes.
 - Run `tools/check-vaapi-depth-conversion` with linear inputs and

@@ -3412,3 +3412,22 @@ P010 crops. The six depth conversions and MPEG-2 separate-field
 readbacks pass after the tiled conversion refactor. All 22 host
 tests pass. Live runs record no new media faults.
 [libdrm VIC4.2 output fields](https://raw.githubusercontent.com/NetBSD/xsrc/trunk/external/mit/libdrm/dist/tests/tegra/vic42.h) · [NVIDIA output transform geometry](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/a/0/8/a0808d84bcb2524b5ee54ddea208b294887cd42e.pdf#page=170)
+
+### Native VIC rotation in Go-VOD portrait playback
+
+`govod-native-rotation-20261206/` uses the pinned Go-VOD candidate
+at `7b36a1c` and the existing Memories `useTranspose` request option.
+The SDR input is the synthetic 720p AVC fixture remuxed with 90-degree
+rotation metadata. All five requested HLS segments and the complete
+336-frame MP4 have 480×854 display-oriented pixels and cleared rotation
+metadata. The rendition commands explicitly use `transpose_vaapi`.
+The forced software-transpose MP4 matches all decoded SDR frame hashes
+and timestamps. The HDR portrait control still uses CPU tone mapping
+and then native rotation after upload. Its complete progressive output
+reports BT.709 color and decodes all 336 video frames and stereo AAC.
+
+Two simultaneous progressive clients on one daemon also match the
+isolated SDR result byte for byte in software decode. Each uses 336
+NVDEC, 1008 VIC and 336 NVENC jobs, with 6.86 seconds of overlap in
+hardware submissions. The runs show no new media faults. Large
+completed DRM traces are retained as integrity-checked gzip files.

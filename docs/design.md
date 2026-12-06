@@ -151,9 +151,10 @@ ordinary completion and failure.
   in pre-transpose coordinates. Convert VA's post-rotation mirror to the
   appropriate VIC pre-transpose axis. Keep the chroma sample grid centered
   during transforms. The same job can process tiled decoder storage or
-  linear split-plane imports. The existing Go-VOD pipeline uses its CPU
-  filters for tone mapping and rotation. VA-to-OpenCL interop requires
-  its own qualification.
+  linear split-plane imports. Go-VOD can request `transpose_vaapi`
+  through its existing transcode setting. If it tone maps on the CPU,
+  it uploads the resulting SDR frame before native rotation. VA-to-OpenCL
+  interop requires its own qualification.
 - **Encode** negotiate H.264 profiles, level, surface input, IDR/GOP behavior, reference limits and supported rate-control modes. Distinguish bitrate and constant QP. Seed the direct path with trace-confirmed parameters. Emit consistent SPS/PPS, honor keyframe requests and verify packet bytes and frame order. Advertise packed headers, B-frames, slice layout and additional codecs only after implementing and validating their semantics. Implement coded buffer readiness and segment lifetime before advertising encode.
 - **App policy** Go-VOD still chooses fallback, starts or seeks rendition workers, and handles HTTP and HLS publication. Keep the existing production path available during qualification. Measure startup and seek behavior before considering deployment.
 

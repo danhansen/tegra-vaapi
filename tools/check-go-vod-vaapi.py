@@ -222,10 +222,12 @@ def verify_initial_avc_sample(ffprobe, path, output):
     print("Initial AVC SPS/PPS exactly match the first encoded video sample")
 
 
-def fetch(base, leaf, client, quality, vaapi, out, reject_status=None, attempts=3, timeout=30):
+def fetch(base, leaf, client, quality, vaapi, out, reject_status=None, attempts=3, timeout=30, transpose=None):
     spec = {"client": client, "fileid": 1, "etag": "fixture1", "serviceToken": "fixture",
             "profile": leaf, "config": {"chunkSize": 2, "qf": 22, "vaapi": vaapi,
                                          "useGopSize": True}}
+    if transpose:
+        spec["config"].update(useTranspose=True, forceSwTranspose=transpose == "software")
     request = Request(f"{base}/vod", data=json.dumps(spec).encode(),
                       headers={"Content-Type": "application/json"})
     for attempt in range(1, attempts + 1):
@@ -291,7 +293,7 @@ def fetch_concurrent_progressive(args, base, quality, profile, height, width):
         out = args.output / f"progressive-{client}"
         out.mkdir()
         start.wait(timeout=10)
-        data = fetch(base, f"{quality}.mp4", client, quality, True, out, attempts=1, timeout=60)
+        data = fetch(base, f"{quality}.mp4", client, quality, True, out, attempts=1, timeout=60, transpose=args.transpose)
         mp4 = out / "progressive.mp4"
         mp4.write_bytes(data)
         return out, mp4
@@ -315,7 +317,9 @@ def verify_progressive_overlap(output):
             continue
         trace = args_path.with_name(args_path.name.replace(".args.json", ".drm.log"))
         counts = [int(subprocess.check_output([counter, engine, trace])) for engine in ("0xf0", "0x5d", "0x21")]
-        if counts != [336, 672, 336]:
+        filters = argv[argv.index("-vf") + 1].split(",") if "-vf" in argv else []
+        rotations = sum(stage.startswith("transpose_vaapi=") for stage in filters)
+        if counts != [336, 336 * (2 + rotations), 336]:
             raise RuntimeError(f"{trace}: unexpected engine counts {counts}")
         with trace.open() as records:
             times = [float(line.split()[0]) for line in records if "submit.return rc=0" in line]
@@ -360,6 +364,27 @@ def verify_engine_traces(output, software, expected, software_decode=False):
             if bool(nvdec) == software_decode or not vic or not nvenc:
                 raise RuntimeError(f"{kind}: unexpected NVDEC/VIC/NVENC counts {totals[kind]}")
         print(f"{kind}: NVDEC, VIC and NVENC counts {totals[kind]}")
+
+
+def verify_transpose(output, mode, expected):
+    counter = Path(__file__).with_name("count-engine-submits")
+    completed = set()
+    expected_filter = "transpose_vaapi=" if mode == "vaapi" else "transpose="
+    for args_path in output.glob("ffmpeg-*.args.json"):
+        argv = json.loads(args_path.read_text())
+        if "-f" not in argv or "-vf" not in argv:
+            continue
+        kind = argv[argv.index("-f") + 1]
+        trace = args_path.with_name(args_path.name.replace(".args.json", ".drm.log"))
+        if kind not in expected or not trace.exists() or not int(subprocess.check_output([counter, "0x21", trace])):
+            continue
+        filters = argv[argv.index("-vf") + 1].split(",")
+        if "-noautorotate" not in argv or not any(stage.startswith(expected_filter) for stage in filters):
+            raise RuntimeError(f"{kind}: expected explicit {mode} transpose, got {filters}")
+        completed.add(kind)
+    if completed != set(expected):
+        raise RuntimeError(f"missing {mode} transpose evidence: {sorted(set(expected) - completed)}")
+    print(f"Verified explicit {mode} transpose in {', '.join(sorted(completed))} rendition workers")
 
 
 def verify_blocked_renditions(output, expected):
@@ -467,10 +492,14 @@ def main():
     parser.add_argument("--expect-width", type=int,
                         help="require this output width with display rotation cleared")
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
+    parser.add_argument("--transpose", choices=("vaapi", "software"),
+                        help="request explicit rotation and verify the corresponding FFmpeg filter during VA encoding")
     parser.add_argument("--drm-trace-only", action="store_true",
                         help="skip verbose libva buffers while retaining engine submissions")
     args = parser.parse_args()
     guarded = args.blocked_va or args.va_fallback
+    if args.transpose and (args.software or guarded or args.origin_fault):
+        parser.error("transpose verification requires active VA-API encoding")
     if args.concurrent_progressive and (args.kind == "hls" or args.expect_software_decode):
         parser.error("the concurrent gate requires progressive MP4 with hardware decode")
     if args.expect_software_decode and (args.software or guarded):
@@ -570,7 +599,8 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                             errors.append(f"{kind}: {error}")
                 if args.kind != "mp4" and not (args.blocked_va or args.origin_fault):
                     try:
-                        request = lambda leaf: fetch(base, leaf, "0123456789abcdef", quality, vaapi, out)
+                        request = lambda leaf: fetch(base, leaf, "0123456789abcdef", quality, vaapi, out,
+                                                     transpose=args.transpose)
                         master = request("index.m3u8")
                         (out / "index.m3u8").write_bytes(master)
                         playlist = request(f"{quality}.m3u8")
@@ -601,7 +631,8 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         errors.append(f"concurrent MP4: {error}")
                 elif args.kind != "hls" and not (args.blocked_va or args.origin_fault):
                     try:
-                        data = fetch(base, f"{quality}.mp4", "1123456789abcdef", quality, vaapi, out)
+                        data = fetch(base, f"{quality}.mp4", "1123456789abcdef", quality, vaapi, out,
+                                     transpose=args.transpose)
                         mp4 = out / "progressive.mp4"
                         mp4.write_bytes(data)
                         check_media(args.ffmpeg, args.ffprobe, mp4, args.expect_height, 336, profile,
@@ -648,6 +679,8 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                 errors.append(f"fixture FFmpeg process {pid} survived daemon teardown")
     else:
         verify_engine_traces(out, args.software or args.va_fallback, completed, args.expect_software_decode)
+        if args.transpose and not errors:
+            verify_transpose(out, args.transpose, completed)
     if errors:
         raise SystemExit("\n".join(errors))
     if args.va_fallback:
