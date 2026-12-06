@@ -5,6 +5,7 @@
 #include <array>
 #include <cerrno>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -128,7 +129,8 @@ void ordering(Rbsp &out)
     out.ue(0);    // Unspecified maximum latency.
 }
 
-std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsigned height, unsigned level)
+std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsigned height, unsigned level,
+                                      unsigned time_scale, unsigned tick)
 {
     const auto depth_offset = layout.depth_offset();
     const auto profile = layout.full_chroma() ? 4U : depth_offset ? 2U : 1U;
@@ -183,7 +185,16 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
         sps.ue(0);
         sps.bit(i == 0);
     }
-    sps.bits(0, 5); // No long-term RPS, temporal MVP, smoothing, VUI or extension.
+    sps.bits(0, 3); // No long-term RPS, temporal MVP or smoothing.
+    sps.bit(time_scale != 0); // VUI.
+    if (time_scale) {
+        sps.bits(0, 8); // Optional VUI fields preceding timing.
+        sps.bit(true);
+        sps.bits(tick, 32);
+        sps.bits(time_scale, 32);
+        sps.bits(0, 3); // POC timing relation, HRD and bitstream restrictions absent.
+    }
+    sps.bit(false); // No SPS extension.
     sps.finish(output, {0x42, 1});
 
     Rbsp pps;
@@ -531,20 +542,20 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
 }
 
 NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
-                                     const std::optional<NvencRateControl> &rate, bool reset_rate)
+                                     const std::optional<NvencRateControl> &rate, bool reset_rate, unsigned frame_rate)
 {
-    return encode(vic, std::move(source), qp, false, rate, reset_rate);
+    return encode(vic, std::move(source), qp, false, rate, reset_rate, frame_rate);
 }
 
 NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                      const std::optional<NvencRateControl> &rate, bool reset_rate)
 {
-    return encode(vic, std::move(source), qp, true, rate, reset_rate);
+    return encode(vic, std::move(source), qp, true, rate, reset_rate, 0);
 }
 
 NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                         unsigned qp, bool predicted,
-                               const std::optional<NvencRateControl> &update, bool reset_rate)
+                               const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate)
 {
     if (qp > 51)
         throw std::invalid_argument("invalid HEVC constant QP");
@@ -582,7 +593,13 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
             std::fill_n(initial.data(), layout.me, std::byte{0});
         }
     }
-    auto result = predicted ? std::vector<std::byte>{} : parameter_sets(layout, width_, height_, level_);
+    std::vector<std::byte> result;
+    if (!predicted) {
+        const unsigned scale = frame_rate ? frame_rate & 0xffffU : rate ? rate->fps_256 : 0;
+        const unsigned tick = frame_rate ? std::max(1U, frame_rate >> 16) : 256U;
+        const unsigned divisor = std::gcd(scale, tick);
+        result = parameter_sets(layout, width_, height_, level_, scale / divisor, tick / divisor);
+    }
     if (layout.full_chroma()) {
         vic.tile_444(std::move(source), source_layout_444(), work.input.backing, layout.tiled_444(false));
     } else {

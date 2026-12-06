@@ -547,8 +547,15 @@ between hardware reconstruction and software decode, varying QP and
 a four-GOP clip average within 15 percent of the target. The report
 also gives the NVIDIA encoder's average for the same clip and settings.
 Run `tools/check-vaapi-hevc-rate-control` on the same inputs with
-stock FFmpeg. Check CBR and VBR negotiation, 96 successful VIC and
-NVENC submissions, software decode and IDR cadence. Compare the
+stock FFmpeg, and repeat with reference captures at 854×480 and
+1920×1080. At both wider sizes test CBR at 24 and 30 fps and VBR at
+two targets with a common peak. Require CBR and VBR negotiation,
+96 successful VIC and NVENC submissions, software decode at the
+requested visible resolution, and the same IDR cadence. Verify the
+SPS timing in FFmpeg's `trace_headers` output for every rate. For a
+fractional-rate check, run the 320×240 fixtures at `-framerate
+30000/1001` and pass the stream's header trace and `30000/1001` to
+`tools/check-hevc-sps-timing.py`. Compare the
 firmware rate fields with the corresponding NVIDIA captures and
 verify that every submission inherits the previous fenced state,
 including across IDRs. Separately run `va-hevc-encode-xavier` with

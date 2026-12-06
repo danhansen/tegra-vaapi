@@ -2288,3 +2288,24 @@ fullness. The existing native and VA CQP regressions and all
 20 host tests pass.
 
 [libva rate-control and HRD parameters](https://github.com/intel/libva/blob/master/va/va.h)
+
+## HEVC Main and Main10 bitrate qualification
+
+`hevc-rate-control/wide-20261206T114851Z/` contains the NVIDIA
+reference captures and matching public VA runs. At each of 854×480
+and 1920×1080, Main and Main10 passed CBR at 24 and 30 fps and VBR
+at two target rates. Software decoded all 1,536 pictures at the
+requested dimensions. Average bitrates were 5.5–11.8 percent above
+target at 854×480 and 3.6–10.1 percent above target at 1920×1080.
+All matched firmware rate blocks and retained the previous fenced
+state at every picture, including IDRs.
+
+NVIDIA lists 3840×2160 at 60 fps for Xavier NX HEVC. The driver's
+current HEVC encode ceiling is 1920×1080. Qualification at 3840×2160
+remains open. [NVIDIA Xavier NX encoder specifications](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html)
+
+`hevc-rate-control/va-timing-20261206T115427Z/` repeats the matrix
+with SPS timing enabled. All 3,072 decoded picture hashes match
+the pre-timing output. Both profiles also emit the exact 30,000/1,001
+ratio at 320×240, with 96 pictures decoded per fractional-rate run.
+The 320×240 CQP regressions and all 20 host tests passed.

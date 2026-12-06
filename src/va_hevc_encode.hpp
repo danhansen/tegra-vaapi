@@ -9,6 +9,7 @@ namespace tegra::va {
 
 struct HevcEncodeParameters {
     unsigned width, height, level, qp, poc;
+    unsigned frame_rate = 0;
     std::optional<NvencRateControl> rate{};
     bool reset_rate = false;
 };

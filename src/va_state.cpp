@@ -446,6 +446,7 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
         fallback.bits_per_second = sequence->bits_per_second;
         fallback.target_percentage = 100;
         parameters.rate = hevc_rate_control(session.rc_mode, *sequence, frame_rate, rate ? *rate : fallback, hrd);
+        parameters.frame_rate = frame_rate;
         parameters.reset_rate = input.rate_control && input.rate_control->rc_flags.bits.reset;
     }
     const auto align32 = [](unsigned extent) { return (extent + 31) & ~31U; };
@@ -1222,7 +1223,7 @@ void Display::process()
                         : pad_hevc_source(source, encoder.source_layout(), session.encode_upload);
                     auto picture = encoded.reference
                         ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate)
-                        : encoder.encode_idr(vic_, linear, params.qp, params.rate, params.reset_rate);
+                        : encoder.encode_idr(vic_, linear, params.qp, params.rate, params.reset_rate, params.frame_rate);
                     packet = std::move(picture.packet);
                     average_qp = picture.average_qp;
                     session.hevc_reference = picture.reconstruction;

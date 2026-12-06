@@ -777,8 +777,13 @@ flag. Initialization seeds the measured HEVC complexity history,
 the GOP period and prior QP. For VBR, initialize Bavg at the
 published ABI's zero center. The vendor library used a positive seed
 in the captures. With a zero seed, the same four-GOP clips landed
-closer to the requested bitrate. The native probe emits its normal
-parameter sets without rate-derived HRD timing.
+closer to the requested bitrate. On each IDR the SPS VUI carries the
+configured frame-rate ratio. The VA path preserves the client's
+rational rate, while firmware receives its Q8 approximation. The
+native probe derives the ratio from the Q8 rate. NVIDIA's captured
+CBR and VBR streams signaled the frame rate in the VUI and omitted
+HRD parameters. The driver follows that signaling policy. See the
+[HEVC VUI syntax](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.265-201304-S%21%21PDF-E&lang=e&type=items#page=294).
 
 ## Native GEM diagnostics
 

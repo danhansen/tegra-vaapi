@@ -20,7 +20,7 @@ unset TEGRA_DRM_BLOCK_SUBMIT
     "$ffmpeg" -version
     sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$observer"
 } > "$out/manifest.txt"
-printf 'profile\tcase\tframes\ttarget_bps\tpeak_bps\tactual_bps\n' > "$out/results.tsv"
+printf 'size\tprofile\tcase\tframes\ttarget_bps\tpeak_bps\tactual_bps\n' > "$out/results.tsv"
 
 for codec in hevc hevc10; do
     format=nv12
@@ -29,13 +29,22 @@ for codec in hevc hevc10; do
         format=p010le
         profile=main10
     fi
+    size=320x240
+    if [[ -f $reference/$codec/size.txt ]]; then
+        read -r size < "$reference/$codec/size.txt"
+    fi
+    case "$size" in
+        320x240|854x480) level=3.1 ;;
+        1920x1080) level=4 ;;
+        *) exit 2 ;;
+    esac
     input="$reference/$codec/source.$format"
     sha256sum "$input" "$reference/$codec/cases.txt" >> "$out/manifest.txt"
     while read -r name mode target peak vbv fps; do
         run="$out/$codec-$name"
         cmd=("$ffmpeg" -nostdin -v verbose -xerror -init_hw_device "vaapi=tegra:$node"
-             -filter_hw_device tegra -f rawvideo -pix_fmt "$format" -video_size 320x240 -framerate "$fps"
-             -i "$input" -vf hwupload -an -c:v hevc_vaapi -profile:v "$profile" -level:v 3.1
+             -filter_hw_device tegra -f rawvideo -pix_fmt "$format" -video_size "$size" -framerate "$fps"
+             -i "$input" -vf hwupload -an -c:v hevc_vaapi -profile:v "$profile" -level:v "$level"
              -rc_mode "${mode^^}" -g 24 -bf 0 -refs 1 -b:v "$target" -maxrate:v "$peak" -bufsize:v "$vbv"
              -rc_init_occupancy "$((vbv / 10))" -async_depth 1)
         if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
@@ -63,7 +72,11 @@ for codec in hevc hevc10; do
 
         "$native" -nostdin -v info -xerror -c:v hevc -i "$run.hevc" -vf showinfo \
             -f framemd5 "$run.framemd5" 2> "$run.decode.log"
+        "$ffmpeg" -nostdin -v info -xerror -i "$run.hevc" -c copy -bsf:v trace_headers \
+            -f null - > "$run.headers.log" 2>&1
+        python3 -I -B "$tools/check-hevc-sps-timing.py" "$run.headers.log" "$fps"
         test "$(grep -c '^[0-9]' "$run.framemd5")" -eq 96
+        test "$(grep 'iskey:' "$run.decode.log" | grep -c " s:$size ")" -eq 96
         test "$(grep 'iskey:' "$run.decode.log" | sed -n 's/.* n: *\([0-9]*\).*iskey:1.*/\1/p' | paste -sd,)" = '0,24,48,72'
         test "$("$tools/count-engine-submits" 0x21 "$run.drm")" -eq 96
         test "$("$tools/count-engine-submits" 0x5d "$run.drm")" -eq 96
@@ -75,6 +88,6 @@ for codec in hevc hevc10; do
                 exit 1
         }'
         sha256sum "$run.hevc" "$run.framemd5" "$run.drm" >> "$out/manifest.txt"
-        printf '%s\t%s\t96\t%s\t%s\t%s\n' "$profile" "$name" "$target" "$peak" "$actual" | tee -a "$out/results.tsv"
+        printf '%s\t%s\t%s\t96\t%s\t%s\t%s\n' "$size" "$profile" "$name" "$target" "$peak" "$actual" | tee -a "$out/results.tsv"
     done < "$reference/$codec/cases.txt"
 done

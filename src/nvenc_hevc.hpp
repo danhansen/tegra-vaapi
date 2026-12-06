@@ -64,7 +64,8 @@ public:
     Nv12Layout source_layout() const;
     Linear444 source_layout_444() const;
     NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
-                               const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false);
+                               const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
+                               unsigned frame_rate = 0);
     NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false);
     // Snapshot the most recent native reconstruction for format qualification.
@@ -74,7 +75,7 @@ public:
 
 private:
     NvencHevcResult encode(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, bool predicted,
-                           const std::optional<NvencRateControl> &update, bool reset_rate);
+                           const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
