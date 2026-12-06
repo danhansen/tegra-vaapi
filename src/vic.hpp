@@ -76,8 +76,16 @@ struct VicRect {
     std::uint32_t left, top, right, bottom;
 };
 
+enum class VicMatrix { bt601, bt709 };
+
+struct VicColor {
+    VicMatrix input_matrix, output_matrix;
+    bool input_limited, output_limited;
+};
+
 struct VicTransform {
     bool flip_x = false, flip_y = false, transpose = false;
+    std::optional<VicColor> color{};
     explicit operator bool() const { return flip_x || flip_y || transpose; }
 };
 

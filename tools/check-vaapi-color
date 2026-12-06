@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG_WITH_ZIMG_AND_X264 DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer"
+} > "$out/manifest.txt"
+
+python3 -B - "$out" <<'PY'
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+chips = ((0,128,128), (255,128,128), (90,150,100), (130,80,180),
+         (50,128,128), (180,128,128), (88,178,154), (140,100,69))
+for limited in (False, True):
+    def sample(row, column, component):
+        value = chips[4 * row + column][component]
+        if not limited:
+            return value
+        return round(16 + value * 219 / 255) if component == 0 else round(128 + (value - 128) * 224 / 255)
+
+    luma = bytes(sample(y // 64, x // 64, 0) for y in range(128) for x in range(256))
+    chroma = bytes(sample(y // 32, x // 64, 1 + x % 2) for y in range(64) for x in range(256))
+    (out / ('input-tv.nv12' if limited else 'input-pc.nv12')).write_bytes(luma + chroma)
+PY
+
+base=("$ffmpeg" -nostdin -hide_banner -v error -xerror)
+raw=(-f rawvideo -pixel_format nv12 -video_size 256x128 -framerate 24)
+va=(-init_hw_device "vaapi=va:$node" -filter_hw_device va)
+render=(-an -c:v rawvideo -threads:v 1 -f rawvideo)
+"${base[@]}" "${raw[@]}" -i "$out/input-tv.nv12" -c:v libx264 -profile:v main -threads 1 \
+    -qp 1 -g 1 -color_range tv -colorspace smpte170m -pix_fmt yuv420p "$out/steps.mp4"
+
+for row in 'range-pc-tv pc 170m tv 170m linear' 'range-tv-pc tv 709 pc 709 linear' \
+           'matrix-601-709 tv 170m tv 709 linear' 'matrix-709-601 tv 709 tv 170m linear' \
+           'combined-pc-tv pc 170m tv 709 linear' 'combined-tv-pc tv 709 pc 170m linear' \
+           'tiled-601-709 tv 170m tv 709 tiled'; do
+    read -r name from_range from_matrix to_range to_matrix storage <<< "$row"
+    stem="$out/$name"
+    input="$out/input-$from_range.nv12"
+    from_space=smpte170m
+    to_space=smpte170m
+    if [[ $from_matrix == 709 ]]; then from_space=bt709; fi
+    if [[ $to_matrix == 709 ]]; then to_space=bt709; fi
+    software=("${base[@]}" "${raw[@]}" -i "$input")
+    hardware=("${base[@]}" "${va[@]}" "${raw[@]}" -color_range "$from_range" -colorspace "$from_space" -i "$input")
+    upload=hwupload,
+    decodes=0
+    if [[ $storage == tiled ]]; then
+        software=("${base[@]}" -threads 1 -c:v h264 -i "$out/steps.mp4")
+        hardware=("${base[@]}" "${va[@]}" -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi \
+                   -threads 1 -c:v h264 -i "$out/steps.mp4")
+        upload=
+        decodes=1
+    fi
+    oracle="format=yuv420p,zscale=matrixin=$from_matrix:matrix=$to_matrix:rangein=$from_range:range=$to_range:dither=none,format=nv12"
+    "${software[@]}" -vf "$oracle" "${render[@]}" "$stem.software"
+    cmd=("${hardware[@]}" -vf "${upload}scale_vaapi=format=nv12:out_range=$to_range:out_color_matrix=$to_space,hwdownload,format=nv12" "${render[@]}")
+    if timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm" TEGRA_DRM_BUFFERS=1 \
+        TEGRA_DRM_BLOCK_SUBMIT=1 python3 "$tools/block-tegra-submits.py" "${cmd[@]}" "$stem.guard.raw" \
+        > "$stem.guard.log" 2>&1; then exit 1; fi
+    if ! grep -q 'blocked=1' "$stem.guard.drm"; then cat "$stem.guard.log" >&2; exit 1; fi
+    for engine in 0xf0 0x5d; do test "$(bash "$tools/count-engine-submits" "$engine" "$stem.guard.drm")" -eq 0; done
+    if [[ $storage == linear ]]; then
+        python3 -B - "$stem.guard.drm" <<'PY'
+from pathlib import Path
+import struct
+import sys
+
+lines = Path(sys.argv[1]).read_text().splitlines()
+entry, = (line for line in lines if ' config.before ' in line and 'method=0x708 ' in line and ' data ' in line)
+config = bytes.fromhex(entry.split(' data ', 1)[1])
+assert struct.unpack_from('<Q', config, 0xf0)[0] >> 60 == 8
+assert struct.unpack_from('<Q', config, 0xf8)[0] >> 63 == 1
+PY
+    fi
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p'); test -n "$cursor"
+    code=0
+    timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" "${cmd[@]}" "$stem.raw" \
+        > "$stem.log" 2>&1 || code=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then exit 1; fi
+    if [[ $code != 0 ]]; then cat "$stem.log" >&2; exit "$code"; fi
+    test "$(bash "$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq "$decodes"
+    test "$(bash "$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 1
+    python3 -B - "$stem" "$from_matrix" "$to_matrix" <<'PY'
+from pathlib import Path
+import sys
+
+stem = sys.argv[1]
+ref, out = (Path(f'{stem}.{suffix}').read_bytes() for suffix in ('software', 'raw'))
+assert len(ref) == len(out) == 256 * 128 * 3 // 2
+peaks = []
+for start, rows in ((0, 128), (32768, 64)):
+    indices = [start + y * 256 + x for y in range(rows) for x in range(256)
+               if sys.argv[2] == sys.argv[3] or (4 <= x % 64 < 60 and 4 <= y % (rows // 2) < rows // 2 - 4)]
+    peaks.append(max(abs(ref[i] - out[i]) for i in indices))
+assert max(peaks) <= 1, (stem, peaks)
+print(f'{Path(stem).name}: luma and UV peak errors {peaks}, one VIC job')
+PY
+done
+
+# The SDR affine transform cannot change the transfer function or
+# choose a range on behalf of an untagged source.
+for invalid in transfer unknown-range; do
+    if [[ $invalid == transfer ]]; then
+        input_range=pc
+        filter='scale_vaapi=format=nv12:out_color_transfer=smpte2084'
+    else
+        input_range=unknown
+        filter='scale_vaapi=format=nv12:out_range=tv'
+    fi
+    stem="$out/rejected-$invalid"
+    if timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+        python3 "$tools/block-tegra-submits.py" "${base[@]}" "${va[@]}" "${raw[@]}" -color_range "$input_range" \
+        -color_trc bt709 -colorspace bt709 -i "$out/input-pc.nv12" \
+        -vf "hwupload,$filter,hwdownload,format=nv12" -an -f null - > "$stem.log" 2>&1; then
+        printf 'unexpected successful %s request\n' "$invalid" >&2
+        exit 1
+    fi
+    test -s "$stem.drm"
+    if grep -qE 'submit\.return.*(rc=0 |blocked=1)' "$stem.drm"; then exit 1; fi
+    grep -qi 'invalid parameter' "$stem.log"
+    printf '%s conversion rejected before VIC submission\n' "$invalid"
+done

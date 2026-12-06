@@ -1241,20 +1241,53 @@ bool valid_source_region(const VARectangle *region, Nv12Layout layout)
            static_cast<unsigned>(region->y) + region->height <= layout.height;
 }
 
-bool changes_color(const VAProcPipelineParameterBuffer &params)
+VAStatus color_transform(const VAProcPipelineParameterBuffer &params, SurfaceFormat source, SurfaceFormat target,
+                         std::optional<VicColor> &result)
 {
     const auto &in = params.input_color_properties;
     const auto &out = params.output_color_properties;
     const auto differs = [](unsigned src, unsigned dst, unsigned unspecified) {
         return dst != unspecified && dst != src;
     };
-    return (params.output_color_standard != VAProcColorStandardNone &&
-            params.output_color_standard != params.surface_color_standard) ||
-           differs(in.color_range, out.color_range, 0) ||
-           differs(in.chroma_sample_location, out.chroma_sample_location, 0) ||
-           differs(in.colour_primaries, out.colour_primaries, 2) ||
-           differs(in.transfer_characteristics, out.transfer_characteristics, 2) ||
-           differs(in.matrix_coefficients, out.matrix_coefficients, 2);
+    if (differs(in.chroma_sample_location, out.chroma_sample_location, 0) ||
+        differs(in.colour_primaries, out.colour_primaries, 2) ||
+        differs(in.transfer_characteristics, out.transfer_characteristics, 2))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const bool matrix_change = (params.output_color_standard != VAProcColorStandardNone &&
+                                params.output_color_standard != params.surface_color_standard) ||
+                               differs(in.matrix_coefficients, out.matrix_coefficients, 2);
+    const bool range_change = differs(in.color_range, out.color_range, 0);
+    if (!range_change && !matrix_change)
+        return VA_STATUS_SUCCESS;
+    if (source != SurfaceFormat{Pixel420::nv12} || target != SurfaceFormat{Pixel420::nv12})
+        return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+    const auto matrix = [](VAProcColorStandardType standard, unsigned coefficients) -> std::optional<VicMatrix> {
+        if (standard == VAProcColorStandardBT601)
+            return VicMatrix::bt601;
+        if (standard == VAProcColorStandardBT709)
+            return VicMatrix::bt709;
+        if (standard != VAProcColorStandardExplicit && standard != VAProcColorStandardNone)
+            return std::nullopt;
+        switch (coefficients) {
+        case 1: return VicMatrix::bt709;
+        case 5: case 6: return VicMatrix::bt601;
+        default: return std::nullopt;
+        }
+    };
+    const auto input_matrix = matrix(params.surface_color_standard, in.matrix_coefficients);
+    const auto output_matrix = matrix(params.output_color_standard, out.matrix_coefficients);
+    if (matrix_change && (!input_matrix || !output_matrix))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const auto valid_range = [](unsigned range) {
+        return range == VA_SOURCE_RANGE_FULL || range == VA_SOURCE_RANGE_REDUCED;
+    };
+    if (!valid_range(in.color_range) || (range_change && !valid_range(out.color_range)))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const bool input_limited = in.color_range != VA_SOURCE_RANGE_FULL;
+    result = VicColor{input_matrix.value_or(VicMatrix::bt601),
+                      matrix_change ? *output_matrix : input_matrix.value_or(VicMatrix::bt601),
+                      input_limited, range_change ? out.color_range == VA_SOURCE_RANGE_REDUCED : input_limited};
+    return VA_STATUS_SUCCESS;
 }
 
 VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, int count)
@@ -1344,10 +1377,13 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
         (params.filter_flags != VA_FILTER_SCALING_DEFAULT &&
          params.filter_flags != VA_FILTER_SCALING_HQ) ||
         params.input_surface_flag || params.output_surface_flag || params.pipeline_flags ||
-        changes_color(params) ||
         !valid_source_region(params.surface_region, source->layout) ||
         !full_region(params.output_region, picture->destination->layout))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
+    std::optional<VicColor> color;
+    const auto color_status = color_transform(params, source->format, picture->destination->format, color);
+    if (color_status != VA_STATUS_SUCCESS)
+        return color_status;
     // Consume only supported fields now. No pointers into client buffers
     // are held by the queued processing job.
     picture->source = source;
@@ -1357,7 +1393,7 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     const bool mirror_pre_y = params.mirror_state == (transpose ? VA_MIRROR_HORIZONTAL : VA_MIRROR_VERTICAL);
     // VIC flips before transposing. VA mirrors after rotating.
     picture->transform = {(angle == VA_ROTATION_180 || angle == VA_ROTATION_270) != mirror_pre_x,
-                          (angle == VA_ROTATION_180 || angle == VA_ROTATION_90) != mirror_pre_y, transpose};
+                          (angle == VA_ROTATION_180 || angle == VA_ROTATION_90) != mirror_pre_y, transpose, color};
     if (params.surface_region) {
         const auto &rect = *params.surface_region;
         const auto x = static_cast<unsigned>(rect.x);
@@ -1665,10 +1701,14 @@ VAStatus pipeline_caps(VADriverContextP ctx, VAContextID id, VABufferID *, unsig
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (!out)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    // FFmpeg also supplies an uninitialized output struct. No optional
-    // palette or conversion capability arrays are advertised. Clients
-    // discover pixel formats through vaQuerySurfaceAttributes on the VPP config.
+    // FFmpeg supplies an uninitialized output struct. Use driver-owned
+    // arrays and expose pixel formats through vaQuerySurfaceAttributes.
+    static VAProcColorStandardType standards[] = {
+        VAProcColorStandardExplicit, VAProcColorStandardBT601, VAProcColorStandardBT709,
+    };
     *out = {};
+    out->input_color_standards = out->output_color_standards = standards;
+    out->num_input_color_standards = out->num_output_color_standards = std::size(standards);
     out->min_input_width = out->min_input_height = out->min_output_width = out->min_output_height = 16;
     out->max_input_width = out->max_input_height = out->max_output_width = out->max_output_height = max_extent;
     out->rotation_flags = (1U << VA_ROTATION_NONE) | (1U << VA_ROTATION_90) |

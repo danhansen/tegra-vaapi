@@ -944,6 +944,12 @@ For each encode test use a software decoder to confirm independent playback, fra
 
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
 - For HDR10, generate the Main10 fixtures with `tools/generate-hevc-hdr-fixtures` and build the unmodified FFmpeg sources with `tools/build-go-vod-test-ffmpeg CROSS_WORKSPACE ZIMG_SOURCE`. Run `tools/check-vaapi-hdr-transcode` for all four decode/encode combinations. Require NVDEC and NVENC submissions on their selected axes, CPU tone mapping with P010 readback, independent BT.709 playback, and matching decoded sample digests between the VA and software input decoders for each output encoder.
+- Run `tools/check-vaapi-color` on NV12. Exercise both range directions,
+  both BT.601/BT.709 matrix directions, combined changes and a tiled
+  AVC decode surface. Compare full samples for range-only operations
+  and the interiors of color chips for matrix conversion against zscale.
+  Verify that unknown source range and transfer changes are rejected
+  before submission. Recheck the existing HDR10 CPU tone map.
 - Run `tools/check-vaapi-rotation` on NV12, P010 and P012 patterns.
   Verify clockwise, counter-clockwise, half-turn, horizontal and vertical
   mirror and both rotated mirror directions byte for byte through stock

@@ -3431,3 +3431,21 @@ isolated SDR result byte for byte in software decode. Each uses 336
 NVDEC, 1008 VIC and 336 NVENC jobs, with 6.86 seconds of overlap in
 hardware submissions. The runs show no new media faults. Large
 completed DRM traces are retained as integrity-checked gzip files.
+
+### VIC SDR color and range conversion
+
+`vic-sdr-color-20261206/complete-color/` verifies stock FFmpeg VA
+processing of NV12 full and limited range and BT.601/BT.709 matrix
+changes in both directions, including combined changes and a tiled
+AVC source. Every case uses one VIC conversion job. Range-only samples
+and the interiors of the matrix test chips match the zscale oracle
+byte for byte in all seven cases. Explicit transfer conversion and a
+range change with unknown input range are rejected without attempting
+an engine submission. The guarded traces contain the configured
+matrix enable and coefficient shift.
+
+HDR10 CPU tone mapping still passes the four decode and encode
+combinations and produces matching BT.709 output. All 22 host tests,
+the depth conversion matrix and the native rotation regression pass.
+The isolated live tests show no new media faults.
+[libdrm VIC4.2 matrix layout](https://raw.githubusercontent.com/NetBSD/xsrc/trunk/external/mit/libdrm/dist/tests/tegra/vic42.h) · [NVIDIA matrix and range conversion](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/a/0/8/a0808d84bcb2524b5ee54ddea208b294887cd42e.pdf#page=167)

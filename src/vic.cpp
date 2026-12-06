@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -174,6 +175,46 @@ static Vic42Config copy_config(VicRect crop, unsigned width, unsigned height)
     return config;
 }
 
+static void write_color_matrix(Vic42Config &config, VicColor color)
+{
+    const auto weights = [](VicMatrix matrix) {
+        return matrix == VicMatrix::bt709 ? std::pair{0.2126, 0.0722} : std::pair{0.299, 0.114};
+    };
+    const auto [kr, kb] = weights(color.input_matrix);
+    const auto [out_kr, out_kb] = weights(color.output_matrix);
+    // NV12 code values enter this matrix in 10-bit units.
+    constexpr double full_span = 4 * 255;
+    const auto convert = [&](double y, double u, double v) {
+        const auto luma = (y - (color.input_limited ? 64 : 0)) / (color.input_limited ? 876 : full_span);
+        const auto cb = (u - 512) / (color.input_limited ? 896 : full_span);
+        const auto cr = (v - 512) / (color.input_limited ? 896 : full_span);
+        const auto red = luma + 2 * (1 - kr) * cr;
+        const auto blue = luma + 2 * (1 - kb) * cb;
+        const auto green = (luma - kr * red - kb * blue) / (1 - kr - kb);
+        const auto out_y = out_kr * red + (1 - out_kr - out_kb) * green + out_kb * blue;
+        const auto chroma = color.output_limited ? 896 : full_span;
+        return std::array{out_y * (color.output_limited ? 876 : full_span) + (color.output_limited ? 64 : 0),
+                          (blue - out_y) / (2 * (1 - out_kb)) * chroma + 512,
+                          (red - out_y) / (2 * (1 - out_kr)) * chroma + 512};
+    };
+    const auto offset = convert(0, 0, 0);
+    const std::array columns{convert(1, 0, 0), convert(0, 1, 0), convert(0, 0, 1)};
+    const auto encode = [](double value) { return std::uint64_t(std::llround(value)) & 0xfffff; };
+    // VIC routes NV12 through Y, Cr and Cb lanes. Add half an 8-bit
+    // code value before the output stage truncates its 10-bit result.
+    constexpr std::array<unsigned, 3> lanes{0, 2, 1};
+    for (unsigned column = 0; column < 4; ++column) {
+        std::uint64_t word = column == 0 ? 8ULL << 60 : column == 1 ? 1ULL << 63 : 0;
+        for (unsigned row = 0; row < 3; ++row) {
+            const auto component = lanes[row];
+            const auto value = column == 3 ? (offset[component] + 2) * 256
+                : (columns[lanes[column]][component] - offset[component]) * 65536;
+            word |= encode(value) << (20 * row);
+        }
+        write_le(config, 0xf0 + column * 8, word);
+    }
+}
+
 static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
                                      Pixel420 source_format, Pixel420 destination_format,
                                      std::optional<VicRect> source_region = std::nullopt,
@@ -218,6 +259,8 @@ static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
     write_le(config, 0xd0, surface_geometry(format(source_format) | (2U << 19), source.width, source.height));
     write_le(config, 0xd8, plane_geometry(source.stride, source.height,
              source.stride / 2, source.height / 2));
+    if (transform.color)
+        write_color_matrix(config, *transform.color);
     return config;
 }
 
