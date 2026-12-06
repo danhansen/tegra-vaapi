@@ -1,4 +1,5 @@
 #include "nvenc_hevc.hpp"
+#include "nvenc_hevc_references.hpp"
 #include "rbsp.hpp"
 
 #include <algorithm>
@@ -121,16 +122,16 @@ void profile_tier_level(Rbsp &out, unsigned profile, unsigned level, unsigned de
     out.bits(level, 8);
 }
 
-void ordering(Rbsp &out)
+void ordering(Rbsp &out, unsigned reorder_frames)
 {
     out.bit(true); // Sub-layer ordering information.
     out.ue(4);    // Decode picture buffer minus one.
-    out.ue(0);    // No reordering.
+    out.ue(reorder_frames);
     out.ue(0);    // Unspecified maximum latency.
 }
 
 std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsigned height, unsigned level,
-                                      unsigned time_scale, unsigned tick)
+                                      unsigned time_scale, unsigned tick, unsigned reorder_frames)
 {
     const auto depth_offset = layout.depth_offset();
     const auto profile = layout.full_chroma() ? 4U : depth_offset ? 2U : 1U;
@@ -142,7 +143,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     vps.bit(true);
     vps.bits(0xffff, 16);
     profile_tier_level(vps, profile, level, depth_offset);
-    ordering(vps);
+    ordering(vps, reorder_frames);
     vps.bits(0, 6); // Maximum layer ID.
     vps.ue(0);     // One layer set.
     vps.bits(0, 2); // Timing and extension absent.
@@ -170,7 +171,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     sps.ue(depth_offset);
     sps.ue(depth_offset);
     sps.ue(4); // Eight POC bits.
-    ordering(sps);
+    ordering(sps, reorder_frames);
     sps.ue(0); // 8×8 minimum CU.
     sps.ue(2); // 32×32 maximum CU.
     sps.ue(0); // 4×4 minimum transform.
@@ -268,9 +269,13 @@ void setup_rate(std::byte *data, const Layout &layout, const NvencRateControl &r
     put(data, 0xb4, per_picture(rate.peak_bps));
 }
 
-void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsigned qp, unsigned frame,
+void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsigned qp, unsigned poc, unsigned type,
+                   const std::optional<NvencHevcReference> &past,
+                   const std::optional<NvencHevcReference> &future,
                    const std::optional<NvencRateControl> &rate)
 {
+    const bool predicted = type != 3;
+    const bool bidirectional = type == 1;
     std::fill_n(data, size, std::byte{0});
     put(data, 0, 0xc5b70006);
     for (const unsigned offset : {0x04, 0x24, 0x44}) {
@@ -298,36 +303,32 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
     put(data, 0xb4, 10416 / layout.ctbs);
     if (rate)
         setup_rate(data, layout, *rate);
-    std::fill_n(data + 0xd4, 16, std::byte{0xfe}); // No L0 or L1 entries.
-    std::fill_n(data + 0xe4, 144, std::byte{0xff}); // Unused temporal distances and scales.
+    const auto refs = pack_nvenc_hevc_references(poc, past, future);
+    std::copy(refs.temporal.begin(), refs.temporal.end(), data + 0xd4);
     put(data, 0x17c, layout.ctbs);
-    put(data, 0x184, 2 | (frame << 16)); // Picture output and POC LSB.
+    put(data, 0x184, 2 | (poc << 16)); // Picture output and POC LSB.
     put(data, 0x18c, 0x400);
     put(data, 0x190, 0xe00);
     put(data, 0x194, 0xc00);
     put(data, 0x198, 0xd00);
     put(data, 0x19c, layout.history);
     put(data, 0x1a0, layout.capacity);
-    put(data, 0x1a8, (frame ? 0x00ffc0a4 : 0x00ffc0a7) | (ceil_log2(layout.ctbs) << 8));
+    put(data, 0x1a8, (0x00ffc0a0 | type | (bidirectional ? 0 : 4)) | (ceil_log2(layout.ctbs) << 8));
     put(data, 0x1b0, 128); // Slice status follows HEVC picture status.
-    put(data, 0x1bc, frame ? 0x100100 : 0x101301); // TRAIL_R or IDR_W_RADL, layer zero.
+    put(data, 0x1bc, bidirectional ? 0x100000 : predicted ? 0x100100 : 0x101301); // VCL NAL type, layer zero.
     put(data, 0x2b0, 0xf00);
     put(data, 0x2c8, 8);
-    std::fill_n(data + 0x2cc, 16, std::byte{0xff}); // Unused POC-entry map.
+    std::copy(refs.relocation_indices.begin(), refs.relocation_indices.end(), data + 0x2cc);
     put(data, 0x400, layout.ctbs | (qp << 19));
-    put(data, 0x404, frame ? 0x18cc0300 : 0x18cc0304);
-    if (frame) {
-        data[0xd4] = std::byte{0}; // One reference in L0 slot zero.
-        data[0xe4] = std::byte{1}; // One picture of temporal distance.
-        std::fill_n(data + 0xf4, 16, std::byte{0});
-        put(data, 0xf4, 256); // Unity temporal scaling for the single reference.
-        put(data, 0x174, 0xfefefefe);
-        put(data, 0x178, 0xfefefefe);
-        put(data, 0x1c8, 1); // One negative POC delta, minus one encoded as zero.
-        put(data, 0x1ec, 1); // Previous picture is used by the current one.
-        put(data, 0x288, 1); // NumPocTotalCurr.
-        data[0x2cc] = std::byte{0};
-        put(data, 0x2dc, 1);
+    put(data, 0x404, 0x18cc0300 | (bidirectional ? 2U : predicted ? 0U : 4U));
+    if (predicted) {
+        put(data, 0x1c8, bidirectional ? 0x00010001 : 1);
+        put(data, 0x1cc, refs.negative_delta_minus1);
+        put(data, 0x1ec, 1 | (refs.positive_delta_minus1 << 16));
+        if (bidirectional)
+            put(data, 0x20c, 1U << 16); // The positive anchor is used by this picture.
+        put(data, 0x288, bidirectional ? 2 : 1); // NumPocTotalCurr.
+        put(data, 0x2dc, bidirectional ? 0x201 : 1);
         put(data, 0x40c, 1); // Override the PPS default to one active reference.
     }
 
@@ -382,6 +383,58 @@ void NvencHevcSurface::detile(Vic42 &vic, std::shared_ptr<GemBuffer> destination
     vic.detile_444(luma_, chroma_, layout_444(), std::move(destination), destination_layout, source_region);
 }
 
+NvencHevcReferenceControls pack_nvenc_hevc_references(unsigned poc,
+    std::optional<NvencHevcReference> past, std::optional<NvencHevcReference> future)
+{
+    if (poc > 255 || (past && (past->picture_slot >= 16 || past->poc >= poc || poc - past->poc > 127)) ||
+        (future && (!past || future->picture_slot >= 16 || future->picture_slot == past->picture_slot ||
+                    future->poc > 255 || future->poc <= poc || future->poc - poc > 127)))
+        throw std::invalid_argument("invalid HEVC short-term references");
+
+    NvencHevcReferenceControls controls{};
+    auto &block = controls.temporal;
+    std::fill_n(block.begin(), 16, std::byte{0xfe});
+    std::fill_n(block.begin() + 16, 144, std::byte{0xff});
+    controls.relocation_indices.fill(std::byte{0xff});
+    if (!past)
+        return controls;
+
+    const int before = poc - past->poc;
+    const int after = future ? future->poc - poc : 0;
+    // Reference identifiers survive across jobs. The gather binds their
+    // planes in ascending slot order, compacted to this job's references.
+    const unsigned past_relocation = future && past->picture_slot > future->picture_slot ? 1 : 0;
+    block[0] = static_cast<std::byte>(past->picture_slot << 1);
+    block[0x10] = static_cast<std::byte>(before);
+    controls.relocation_indices[0] = static_cast<std::byte>(past_relocation);
+    controls.negative_delta_minus1 = before - 1;
+    std::array<int, 2> distance{};
+    distance[past_relocation] = before;
+    if (future) {
+        block[8] = static_cast<std::byte>(future->picture_slot << 1);
+        block[0x18] = static_cast<std::byte>(256 - after);
+        controls.relocation_indices[8] = static_cast<std::byte>(1 - past_relocation);
+        controls.positive_delta_minus1 = after - 1;
+        distance[1 - past_relocation] = -after;
+    }
+
+    const unsigned count = future ? 2 : 1;
+    std::fill_n(block.begin() + 0x20, 16 * count, std::byte{0});
+    // Firmware indexes both matrix axes by compact relocation, after list lookup.
+    for (unsigned from = 0; from < count; ++from) {
+        for (unsigned to = 0; to < count; ++to) {
+            const unsigned offset = 0x20 + 16 * from + 2 * to;
+            const auto scale = static_cast<std::uint16_t>(256 * distance[to] / distance[from]);
+            block[offset] = static_cast<std::byte>(scale & 0xff);
+            block[offset + 1] = static_cast<std::byte>(scale >> 8);
+        }
+    }
+    std::fill_n(block.begin() + 0xa0, 8, std::byte{0xfe});
+    if (future)
+        block[0xa0] = std::byte{0};
+    return controls;
+}
+
 struct NvencHevc::Workspace {
     struct Reconstruction {
         Buffer y, uv;
@@ -397,14 +450,16 @@ struct NvencHevc::Workspace {
 
     const Layout layout;
     Buffer setup, status, packet, history, rate, input;
-    std::array<std::unique_ptr<Reconstruction>, 2> recon;
+    std::array<std::unique_ptr<Reconstruction>, 3> recon;
     // A client can retain a reconstruction after it leaves the prediction chain.
     // Keep a few mapped pairs so subsequent pictures can reuse them after release.
     std::array<std::unique_ptr<Reconstruction>, 3> retired;
     unsigned next_retired = 0;
     std::unique_ptr<Reconstruction> pending;
     std::array<std::unique_ptr<Buffer>, 2> me;
-    unsigned frame = 0;
+    unsigned anchor_poc = 0, anchor_slot = 0, output_slot = 0, next_me_slot = 1, last_b_poc = 0;
+    std::optional<unsigned> previous_anchor_poc;
+    bool reordered = false;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
               Layout selected)
@@ -416,7 +471,7 @@ struct NvencHevc::Workspace {
                     Nv12Layout{layout.width, layout.height, align(layout.y_stride(), 256)}.size()), read)
     {}
 
-    const Reconstruction &latest() const { return *recon[frame & 1]; }
+    const Reconstruction &latest() const { return *recon[output_slot]; }
 };
 
 bool NvencHevc::valid_extent(unsigned width, unsigned height, bool full_chroma)
@@ -548,21 +603,32 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
 }
 
 NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
-                                     const std::optional<NvencRateControl> &rate, bool reset_rate, unsigned frame_rate)
+                                     const std::optional<NvencRateControl> &rate, bool reset_rate, unsigned frame_rate,
+                                     std::optional<unsigned> display_order)
 {
-    return encode(vic, std::move(source), qp, false, rate, reset_rate, frame_rate);
+    return encode(vic, std::move(source), qp, PictureType::idr, rate, reset_rate, frame_rate, display_order);
 }
 
 NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
-                                     const std::optional<NvencRateControl> &rate, bool reset_rate)
+                                     const std::optional<NvencRateControl> &rate, bool reset_rate,
+                                     std::optional<unsigned> display_order)
 {
-    return encode(vic, std::move(source), qp, true, rate, reset_rate, 0);
+    return encode(vic, std::move(source), qp, PictureType::p, rate, reset_rate, 0, display_order);
+}
+
+NvencHevcResult NvencHevc::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, unsigned display_order)
+{
+    return encode(vic, std::move(source), qp, PictureType::b, std::nullopt, false, 0, display_order);
 }
 
 NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                        unsigned qp, bool predicted,
-                               const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate)
+                                        unsigned qp, PictureType type,
+                               const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
+                               std::optional<unsigned> display_order)
 {
+    const bool predicted = type != PictureType::idr;
+    const bool bidirectional = type == PictureType::b;
+    const bool reordered = display_order.has_value();
     if (qp > 51)
         throw std::invalid_argument("invalid HEVC constant QP");
     std::lock_guard lock(mutex_);
@@ -571,10 +637,22 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw std::logic_error("HEVC encoder requires a new session after a failed submission");
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("HEVC encoder picture index exhausted");
-    if (predicted && (!index_ || work.frame == 255 || work.latest().poisoned()))
-        throw std::invalid_argument("HEVC P picture needs a current IDR prediction chain");
-    const unsigned frame = predicted ? work.frame + 1 : 0;
-    const unsigned target = frame & 1;
+    if (reordered && (update || rate_ || width_ != 320 || height_ != 240 || work.layout.full_chroma() ||
+                      *display_order > 255 || (!predicted && *display_order)))
+        throw std::invalid_argument("unsupported reordered HEVC picture configuration");
+    if (predicted && (!index_ || work.anchor_poc == 255 || work.reordered != reordered ||
+                      work.recon[work.anchor_slot]->poisoned()))
+        throw std::invalid_argument("HEVC inter picture needs an active IDR prediction chain");
+
+    const unsigned poc = display_order.value_or(predicted ? work.anchor_poc + 1 : 0);
+    const unsigned previous_slot = (work.anchor_slot + 2) % 3;
+    const unsigned target = !predicted ? 0 : reordered ? (work.anchor_slot + 1) % 3 : work.anchor_slot ^ 1U;
+    if (bidirectional && (!work.previous_anchor_poc || poc <= *work.previous_anchor_poc ||
+                          poc >= work.anchor_poc || poc <= work.last_b_poc ||
+                          work.recon[previous_slot]->poisoned()))
+        throw std::invalid_argument("HEVC B picture requires past and future anchors");
+    if (predicted && !bidirectional && (poc <= work.anchor_poc || poc - work.anchor_poc > 3))
+        throw std::invalid_argument("HEVC P picture must advance display order");
     const auto &layout = work.layout;
     if (update) {
         update->validate(256);
@@ -595,12 +673,18 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
             replacement = std::make_unique<Workspace::Reconstruction>(device_, channel_, layout);
     }
     auto &recon = replacement ? *replacement : *slot;
-    const auto *reference = predicted ? &work.latest() : nullptr;
+    std::optional<NvencHevcReference> past, future;
+    if (bidirectional) {
+        past = NvencHevcReference{previous_slot, *work.previous_anchor_poc};
+        future = NvencHevcReference{work.anchor_slot, work.anchor_poc};
+    } else if (predicted) {
+        past = NvencHevcReference{reordered ? work.anchor_slot : 0, work.anchor_poc};
+    }
     if (predicted) {
         for (auto &me : work.me)
             if (!me)
                 me = std::make_unique<Buffer>(device_, channel_, layout.me, rw);
-        if (frame == 1) {
+        if (work.anchor_poc == 0) {
             const auto initial = work.me[0]->backing->map_cpu();
             std::fill_n(initial.data(), layout.me, std::byte{0});
         }
@@ -610,7 +694,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         const unsigned scale = frame_rate ? frame_rate & 0xffffU : rate ? rate->fps_256 : 0;
         const unsigned tick = frame_rate ? std::max(1U, frame_rate >> 16) : 256U;
         const unsigned divisor = std::gcd(scale, tick);
-        result = parameter_sets(layout, width_, height_, level_, scale / divisor, tick / divisor);
+        result = parameter_sets(layout, width_, height_, level_, scale / divisor, tick / divisor, reordered ? 2 : 0);
     }
     if (layout.full_chroma()) {
         vic.tile_444(std::move(source), source_layout_444(), work.input.backing, layout.tiled_444(false));
@@ -625,19 +709,28 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     }
     {
         const auto mapped = work.setup.backing->map_cpu();
-        setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, frame, rate);
+        setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, poc,
+                      static_cast<unsigned>(type), past, future, rate);
         const auto status = work.status.backing->map_cpu();
         std::fill_n(status.data(), 144, std::byte{0});
     }
     auto input_use = work.input.backing->access_.reserve();
     auto y_use = recon.y.backing->access_.reserve();
     auto uv_use = recon.uv.backing->access_.reserve();
-    std::optional<BackingAccess::Reservation> reference_y, reference_uv;
-    if (reference) {
-        reference_y.emplace(reference->y.backing->access_.reserve());
-        reference_uv.emplace(reference->uv.backing->access_.reserve());
+    std::array<const Workspace::Reconstruction *, 2> references{};
+    if (bidirectional) {
+        references = {work.recon[previous_slot].get(), work.recon[work.anchor_slot].get()};
+        if (previous_slot > work.anchor_slot)
+            std::swap(references[0], references[1]);
+    } else if (predicted) {
+        references[0] = work.recon[work.anchor_slot].get();
     }
-    Gather gather(predicted ? 56 : 44);
+    std::array<std::optional<BackingAccess::Reservation>, 2> reference_y, reference_uv;
+    for (unsigned i = 0; i < references.size() && references[i]; ++i) {
+        reference_y[i].emplace(references[i]->y.backing->access_.reserve());
+        reference_uv[i].emplace(references[i]->uv.backing->access_.reserve());
+    }
+    Gather gather(bidirectional ? 64 : predicted ? 56 : 44);
     // RC mode, output reconstruction, slice status and timer.
     method(gather, 0x700, 0x1903 | (rate ? static_cast<unsigned>(rate->mode) << 24 : 0U));
     method(gather, 0x704, index_);
@@ -651,11 +744,13 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto uv = work.input.map.range(layout.y_bytes, layout.input_uv_bytes);
     bind(gather, 0x740, uv, sector);
     bind(gather, 0x744, uv, sector);
-    if (reference) {
-        bind(gather, 0x738, work.me[1 - target]->range());
-        bind(gather, 0x73c, work.me[target]->range());
-        bind(gather, 0x400, reference->y.range(), sector);
-        bind(gather, 0x440, reference->uv.range(), sector);
+    if (predicted) {
+        bind(gather, 0x738, work.me[work.next_me_slot ^ 1U]->range());
+        bind(gather, 0x73c, work.me[work.next_me_slot]->range());
+        for (unsigned i = 0; i < references.size() && references[i]; ++i) {
+            bind(gather, 0x400 + i * 4, references[i]->y.range(), sector);
+            bind(gather, 0x440 + i * 4, references[i]->uv.range(), sector);
+        }
     }
     bind(gather, 0x730, recon.y.range(), sector);
     bind(gather, 0x74c, recon.uv.range(), sector);
@@ -689,9 +784,9 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         input_use.poison();
         y_use.poison();
         uv_use.poison();
-        if (reference_y) {
-            reference_y->poison();
-            reference_uv->poison();
+        for (unsigned i = 0; i < references.size() && references[i]; ++i) {
+            reference_y[i]->poison();
+            reference_uv[i]->poison();
         }
         throw;
     }
@@ -706,7 +801,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const std::uint64_t inter_cells = 16ULL * word(report.data(), 44) + 4ULL * word(report.data(), 52) +
                                      word(report.data(), 60);
     if (word(report.data(), 0) != index_ || (status_word != 0 && status_word != 2) ||
-        word(report.data(), 16) != (predicted ? 0x10000U : 0x10003U) || word(report.data(), 32) ||
+        word(report.data(), 16) != (0x10000U | static_cast<unsigned>(type)) || word(report.data(), 32) ||
         bits % 8 || bytes < 6 || bytes > layout.capacity || average_qp > 51 ||
         coded_cells + inter_cells != 16ULL * layout.ctbs || (!predicted && inter_cells))
         throw std::runtime_error("invalid HEVC picture status " + std::to_string(status_word) +
@@ -716,7 +811,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto *data = reinterpret_cast<const unsigned char *>(payload.data());
     const auto prefix = data[2] == 1 ? 3U : 4U;
     if (data[0] || data[1] || (prefix == 4 && (data[2] || data[3] != 1)) ||
-        bytes <= prefix + 2 || data[prefix] != ((predicted ? 1U : 19U) << 1) || data[prefix + 1] != 1)
+        bytes <= prefix + 2 || data[prefix] != ((bidirectional ? 0U : predicted ? 1U : 19U) << 1) || data[prefix + 1] != 1)
         throw std::runtime_error("HEVC NVENC output is missing the requested picture NAL unit");
 
     // Commit prediction state only after the caller's access unit is ready.
@@ -737,7 +832,17 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         slot = std::move(work.pending);
     }
     ++index_;
-    work.frame = frame;
+    work.output_slot = target;
+    work.next_me_slot = predicted ? work.next_me_slot ^ 1U : 1U;
+    if (bidirectional) {
+        work.last_b_poc = poc;
+    } else {
+        work.previous_anchor_poc = reordered && predicted ? std::optional{work.anchor_poc} : std::nullopt;
+        work.anchor_slot = target;
+        work.anchor_poc = poc;
+        work.reordered = reordered;
+        work.last_b_poc = 0;
+    }
     rate_ = rate;
     failed_ = false;
     return {std::move(result), coded_cells, inter_cells, average_qp, std::move(published)};

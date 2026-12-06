@@ -51,8 +51,8 @@ struct NvencHevcResult {
     std::shared_ptr<const NvencHevcSurface> reconstruction;
 };
 
-// Direct progressive HEVC Main, Main10 and 4:4:4 encoder with one L0 reference. Source surfaces cover the
-// coded rectangle, including right and bottom padding.
+// Direct progressive HEVC encoder. Source surfaces cover the coded rectangle,
+// including right and bottom padding.
 class NvencHevc {
 public:
     NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, NvencHevcFormat format,
@@ -67,19 +67,24 @@ public:
     static bool valid_level(unsigned level, unsigned width, unsigned height, unsigned frame_rate = 0);
     Nv12Layout source_layout() const;
     Linear444 source_layout_444() const;
+    // Set display_order on every picture of a reordered GOP, starting with zero at IDR.
     NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
-                               unsigned frame_rate = 0);
+                               unsigned frame_rate = 0, std::optional<unsigned> display_order = std::nullopt);
     NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
-                               const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false);
+                               const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
+                               std::optional<unsigned> display_order = std::nullopt);
+    NvencHevcResult encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, unsigned display_order);
     // Snapshot the most recent native reconstruction for format qualification.
     NvencHevcReconstruction snapshot_reconstruction();
     std::vector<std::byte> download_reconstruction(Vic42 &vic,
         std::shared_ptr<const NvencHevcSurface> retained = {});
 
 private:
-    NvencHevcResult encode(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, bool predicted,
-                           const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate);
+    enum class PictureType : unsigned { p = 0, b = 1, idr = 3 };
+    NvencHevcResult encode(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, PictureType type,
+                           const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
+                           std::optional<unsigned> display_order);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;

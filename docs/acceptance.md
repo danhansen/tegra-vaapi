@@ -640,6 +640,14 @@ The reference and test both use 24-picture GOPs. The gate checks
 pictures. It checks the configured VBR initial fullness and the
 computed minimum buffer level separately from NVIDIA's defaults.
 
+For native HEVC Main and Main10 B pictures, use
+`tools/check-nvenc-hevc-ip PROBE OBSERVER SOFTWARE_FFMPEG OUT --b`.
+The gate blocks submission first. It then verifies both
+320×240 CQP formats with two eight-picture GOPs, including
+explicit negative and positive references, disposable B NAL
+units, the moving input marker, byte-exact display-order
+reconstruction, and independent playback from the second IDR.
+
 For H.264 4K encode, check the full-size High and cropped Main
 NVIDIA traces before running `tools/check-nvenc-h264-uhd`.
 The optional `--guard-only` mode verifies that both direct and VA

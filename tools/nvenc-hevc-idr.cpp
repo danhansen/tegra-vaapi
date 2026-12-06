@@ -58,7 +58,7 @@ void fill_444(tegra::GemBuffer &source, tegra::Linear444 layout, unsigned frame)
 int main(int argc, char **argv)
 {
     if (argc < 7 || (argc > 11 && argc != 17)) {
-        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10|nv24|p410} QP [RECONSTRUCTION_PREFIX [FRAME_COUNT [GOP [--retain]]]]\n"
+        std::fprintf(stderr, "usage: %s DRM_NODE OUTPUT WIDTH HEIGHT {8|10|nv24|p410} QP [RECONSTRUCTION_PREFIX [FRAME_COUNT [GOP [--retain|--b]]]]\n"
                      "       Replace --retain with --rate-control cbr|vbr TARGET PEAK VBV FPS INPUT for raw 4:2:0.\n", argv[0]);
         return 2;
     }
@@ -68,9 +68,10 @@ int main(int argc, char **argv)
         if (!(soc >> id) || id != 25)
             throw std::runtime_error("this probe requires Tegra194");
         const bool inspect_reconstruction = argc >= 8;
-        const bool check_lifetime = argc == 11;
+        const bool check_lifetime = argc == 11 && std::string_view(argv[10]) == "--retain";
+        const bool reordered = argc == 11 && std::string_view(argv[10]) == "--b";
         const bool rate_control = argc == 17;
-        if (check_lifetime && std::string_view(argv[10]) != "--retain")
+        if (argc == 11 && !check_lifetime && !reordered)
             throw std::invalid_argument("unknown reconstruction lifetime option");
         const auto frames = argc >= 9 ? number(argv[8]) : 1U;
         const auto gop = argc >= 10 ? number(argv[9]) : frames;
@@ -83,6 +84,8 @@ int main(int argc, char **argv)
         const auto qp = number(argv[6]);
         if (depth != 8 && depth != 10)
             throw std::invalid_argument("bit depth must be 8 or 10");
+        if (reordered && (gop != 8 || frames % gop || full_chroma))
+            throw std::invalid_argument("HEVC B-picture probe needs complete eight-picture 4:2:0 GOPs");
         if (full_chroma && check_lifetime)
             throw std::invalid_argument("retained 4:4:4 readback is not implemented in this probe");
         std::optional<tegra::NvencRateControl> rate;
@@ -115,7 +118,12 @@ int main(int argc, char **argv)
             linear.open(std::string(argv[7]) + ".linear", std::ios::binary);
         if (!coded || (inspect_reconstruction && !linear))
             throw std::runtime_error("could not open probe output");
+        constexpr std::array order{0U, 3U, 1U, 2U, 6U, 4U, 5U, 7U};
         for (unsigned frame = 0; frame < frames; ++frame) {
+            const unsigned position = frame % gop;
+            const unsigned display_frame = reordered ? frame - position + order[position] : frame;
+            const auto display_order = reordered ? std::optional{order[position]} : std::nullopt;
+            const bool b = reordered && (position == 2 || position == 3 || position == 5 || position == 6);
             if (rate) {
                 auto pixels = source->map_cpu();
                 const unsigned row_bytes = width * (depth == 10 ? 2 : 1);
@@ -141,7 +149,7 @@ int main(int argc, char **argv)
                         unsigned value = depth == 10 ? base + quadrant : base / 4 + 8 * quadrant;
                         if (inspect_reconstruction) {
                             const auto y = chroma ? 2 * (row - layout.height) : row;
-                            const auto moving_edge = 24 + frame % 16 * 3;
+                            const auto moving_edge = 24 + display_frame % 16 * 3;
                             const bool marker = x >= moving_edge && x < moving_edge + 40 && y >= 30 && y < 70;
                             const auto pattern = (x / (chroma ? 2U : 1U)) * (23U + row % 11) +
                                                  row * (13U + x % 7) + base +
@@ -174,15 +182,20 @@ int main(int argc, char **argv)
                     throw std::runtime_error("undersized HEVC input was accepted");
             }
             const auto picture_qp = rate ? (idr ? 25U : 28U) : qp;
-            const auto picture = idr ? encoder->encode_idr(vic, source, picture_qp) : encoder->encode_p(vic, source, picture_qp);
+            const auto picture = idr ? encoder->encode_idr(vic, source, picture_qp, {}, false, 0, display_order)
+                : b ? encoder->encode_b(vic, source, picture_qp, *display_order)
+                    : encoder->encode_p(vic, source, picture_qp, {}, false, display_order);
             write_bytes(coded, picture.packet);
             if (check_lifetime && frame < 4)
                 retained.push_back(picture.reconstruction);
-            if (inspect_reconstruction)
+            if (inspect_reconstruction) {
+                if (reordered)
+                    linear.seekp(std::streamoff(display_frame) * width * height * 3 / 2 * (depth == 10 ? 2 : 1));
                 write_bytes(linear, encoder->download_reconstruction(vic, picture.reconstruction));
+            }
             std::printf("wrote %zu bytes for %u-bit %ux%u HEVC %s at requested QP %u, average QP %u"
                         " intra_cells=%" PRIu64 " inter_cells=%" PRIu64 "\n",
-                        picture.packet.size(), depth, width, height, idr ? "IDR" : "P", picture_qp, picture.average_qp,
+                        picture.packet.size(), depth, width, height, idr ? "IDR" : b ? "B" : "P", picture_qp, picture.average_qp,
                         picture.intra_cells, picture.inter_cells);
         }
         if (inspect_reconstruction) {

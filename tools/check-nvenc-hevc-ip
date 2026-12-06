@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+reordered=0
+if [[ ${!#} == --b ]]; then
+    reordered=1
+    set -- "${@:1:$#-1}"
+fi
 if [[ $# != 4 && $# != 6 ]]; then
-    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR [SIZE DEPTH]\n' "$0" >&2
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR [SIZE DEPTH] [--b]\n' "$0" >&2
     exit 2
 fi
 probe=$(realpath -- "$1")
@@ -20,6 +25,10 @@ if [[ $# == 6 ]]; then
     sizes=("$5")
     depths=("$6")
 fi
+if (( reordered )); then
+    if [[ $# == 6 && $5 != 320x240 ]]; then exit 2; fi
+    sizes=(320x240)
+fi
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HEVC_SETUP TEGRA_DRM_NVENC_SETUP
@@ -35,6 +44,11 @@ for size in "${sizes[@]}"; do
     height=${size#*x}
     gop=6
     if [[ $size == 854x480 ]]; then gop=5; fi
+    probe_options=()
+    if (( reordered )); then
+        gop=8
+        probe_options=(--b)
+    fi
     frames=$((2 * gop))
     for depth in "${depths[@]}"; do
         name="$out/$size-$depth"
@@ -45,33 +59,52 @@ for size in "${sizes[@]}"; do
             frame_bytes=$((frame_bytes * 2))
         fi
         rg 'MemAvailable|CmaFree' /proc/meminfo > "$name.meminfo"
+        if (( reordered )); then
+            if timeout -k 2 25 python3 -I -B "$tools/block-tegra-submits.py" env LD_PRELOAD="$observer" \
+                TEGRA_DRM_TRACE="$name.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+                "$probe" "$node" "$name.guard.hevc" "$width" "$height" "$depth" 17 "$name.guard" \
+                "$frames" "$gop" "${probe_options[@]}" > "$name.guard.log" 2>&1; then exit 1; fi
+            grep -q 'submit.return .*blocked=1' "$name.guard.drm"
+            test "$("$tools/count-engine-submits" 0x21 "$name.guard.drm")" -eq 0
+        fi
+        cursor=$(journalctl -k -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        rc=0
         timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
-            "$probe" "$node" "$name.hevc" "$width" "$height" "$depth" 17 "$name" "$frames" "$gop" \
-            > "$name.probe.log" 2>&1 || { cat "$name.probe.log" >&2; exit 1; }
+            "$probe" "$node" "$name.hevc" "$width" "$height" "$depth" 17 "$name" "$frames" "$gop" "${probe_options[@]}" \
+            > "$name.probe.log" 2>&1 || rc=$?
+        journalctl -k --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+        if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
+            cat "$name.kernel.log" >&2
+            exit 1
+        fi
+        if (( rc )); then cat "$name.probe.log" >&2; exit "$rc"; fi
         "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
             -pix_fmt "$format" -f rawvideo "$name.software"
         ffmpeg -nostdin -hide_banner -v info -xerror -i "$name.hevc" -c copy -bsf:v trace_headers \
             -f null - > "$name.headers.log" 2>&1
         test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
         test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$((2 * frames))"
-        test "$(grep -Ec 'HEVC P .* inter_cells=[1-9][0-9]*$' "$name.probe.log")" -eq "$((frames - 2))"
+        test "$(grep -Ec 'HEVC [PB] .* inter_cells=[1-9][0-9]*$' "$name.probe.log")" -eq "$((frames - 2))"
         test "$(wc -c < "$name.linear")" -eq "$((frame_bytes * frames))"
         cmp "$name.linear" "$name.software"
 
-        python3 - "$name" "$width" "$depth" "$gop" "$frame_bytes" <<'PY'
+        python3 - "$name" "$width" "$depth" "$gop" "$frame_bytes" "$reordered" <<'PY'
 from pathlib import Path
 import re
 from struct import unpack_from
 import sys
 
 base = Path(sys.argv[1])
-width, depth, length, frame_bytes = map(int, sys.argv[2:])
+width, depth, length, frame_bytes, reordered = map(int, sys.argv[2:])
 frames = 2 * length
 inter = frames - 2
 data = base.with_suffix(".hevc").read_bytes()
 prefixes = list(re.finditer(rb"\x00\x00\x00?\x01", data))
 nal_types = [(data[p.end()] >> 1) & 63 for p in prefixes]
-gop = [32, 33, 34, 19] + [1] * (length - 1)
+pocs = [3, 1, 2, 6, 4, 5, 7] if reordered else list(range(1, length))
+inter_types = [1, 0, 0, 1, 0, 0, 1] if reordered else [1] * (length - 1)
+gop = [32, 33, 34, 19] + inter_types
 if nal_types != gop * 2:
     raise SystemExit(f"{base}: unexpected HEVC NAL order {nal_types}")
 Path(f"{base}.second.hevc").write_bytes(data[prefixes[len(gop)].start():])
@@ -81,13 +114,15 @@ slices = [packet.split("Slice Segment Header", 1)[1] for packet in headers.split
 if len(slices) != frames:
     raise SystemExit(f"{base}: expected {frames} slice headers")
 fields = {
-    "slice_type": ([2] + [1] * (length - 1)) * 2,
-    "slice_pic_order_cnt_lsb": list(range(1, length)) * 2,
+    "slice_type": ([2] + inter_types) * 2,
+    "slice_pic_order_cnt_lsb": pocs * 2,
     "num_ref_idx_l0_active_minus1": [0] * inter,
     "short_term_ref_pic_set_sps_flag": [0] * inter,
     "num_negative_pics": [1] * inter,
-    "num_positive_pics": [0] * inter,
-    "delta_poc_s0_minus1[0]": [0] * inter,
+    "num_positive_pics": [int(i == 0) for i in inter_types] * 2,
+    "delta_poc_s0_minus1[0]": ([2, 0, 1, 2, 0, 1, 0] if reordered else [0] * (length - 1)) * 2,
+    "delta_poc_s1_minus1[0]": [1, 0, 1, 0] * 2 if reordered else [],
+    "used_by_curr_pic_s1_flag[0]": [1] * 8 if reordered else [],
     "used_by_curr_pic_s0_flag[0]": [1] * inter,
     "slice_qp_delta": [-9] * frames,
 }

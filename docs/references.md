@@ -2731,7 +2731,28 @@ delta. The first negative and positive delta-minus-one
 entries are at 0x1cc and 0x1ee, with the used masks at 0x1ec
 and 0x20e. Both anchor planes are bound to prior reconstructions.
 The HEVC B gathers use alternating ME buffers and omit the
-H.264 COLOC methods. Codec-specific temporal scaling and the
-relationship between HEVC list descriptors and surface relocation
-slots still need to be derived before independent submission.
+H.264 COLOC methods.
 [NVIDIA NVENC firmware ABI](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvenc_drv.h)
+
+The further reference audit checked 52 SDK inter-picture
+blocks. L0 and L1 use logical identifiers from a three-slot
+anchor rotation. Gather relocations are compacted in ascending
+logical slot order. The byte array at 0x2cc translates each
+list entry to the compact relocation slot. Both axes of the
+temporal matrix use that order. Row A, column B holds 256
+times distance B divided by distance A, truncated toward
+zero. Wait and status evidence establishes that a disposable
+B picture does not replace either anchor.
+
+The native driver now applies the same packing. CQP at 320×240
+passed in Main and Main10 with picture order
+0,3,1,2,6,4,5,7 within each of two GOPs. The evidence is in
+`hevc-b-direct-20261206/qualified/`. Each run has eight
+disposable B pictures, byte-exact software comparison for all
+sixteen reconstructions in display order, and independent
+playback from the second IDR. Both depths pass with the
+kernel submit guard before live execution and report no new
+media faults. All 22 host tests pass. The six I/P controls
+through 1920×1080 match the previous bitstreams byte for byte.
+VA-API B-picture inputs and HEVC B-picture
+bitrate control still need implementation and qualification.
