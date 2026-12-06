@@ -15,7 +15,9 @@ case "$size" in
     3840x2160) source_frames=16; loops=14 ;;
     *) exit 2 ;;
 esac
-if [[ $codec == h264 && $size != 320x240 ]]; then exit 2; fi
+if [[ $codec == h264 && $size != 320x240 && $size != 3840x2160 ]]; then exit 2; fi
+level=()
+if [[ $codec == h264 && $size == 3840x2160 ]]; then level=(-level:v 5.2); fi
 case "$codec" in
     h264) encoder=h264_nvmpi; format=nv12; extension=h264; profile=(-profile main) ;;
     hevc) encoder=hevc_nvmpi; format=nv12; extension=hevc; profile=() ;;
@@ -100,7 +102,7 @@ while read -r name mode bitrate peak buffer fps; do
         /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 TEGRA_DRM_NVENC_RC=1 \
         TEGRA_DRM_TRACE=/out/vendor.drm.log /usr/bin/jetson-ffmpeg -nostdin -hide_banner -v verbose -xerror \
         -f rawvideo -pix_fmt "$format" -video_size "$size" -framerate "$fps" -stream_loop "$loops" -i /input.raw \
-        -an -frames:v "$frames" -c:v "$encoder" "${profile[@]}" -rc "$mode" -g 24 -bf 0 -b:v "$bitrate" \
+        -an -frames:v "$frames" -c:v "$encoder" "${profile[@]}" "${level[@]}" -rc "$mode" -g 24 -bf 0 -b:v "$bitrate" \
         -maxrate:v "$peak" -bufsize:v "$buffer" -f "$extension" "/out/video.$extension" > "$run/vendor.log" 2>&1 || result=$?
     journalctl -k --after-cursor "$cursor" --no-pager > "$run/kernel.log"
     if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then
@@ -111,7 +113,7 @@ while read -r name mode bitrate peak buffer fps; do
         tail -20 "$run/vendor.log" >&2
         exit "$result"
     fi
-    if [[ $codec == h264 ]]; then
+    if [[ $codec == h264 && $size != 3840x2160 ]]; then
         ffprobe -v error -select_streams v -show_entries frame=pkt_size,pict_type,key_frame -of csv=p=0 \
             "$run/video.$extension" > "$run/pictures.csv"
     else

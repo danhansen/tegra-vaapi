@@ -2453,3 +2453,29 @@ stream using CQP 22 and Level 4.2, with 16 NVDEC, 32 VIC and
 16 NVENC jobs and 16 frames decoded by software. The existing
 geometry and crop, MBAFF, PAFF and MVC regressions and all
 20 host tests pass.
+
+### H.264 4K encode candidate
+
+`h264-encode-4k-20261206T131121Z/` holds the 3840×2160 High
+60 fps and cropped 3834×2150 Main reference captures. Eight
+pictures per vendor stream decode in software. The vendor uses
+3840×2160 for both VIC surfaces even on the cropped input.
+The common encoder fields are a 3,840-byte luma and chroma
+pitch, 32,400 macroblocks, 92,160 bytes of history and
+24,883,200 bytes of packet capacity. The measured COLOC and
+motion-predictor allocations are 2,088,960 and 131,072 bytes.
+
+The initial full-size Constrained Baseline run produced eight
+direct pictures with exact reconstruction readback and eight
+decoded VA pictures. On the subsequent cropped Main run, the
+VIC job at monotonic time 40981.589 used a 3834×2150 upload
+geometry. The first memory-controller fault arrived at
+40981.596, before the NVENC submit at 40981.821. The kernel
+disabled the SMMU fault interrupt and the NVENC wait expired.
+The fault is archived in `cqp-final/main-direct.kernel`.
+
+The padded candidate uses 3840×2160 VIC upload geometry for
+that cropped case. The direct and VA guard traces match the
+vendor's geometry fields, with zero hardware submissions.
+All 20 host tests pass. Live verification of the padded
+candidate and the 4K bitrate matrix require a board reboot.

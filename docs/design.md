@@ -719,6 +719,16 @@ Preserve the depth in the NVDEC picture record and reject unsupported
 range-extension tools. P012 scaling and encoding remain outside
 this measured readback path.
 
+## H.264 encoder upload at 4K
+
+The 4:2:0 encoder's 4K picture setup uses the existing macroblock,
+pitch, packet, history and motion-buffer formulas. A cropped UHD
+input is copied into an initialized pitch-linear NV12 surface at
+its complete macroblock extent. The VIC then uploads that complete
+extent using a single block-linear copy. The coded padding uses
+limited-range black, while the H.264 SPS signals the visible crop.
+The lossless 4:4:4 configuration uses the 1920×1088 coded limit.
+
 ## H.264 Constrained Baseline encoding
 
 The H.264 encoder shares one 8-bit 4:2:0 I/P picture path across

@@ -315,6 +315,7 @@ struct NvencH264::Workspace {
     Sizes sizes;
     Buffer config, status, packet, history, rate_control, colocated;
     std::shared_ptr<GemBuffer> tiled, private_reconstruction;
+    std::shared_ptr<GemBuffer> padded_input;
     std::unique_ptr<Buffer> second_colocated;
     std::array<std::unique_ptr<Buffer>, 2> me;
 
@@ -334,6 +335,38 @@ struct NvencH264::Workspace {
         std::fill_n(cpu.data(), uv_offset, std::byte{16});
         std::fill_n(cpu.data() + uv_offset, tiled->size() - uv_offset, std::byte{128});
     }
+
+    void tile_cropped_uhd(Vic42 &vic, const std::shared_ptr<const DrmDevice> &device,
+                         const std::shared_ptr<GemBuffer> &source, Nv12Layout source_layout,
+                         const BlockLinear420 &visible)
+    {
+        const auto width = 16 * width_mb(visible);
+        const auto height = 16 * height_mb(visible);
+        const Nv12Layout linear{width, height, align(width, 256)};
+        if (source->size() < source_layout.size())
+            throw std::invalid_argument("invalid cropped H.264 source buffer");
+        if (!padded_input) {
+            padded_input = std::make_shared<GemBuffer>(device, linear.size());
+            const auto map = padded_input->map_cpu();
+            const auto luma_bytes = linear.stride * linear.height;
+            std::fill_n(map.data(), luma_bytes, std::byte{16});
+            std::fill_n(map.data() + luma_bytes, linear.size() - luma_bytes, std::byte{128});
+        }
+        {
+            const auto input = source->map_cpu();
+            const auto output = padded_input->map_cpu();
+            for (unsigned plane = 0; plane < 2; ++plane) {
+                const auto *from = input.data() + plane * source_layout.stride * source_layout.height;
+                auto *to = output.data() + plane * linear.stride * linear.height;
+                for (unsigned row = 0; row < (visible.height >> plane); ++row)
+                    std::copy_n(from + row * source_layout.stride, visible.width, to + row * linear.stride);
+            }
+        }
+        auto coded = visible;
+        coded.width = width;
+        coded.height = height;
+        vic.tile_420(padded_input, linear, tiled, coded);
+    }
 };
 
 NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, bool lossless_444,
@@ -351,10 +384,10 @@ NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, un
 
 NvencH264::~NvencH264() = default;
 
-bool NvencH264::valid_extent(unsigned width, unsigned height)
+bool NvencH264::valid_extent(unsigned width, unsigned height, bool lossless)
 {
-    return width >= min_width && width <= max_width && height >= min_height && height <= max_height &&
-           (width | height) % 2 == 0;
+    return width >= min_width && width <= max_width(lossless) &&
+           height >= min_height && height <= max_height(lossless) && (width | height) % 2 == 0;
 }
 
 BlockLinear420 NvencH264::input_layout(unsigned width, unsigned height)
@@ -372,8 +405,8 @@ std::size_t NvencH264::reconstruction_size(const BlockLinear420 &layout)
 
 BlockLinear444 NvencH264::lossless_layout(unsigned width, unsigned height)
 {
-    if (!valid_extent(width, height))
-        throw std::invalid_argument("unsupported Xavier NVENC dimensions");
+    if (!valid_extent(width, height, true))
+        throw std::invalid_argument("unsupported lossless Xavier NVENC dimensions");
     const auto coded_width = align(width, 16), coded_height = align(height, 16);
     const auto pitch = align(coded_width, 64);
     return {coded_width, coded_height, pitch, 2 * coded_width, 1,
@@ -487,8 +520,12 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     }
     if (memory.tiled->poisoned())
         throw std::logic_error("NVENC upload backing has an unresolved operation");
+    const bool cropped_uhd = (layout.width > narrow_max_width || layout.height > narrow_max_height) &&
+                             ((layout.width | layout.height) % 16 != 0);
     if (full)
         vic.tile_444(std::move(source), *full, memory.tiled, *layout_444_);
+    else if (cropped_uhd)
+        memory.tile_cropped_uhd(vic, device_, source, *subsampled, layout);
     else
         vic.tile_420(std::move(source), *subsampled, memory.tiled, layout,
                      VicRect{0, 0, layout.width - 1, layout.height - 1});

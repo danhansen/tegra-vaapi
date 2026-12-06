@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 && ( $# != 8 || ${8-} != --guard-only ) ]]; then
+    printf 'usage: %s DIRECT_PROBE DRIVER_DIR STOCK_FFMPEG NATIVE_H264_FFMPEG DRM_OBSERVER VENDOR_CAPTURE_DIR NEW_DISK_OUTPUT_DIR [--guard-only]\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+driver=$(realpath -- "$2")
+ffmpeg=$(realpath -- "$3")
+native=$(realpath -- "$4")
+observer=$(realpath -- "$5")
+reference=$(realpath -- "$6")
+out=$(realpath -m -- "$7")
+guard_only=${8-}
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+sha256sum "$probe" "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$observer" \
+    "$reference/high/input.nv12" "$reference/main/input.nv12" > "$out/manifest.txt"
+
+run_guarded() {
+    local stem=$1 reference_trace=$2
+    shift 2
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "$@" > "$stem.guard.log" 2>&1; then
+        printf '%s completed despite the submit guard\n' "$stem" >&2
+        exit 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$stem.guard.drm" || { tail -24 "$stem.guard.log" >&2; exit 1; }
+    python3 -I -B - "$reference_trace" "$stem.guard.drm" <<'PYVIC'
+from pathlib import Path
+import struct
+import sys
+
+
+def vic_geometry(path):
+    for line in Path(path).open():
+        if ' config.before ' not in line or 'method=0x708 ' not in line or ' data ' not in line:
+            continue
+        payload = line.split(' data ', 1)[1].strip()
+        if payload in ('unavailable', 'no_completion'):
+            continue
+        setup = bytes.fromhex(payload)
+        word = lambda off: struct.unpack_from('<Q', setup, off)[0]
+        return (word(0x18), word(0x20) >> 32, word(0x28), word(0xb0),
+                word(0xb8), word(0xc0), word(0xd0) >> 32, word(0xd8))
+    raise ValueError(f'{path}: missing VIC upload setup')
+
+
+if vic_geometry(sys.argv[1]) != vic_geometry(sys.argv[2]):
+    raise SystemExit(f'{sys.argv[2]}: VIC upload geometry differs from the vendor setup')
+PYVIC
+    if [[ $guard_only == --guard-only ]]; then
+        printf '%s: vendor-matched VIC geometry with submits blocked\n' "$stem"
+        return
+    fi
+    local cursor status=0
+    cursor=$(journalctl -k -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 45 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" TEGRA_DRM_BUFFERS=1 \
+        TEGRA_DRM_NVENC_SETUP=1 "$@" > "$stem.log" 2>&1 || status=$?
+    journalctl -k --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        exit 1
+    fi
+    if ((status)); then tail -30 "$stem.log" >&2; exit "$status"; fi
+}
+
+for spec in 'baseline constrained_baseline 3840x2160 60 52 66 cavlc high' \
+            'main main 3834x2150 24 51 77 cabac main' \
+            'high high 3840x2160 60 52 100 cabac high'; do
+    read -r name profile size fps level profile_idc coder source <<< "$spec"
+    width=${size%x*}
+    height=${size#*x}
+    input="$reference/$source/input.nv12"
+    direct_opts=()
+    if [[ $name != main ]]; then direct_opts=("--$name"); fi
+    direct="$out/$name-direct"
+    run_guarded "$direct" "$reference/$source/vendor.drm" "$probe" "$node" "$direct.264" --geometry "$width" "$height" "$level" \
+        "${direct_opts[@]}" "$input" --ip "$direct.reconstruction"
+    if [[ $guard_only != --guard-only ]]; then
+        test "$("$tools/count-engine-submits" 0x21 "$direct.drm")" -eq 8
+        test "$("$tools/count-engine-submits" 0x5d "$direct.drm")" -eq 16
+        test "$(stat -c %s "$direct.reconstruction")" -eq "$((width * height * 12))"
+        "$native" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$direct.264" \
+            -an -pix_fmt nv12 -c:v rawvideo -threads:v 1 -f framemd5 "$direct.software.md5"
+        "$native" -nostdin -v error -xerror -f rawvideo -pix_fmt nv12 -video_size "$size" \
+            -i "$direct.reconstruction" -an -c:v rawvideo -threads:v 1 -f framemd5 "$direct.reconstruction.md5"
+        grep -Fxq "#dimensions 0: $size" "$direct.software.md5"
+        test "$(grep -c '^[0-9]' "$direct.software.md5")" -eq 8
+        cmp <(awk -F, '/^[0-9]/{print $6}' "$direct.software.md5") \
+            <(awk -F, '/^[0-9]/{print $6}' "$direct.reconstruction.md5")
+    fi
+
+    va="$out/$name-va"
+    run_guarded "$va" "$reference/$source/vendor.drm" "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -y \
+        -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra \
+        -f rawvideo -pix_fmt nv12 -video_size "$size" -framerate "$fps" -i "$input" \
+        -an -vf hwupload -c:v h264_vaapi -profile:v "$profile" -level:v "$level" -coder "$coder" \
+        -async_depth 1 -g 4 -bf 0 -refs 1 -qp 25 -rc_mode CQP -f h264 "$va.264"
+    if [[ $guard_only == --guard-only ]]; then continue; fi
+    test "$("$tools/count-engine-submits" 0x21 "$va.drm")" -eq 8
+    test "$("$tools/count-engine-submits" 0x5d "$va.drm")" -eq 8
+    "$native" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$va.264" \
+        -an -pix_fmt nv12 -c:v rawvideo -threads:v 1 -f framemd5 "$va.md5"
+    test "$(grep -c '^[0-9]' "$va.md5")" -eq 8
+    grep -Fxq "#dimensions 0: $size" "$va.md5"
+    "$ffmpeg" -nostdin -v info -xerror -i "$va.264" -c copy -bsf:v trace_headers -f null - > "$va.headers" 2>&1
+    grep -Eq "profile_idc +[01]+ = $profile_idc$" "$va.headers"
+    grep -Eq "level_idc +[01]+ = $level$" "$va.headers"
+    python3 -I -B - "$reference/$source/vendor.drm" "$va.drm" "$va.264" <<'PY'
+from pathlib import Path
+import re
+import struct
+import sys
+
+
+def geometry(path):
+    for row in Path(path).open():
+        if ' config.before ' in row and 'method=0x710 ' in row and ' data ' in row:
+            payload = row.split(' data ', 1)[1].strip()
+            if payload in ('unavailable', 'no_completion'):
+                continue
+            config = bytes.fromhex(payload)
+            return tuple(struct.unpack_from('<I', config, offset)[0]
+                         for offset in (0x04, 0x08, 0x20, 0x170, 0x19c, 0x1a0, 0x1b4))
+    raise ValueError(f'{path}: missing H.264 encoder setup')
+
+
+if geometry(sys.argv[1]) != geometry(sys.argv[2]):
+    raise SystemExit('NVENC surface geometry, macroblock count, history or packet limits differ from the vendor trace')
+stream = Path(sys.argv[3]).read_bytes()
+types = [m[0] & 31 for m in re.findall(rb'\x00\x00(?:\x00)?\x01(.)', stream, flags=re.S)]
+if [kind for kind in types if kind in (1, 5)] != [5, 1, 1, 1] * 2:
+    raise SystemExit('unexpected VA H.264 IDR cadence')
+PY
+    sha256sum "$direct.264" "$direct.reconstruction" "$va.264" "$va.md5" >> "$out/manifest.txt"
+    printf '%s %s: eight exact direct reconstructions and eight software-decoded VA pictures\n' "$name" "$size"
+done

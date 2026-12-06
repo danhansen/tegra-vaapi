@@ -549,6 +549,17 @@ Use `tools/check-nvenc-h264-baseline` for Constrained Baseline.
 Compare the direct readback with software decode and confirm
 stock VA I/P encoding at 320×240 and cropped 854×480. Check
 profile 66, constraint set 1 and CAVLC in the emitted syntax.
+For H.264 4K encode, check the full-size High and cropped Main
+NVIDIA traces before running `tools/check-nvenc-h264-uhd`.
+The optional `--guard-only` mode verifies that both direct and VA
+paths form the measured VIC geometry with submissions blocked.
+In live mode, require exact hardware reconstructions against
+software for eight direct pictures per profile and eight decoded
+VA pictures with the negotiated profile, level and visible size.
+Use the 3840×2160 option of `tools/capture-nvenc-rate-control`
+and `tools/check-vaapi-h264-rate-control` to check 60 fps CBR
+and VBR streams against the vendor pictures and rate controls.
+
 Run `tools/check-nvenc-h264-high --constrained-high` with the
 required paths to compare direct High and Constrained High output
 and reconstructions. Run `va-h264-packed-xavier DRM_NODE
