@@ -74,7 +74,7 @@ void replay(const std::vector<std::byte> &data, tegra::MpegVersion version, std:
     picture.version = version;
     const bool mpeg1 = version == tegra::MpegVersion::mpeg1;
     std::vector<tegra::Mpeg2SliceView> slices;
-    bool sequence_header = false, progressive_sequence = false;
+    bool sequence_header = false, sequence_extension = false;
     bool picture_open = false, picture_header_ready = false;
     size_t index = 0;
     const auto finish = [&] {
@@ -104,7 +104,7 @@ void replay(const std::vector<std::byte> &data, tegra::MpegVersion version, std:
         }
         if (code == 0xb3) {
             sequence_header = true;
-            progressive_sequence = false;
+            sequence_extension = false;
             picture.width = bits.read(12);
             picture.height = bits.read(12);
             bits.read(32); // Aspect ratio, frame rate, bitrate, marker and VBV prefix.
@@ -114,10 +114,10 @@ void replay(const std::vector<std::byte> &data, tegra::MpegVersion version, std:
             if (bits.read(1))
                 picture.non_intra = bits.matrix();
         } else if (code == 0xb7) {
-            sequence_header = progressive_sequence = false;
+            sequence_header = sequence_extension = false;
         } else if (code == 0) {
-            if (!sequence_header || (!mpeg1 && !progressive_sequence))
-                throw std::invalid_argument("expected a sequence header for a progressive MPEG picture");
+            if (!sequence_header || (!mpeg1 && !sequence_extension))
+                throw std::invalid_argument("expected a sequence header before an MPEG picture");
             picture_open = true;
             picture_header_ready = false;
             bits.read(10); // Temporal reference.
@@ -139,12 +139,13 @@ void replay(const std::vector<std::byte> &data, tegra::MpegVersion version, std:
                 throw std::invalid_argument("unexpected MPEG-2 extension in MPEG-1 input");
             const auto extension = bits.read(4);
             if (extension == 1) {
-                if (!sequence_header || progressive_sequence || picture_open)
+                if (!sequence_header || sequence_extension || picture_open)
                     throw std::invalid_argument("unexpected MPEG-2 sequence extension");
                 bits.read(8); // Profile and level.
-                progressive_sequence = bits.read(1);
-                if (!progressive_sequence || bits.read(2) != 1)
-                    throw std::invalid_argument("only progressive 4:2:0 MPEG-2 is supported");
+                sequence_extension = true;
+                bits.read(1); // Progressive sequence.
+                if (bits.read(2) != 1)
+                    throw std::invalid_argument("only 4:2:0 MPEG-2 is supported");
                 picture.width |= bits.read(2) << 12;
                 picture.height |= bits.read(2) << 12;
             } else if (extension == 8) {
@@ -162,8 +163,7 @@ void replay(const std::vector<std::byte> &data, tegra::MpegVersion version, std:
                 picture.intra_vlc_format = bits.read(1);
                 picture.alternate_scan = bits.read(1);
                 bits.read(2); // Repeat-first-field and chroma 4:2:0 type.
-                if (!bits.read(1))
-                    throw std::invalid_argument("expected a progressive frame");
+                bits.read(1); // Progressive frame.
                 picture_header_ready = true;
             } else if (extension == 3) {
                 throw std::invalid_argument("MPEG-2 quantization matrix extension requires a separate reference");
@@ -222,7 +222,7 @@ int main(int argc, char **argv)
             if (!std::filesystem::create_directory(output))
                 throw std::invalid_argument("MPEG-2 output directory already exists");
             replay(data, version, limit, [&](auto index, const auto &picture, const auto &stream) {
-                const auto setup = tegra::mpeg2_progressive_setup(picture, stream, (picture.width + 63) & ~63U);
+                const auto setup = tegra::mpeg2_frame_setup(picture, stream, (picture.width + 63) & ~63U);
                 const auto name = std::to_string(index);
                 write(output / (name + ".setup"), setup.data(), setup.size());
                 write(output / (name + ".stream"), stream.bytes.data(), stream.bytes.size());

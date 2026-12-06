@@ -43,7 +43,10 @@ struct Mpeg2SliceStream {
 
 Mpeg2Matrix mpeg2_matrix_to_raster(const Mpeg2Matrix &scan_order);
 Mpeg2SliceStream mpeg2_slice_stream(const std::vector<Mpeg2SliceView> &slices);
-Mpeg2FirmwareSetup mpeg2_progressive_setup(const Mpeg2Picture &picture,
+// Interlaced sequences can code a final slice in the padded macroblock row.
+constexpr unsigned mpeg2_frame_slice_rows(unsigned height) { return ((height + 31) / 32) * 2; }
+
+Mpeg2FirmwareSetup mpeg2_frame_setup(const Mpeg2Picture &picture,
                                           const Mpeg2SliceStream &stream, unsigned pitch);
 
 } // namespace tegra

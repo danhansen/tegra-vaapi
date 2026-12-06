@@ -259,7 +259,7 @@ mode.
 
 ## MPEG-2 picture submission
 
-The frame-coded progressive path takes picture parameters, quantization
+The frame-picture path takes picture parameters, quantization
 matrices and complete start-coded slices from the VA client. Read the matrix
 weights in zigzag order and place them in raster order for firmware. Bound
 slice sizes, reject embedded start codes in an already-delimited slice,
@@ -277,8 +277,11 @@ status and picture mappings are read-write. The luma and chroma planes
 of each progressive reference share one backing. Align frame width and
 height to macroblocks for the firmware record, while keeping the visible
 dimensions in the surface. Use a 64-byte pitch alignment, 16-GOB plane
-height alignment and 128 KiB plane allocation alignment. The slice table
-holds one word per macroblock, rounded to a page. The stream buffer
+height alignment and 128 KiB plane allocation alignment. Size the slice
+table for a macroblock per entry and round the row count up to an even
+number for the final padded slice row of an interlaced sequence. Round
+the allocation to a page. Firmware status counts the macroblocks in the
+frame extent. The stream buffer
 covers the macroblock-rounded area in 512 KiB chunks with a 1.5 MiB
 minimum, plus one page of read-ahead space. These rules reproduce the
 captured backing sizes through 1080p.
@@ -299,11 +302,12 @@ pinned on uncertain completion. Compare presentation output in display
 order even though the surface references and command submissions use decode
 order.
 
-The interlaced frame-coded vendor fixture uses a separate plane layout.
-It has a 384-byte pitch, per-field offsets, two backing objects per picture,
-and a different GOB selector. Its pixel mismatch remains open. Qualify
-interlaced frame and paired-field pictures independently and retain
-software fallback for unadvertised layouts.
+Frame-coded interlace uses the same allocation, references and VIC readback
+as progressive frames. Pass picture coding flags through to NVDEC and request
+its woven output with zero field offsets. The vendor chose separate field
+offsets and a different GOB selector on the same fixture. An independent
+software oracle qualifies the samples from the woven layout. Separate field
+pictures require pairing and shared reference publication.
 
 ### MPEG-1 direct decode
 
@@ -320,10 +324,10 @@ VA profile. [NVIDIA MPEG-1/2 picture fields](https://developer.nvidia.com/docs/d
 
 ### MPEG-2 for VA clients
 
-`TEGRA_EXPERIMENTAL_MPEG2` exposes progressive MPEG-2 Main decode
-with NV12 surfaces and even visible dimensions from 320×240 through
-1920×1080. The functional gate exercises five representative sizes. The current frontend accepts progressive frame
-pictures, explicit luma intra and non-intra matrices, and identical
+`TEGRA_EXPERIMENTAL_MPEG2` exposes progressive and interlaced MPEG-2 Main
+frame pictures with NV12 surfaces and even visible dimensions from 320×240
+through 1920×1080. The frontend accepts explicit luma intra and non-intra
+matrices, and identical
 chroma weights when the client supplies them. The sequence-level
 progressive flag is outside the VA picture interface. Validate the
 start prefix, bounded slice ranges, macroblock positions, quantizer
@@ -334,8 +338,8 @@ Retain both surface objects and scheduled generations when accepting
 references. Check the generations again at enqueue and when the
 worker resolves their resident backings. I pictures have no required
 anchor, P pictures require a forward anchor, and B pictures require
-both. Reject field pictures, interlaced frame pictures, partial
-slices and separate chroma matrices before submitting a job.
+both. Reject individual field pictures, partial slices and separate chroma
+matrices before submitting a job.
 
 ## MPEG-4 Part 2 picture submission
 

@@ -125,18 +125,21 @@ default and custom matrices. The direct and VA gates must check open-GOP
 references, reordered display, extent, pixel tolerance and real engine
 counts. Qualify interlaced frame and separate field pictures independently.
 
-Build with `-DTEGRA_EXPERIMENTAL_MPEG2=ON` for the current
-progressive frame VA gate. Check the default and experimental modules
-with `tools/check-vaapi-vp9-config.py --codec mpeg2`. Use
-`tools/check-vaapi-mpeg2` with the vendor capture directory, first in
-dry mode and then live. Dry mode requires a blocked progressive gather
-and no interlaced submissions. Live mode requires twelve VA callbacks,
-NVDEC jobs and VIC readbacks per fixture, with vendor-identical pixels
-in display order. A later interlaced implementation must replace the
-guarded rejection with separate field and interlaced frame acceptance.
-Use the optional visible size argument on the four additional geometry
-captures. Compare encoded bytes and mapping extents with the vendor
-trace and validate pixels against independent software. The geometry
+Build with `-DTEGRA_EXPERIMENTAL_MPEG2=ON` for the MPEG-2 frame
+picture gate. Check the default and experimental modules with
+`tools/check-vaapi-vp9-config.py --codec mpeg2`. Run
+`tools/check-vaapi-mpeg2` with the vendor capture directory in dry and
+live modes. Dry mode requires a blocked gather for progressive and
+interlaced frame pictures. Live mode requires twelve successful VA
+callbacks, NVDEC jobs and VIC readbacks per fixture. Compare progressive
+fixtures with the qualified vendor output and interlaced frame fixtures
+with independent software in display order. The host gate requires
+both top and bottom individual field pictures to be rejected before
+submission until field-pair decode is qualified.
+Use the optional visible size argument on the additional geometry
+captures. Exercise interlaced frame pictures with both field orders.
+Compare encoded bytes and mapping extents with the vendor trace and
+validate pixels against independent software. The geometry
 gate allows a peak error of six samples and a worst per-frame plane
 mean absolute error of 0.05. Confirm an intra-started size transition
 reallocates scratch and preserves display order.

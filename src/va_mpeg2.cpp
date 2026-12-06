@@ -58,7 +58,7 @@ VAStatus Mpeg2Input::append(VABufferType type, unsigned element_size, const std:
         const auto &f = p.picture_coding_extension.bits;
         if (p.picture_coding_type < 1 || p.picture_coding_type > 3 || p.f_code < 0 || p.f_code > 0xffff ||
             !NvdecMpeg2::supports_extent(p.horizontal_size, p.vertical_size) ||
-            !f.progressive_frame || f.picture_structure != 3 || !f.frame_pred_frame_dct)
+            f.picture_structure != 3)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if ((p.picture_coding_type >= 2 && p.forward_reference_picture == VA_INVALID_SURFACE) ||
             (p.picture_coding_type == 3 && p.backward_reference_picture == VA_INVALID_SURFACE))
@@ -103,7 +103,7 @@ VAStatus Mpeg2Input::append_slice_data(const std::vector<std::byte> &bytes)
             size > limit - batch_size ||
             slice.macroblock_offset < 38 || slice.macroblock_offset >= std::uint64_t(size) * 8 ||
             slice.slice_horizontal_position >= columns ||
-            slice.slice_vertical_position >= (p.vertical_size + 15U) / 16)
+            slice.slice_vertical_position >= mpeg2_frame_slice_rows(p.vertical_size))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
 
         const auto *data = bytes.data() + offset;

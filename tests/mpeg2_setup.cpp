@@ -38,7 +38,7 @@ int main()
     picture.f_code = {1, 2, 3, 4};
     picture.intra = mpeg2_matrix_to_raster(scan);
     picture.non_intra.fill(16);
-    const auto setup = mpeg2_progressive_setup(picture, stream, 320);
+    const auto setup = mpeg2_frame_setup(picture, stream, 320);
     CHECK(setup[0x48] == byte{27} && setup[0x4c] == byte{2} && setup[0x59] == byte{3});
     CHECK(setup[0xa8] == byte{1} && setup[0xa9] == byte{2} &&
           setup[0xb0] == byte{3} && setup[0xaa] == byte{6});
@@ -50,22 +50,22 @@ int main()
     rejects([&] { mpeg2_slice_stream({{two_codes.data(), two_codes.size()}}); });
     auto broken = stream;
     broken.offsets[1] = 3;
-    rejects([&] { mpeg2_progressive_setup(picture, broken, 320); });
+    rejects([&] { mpeg2_frame_setup(picture, broken, 320); });
     broken = stream;
     broken.bytes.back() = byte{1};
-    rejects([&] { mpeg2_progressive_setup(picture, broken, 320); });
-    rejects([&] { mpeg2_progressive_setup(picture, stream, 319); });
+    rejects([&] { mpeg2_frame_setup(picture, broken, 320); });
+    rejects([&] { mpeg2_frame_setup(picture, stream, 319); });
 
     auto mpeg1 = picture;
     mpeg1.version = MpegVersion::mpeg1;
     mpeg1.f_code = {2, 2, 3, 3};
     mpeg1.full_pel = {true, true};
-    const auto old_setup = mpeg2_progressive_setup(mpeg1, stream, 320);
+    const auto old_setup = mpeg2_frame_setup(mpeg1, stream, 320);
     CHECK(old_setup[0xa0] == byte{1} && old_setup[0xa4] == byte{1});
     CHECK(old_setup[0x60] == byte{2} && old_setup[0x63] == byte{3});
     mpeg1.f_code[2] = 0;
-    rejects([&] { mpeg2_progressive_setup(mpeg1, stream, 320); });
+    rejects([&] { mpeg2_frame_setup(mpeg1, stream, 320); });
     mpeg1.version = MpegVersion::mpeg2;
     mpeg1.f_code[2] = 3;
-    rejects([&] { mpeg2_progressive_setup(mpeg1, stream, 320); });
+    rejects([&] { mpeg2_frame_setup(mpeg1, stream, 320); });
 }

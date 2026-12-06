@@ -40,7 +40,7 @@ public:
     static unsigned max_slices(unsigned width, unsigned height);
     static std::size_t max_payload_bytes(unsigned width, unsigned height);
 
-    // Decode one progressive frame. A P picture uses its forward anchor.
+    // Decode one frame picture. A P picture uses its forward anchor.
     // A B picture needs both anchors, in display order.
     Mpeg2Decoded decode(const Mpeg2Picture &picture, const Mpeg2SliceStream &stream,
                         const Mpeg2Decoded *forward = nullptr, const Mpeg2Decoded *backward = nullptr);

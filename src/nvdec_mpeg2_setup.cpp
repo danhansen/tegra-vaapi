@@ -56,6 +56,7 @@ bool valid_motion(const Mpeg2Picture &picture)
             std::all_of(codes.begin(), codes.end(), [](unsigned code) { return code >= 1 && code <= 15; });
 
     return picture.version == MpegVersion::mpeg1 &&
+        picture.frame_pred_frame_dct &&
         !picture.intra_dc_precision && !picture.concealment_motion_vectors &&
         !picture.intra_vlc_format && !picture.alternate_scan && !picture.q_scale_type &&
         !picture.top_field_first &&
@@ -102,7 +103,7 @@ Mpeg2SliceStream mpeg2_slice_stream(const std::vector<Mpeg2SliceView> &slices)
     return stream;
 }
 
-Mpeg2FirmwareSetup mpeg2_progressive_setup(const Mpeg2Picture &picture,
+Mpeg2FirmwareSetup mpeg2_frame_setup(const Mpeg2Picture &picture,
                                           const Mpeg2SliceStream &stream, unsigned pitch)
 {
     if (!picture.width || !picture.height || picture.width > 4095 || picture.height > 4095 ||
@@ -117,10 +118,12 @@ Mpeg2FirmwareSetup mpeg2_progressive_setup(const Mpeg2Picture &picture,
     const auto payload_size = stream.bytes.size() - eos.size();
     if (stream.offsets.front() != 0 || !std::equal(eos.begin(), eos.end(), stream.bytes.begin() + payload_size))
         throw std::invalid_argument("invalid MPEG-2 stream framing");
+    const auto slice_rows = picture.version == MpegVersion::mpeg1
+        ? (picture.height + 15) / 16 : mpeg2_frame_slice_rows(picture.height);
+    const auto max_row = std::min(0xafU, slice_rows);
     for (size_t i = 0; i < stream.offsets.size(); ++i) {
         const auto start = stream.offsets[i];
         const size_t end = i + 1 < stream.offsets.size() ? stream.offsets[i + 1] : payload_size;
-        const auto max_row = std::min(0xafU, (picture.height + 15) / 16);
         if (end > payload_size || end < start ||
             !valid_slice({stream.bytes.data() + start, end - start}, max_row))
             throw std::invalid_argument("invalid MPEG-2 slice offset");
@@ -139,7 +142,7 @@ Mpeg2FirmwareSetup mpeg2_progressive_setup(const Mpeg2Picture &picture,
     write(setup, 0x5b, 1, picture.frame_pred_frame_dct);
     write(setup, 0x5c, 1, picture.concealment_motion_vectors);
     write(setup, 0x5d, 1, picture.intra_vlc_format);
-    write(setup, 0x5e, 1, 0x0c); // TBL GOB_16 from the progressive capture.
+    write(setup, 0x5e, 1, 0x0c); // TBL GOB_16, with both fields woven into the frame.
     for (unsigned i = 0; i < picture.f_code.size(); ++i)
         write(setup, 0x60 + i, 1, picture.f_code[i]);
     write(setup, 0x64, 2, (picture.width + 15) / 16);

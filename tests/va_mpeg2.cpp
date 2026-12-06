@@ -112,12 +112,27 @@ int main()
           VA_STATUS_SUCCESS);
     CHECK(malformed_extension.append(VASliceDataBufferType, 1, malformed_payload) == VA_STATUS_ERROR_INVALID_PARAMETER);
 
-    auto unsupported = Mpeg2Input{};
-    flags.progressive_frame = 0;
-    CHECK(unsupported.append(VAPictureParameterBufferType, sizeof(picture), serialize(&picture)) ==
-          VA_STATUS_ERROR_INVALID_PARAMETER);
+    flags.progressive_frame = flags.frame_pred_frame_dct = 0;
+    auto interlaced = setup();
+    slices[0].slice_vertical_position = 15;
+    auto padded_row = payload;
+    padded_row[4] = byte{16};
+    CHECK(interlaced.append(VASliceParameterBufferType, sizeof(slices[0]), serialize(slices.data())) ==
+          VA_STATUS_SUCCESS);
+    CHECK(interlaced.append(VASliceDataBufferType, 1, padded_row) == VA_STATUS_SUCCESS);
+    const auto frame = interlaced.finish(320, 240);
+    const auto config = tegra::mpeg2_frame_setup(frame.picture, frame.stream, 320);
+    CHECK(config[0x58] == byte{3} && config[0x5b] == byte{0});
+    CHECK(config[0x74] == byte{0} && config[0x8c] == byte{0});
+
+    for (auto structure : {1U, 2U}) {
+        auto unsupported = Mpeg2Input{};
+        flags.picture_structure = structure;
+        CHECK(unsupported.append(VAPictureParameterBufferType, sizeof(picture), serialize(&picture)) ==
+              VA_STATUS_ERROR_INVALID_PARAMETER);
+    }
     auto missing = Mpeg2Input{};
-    flags.progressive_frame = 1;
+    flags.picture_structure = 3;
     picture.backward_reference_picture = VA_INVALID_SURFACE;
     CHECK(missing.append(VAPictureParameterBufferType, sizeof(picture), serialize(&picture)) ==
           VA_STATUS_ERROR_INVALID_SURFACE);

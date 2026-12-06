@@ -1296,3 +1296,33 @@ configuration can decode the profile. The published AGX Xavier matrix
 lists it, while the Xavier NX Linux guide documents NV12 output for
 H.264. Keep 4:4:4 decode outside the verified VA profiles pending a
 successful independent decode. [Public NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h) · [AGX Xavier data sheet](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/3X/8/5/858a655a016a799373995f5ebd7a16754da946e8.pdf#page=17) · [Xavier NX Linux feature guide](https://docs.nvidia.com/jetson/archives/r35.7.0/DeveloperGuide/SO/JetsonXavierNxSeries.html)
+
+
+### MPEG-2 interlaced frame pictures through VA-API
+
+`mpeg2-interlaced-xL1KHzwF/` retains the fixtures, software and hardware
+output, driver, guarded setup captures, engine counts and per-plane
+error measurements. The original vendor interlaced capture had a peak
+sample error of 248. Direct NVDEC with woven tiled output completed the
+same 12 pictures, including I/P/B pictures and the final padded slice
+row at 320×240. Direct and VA output matched exactly. The independent
+software comparison had maximum luma and chroma errors of two code
+values and worst per-frame mean errors of 0.0192 and 0.0264 or less.
+
+Two more interlaced streams exercise actual temporal separation and both
+field orders. Each was generated from 48 Hz `testsrc2` using FFmpeg
+`tinterlace` with `interleave_top` at 720×480 and `interleave_bottom`
+at 1920×1080. Encode twelve frames with `-c:v mpeg2video -pix_fmt yuv420p
+-flags +ildct+ilme -g 6 -bf 2 -q:v 5`, and generate the software NV12
+oracle with `-vf format=nv12 -c:v rawvideo -f rawvideo`. Both guards
+reached the blocked gather. Both live runs recorded twelve successful
+VA callbacks, NVDEC submits and VIC readbacks. The SD peak luma/chroma
+errors were 2/2 and the HD peaks were 2/3. Progressive and custom-matrix
+MPEG-2 outputs still matched the vendor exactly. The direct MPEG-1
+and MPEG-4 SP/ASP control outputs also matched the retained hardware
+references. The host suite passed all 20 tests.
+
+This qualification covers interlaced frame pictures. Individual top and
+bottom field pictures have a separate pairing and reference lifetime
+requirement. The frontend rejects either field structure before submission.
+[NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)

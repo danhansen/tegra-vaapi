@@ -67,7 +67,7 @@ int main()
         CHECK(fake.binding(forward).mapping == future_map && fake.binding(backward).mapping == new_intra_map);
         rejects<std::invalid_argument>([&] { decoder.decode(p, stream, &non_anchor); });
         auto out_of_range_slice = stream;
-        out_of_range_slice.bytes[3] = std::byte{16};
+        out_of_range_slice.bytes[3] = std::byte{17};
         rejects<std::invalid_argument>([&] { decoder.decode(picture, out_of_range_slice); });
         rejects<std::invalid_argument>([&] { other.decode(picture, stream, &first); });
         CHECK(fake.nvdec_submits == 4);

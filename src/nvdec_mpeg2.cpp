@@ -133,7 +133,7 @@ bool NvdecMpeg2::supports_extent(unsigned width, unsigned height)
 
 unsigned NvdecMpeg2::max_slices(unsigned width, unsigned height)
 {
-    return supports_extent(width, height) ? ((width + 15) / 16) * ((height + 15) / 16) : 0;
+    return supports_extent(width, height) ? ((width + 15) / 16) * mpeg2_frame_slice_rows(height) : 0;
 }
 
 std::size_t NvdecMpeg2::max_payload_bytes(unsigned width, unsigned height)
@@ -156,12 +156,12 @@ NvdecMpeg2::~NvdecMpeg2() = default;
 Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStream &stream,
                                const Mpeg2Decoded *forward, const Mpeg2Decoded *backward)
 {
-    if (!supports_extent(picture.width, picture.height) || !picture.frame_pred_frame_dct ||
+    if (!supports_extent(picture.width, picture.height) ||
         stream.bytes.size() > max_payload_bytes(picture.width, picture.height) + mpeg2_eos_bytes ||
         stream.offsets.size() > max_slices(picture.width, picture.height))
-        throw std::invalid_argument("MPEG-2 picture exceeds the qualified progressive transport layout");
+        throw std::invalid_argument("MPEG-2 picture exceeds the qualified frame transport layout");
     const auto layout = progressive_layout(picture.width, picture.height);
-    const auto setup = mpeg2_progressive_setup(picture, stream, layout.stride);
+    const auto setup = mpeg2_frame_setup(picture, stream, layout.stride);
     return submit_picture(picture.version, picture.type, layout, setup, stream.bytes, stream.offsets,
                           {forward, backward});
 }
@@ -294,7 +294,9 @@ Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, cons
 
     ++picture_index_;
     pending_anchors_.fill(nullptr);
-    const auto blocks = max_slices(layout.width, layout.height);
+    // Status counts macroblocks in the frame extent, excluding an interlaced
+    // sequence's optional padded slice row.
+    const auto blocks = ((layout.width + 15) / 16) * ((layout.height + 15) / 16);
     if (report.failed() || report.macroblocks != blocks) {
         needs_intra_ = true;
         pending_.reset();
