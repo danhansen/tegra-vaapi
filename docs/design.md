@@ -1332,6 +1332,18 @@ validates each independent slice's reference lists and carries
 the complete bit span from POC through the RPS to the firmware.
 [libva HEVC picture parameters](https://github.com/intel/libva/blob/master/va/va_dec_hevc.h)
 
+Resolve slice-defined long-term references against the VA DPB
+using POC LSB and, when signaled, the accumulated MSB cycle.
+Append active long-term pictures to both initial lists after
+the short-term pictures. Retain inactive long-term pictures
+when they have a backing. The NVDEC mask uses bit 15 for slot
+zero and decreases toward slot 15. A single selected SPS
+long-term entry can be identified by excluding the explicit
+entries from the client's resolved DPB. Multiple selected
+SPS long-term entries need the table ordering and use flags
+that the VA picture parameters omit.
+[NVIDIA NVDEC picture layout](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvdec_drv.h)
+
 The 4:4:4 path programs the supported transform, CABAC,
 deblocking and list controls from the VA picture parameters.
 

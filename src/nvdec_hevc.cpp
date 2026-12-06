@@ -93,14 +93,15 @@ void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice
         throw std::invalid_argument("unsupported Xavier HEVC sequence settings");
     if (picture.idr != slice.idr || picture.cra != slice.cra || picture.reference != slice.reference ||
         (picture.idr ? picture.poc != 0 || !picture.references.empty()
-                     : picture.references.size() > slice.short_term.size() ||
+                     : picture.references.size() > slice.short_term.size() + slice.long_term.size() ||
                        (static_cast<unsigned>(picture.poc) & ((1U << p.poc_bits) - 1)) != slice.poc_lsb))
         throw std::invalid_argument("HEVC client picture does not match the slice reference set");
 }
 
 void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
           const H264Slots::Plan &plan, const HevcSlice &slice,
-          const BlockLinear420 &layout, const HevcScratch &scratch, unsigned stream_bytes)
+          const BlockLinear420 &layout, const HevcScratch &scratch, unsigned stream_bytes,
+          unsigned long_term_mask)
 {
     // C5B0 nvdec_hevc_pic_s. Scaling lists and encryption are disabled.
     put(out, 0x30, stream_bytes);
@@ -130,8 +131,10 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
                    (unsigned(p.loop_filter_across_tiles) << 16) | (unsigned(p.loop_filter_across_slices) << 17) | (unsigned(p.deblocking_control) << 18) |
                    (unsigned(p.deblocking_disabled) << 20) | (unsigned(p.list_modification) << 21) |
                    (p.parallel_merge_log2 << 22));
-    put(out, 0x70, std::count_if(slice.short_term.begin(), slice.short_term.end(),
-                               [](const HevcShortRef &ref) { return ref.used; }));
+    const auto used = [](const auto &ref) { return ref.used; };
+    const auto active = std::count_if(slice.short_term.begin(), slice.short_term.end(), used) +
+                        std::count_if(slice.long_term.begin(), slice.long_term.end(), used);
+    put(out, 0x70, static_cast<unsigned>(active) | (long_term_mask << 16));
     put(out, 0xb4, unsigned(picture.idr) | (unsigned(picture.idr || picture.cra) << 8) |
                    (plan.destination() << 16) | (2U << 24));
     put(out, 0xb8, slice.skip_bits);
@@ -253,21 +256,28 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     std::array<Reference, picture_slots> next{};
     for (const auto slot : plan.reference_slots())
         next[slot] = references_[slot];
-    std::vector<unsigned> before, after;
+    std::vector<unsigned> before, after, long_term;
+    unsigned long_term_mask = 0;
     std::size_t retained = 0;
-    for (const auto &ref : slice.short_term) {
+    const auto bind_reference = [&](std::int64_t poc, bool used, bool is_long_term) {
         const auto slot = std::find_if(plan.reference_slots().begin(), plan.reference_slots().end(),
                                        [&](unsigned s) { return std::int64_t(next[s].poc) ==
-                                           std::int64_t(picture.poc) + ref.delta_poc; });
+                                           poc; });
         if (slot == plan.reference_slots().end()) {
-            if (ref.used)
+            if (used)
                 throw std::invalid_argument("active HEVC reference POC is no longer retained");
-            continue;
+            return;
         }
         ++retained;
-        if (ref.used)
-            (ref.delta_poc < 0 ? before : after).push_back(*slot);
-    }
+        if (is_long_term)
+            long_term_mask |= 0x8000U >> *slot;
+        if (used)
+            (is_long_term ? long_term : poc < picture.poc ? before : after).push_back(*slot);
+    };
+    for (const auto &ref : slice.short_term)
+        bind_reference(std::int64_t(picture.poc) + ref.delta_poc, ref.used, false);
+    for (const auto &ref : slice.long_term)
+        bind_reference(ref.poc, ref.used, true);
     if (retained != plan.reference_slots().size())
         throw std::invalid_argument("HEVC retained reference is outside the coded RPS");
     std::array<std::byte, 32> lists{};
@@ -277,6 +287,8 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
         auto l1 = after;
         l0.insert(l0.end(), after.begin(), after.end());
         l1.insert(l1.end(), before.begin(), before.end());
+        l0.insert(l0.end(), long_term.begin(), long_term.end());
+        l1.insert(l1.end(), long_term.begin(), long_term.end());
         if (l0.empty())
             throw std::invalid_argument("HEVC predictive picture has an empty active reference list");
         scratch = *std::min_element(l0.begin(), l0.end());
@@ -308,7 +320,7 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     {
         const auto memory = work.setup.pixels->map_cpu();
         std::fill_n(memory.data(), page, std::byte{0});
-        pack(memory.data(), sequence, picture, plan, slice, layout_, work.sizes, annex_b.size());
+        pack(memory.data(), sequence, picture, plan, slice, layout_, work.sizes, annex_b.size(), long_term_mask);
         std::copy(lists.begin(), lists.end(), memory.data() + 0x74);
         if (!picture.idr)
             for (unsigned slot = 0; slot < 16; ++slot) {

@@ -763,6 +763,21 @@ enabled. Repeat the ordinary inline, weighted-prediction and
 single-SPS-set HEVC gates against the same staged build.
 [FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
 
+## HEVC long-term reference pictures
+
+Download `LTRPSPS_A_Qualcomm_1.bit` and `RPS_E_qualcomm_5.bit`
+from the FATE conformance suite. Run
+`tools/check-vaapi-hevc-sps-reference-sets` with `--long-term`
+against the staged driver. Require 500 and 300 hardware frames,
+respectively, with a decode job and VIC readback for every frame.
+Compare display-order hashes and timing with native FFmpeg.
+Compare pixel hashes separately with the vendor decoder.
+The first stream selects at most one SPS entry per picture
+from an eight-entry table. The second stream carries up to 15
+slice-defined long-term entries. Run the same gate in its
+default mode to verify the short-term RPLM cases.
+[FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
+
 ## Encode inventory
 
 | Family | Coverage required |

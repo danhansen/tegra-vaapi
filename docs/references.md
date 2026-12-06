@@ -3934,3 +3934,27 @@ prediction regression pictures match their software or validated
 direct-decode references. All 22 host tests pass, including the
 new SPS-selector and predicted-inline boundary checks. The live
 acceptance logs record no new media faults.
+
+
+### HEVC long-term reference pictures
+
+`hevc-long-term-reference-20261206/` retains the official
+LTRPSPS_A and RPS_E bitstreams, headers and decoder traces.
+NVIDIA's R36 decoder emitted 500 and 300 frames, respectively.
+The vendor traces show nonzero long-term masks on 355 and 245
+pictures and as many as 15 retained long-term slots in RPS_E.
+The initial lists put active long-term references after
+short-term entries, while inactive long-term slots remain in
+the mask.
+[FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/) · [NVIDIA NVDEC picture layout](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvdec_drv.h)
+
+All 800 VA output pictures match native FFmpeg in pixel hashes
+and timestamps and match the vendor pixel hashes. Each picture
+recorded one NVDEC job and one VIC readback. The 600 pictures
+in the short-term RPLM regression also match software. All
+22 host tests pass, including the long-term POC wrap test.
+The recorded kernel windows contain no new media faults.
+
+The driver covers slice-defined long-term references and at
+most one selected SPS long-term entry in a picture. Multiple
+simultaneously selected SPS entries remain open.

@@ -118,9 +118,20 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     constexpr auto rps_flags = VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE |
                                VA_PICTURE_HEVC_RPS_ST_CURR_AFTER | VA_PICTURE_HEVC_RPS_LT_CURR;
     HevcRpsSyntax rps{p.num_short_term_ref_pic_sets, {}, p.st_rps_bits};
-    if (rps.sps_count && !h.IdrPicFlag) {
+    if (h.long_term_ref_pics_present_flag)
+        rps.long_term_sps_count = p.num_long_term_ref_pic_sps;
+    rps.current_poc = p.CurrPic.pic_order_cnt;
+    if ((rps.sps_count || rps.long_term_sps_count) && !h.IdrPicFlag) {
         for (const auto &ref : p.ReferenceFrames) {
             if (ref.picture_id == VA_INVALID_SURFACE || (ref.flags & VA_PICTURE_HEVC_INVALID))
+                continue;
+            if (ref.flags & VA_PICTURE_HEVC_LONG_TERM_REFERENCE) {
+                if (!rps.long_term_sps_count)
+                    throw std::invalid_argument("HEVC long-term DPB entry without long-term syntax");
+                rps.long_term_dpb.push_back({ref.pic_order_cnt, (ref.flags & VA_PICTURE_HEVC_RPS_LT_CURR) != 0});
+                continue;
+            }
+            if (!rps.sps_count)
                 continue;
             const auto delta = std::int64_t(ref.pic_order_cnt) - p.CurrPic.pic_order_cnt;
             if (!delta || delta < std::numeric_limits<int>::min() || delta > std::numeric_limits<int>::max())
@@ -170,7 +181,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
             throw std::invalid_argument("HEVC VA slice metadata disagrees with the coded picture");
     }
     constexpr unsigned unsupported_reference = VA_PICTURE_HEVC_INVALID | VA_PICTURE_HEVC_FIELD_PIC |
-                                               VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE;
+                                               VA_PICTURE_HEVC_BOTTOM_FIELD;
     if (p.CurrPic.picture_id != destination || p.CurrPic.flags & unsupported_reference ||
         (p.bit_depth_luma_minus8 != 0 && p.bit_depth_luma_minus8 != 2 && p.bit_depth_luma_minus8 != 4) ||
         p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
@@ -178,10 +189,9 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         f.separate_colour_plane_flag || f.pcm_enabled_flag || f.scaling_list_enabled_flag ||
         f.constrained_intra_pred_flag || f.transquant_bypass_enabled_flag ||
         f.pcm_loop_filter_disabled_flag ||
-        h.long_term_ref_pics_present_flag || h.output_flag_present_flag ||
+        h.output_flag_present_flag ||
         h.pps_slice_chroma_qp_offsets_present_flag || h.deblocking_filter_override_enabled_flag ||
         h.slice_segment_header_extension_present_flag ||
-        p.num_long_term_ref_pic_sps ||
         p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
         (h.IdrPicFlag != 0) != nal.idr || (h.RapPicFlag != 0) != (nal.idr || nal.cra))
         throw std::invalid_argument("VA picture is outside the qualified HEVC path");
@@ -232,9 +242,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     result.picture.cra = nal.cra;
     result.picture.reference = nal.reference;
     result.picture.poc = p.CurrPic.pic_order_cnt;
-    std::vector<unsigned> before, after;
-    for (const auto &ref : nal.short_term) {
-        const auto poc = std::int64_t(result.picture.poc) + ref.delta_poc;
+    std::vector<unsigned> before, after, long_term;
+    const auto bind_reference = [&](std::int64_t poc, bool used, bool is_long_term) {
         const auto matches = [&](const VAPictureHEVC &r) {
             return r.picture_id != VA_INVALID_SURFACE && !(r.flags & VA_PICTURE_HEVC_INVALID) &&
                    r.pic_order_cnt == poc;
@@ -242,25 +251,33 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         const auto begin = std::begin(p.ReferenceFrames);
         const auto end = std::end(p.ReferenceFrames);
         const auto existing = std::find_if(begin, end, matches);
-        if (existing == end && !ref.used)
-            continue;
+        if (existing == end && !used)
+            return;
         if (existing == end || existing->flags & unsupported_reference ||
+            bool(existing->flags & VA_PICTURE_HEVC_LONG_TERM_REFERENCE) != is_long_term ||
             std::find_if(existing + 1, end, matches) != end)
             throw std::invalid_argument("HEVC RPS reference has no unique progressive VA surface");
 
-        const unsigned expected = !ref.used ? 0 : ref.delta_poc < 0
-            ? VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE : VA_PICTURE_HEVC_RPS_ST_CURR_AFTER;
+        const bool past = poc < result.picture.poc;
+        const unsigned expected = !used ? 0 : is_long_term ? VA_PICTURE_HEVC_RPS_LT_CURR
+            : past ? VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE : VA_PICTURE_HEVC_RPS_ST_CURR_AFTER;
         if ((existing->flags & rps_flags) != expected)
             throw std::invalid_argument("HEVC VA reference category differs from the bitstream RPS");
-        if (ref.used)
-            (ref.delta_poc < 0 ? before : after).push_back(existing - begin);
-        result.references.push_back({existing->picture_id, ref.used});
-    }
+        if (used)
+            (is_long_term ? long_term : past ? before : after).push_back(existing - begin);
+        result.references.push_back({existing->picture_id, used});
+    };
+    for (const auto &ref : nal.short_term)
+        bind_reference(std::int64_t(result.picture.poc) + ref.delta_poc, ref.used, false);
+    for (const auto &ref : nal.long_term)
+        bind_reference(ref.poc, ref.used, true);
     if (nal.type != HevcSliceType::i) {
         auto l0 = before;
         auto l1 = after;
         l0.insert(l0.end(), after.begin(), after.end());
         l1.insert(l1.end(), before.begin(), before.end());
+        l0.insert(l0.end(), long_term.begin(), long_term.end());
+        l1.insert(l1.end(), long_term.begin(), long_term.end());
         const auto check_list = [](const auto &slice, const HevcSlice &coded, unsigned list,
                                    unsigned active, const std::vector<unsigned> &expected) {
             if (active > 15 || expected.empty() || (coded.active[list] && coded.active[list] != active))

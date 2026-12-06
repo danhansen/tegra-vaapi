@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <numeric>
 #include <stdexcept>
 #include <utility>
@@ -74,7 +75,7 @@ unsigned bit_width(unsigned value)
 }
 
 // Only progressive 4:2:0 and 4:4:4 without separate colour planes reach
-// this parser. Neither path carries long-term references.
+// this parser.
 void parse_lists(Rbsp &bits, HevcSlice &slice, const HevcListSyntax &syntax)
 {
     if (syntax.temporal_mvp)
@@ -89,8 +90,9 @@ void parse_lists(Rbsp &bits, HevcSlice &slice, const HevcListSyntax &syntax)
             slice.active[1] = 1 + bits.ue(14);
     }
 
-    const auto total = static_cast<unsigned>(std::count_if(slice.short_term.begin(), slice.short_term.end(),
-        [](const auto &ref) { return ref.used; }));
+    const auto used = [](const auto &ref) { return ref.used; };
+    const auto total = static_cast<unsigned>(std::count_if(slice.short_term.begin(), slice.short_term.end(), used) +
+                                             std::count_if(slice.long_term.begin(), slice.long_term.end(), used));
     if (!total)
         throw std::invalid_argument("HEVC predictive slice has no active reference pictures");
     const auto width = bit_width(total - 1);
@@ -106,6 +108,65 @@ void parse_lists(Rbsp &bits, HevcSlice &slice, const HevcListSyntax &syntax)
             slice.list_entries[list].push_back(index);
         }
     }
+}
+
+std::vector<HevcLongRef> parse_long_refs(Rbsp &bits, const HevcRpsSyntax &rps, unsigned poc_bits)
+{
+    const auto sps_count = *rps.long_term_sps_count;
+    if (sps_count > 32 || rps.long_term_dpb.size() > 15)
+        throw std::invalid_argument("invalid HEVC long-term reference set extent");
+    const auto from_sps = sps_count ? bits.ue(std::min(sps_count, 15U)) : 0;
+    const auto inline_count = bits.ue(15 - from_sps);
+    const auto max_lsb = 1U << poc_bits;
+    const auto lsb_mask = max_lsb - 1;
+    const auto poc_base = std::int64_t(rps.current_poc) - (static_cast<unsigned>(rps.current_poc) & lsb_mask);
+    auto available = rps.long_term_dpb;
+    std::vector<HevcLongRef> in_slice;
+    std::optional<std::int64_t> sps_base;
+    std::int64_t cycle = 0;
+    for (unsigned i = 0; i < from_sps + inline_count; ++i) {
+        const bool sps_entry = i < from_sps;
+        if (sps_entry && bits.read(bit_width(sps_count - 1)) >= sps_count)
+            throw std::invalid_argument("HEVC long-term index exceeds SPS count");
+        const auto lsb = sps_entry ? 0 : bits.read(poc_bits);
+        const bool used = !sps_entry && bits.read(1);
+        const bool have_msb = bits.read(1);
+        if (i == from_sps)
+            cycle = 0;
+        if (have_msb)
+            cycle += bits.ue(32767);
+        const auto base = poc_base - cycle * max_lsb;
+        if (sps_entry) {
+            if (have_msb)
+                sps_base = base;
+            continue;
+        }
+
+        const auto matches = [&](const auto &ref) {
+            if ((static_cast<unsigned>(ref.poc) & lsb_mask) != lsb)
+                return false;
+            return !have_msb || ref.poc == base + lsb;
+        };
+        const auto ref = std::find_if(available.begin(), available.end(), matches);
+        if (ref == available.end()) {
+            if (used)
+                throw std::invalid_argument("active HEVC long-term reference unavailable");
+            continue;
+        }
+        if (ref->used != used || std::find_if(ref + 1, available.end(), matches) != available.end())
+            throw std::invalid_argument("HEVC long-term reference is ambiguous or has the wrong category");
+        in_slice.push_back(*ref);
+        available.erase(ref);
+    }
+
+    // VA gives the resolved DPB but omits the POC and use flags from
+    // the SPS table. One selected entry can be identified by exclusion.
+    if (from_sps > 1 || available.size() > from_sps ||
+        (sps_base && !available.empty() &&
+         (available.front().poc < *sps_base || available.front().poc >= *sps_base + max_lsb)))
+        throw std::invalid_argument("HEVC SPS long-term references cannot be resolved from VA");
+    available.insert(available.end(), in_slice.begin(), in_slice.end());
+    return available;
 }
 
 HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const HevcRpsSyntax &rps,
@@ -217,8 +278,12 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const HevcRp
         if (rps.inline_bits && bits.position() - rps_start != *rps.inline_bits)
             throw std::invalid_argument("HEVC inline short-term reference syntax length differs from VA metadata");
     }
+    if (rps.long_term_sps_count)
+        slice.long_term = parse_long_refs(bits, rps, poc_bits);
     slice.skip_bits = bits.position() - start_bit;
-    if (cra && std::any_of(slice.short_term.begin(), slice.short_term.end(), [](const auto &ref) { return ref.used; }))
+    const auto used = [](const auto &ref) { return ref.used; };
+    if (cra && (std::any_of(slice.short_term.begin(), slice.short_term.end(), used) ||
+                std::any_of(slice.long_term.begin(), slice.long_term.end(), used)))
         throw std::invalid_argument("HEVC CRA lists an active reference");
     if (list_syntax && type != HevcSliceType::i)
         parse_lists(bits, slice, *list_syntax);
@@ -294,7 +359,11 @@ std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &anne
                 slice.poc_lsb != first.poc_lsb || slice.skip_bits != first.skip_bits ||
                 slice.sps_rps_index != first.sps_rps_index ||
                 !std::equal(first.short_term.begin(), first.short_term.end(), slice.short_term.begin(),
-                            slice.short_term.end(), same_ref))
+                            slice.short_term.end(), same_ref) ||
+                !std::equal(first.long_term.begin(), first.long_term.end(), slice.long_term.begin(),
+                            slice.long_term.end(), [](const auto &a, const auto &b) {
+                                return a.poc == b.poc && a.used == b.used;
+                            }))
                 throw std::invalid_argument("HEVC slices disagree on picture, reference set or order");
         }
         slices.push_back(std::move(slice));

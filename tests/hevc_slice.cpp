@@ -72,6 +72,21 @@ int main()
     inline_rps.inline_bits = 6; // Stops before the required use-delta flag.
     invalid(predicted, inline_rps);
 
+    const std::vector wrapped_long_term{
+        std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}, std::byte{2}, std::byte{1},
+        std::byte{0xd0}, std::byte{0x29}, std::byte{0xa9}, std::byte{0xf5},
+        std::byte{0xf5}, std::byte{0xa0}, std::byte{0x80},
+    };
+    tegra::HevcRpsSyntax long_term;
+    long_term.long_term_sps_count = 0;
+    long_term.current_poc = 261;
+    long_term.long_term_dpb = {{250, true}};
+    const auto wrapped = tegra::parse_hevc_slice(wrapped_long_term, long_term);
+    CHECK(wrapped.skip_bits == 39 && wrapped.long_term.size() == 1 &&
+          wrapped.long_term.front().poc == 250 && wrapped.long_term.front().used);
+    long_term.long_term_dpb.front().poc += 256; // Same LSB, wrong MSB cycle.
+    invalid(wrapped_long_term, long_term);
+
     auto embedded_nal = predictive;
     embedded_nal.insert(embedded_nal.end(), {std::byte{0}, std::byte{0}, std::byte{1}, std::byte{2}});
     invalid(embedded_nal);

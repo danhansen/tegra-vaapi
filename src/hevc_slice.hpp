@@ -14,10 +14,18 @@ struct HevcShortRef {
     bool used;
 };
 
+struct HevcLongRef {
+    int poc;
+    bool used;
+};
+
 struct HevcRpsSyntax {
     unsigned sps_count = 0;
     std::vector<HevcShortRef> resolved;
     std::optional<unsigned> inline_bits;
+    std::optional<unsigned> long_term_sps_count{};
+    int current_poc = 0;
+    std::vector<HevcLongRef> long_term_dpb{};
 };
 
 struct HevcListSyntax {
@@ -33,6 +41,7 @@ struct HevcSlice {
     std::array<unsigned, 2> active{};
     std::array<std::vector<unsigned>, 2> list_entries{};
     std::optional<unsigned> sps_rps_index;
+    std::vector<HevcLongRef> long_term{};
 };
 
 constexpr std::size_t hevc_max_access_unit_bytes = 1572864 - 4096;
