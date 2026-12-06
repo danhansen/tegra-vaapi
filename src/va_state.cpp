@@ -1482,9 +1482,10 @@ void Display::process()
                     if (source.full_chroma()) {
                         if (source.tiled && source.tiled->video_444)
                             vic_.blit_444_to_nv12(source.tiled->pixels, {}, *source.tiled->video_444,
-                                                 target_view, region);
+                                                 target_view, region, job.transform);
                         else
-                            vic_.blit_444_to_nv12(linear_pixels(source), source.linear_444(), target_view, region);
+                            vic_.blit_444_to_nv12(linear_pixels(source), source.linear_444(),
+                                                 target_view, region, job.transform);
                     } else if (source.native_layout) {
                         vic_.blit_tiled_420(source.backing, {}, *source.native_layout, target_view,
                                             target_format, region, job.transform);

@@ -181,6 +181,38 @@ void check_tiled_444(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic
     verify();
     std::printf("VIC4.2 verified exact cropped %s round trip with both plane arrangements\n",
                 bytes == 1 ? "NV24" : "P410");
+
+    constexpr std::array transforms{
+        tegra::VicTransform{true, false, false}, tegra::VicTransform{false, true, false},
+        tegra::VicTransform{true, true, false}, tegra::VicTransform{false, false, true},
+        tegra::VicTransform{true, false, true}, tegra::VicTransform{false, true, true},
+        tegra::VicTransform{true, true, true},
+    };
+    auto reference = std::make_shared<tegra::GemBuffer>(device, tegra::Nv12Layout{96, 128, 256}.size());
+    for (const auto transform : transforms) {
+        const tegra::Nv12Layout scaled = transform.transpose ? tegra::Nv12Layout{96, 128, 256}
+                                                           : tegra::Nv12Layout{128, 96, 256};
+        vic.blit_444_to_nv12(source, input_layout, {scaled, reference}, crop, transform);
+        const auto equal = [&] {
+            const auto linear = reference->map_cpu();
+            const auto converted = output->map_cpu();
+            for (unsigned plane = 0; plane < 2; ++plane) {
+                const auto base = plane ? scaled.uv_offset() : 0;
+                for (unsigned y = 0; y < scaled.height / (plane + 1); ++y) {
+                    const auto offset = base + y * scaled.stride;
+                    if (!std::equal(linear.data() + offset, linear.data() + offset + scaled.width,
+                                    converted.data() + offset))
+                        throw std::runtime_error("VIC transformed 4:4:4 differs for tiled input");
+                }
+            }
+        };
+        vic.blit_444_to_nv12(tiled, {}, layout, {scaled, output}, crop, transform);
+        equal();
+        vic.blit_444_to_nv12(tiled, chroma, separate_layout, {scaled, output}, crop, transform);
+        equal();
+    }
+    std::printf("VIC4.2 verified all seven %s transforms across linear and tiled plane arrangements\n",
+                bytes == 1 ? "NV24" : "P410");
 }
 
 void check_scale(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)

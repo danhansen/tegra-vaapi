@@ -881,11 +881,13 @@ Main and Main10 accept a coded extent through 7680×4352.
 The separate 4:4:4 and Main12 paths accept through 1920×1088.
 NV12 and P010 VA surfaces and image readbacks accept the larger
 extent. VA VPP processing is limited to 4096×4096.
-VIC can scale and convert NV24 or P410 to NV12 in one job.
-The decoder-backed path reads the tiled 4:4:4 planes directly,
-and the upload path reads their pitch-linear equivalents.
-Source UV pitch is expressed in pairs of samples at full luma
-height. The tested SDR operation preserves range and matrix.
+VIC can scale, rotate or mirror NV24 or P410 and convert it to
+NV12 in one job. The decoder-backed path reads the tiled 4:4:4
+planes directly, and the upload path reads their pitch-linear
+equivalents. Source UV pitch is expressed in pairs of samples at
+full luma height. Rotations and mirrors use the vertical chroma
+centering observed in the NVIDIA transform trace. The tested SDR
+operation preserves range and matrix.
 For scratch sizing, round each coded dimension up to 64. The
 motion slots and the first three filter regions use the full
 aligned dimensions. When that area exceeds 2,228,224 luma

@@ -47,9 +47,34 @@ static void fill(NvBufSurface *surface, unsigned bytes)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3 || (strcmp(argv[1], "8") && strcmp(argv[1], "10"))) {
-        fprintf(stderr, "usage: %s 8|10 OUTPUT_NV12\n", argv[0]);
+    if ((argc != 3 && argc != 4) || (strcmp(argv[1], "8") && strcmp(argv[1], "10"))) {
+        fprintf(stderr, "usage: %s 8|10 OUTPUT_NV12 [90|180|270|flipx|flipy|transpose|invtranspose]\n", argv[0]);
         return 2;
+    }
+    static const struct {
+        const char *name;
+        NvBufSurfTransform_Flip operation;
+        int transpose;
+    } operations[] = {
+        {"90", NvBufSurfTransform_Rotate90, 1},
+        {"180", NvBufSurfTransform_Rotate180, 0},
+        {"270", NvBufSurfTransform_Rotate270, 1},
+        {"flipx", NvBufSurfTransform_FlipX, 0},
+        {"flipy", NvBufSurfTransform_FlipY, 0},
+        {"transpose", NvBufSurfTransform_Transpose, 1},
+        {"invtranspose", NvBufSurfTransform_InvTranspose, 1},
+    };
+    NvBufSurfTransform_Flip operation = NvBufSurfTransform_None;
+    int transpose = 0;
+    if (argc == 4) {
+        for (unsigned i = 0; i < sizeof(operations) / sizeof(operations[0]); ++i) {
+            if (!strcmp(argv[3], operations[i].name)) {
+                operation = operations[i].operation;
+                transpose = operations[i].transpose;
+                break;
+            }
+        }
+        check(operation != NvBufSurfTransform_None, "parse rotation or mirror");
     }
     const int ten_bit = !strcmp(argv[1], "10");
     NvBufSurface *source = NULL, *destination = NULL;
@@ -61,8 +86,8 @@ int main(int argc, char **argv)
         .memType = NVBUF_MEM_SURFACE_ARRAY,
     };
     NvBufSurfaceCreateParams output = input;
-    output.width = 160;
-    output.height = 120;
+    output.width = transpose ? 120 : 160;
+    output.height = transpose ? 160 : 120;
     output.colorFormat = NVBUF_COLOR_FORMAT_NV12;
     check(NvBufSurfaceCreate(&source, 1, &input) == 0, "allocate source");
     check(NvBufSurfaceCreate(&destination, 1, &output) == 0, "allocate destination");
@@ -71,7 +96,9 @@ int main(int argc, char **argv)
     NvBufSurfTransformConfigParams session = {.compute_mode = NvBufSurfTransformCompute_VIC};
     check(NvBufSurfTransformSetSessionParams(&session) == NvBufSurfTransformError_Success, "select VIC");
     NvBufSurfTransformParams params = {
-        .transform_flag = NVBUFSURF_TRANSFORM_FILTER,
+        .transform_flag = NVBUFSURF_TRANSFORM_FILTER |
+                          (operation != NvBufSurfTransform_None ? NVBUFSURF_TRANSFORM_FLIP : 0),
+        .transform_flip = operation,
         .transform_filter = NvBufSurfTransformInter_Default,
     };
     const NvBufSurfTransform_Error status = NvBufSurfTransform(source, destination, &params);
@@ -87,9 +114,9 @@ int main(int argc, char **argv)
     for (unsigned plane = 0; plane < 2; ++plane) {
         const unsigned char *base = image->mappedAddr.addr[plane];
         const unsigned pitch = image->planeParams.pitch[plane];
-        check(base && pitch >= 160, "destination plane geometry");
-        for (unsigned y = 0; y < 120U / (plane + 1); ++y)
-            check(fwrite(base + y * pitch, 1, 160, raw) == 160, "write destination");
+        check(base && pitch >= output.width, "destination plane geometry");
+        for (unsigned y = 0; y < output.height / (plane + 1); ++y)
+            check(fwrite(base + y * pitch, 1, output.width, raw) == output.width, "write destination");
     }
     check(fclose(raw) == 0, "close output");
     check(NvBufSurfaceUnMap(destination, 0, -1) == 0, "unmap destination");

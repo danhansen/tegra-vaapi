@@ -3611,6 +3611,36 @@ progressive frames with stereo AAC. Both progressive traces show
 336 NVDEC, 672 VIC and 336 NVENC jobs. Neither live test window
 records a new media fault. All 22 host tests pass.
 
+### Fused 4:4:4 orientation and NV12 conversion
+
+`vic-444-rotate-20261206/` contains the NVIDIA VIC references and
+guarded and live libva tests. NV24 and P410 each pass quarter-turn
+and half-turn rotations, horizontal and vertical mirrors, and
+both diagonal transforms. Each operation also downsizes 320×240
+to 160×120 or 120×160 and produces NV12 in one VIC job. All
+14 libva outputs match the corresponding measured NVIDIA output
+byte for byte. The comparison maps the 90° and 270° vendor
+enumerators by observed image orientation.
+
+The direct VIC probe verifies the same seven transforms for
+both depths with nonuniform source samples, a crop and different
+source and destination pitches. Linear input, a single tiled GEM
+and separate tiled Y and UV GEMs give identical visible output.
+The 4:2:0 copy and scale controls, tiled NV12 and P010 readbacks,
+and all 22 host tests pass.
+[NVIDIA VIC transform API](https://docs.nvidia.com/jetson/archives/r35.6.0/ApiReference/group__ds__bbb.html)
+
+The 10-bit 4:4:4 Go-VOD portrait fixture retains its encoded
+video and audio and adds 90° display rotation metadata. At
+480×854, the hardware run passes HLS seeks and returns all
+336 progressive frames with stereo AAC and rotation applied
+to the pixels. The progressive trace records 336 NVDEC,
+1008 VIC and 336 NVENC jobs. FFmpeg requests scaling with
+NV12 conversion and transpose as separate operations in this
+path. The software transpose control uses 672 VIC jobs and
+returns identical decoded frames. Unrotated 4:4:4 conversion
+also passes again at both depths.
+
 ### Main12 playback with VIC downscale and NV12 output
 
 `hevc-main12-govod-20261206/` records the 1080p Main12 SDR clip

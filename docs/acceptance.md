@@ -1086,6 +1086,14 @@ For each encode test use a software decoder to confirm independent playback, fra
   the qualified four-picture 320×240 HEVC 4:4:4 streams. Require
   exact NV12 bytes from the vendor pattern comparison, one VIC
   job per output and matching frames from tiled or linear input.
+- Capture rotations and mirrors using the same NVIDIA probe
+  with `90`, `180`, `270`, `flipx`, `flipy`, `transpose`, and
+  `invtranspose`. Build `tests/va_vpp_444_xavier.c` against
+  libva and libva-drm and run `tools/check-vaapi-444-transform`.
+  Require one VIC job and byte-exact NVIDIA output for each of
+  the 14 depth and transform combinations. Run `tegra-vic-probe`
+  for the additional comparisons across linear, single-object
+  tiled and separate-plane tiled 4:4:4 inputs.
 - Generate 8-bit and 10-bit HEVC 4:4:4 input with
   `tools/make-go-vod-hevc444-fixtures`. Run the Go-VOD loopback
   gate for each and require hardware decode, resize and encode.

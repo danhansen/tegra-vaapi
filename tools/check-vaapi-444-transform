@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR VA_CLIENT OBSERVER VENDOR_FRAMES NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+client=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+vendor=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$driver/tegra_direct_drv_video.so" "$client" "$observer" > "$out/manifest.sha256"
+for depth in 8 10; do
+    # Match the measured VIC orientation, including NVIDIA's 90/270 convention.
+    for row in 'clock 270' 'cclock 90' 'reversal 180' 'hflip flipx' 'vflip flipy' \
+               'transpose transpose' 'invtranspose invtranspose'; do
+        read -r transform reference <<< "$row"
+        stem="$out/$depth-$transform"
+        if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+            env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+            "$client" "$node" "$depth" "$transform" "$stem.guard.nv12" > "$stem.guard.log" 2>&1; then
+            exit 1
+        fi
+        grep -q 'submit.return .*blocked=1' "$stem.guard.drm" || { cat "$stem.guard.log" >&2; exit 1; }
+        test "$("$tools/count-engine-submits" 0x5d "$stem.guard.drm")" -eq 0
+        cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        status=0
+        timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
+            "$client" "$node" "$depth" "$transform" "$stem.nv12" > "$stem.log" 2>&1 || status=$?
+        journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+        if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+            cat "$stem.kernel" >&2
+            exit 1
+        fi
+        if (( status != 0 )); then cat "$stem.log" >&2; exit "$status"; fi
+        test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 1
+        test "$(stat -c %s "$stem.nv12")" -eq 28800
+        cmp "$stem.nv12" "$vendor/$depth-$reference.nv12"
+        sha256sum "$stem.nv12" "$vendor/$depth-$reference.nv12" "$stem.drm" >> "$out/manifest.sha256"
+        printf '%s-bit %s: one VIC job and exact NVIDIA NV12 output\n' "$depth" "$transform"
+    done
+done

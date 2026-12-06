@@ -19,7 +19,8 @@ constexpr unsigned nv12 = 67;
 constexpr unsigned nv21 = 68;
 constexpr unsigned p010 = 82;
 constexpr unsigned p012 = 99; // Confirmed by the fenced Xavier vendor P012 copies.
-constexpr unsigned centered_chroma = (1U << 7) | (1U << 9);
+constexpr unsigned vertical_centered_chroma = 1U << 9;
+constexpr unsigned centered_chroma = (1U << 7) | vertical_centered_chroma;
 constexpr unsigned block_linear = 1U << 11;
 constexpr unsigned application_id = 0x200;
 constexpr unsigned execute = 0x300;
@@ -159,11 +160,12 @@ std::size_t P010Layout::size() const
     return storage().size();
 }
 
-static Vic42Config copy_config(VicRect crop, unsigned width, unsigned height)
+static Vic42Config copy_config(VicRect crop, unsigned width, unsigned height, VicTransform transform = {})
 {
     Vic42Config config{};
     const auto bounds = rectangle({0, 0, width - 1, height - 1});
-    write_le(config, 0x10, 255U << 8);
+    write_le(config, 0x10, (255ULL << 8) | (std::uint64_t(transform.flip_x) << 48) |
+                           (std::uint64_t(transform.flip_y) << 49) | (std::uint64_t(transform.transpose) << 50));
     write_le(config, 0x18, bounds);
     // Slot zero: enable the current frame, opaque constant alpha, and a
     // full-range clamp. Source rectangle coordinates use unsigned 14.16.
@@ -236,9 +238,7 @@ static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
         destination.stride /= 2;
     const auto width = transform.transpose ? destination.height : destination.width;
     const auto height = transform.transpose ? destination.width : destination.height;
-    auto config = copy_config(crop, width, height);
-    write_le(config, 0x10, (255ULL << 8) | (std::uint64_t(transform.flip_x) << 48) |
-                           (std::uint64_t(transform.flip_y) << 49) | (std::uint64_t(transform.transpose) << 50));
+    auto config = copy_config(crop, width, height, transform);
     if (destination_region) {
         const auto &rect = *destination_region;
         if (rect.left > rect.right || rect.top > rect.bottom ||
@@ -568,7 +568,7 @@ static unsigned vic_444_format(Pixel444 format)
 }
 
 static Vic42Config config_444_to_nv12(Linear444 source, const Linear420View &destination,
-                                       VicRect crop, unsigned input_flags)
+                                       VicRect crop, unsigned input_flags, VicTransform transform)
 {
     if (crop.left > crop.right || crop.top > crop.bottom ||
         crop.right >= source.width || crop.bottom >= source.height ||
@@ -577,11 +577,14 @@ static Vic42Config config_444_to_nv12(Linear444 source, const Linear420View &des
     const auto &target = destination.layout;
     const auto bytes = sample_bytes(source.format);
     const auto chroma_pitch = destination.chroma ? destination.chroma_pitch : target.stride;
-    auto config = copy_config(crop, target.width, target.height);
-    // The vendor 4:4:4 selectors use the alternate VIC lane order for NV12 output.
-    write_le(config, 0x20, surface_geometry(nv21, target.width, target.height));
-    write_le(config, 0x28, output_planes(target.stride, target.height, chroma_pitch / 2, {}));
-    write_le(config, 0xd0, surface_geometry(vic_444_format(source.format) | input_flags,
+    const auto width = transform.transpose ? target.height : target.width;
+    const auto height = transform.transpose ? target.width : target.height;
+    auto config = copy_config(crop, width, height, transform);
+    // NVIDIA uses the alternate lane order for NV12 and vertical chroma centering for flips.
+    const auto siting = transform ? vertical_centered_chroma : 0;
+    write_le(config, 0x20, surface_geometry(nv21 | siting, width, height));
+    write_le(config, 0x28, output_planes(target.stride, target.height, chroma_pitch / 2, transform));
+    write_le(config, 0xd0, surface_geometry(vic_444_format(source.format) | input_flags | siting,
                                             source.width, source.height));
     write_le(config, 0xd8, plane_geometry(source.stride / bytes, source.height,
                                          source.chroma_stride / (2 * bytes), source.height));
@@ -589,15 +592,15 @@ static Vic42Config config_444_to_nv12(Linear444 source, const Linear420View &des
 }
 
 void Vic42::blit_444_to_nv12(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
-                             Linear420View destination, VicRect source_region)
+                             Linear420View destination, VicRect source_region, VicTransform transform)
 {
     const auto target = linear_planes(destination, Pixel420::nv12);
-    const auto config = config_444_to_nv12(source_layout, destination, source_region, 2U << 19);
+    const auto config = config_444_to_nv12(source_layout, destination, source_region, 2U << 19, transform);
     submit(config, target, {std::move(source), source_layout.luma_size(), source_layout.chroma_size()});
 }
 
 void Vic42::blit_444_to_nv12(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
-                             BlockLinear444 source_layout, Linear420View destination, VicRect source_region)
+                             BlockLinear444 source_layout, Linear420View destination, VicRect source_region, VicTransform transform)
 {
     const auto target = linear_planes(destination, Pixel420::nv12);
     const auto luma_size = source_layout.luma_size();
@@ -605,7 +608,7 @@ void Vic42::blit_444_to_nv12(std::shared_ptr<GemBuffer> luma, std::shared_ptr<Ge
     const Linear444 geometry{source_layout.width, source_layout.height, source_layout.stride,
                               source_layout.chroma_stride, source_layout.format};
     const auto config = config_444_to_nv12(geometry, destination, source_region,
-                                           block_linear | (source_layout.block_height << 15) | (2U << 19));
+                                           block_linear | (source_layout.block_height << 15) | (2U << 19), transform);
     submit(config, target, {std::move(luma), luma_size, chroma_size, source_layout.uv_offset,
                              DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT, std::move(chroma)});
 }

@@ -1368,8 +1368,6 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
           (full_chroma || source->format == SurfaceFormat{Pixel420::p010} ||
            source->format == SurfaceFormat{Pixel420::p012})))
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
-    if (full_chroma && (params.rotation_state != VA_ROTATION_NONE || params.mirror_state != VA_MIRROR_NONE))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
     const auto &target = picture->destination->layout;
     if (!valid_size(source->layout.width, source->layout.height) ||
         !valid_size(target.width, target.height))

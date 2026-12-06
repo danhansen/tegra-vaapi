@@ -157,9 +157,9 @@ public:
                     Linear444 destination_layout, std::optional<VicRect> source_region = std::nullopt);
 
     void blit_444_to_nv12(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
-                          Linear420View destination, VicRect source_region);
+                          Linear420View destination, VicRect source_region, VicTransform transform);
     void blit_444_to_nv12(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
-                          BlockLinear444 source_layout, Linear420View destination, VicRect source_region);
+                          BlockLinear444 source_layout, Linear420View destination, VicRect source_region, VicTransform transform);
 
 private:
     void tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
