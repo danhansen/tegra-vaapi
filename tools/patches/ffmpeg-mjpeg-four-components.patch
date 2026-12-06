@@ -1,0 +1,29 @@
+--- a/libavcodec/mjpegdec.c
++++ b/libavcodec/mjpegdec.c
+@@ -749,16 +749,16 @@
+         if (s->avctx->pix_fmt == s->hwaccel_sw_pix_fmt && !size_change) {
+             s->avctx->pix_fmt = s->hwaccel_pix_fmt;
+         } else {
+-            enum AVPixelFormat pix_fmts[] = {
+-#if CONFIG_MJPEG_NVDEC_HWACCEL
+-                AV_PIX_FMT_CUDA,
+-#endif
+-#if CONFIG_MJPEG_VAAPI_HWACCEL
+-                AV_PIX_FMT_VAAPI,
+-#endif
+-                s->avctx->pix_fmt,
+-                AV_PIX_FMT_NONE,
+-            };
++            enum AVPixelFormat pix_fmts[4];
++            int count = 0;
++
++            if (CONFIG_MJPEG_NVDEC_HWACCEL)
++                pix_fmts[count++] = AV_PIX_FMT_CUDA;
++            /* Four-component JPEG needs software postprocessing for CMYK/YCCK. */
++            if (CONFIG_MJPEG_VAAPI_HWACCEL && s->nb_components < 4)
++                pix_fmts[count++] = AV_PIX_FMT_VAAPI;
++            pix_fmts[count++] = s->avctx->pix_fmt;
++            pix_fmts[count] = AV_PIX_FMT_NONE;
+             s->hwaccel_pix_fmt = ff_get_format(s->avctx, pix_fmts);
+             if (s->hwaccel_pix_fmt < 0)
+                 return AVERROR(EINVAL);

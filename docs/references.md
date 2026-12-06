@@ -2660,12 +2660,33 @@ bytes.
 For the fallback controls in `unsupported/`, ImageMagick
 resizes the generator's PPM to 320×240 and uses
 `-interlace Plane -quality 90` for progressive JPEG and
-`-colorspace CMYK -interlace none -quality 90` for CMYK.
-With VA requested and hardware submissions blocked, stock
-FFmpeg selects software for progressive JPEG and matches
-explicit software. The CMYK VA request receives invalid
-parameter at EndPicture before attempting an engine submit.
-Explicit software decode succeeds for that fixture.
+`-colorspace CMYK -interlace none -quality 90` for Adobe YCCK.
+With VA requested and hardware submissions blocked, stock FFmpeg
+selects software for progressive JPEG and matches explicit
+software. Its YCCK VA request receives invalid parameter at
+EndPicture before attempting an engine submit.
+
+### FFmpeg software fallback for four-component JPEG
+
+`ffmpeg-mjpeg-cmyk-20261206/qualified-full/` compares FFmpeg
+9.0.2 builds from the same source and ARM configuration. The
+configure flags are in the run manifest. The render-node client
+build uses libva and libdrm and verifies `HAVE_VAAPI_DRM=1`
+before compiling. In addition to the YCCK and progressive
+fixtures, Pillow resizes the generator's PPM to 320×240 and
+writes a quality-90 CMYK JPEG. The Adobe transform markers are
+2 for YCCK and 0 for CMYK.
+
+Stock FFmpeg offers VA-API for both four-component fixtures and
+receives invalid parameter from Tegra before a hardware submission.
+The companion patch excludes VA-API from format negotiation for those
+frames. Both patched decodes match explicit software byte for byte.
+Progressive JPEG takes the software path in both builds. Baseline
+4:2:0 produces identical NVJPG output with one job per build.
+A same-size baseline/CMYK/YCCK/baseline MJPEG sequence produces
+all four frames with the patched client, including the two exact
+software frames and two NVJPG submissions.
+[FFmpeg MJPEG format negotiation](https://raw.githubusercontent.com/FFmpeg/FFmpeg/master/libavcodec/mjpegdec.c) · [FFmpeg VA-API JPEG adapter](https://raw.githubusercontent.com/FFmpeg/FFmpeg/master/libavcodec/vaapi_mjpeg.c)
 
 ### Host sanitizer refresh
 

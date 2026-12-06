@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s STOCK_FFMPEG PATCHED_FFMPEG DRIVER_DIR OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+stock=$(realpath -- "$1")
+patched=$(realpath -- "$2")
+driver=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+fixtures=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+{
+    uname -r
+    "$stock" -version
+    "$patched" -version
+    sha256sum "$stock" "$patched" "$driver/tegra_direct_drv_video.so" "$observer" \
+        "$fixtures/"{cmyk,ycck,progressive,baseline}.jpg
+} > "$out/manifest.txt"
+
+decode=(-nostdin -hide_banner -v verbose -xerror -threads 1)
+jpeg=(-c:v mjpeg -f mjpeg)
+output=(-frames:v 1 -threads:v 1 -f framemd5)
+for fixture in cmyk ycck progressive; do
+    input="$fixtures/$fixture.jpg"
+    reference="$out/$fixture.software.frames"
+    "$stock" "${decode[@]}" -hwaccel none "${jpeg[@]}" -i "$input" \
+        "${output[@]}" "$reference" > "$out/$fixture.software.log" 2>&1
+    test "$(grep -c '^[0-9]' "$reference")" -eq 1
+    for version in stock patched; do
+        stem="$out/$fixture-$version"
+        status=0
+        timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+            env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+            "${!version}" "${decode[@]}" -hwaccel vaapi -hwaccel_device "$node" "${jpeg[@]}" -i "$input" \
+            "${output[@]}" "$stem.frames" > "$stem.log" 2>&1 || status=$?
+        grep -Fq 'va_openDriver() returns 0' "$stem.log"
+        test -s "$stem.drm"
+        if grep -Eq 'submit\.begin|blocked=1' "$stem.drm"; then exit 1; fi
+        if (( status == 0 )); then
+            cmp "$reference" "$stem.frames"
+            printf '%s %s: software pixels matched with VA requested and zero submits\n' "$fixture" "$version"
+        else
+            test "$version" = stock && test "$fixture" != progressive
+            grep -Fq 'Failed to end picture decode issue: 18' "$stem.log"
+            printf '%s %s: VA EndPicture returned invalid parameter before submission\n' "$fixture" "$version"
+        fi
+    done
+done
+run_live() {
+    local stem=$1 cursor status=0
+    shift
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
+        "$@" > "$stem.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        return 1
+    fi
+    if (( status != 0 )); then tail -25 "$stem.log" >&2; fi
+    return "$status"
+}
+
+for version in stock patched; do
+    stem="$out/baseline-$version"
+    run_live "$stem" "${!version}" "${decode[@]}" \
+        -hwaccel vaapi -hwaccel_output_format vaapi -hwaccel_device "$node" \
+        "${jpeg[@]}" -i "$fixtures/baseline.jpg" -vf hwdownload,format=nv12 "${output[@]}" "$stem.frames"
+    test "$("$tools/count-engine-submits" 0xc0 "$stem.drm")" -eq 1
+    test "$(grep -c '^[0-9]' "$stem.frames")" -eq 1
+done
+cmp "$out/baseline-stock.frames" "$out/baseline-patched.frames"
+printf 'Baseline JPEG: one NVJPG job per binary and identical frame output\n'
+
+cat "$fixtures/"{baseline,cmyk,ycck,baseline}.jpg > "$out/mixed.mjpg"
+mixed=("${jpeg[@]}" -i "$out/mixed.mjpg" -pix_fmt yuv444p -threads:v 1 -f framemd5)
+"$stock" "${decode[@]}" -hwaccel none "${mixed[@]}" "$out/mixed-software.frames" \
+    > "$out/mixed-software.log" 2>&1
+run_live "$out/mixed" "$patched" "${decode[@]}" -hwaccel vaapi -hwaccel_device "$node" \
+    "${mixed[@]}" "$out/mixed.frames"
+test "$("$tools/count-engine-submits" 0xc0 "$out/mixed.drm")" -eq 2
+python3 -I -B - "$out" <<'PY'
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+
+
+def frame_hashes(name):
+    return [line.rsplit(",", 1)[-1].strip()
+            for line in (out / name).read_text().splitlines()
+            if line and not line.startswith("#")]
+
+
+actual = frame_hashes("mixed.frames")
+reference = frame_hashes("mixed-software.frames")
+if len(actual) != 4 or len(reference) != 4:
+    raise ValueError("expected four mixed JPEG pictures")
+if actual[1:3] != reference[1:3] or actual[0] != actual[3]:
+    raise ValueError("mixed JPEG output differs from the expected frame digests")
+PY
+printf 'Mixed MJPEG: two exact software frames between two matching NVJPG frames\n'

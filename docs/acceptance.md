@@ -381,6 +381,16 @@ each encode or decode, correct visible dimensions and at most
 one sample value of difference from native software IDCT on
 every plane.
 
+For four-component JPEG client fallback, apply
+`tools/patches/ffmpeg-mjpeg-four-components.patch` to FFmpeg 9.0.2.
+Run `tools/check-ffmpeg-mjpeg-four-components` with matched stock
+and patched binaries and 320×240 CMYK, YCCK, progressive and
+baseline inputs. Require exact software pixels for both four-component
+fixtures with VA requested, no attempted hardware submission for
+those frames, and one NVJPG job for an isolated baseline image. In
+the mixed stream, require both baseline images to use NVJPG and both
+four-component images to match explicit software decode.
+
 Use `tools/check-nvdec-hevc-444` with the SDK HEVC encode captures
 to verify 8-bit and 10-bit 4:4:4 native decode of eight-picture
 I/P sequences at 320×240 and 854×480. Require byte-exact NV24
