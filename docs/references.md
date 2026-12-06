@@ -2543,3 +2543,42 @@ pass a replay through the updated checker.
 The existing VA H.264 geometry regression also passes through
 1920×1080, and all 20 host tests pass. The post-reboot SMMU
 global-fault interrupt counter is zero after qualification.
+
+### H.264 B-picture reference capture
+
+`h264-b-encode-20261206T135720Z/` retains a common 16-frame
+320×240 NV12 input and Xavier MMAPI Main-profile outputs for
+`-g 8 -bf 0`, `-bf 1` and `-bf 2`. All three streams
+independently decode 16 pictures in software. Their slice headers
+contain 0, 6 and 8 B pictures. Each B picture has `nal_ref_idc=0`.
+The captures recorded no new kernel faults.
+
+`tools/check-nvenc-h264-b-capture.py vendor.drm headers.log
+--pictures 16 --b-pictures COUNT` correlates the firmware's
+picture type, frame number and full POC with the emitted slice.
+For `b1/` pass `--missing-gather 11`. The observer saw the
+successful ioctl and the output bindings for that P picture, but
+its gather snapshot had missing words and there is no status
+snapshot. The checker infers the generation for later references
+from its H.264 slice and output relocations. It checks 47
+complete jobs, including all 14 B pictures.
+
+The 0xc8 and 0xd0 reference lists index the luma and chroma
+relocations in 0x400 and 0x440, respectively, with the slot in
+the upper bits of each descriptor. The B fixture's first L0
+entry precedes the picture in display order and the first L1
+entry follows it. The future anchor can also appear in L0.
+The first L1 generation supplies the B picture's COLOC read
+at 0x728. The first L0 generation supplies the P picture's
+COLOC read. Each writes new COLOC at 0x72c. Motion-estimation
+scratch at 0x738 and 0x73c alternates across inter submissions,
+including through non-reference B pictures.
+
+The signed temporal distances at 0xd8 and 0xe0 are in frame
+units. The matrix at 0xe8 matches Q8 temporal-direct scaling
+with L1 rows and L0 columns. Equal-POC pairs leave the factor
+unused and set the corresponding bit in the masks at 0x168.
+These results cover progressive single-slice streams and one
+active forward anchor in L1. The driver still needs to track
+reconstruction and COLOC generations independently of the
+submission counter before enabling B pictures.
