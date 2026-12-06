@@ -457,3 +457,40 @@ validation. Use separate runs with capture disabled for timing acceptance.
 4. Add direct NVDEC H.264 and direct NVENC H.264 to the VA frontend, then validate a connected decode, scale and encode graph. Use a single-context oracle first and test concurrency before adding profiles.
 5. Build out the codec/profile matrix with differential checks. For each failed case, record the first divergence and source of the limitation. Add additional layouts or codec translation when evidence supports them.
 6. Run Go-VOD integration and mixed workload tests, report coverage and blockers, and iterate until every acceptance row has evidence.
+
+### HEVC 4:4:4 encoder surface evidence
+
+The NVIDIA SDK encoded eight progressive pictures each from NV24 and
+P410 at 320×240 and 854×480 on Xavier. Native FFmpeg decoded them as
+HEVC Range Extensions and reported `yuv444p` and `yuv444p10le`,
+respectively. Both sizes displayed the requested dimensions. Lower
+chroma bits were populated in the P410 source and decoded pictures
+at 320×240.
+
+Matched NV12 and P010 traces isolate the chroma-mode configuration.
+In every 320×240 picture, NV24 and P410 encoder configs differed
+only at 0x68, where P410 sets bit 6. Relative to 4:2:0, the
+chroma-format field in 0x64 changes from 1 to 3 and the surface
+words at 0x20, 0x40, and 0x60 change from 0x002 to 0x302.
+VIC used format 62 for NV24 and 76 for P410. Its output geometry
+encoded full-height chroma and counted chroma pairs. The encoder
+bound both source chroma methods to the same interleaved plane.
+
+| Visible size | Coded size | Encoder luma pitch field | Source UV pitch field | Reference and reconstruction UV pitch fields |
+|---|---|---:|---:|---:|
+| 320×240 | 320×256 | 320 | 640 | 640 |
+| 854×480 | 864×480 | 896 | 1728 | 1792 |
+
+These are firmware pitch fields. Buffer extents count bytes. For
+example, at 854×480 the observed NV24 chroma allocation was 917504
+bytes and the P410 allocation was 1835008 bytes. Keep separate
+source and reconstruction pitch contracts and size the mappings
+from their byte layouts. HEVC conformance-window offsets use a
+one-luma-sample unit in both dimensions for 4:4:4.
+
+Raw captures and independent frame hashes are under
+`state/vaapi-tegra-review/nvenc-hevc-444-20261206T040250Z` and
+`state/vaapi-tegra-review/nvenc-hevc-444-cropped-20261206T040438Z`
+in the host's recognize-backend checkout. The SDK runs qualify the
+reference input and hardware configuration. The direct and VA paths
+require separate qualification.

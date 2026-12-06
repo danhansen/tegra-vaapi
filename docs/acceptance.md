@@ -186,6 +186,18 @@ and reconstructions. Run `va-h264-packed-xavier DRM_NODE
 the application-provided constraint flags, and independently
 decode the resulting IDR and P picture.
 
+Run `tools/capture-nvenc-hevc-444` with the instrumented SDK
+`video_encode` binary that accepts NV24 and P410, the Xavier MMAPI
+libraries, and an FFmpeg binary with the native HEVC decoder. Pass a new
+SSD-backed directory and run separately at 320×240 and 854×480. The tool
+runs matched NV12 and P010 controls, checks for kernel faults, independently
+decodes eight frames per stream, and verifies NVENC completion records.
+Use these SDK captures to establish mode support on the board. VA
+qualification also requires native 4:4:4 input, correct Range Extensions
+signaling and conformance cropping, an IDR and subsequent P-pictures,
+and pixel-exact agreement between encoder reconstruction and independent
+software decode at both bit depths.
+
 For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 
 ## Integrated behavior

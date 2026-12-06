@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Capture matching 4:2:0 and 4:4:4 HEVC submissions through NVIDIA's SDK.
+set -euo pipefail
+if [[ $# != 6 && $# != 7 ]]; then
+    printf 'usage: %s OBSERVER SDK_VIDEO_ENCODE PATCHED_LIB_DIR IMAGE SOFTWARE_FFMPEG NEW_DISK_OUTPUT_DIR [SIZE]\n' "$0" >&2
+    exit 2
+fi
+observer=$(realpath -- "$1")
+encoder=$(realpath -- "$2")
+libraries=$(realpath -- "$3")
+image=$4
+decoder=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+size=${7:-320x240}
+if [[ ! $size =~ ^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$ ]]; then
+    printf 'invalid reference size: %s\n' "$size" >&2
+    exit 2
+fi
+width=${size%x*}
+height=${size#*x}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+tools=$(dirname -- "$(realpath -- "$0")")
+{
+    uname -r
+    printf '%s\n' "$size"
+    podman image inspect --format '{{.Id}}' "$image"
+    ffmpeg -version
+    "$decoder" -version
+    sha256sum "$observer" "$encoder" "$decoder" "$libraries"/*.so*
+} > "$out/manifest.txt"
+run=(podman run --rm --network none --cap-drop ALL --group-add keep-groups
+    --security-opt label=disable --security-opt no-new-privileges
+    --device /dev/dri/renderD128 --device /dev/host1x-fence --device /dev/nvmap --device /dev/nvsciipc
+    --device /dev/nvgpu/igpu0/ctrl --device /dev/nvgpu/igpu0/power --device /dev/null:/dev/v4l2-nvenc
+    -v "$out:/out" -v "$observer:/observer.so:ro" -v "$encoder:/sdk:ro" -v "$libraries:/patched:ro"
+    -e LD_LIBRARY_PATH=/patched:/opt/jetson/lib --entrypoint /usr/bin/timeout "$image" -k 2 25)
+cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+test -n "$cursor"
+for input in nv12 p010le nv24 p410le; do
+    case "$input" in
+        nv12) profile=main; chroma=1; depth=8; pixels=yuv420p ;;
+        p010le) profile=main10; chroma=1; depth=10; pixels=yuv420p10le ;;
+        nv24) profile=main; chroma=3; depth=8; pixels=yuv444p ;;
+        p410le) profile=main; chroma=3; depth=10; pixels=yuv444p10le ;;
+    esac
+    ffmpeg -nostdin -hide_banner -v error -f lavfi -i "testsrc2=size=$size:rate=24" \
+        -frames:v 8 -an -pix_fmt "$input" -f rawvideo "$out/$input.yuv"
+    result=0
+    "${run[@]}" /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 \
+        TEGRA_DRM_TRACE="/out/$input.drm.log" /sdk "/out/$input.yuv" "$width" "$height" H265 "/out/$input.hevc" \
+        -br 4000000 -fps 24 1 --sp -p "$profile" -cf "$chroma" -bd "$depth" > "$out/$input.vendor.log" 2>&1 ||
+        result=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$out/kernel.log"
+    if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then
+        exit 1
+    fi
+    if ((result)); then
+        tail -10 "$out/$input.vendor.log" >&2
+        exit "$result"
+    fi
+    "$decoder" -nostdin -hide_banner -loglevel info -xerror -c:v hevc \
+        -i "$out/$input.hevc" -c:v rawvideo -threads 1 -f framemd5 "$out/$input.framemd5" \
+        > "$out/$input.decode.log" 2>&1
+    grep -Eq "Video: hevc .* $pixels[(,].* $size," "$out/$input.decode.log"
+    test "$(grep -c '^[0-9]' "$out/$input.framemd5")" -eq 8
+    printf '%s captured and decoded eight vendor pictures\n' "$input"
+done
+python3 "$tools/summarize-hevc-nvenc.py" "$out"/*.drm.log > "$out/submissions.json"
+(cd "$out" && sha256sum -- *.yuv *.hevc *.drm.log *.framemd5 > SHA256SUMS)
