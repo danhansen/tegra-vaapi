@@ -1,9 +1,11 @@
 #include "nvenc_h264.hpp"
+#include "nvenc_h264_references.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -195,7 +197,7 @@ void make_rate_setup(std::byte *data, const Sizes &sizes, const NvencH264RateCon
 
 void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes, unsigned chroma_pitch,
                 const NvencIdrParameters &parameters, unsigned idr_pic_id, unsigned frame,
-                const std::optional<NvencH264RateControl> &rate)
+                const NvencH264ReferenceList &l0, const std::optional<NvencH264RateControl> &rate)
 {
     const auto &headers = parameters.headers;
     const unsigned qp = parameters.qp;
@@ -248,16 +250,10 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     constexpr unsigned md_table = 0x300;
     constexpr unsigned slice_table = 0x400;
     constexpr unsigned quant_table = 0x1400;
-    std::fill_n(data + 0xc8, 16, std::byte{0xfe});  // Empty reference lists.
-    std::fill_n(data + 0xd8, 144, std::byte{0xff}); // Unused temporal distances and scales.
+    const auto references = pack_nvenc_h264_references(frame, l0, {});
+    std::copy(references.begin(), references.end(), data + 0xc8);
     set_le(data, 0x170, sizes.macroblocks);
     if (frame) {
-        data[0xc8] = std::byte{0}; // The previous reconstruction occupies L0 slot zero.
-        data[0xd8] = std::byte{1}; // Temporal distance in frames.
-        for (unsigned row = 0; row < 8; ++row)
-            set_u16(data, 0xe8 + 16 * row, 256);
-        set_le(data, 0x168, 0xfefefefe);
-        set_le(data, 0x16c, 0xfefefefe);
         set_u16(data, 0x17c, frame);
         set_u16(data, 0x17e, headers.poc_type == 0 ? frame * 2 : 0);
     } else {
@@ -311,6 +307,59 @@ std::shared_ptr<EngineChannel> open_encoder(const std::shared_ptr<const DrmDevic
 
 }  // namespace
 
+std::array<std::byte, 0xa8> pack_nvenc_h264_references(
+    std::int16_t poc_in_frames, const NvencH264ReferenceList &l0,
+    const NvencH264ReferenceList &l1)
+{
+    std::array<std::byte, 0xa8> block{};
+    std::fill_n(block.begin(), 16, std::byte{0xfe});
+    std::fill_n(block.begin() + 16, 144, std::byte{0xff});
+
+    std::array<std::optional<std::int16_t>, 16> slot_poc{};
+    bool has_references = false;
+    for (unsigned list = 0; list < 2; ++list) {
+        const auto &references = list == 0 ? l0 : l1;
+        for (unsigned i = 0; i < references.size(); ++i) {
+            if (!references[i])
+                continue;
+            const auto [slot, poc] = *references[i];
+            const int distance = poc_in_frames - poc;
+            if (slot >= slot_poc.size() || distance < -128 || distance > 127 ||
+                (slot_poc[slot] && *slot_poc[slot] != poc))
+                throw std::invalid_argument("invalid NVENC H.264 reference slot or picture order");
+            slot_poc[slot] = poc;
+            block[list * 8 + i] = static_cast<std::byte>(slot << 1);
+            block[0x10 + list * 8 + i] = static_cast<std::byte>(distance & 0xff);
+            has_references = true;
+        }
+    }
+    if (!has_references)
+        return block;
+
+    const bool forward_only = std::none_of(l1.begin(), l1.end(), [](const auto &ref) { return ref.has_value(); });
+    for (unsigned row = 0; row < l1.size(); ++row) {
+        unsigned equal_poc = 0;
+        for (unsigned col = 0; col < l0.size(); ++col) {
+            const auto &a = l0[col];
+            const auto &b = l1[row];
+            if ((!a && !b) || (a && b && a->poc_in_frames == b->poc_in_frames)) {
+                equal_poc |= 1U << col;
+            } else if (a && forward_only) {
+                set_u16(block.data(), 0x20 + 2 * (8 * row + col), 256);
+            } else if (a && b) {
+                const int td = std::clamp(b->poc_in_frames - a->poc_in_frames, -128, 127);
+                const int tb = poc_in_frames - a->poc_in_frames;
+                const int reciprocal = (16384 + std::abs(td / 2)) / td;
+                const int scaled = tb * reciprocal + 32;
+                const int rounded = (scaled < 0 ? scaled - 63 : scaled) / 64;
+                set_u16(block.data(), 0x20 + 2 * (8 * row + col), std::clamp(rounded, -1024, 1023));
+            }
+        }
+        block[0xa0 + row] = static_cast<std::byte>(equal_poc);
+    }
+    return block;
+}
+
 struct NvencH264::Workspace {
     Sizes sizes;
     Buffer config, status, packet, history, rate_control, colocated;
@@ -318,6 +367,11 @@ struct NvencH264::Workspace {
     std::shared_ptr<GemBuffer> padded_input;
     std::unique_ptr<Buffer> second_colocated;
     std::array<std::unique_ptr<Buffer>, 2> me;
+
+    const Buffer &colocated_for(unsigned slot) const
+    {
+        return slot ? *second_colocated : colocated;
+    }
 
     Workspace(const std::shared_ptr<const DrmDevice> &device,
               const std::shared_ptr<const EngineChannel> &channel, const BlockLinear420 &layout,
@@ -482,11 +536,15 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("NVENC picture index exhausted");
     if (predicted && (!ip_compatible || !ip_sequence_ || active_headers_ != header_bytes ||
-                      !last_reconstruction_ ||
-                      !reconstruction || last_reconstruction_ == reconstruction ||
-                      last_reconstruction_ == source || gop_frame_ >= max_ip_frames - 1))
+                      !anchor_ ||
+                      !reconstruction || anchor_->backing == reconstruction ||
+                      anchor_->backing == source || gop_frame_ >= max_ip_frames - 1))
         throw std::invalid_argument("P picture requires a distinct previous reconstruction in a qualified IP sequence");
     const unsigned frame = predicted ? gop_frame_ + 1 : 0;
+    const unsigned colocated_slot = predicted ? anchor_->colocated_slot ^ 1U : 0;
+    NvencH264ReferenceList l0{};
+    if (predicted)
+        l0[0] = NvencH264Reference{0, anchor_->poc_in_frames};
     const unsigned next_idr = last_idr_ == 0 ? 1 : 0;
     unsigned idr = parameters.idr_pic_id.value_or(next_idr);
     if (!predicted && gop_frame_ == 0 && last_idr_ == idr) {
@@ -508,8 +566,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     std::optional<BackingAccess::Reservation> reference_use;
     std::unique_ptr<ChannelMapping> reference;
     if (predicted) {
-        reference_use.emplace(last_reconstruction_->access_.reserve());
-        reference = std::make_unique<ChannelMapping>(channel_, last_reconstruction_, read);
+        reference_use.emplace(anchor_->backing->access_.reserve());
+        reference = std::make_unique<ChannelMapping>(channel_, anchor_->backing, read);
         if (!memory.second_colocated)
             memory.second_colocated = std::make_unique<Buffer>(device_, channel_, sizes.colocated, write);
         for (auto &buffer : memory.me)
@@ -532,7 +590,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     auto input_use = memory.tiled->access_.reserve();
     auto input = std::make_unique<ChannelMapping>(channel_, memory.tiled, read);
     memory.status.fill(std::byte{0});
-    make_setup(memory.config, layout, sizes, uv_pitch, parameters, idr, frame, rate);
+    make_setup(memory.config, layout, sizes, uv_pitch, parameters, idr, frame, l0, rate);
 
     tegra::Gather gather(64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
@@ -553,9 +611,9 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         address(gather, 0x73c, *memory.me[frame & 1]);
         address(gather, 0x400, reference->range(0, y_bytes), sector);
         address(gather, 0x440, reference->range(uv_offset, uv_bytes), sector);
-        address(gather, 0x728, frame & 1 ? memory.colocated : *memory.second_colocated);
+        address(gather, 0x728, memory.colocated_for(anchor_->colocated_slot));
     }
-    address(gather, 0x72c, frame & 1 ? *memory.second_colocated : memory.colocated);
+    address(gather, 0x72c, memory.colocated_for(colocated_slot));
     address(gather, 0x730, reconstructed->range(0, y_bytes), sector);
     address(gather, 0x74c, reconstructed->range(uv_offset, uv_bytes), sector);
     method(gather, 0x300, 0x100);
@@ -628,7 +686,10 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         active_headers_ = ip_sequence_ ? std::move(header_bytes) : std::vector<std::byte>{};
     }
     gop_frame_ = frame;
-    last_reconstruction_ = ip_sequence_ ? std::move(reconstruction) : nullptr;
+    if (ip_sequence_)
+        anchor_ = ReferencePicture{std::move(reconstruction), colocated_slot, static_cast<std::int16_t>(frame)};
+    else
+        anchor_.reset();
     output.insert(output.end(), payload.data(), payload.data() + end);
     return {std::move(output), intra, inter, average_qp};
 }

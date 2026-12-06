@@ -78,7 +78,12 @@ private:
     std::mutex mutex_;
     unsigned index_ = 0;
     std::optional<unsigned> last_idr_;
-    std::shared_ptr<GemBuffer> last_reconstruction_;
+    struct ReferencePicture {
+        std::shared_ptr<GemBuffer> backing;
+        unsigned colocated_slot;
+        std::int16_t poc_in_frames;
+    };
+    std::optional<ReferencePicture> anchor_;
     unsigned gop_frame_ = 0;
     std::optional<NvencH264RateControl> active_rate_;
     std::vector<std::byte> active_headers_;

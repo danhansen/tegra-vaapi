@@ -2582,3 +2582,13 @@ These results cover progressive single-slice streams and one
 active forward anchor in L1. The driver still needs to track
 reconstruction and COLOC generations independently of the
 submission counter before enabling B pictures.
+
+The transport now uses the reference-block packer for IDR and P
+pictures and records the retained reconstruction and its COLOC slot
+as one generation. The host test also checks complete B-picture
+reference blocks from the one-third and two-thirds positions in the
+`-bf 2` capture. All 21 host tests pass. The live
+`h264-b-packing-20261206/` direct and VA regressions each passed
+12 I/P pictures across two GOPs with no new media faults. The
+direct output and reconstruction match the previous I/P run
+byte for byte. Decoded VA pixels also match the previous run.
