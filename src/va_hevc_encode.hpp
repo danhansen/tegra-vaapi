@@ -18,7 +18,7 @@ struct HevcEncodeInput {
     std::optional<std::uint32_t> frame_rate;
 
     VAStatus append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes);
-    HevcEncodeParameters finish(const VAEncSequenceParameterBufferHEVC &seq, Pixel420 format,
+    HevcEncodeParameters finish(const VAEncSequenceParameterBufferHEVC &seq, NvencHevcFormat format,
                                 unsigned width, unsigned height, unsigned previous_rate) const;
 };
 

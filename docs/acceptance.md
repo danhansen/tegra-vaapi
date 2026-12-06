@@ -196,10 +196,13 @@ Use these SDK captures to establish mode support on the board. Run
 `tools/check-nvenc-hevc-reconstruction` with `--444` to verify direct
 NVENC at both bit depths and sizes. This checks one IDR and three
 P-pictures, NVENC and VIC job counts, the displayed format and size,
-and reconstruction against independent decode. VA qualification also requires native 4:4:4 input, correct Range Extensions
-signaling and conformance cropping, an IDR and subsequent P-pictures,
-and pixel-exact agreement between encoder reconstruction and independent
-software decode at both bit depths.
+and reconstruction against independent decode. Run
+`tools/check-vaapi-hevc-encode` with `--444` and an FFmpeg build
+that supports `hevc_vaapi`, `lavfi`, and `xv30le`. The gate covers
+stock FFmpeg and the libva client at the same two sizes. The client
+reads coded buffers and reconstructions after context teardown and
+compares visible samples byte for byte with independent software
+decode. These encode profiles accept 444P and Y410 images, respectively.
 
 For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 

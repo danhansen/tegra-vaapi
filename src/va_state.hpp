@@ -44,7 +44,13 @@ struct TiledSurface {
 
 struct Surface {
     Nv12Layout layout;
-    Pixel420 format = Pixel420::nv12;
+    NvencHevcFormat format = Pixel420::nv12;
+
+    bool full_chroma() const { return std::holds_alternative<Pixel444>(format); }
+    Linear444 linear_444() const
+    {
+        return {layout.width, layout.height, layout.stride, 2 * layout.stride, std::get<Pixel444>(format)};
+    }
     std::shared_ptr<GemBuffer> backing;
     std::optional<TiledSurface> tiled;
     H264Slots::PictureId scheduled = 0, resident = 0;
@@ -217,6 +223,7 @@ public:
     VAStatus enqueue_vp8(Picture &picture, Vp8DecodeData data);
     VAStatus enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data);
     VAStatus enqueue_mpeg4(Picture &picture, Mpeg4DecodeData data);
+    std::shared_ptr<GemBuffer> transfer_444(const Surface &surface, Image &image, bool upload);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
     void completed_cpu_access() { ready_.notify_all(); }
@@ -262,6 +269,8 @@ private:
     VAStatus enqueue_referenced(Picture &picture, Data data);
     H264Slots::PictureId next_picture_id_ = 0;
 
+    std::shared_ptr<GemBuffer> pad_hevc_source(const Surface &source, Linear444 coded,
+                                               std::shared_ptr<GemBuffer> &staging);
     std::shared_ptr<GemBuffer> linear_for_encode(const Surface &surface);
     std::shared_ptr<GemBuffer> pad_hevc_source(const Surface &source, Nv12Layout coded,
                                                 std::shared_ptr<GemBuffer> &staging);

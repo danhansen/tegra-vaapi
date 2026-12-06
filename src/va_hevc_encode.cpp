@@ -52,25 +52,27 @@ VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::ve
 }
 
 HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferHEVC &seq,
-                                           Pixel420 format, unsigned width, unsigned height, unsigned previous_rate) const
+                                           NvencHevcFormat format, unsigned width, unsigned height, unsigned previous_rate) const
 {
     if (!picture || !slice)
         throw std::invalid_argument("incomplete HEVC encode picture");
     const auto &p = *picture;
     const auto &s = *slice;
     const auto &fields = seq.seq_fields.bits;
-    const auto depth = format == Pixel420::p010 ? 2U : 0U;
+    const auto *full = std::get_if<Pixel444>(&format);
+    const auto depth = full ? (sample_bytes(*full) - 1) * 2 :
+        format == NvencHevcFormat{Pixel420::p010} ? 2U : 0U;
     const bool idr = p.pic_fields.bits.idr_pic_flag;
     const auto poc = p.decoded_curr_pic.pic_order_cnt;
     const int qp = static_cast<int>(p.pic_init_qp) + s.slice_qp_delta;
     const auto blocks = [](unsigned size) { return (size + 31) / 32; };
-    if (!NvencHevc::valid_extent(width, height) || seq.general_profile_idc != (depth ? 2U : 1U) ||
+    if (!NvencHevc::valid_extent(width, height) || seq.general_profile_idc != (full ? 4U : depth ? 2U : 1U) ||
         !NvencHevc::valid_level(seq.general_level_idc, width, height, frame_rate.value_or(previous_rate)) ||
         seq.general_tier_flag || seq.vui_parameters_present_flag ||
         seq.pic_width_in_luma_samples < width || seq.pic_height_in_luma_samples < height ||
         blocks(seq.pic_width_in_luma_samples) != blocks(width) ||
         blocks(seq.pic_height_in_luma_samples) != blocks(height) ||
-        fields.chroma_format_idc != 1 || fields.separate_colour_plane_flag ||
+        fields.chroma_format_idc != (full ? 3U : 1U) || fields.separate_colour_plane_flag ||
         fields.bit_depth_luma_minus8 != depth || fields.bit_depth_chroma_minus8 != depth ||
         !fields.amp_enabled_flag || !fields.sample_adaptive_offset_enabled_flag ||
         fields.scaling_list_enabled_flag || fields.pcm_enabled_flag || fields.sps_temporal_mvp_enabled_flag ||

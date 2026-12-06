@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 6 && $# != 7 ]]; then
-    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_SDK_PROBE NEW_DISK_OUTPUT_DIR [SIZE]\n' "$0" >&2
+    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_SDK_PROBE NEW_DISK_OUTPUT_DIR [SIZE|--444]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -13,7 +13,7 @@ out=$(realpath -m -- "$6")
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 sizes=(320x240 854x480)
-if [[ $# == 7 ]]; then
+if [[ $# == 7 && $7 != --444 ]]; then
     if [[ ! $7 =~ ^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$ ]]; then
         printf 'invalid test size: %s\n' "$7" >&2
         exit 2
@@ -29,6 +29,56 @@ unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HE
     "$native" -version
     sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$observer" "$sdk"
 } > "$out/manifest.txt"
+
+if [[ ${7:-} == --444 ]]; then
+    for size in "${sizes[@]}"; do
+        width=${size%x*}
+        height=${size#*x}
+        for mode in 444 444-10; do
+            name="$out/$size-$mode"
+            format=yuv444p
+            input=yuv444p
+            sample=1
+            if [[ $mode == 444-10 ]]; then format=yuv444p10le; input=xv30le; sample=2; fi
+            cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+            test -n "$cursor"
+            timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.sdk.drm.log" \
+                "$sdk" "$node" "$mode" "$name.sdk.hevc" "$name.reconstruction" "$width" "$height" \
+                > "$name.sdk.log" 2>&1 || { cat "$name.sdk.log" >&2; exit 1; }
+            "$native" -nostdin -hide_banner -loglevel info -xerror -threads 1 -c:v hevc -i "$name.sdk.hevc" \
+                -f rawvideo "$name.software" > "$name.decode.log" 2>&1
+            grep -Eq "Video: hevc [(]Rext[)], $format[(,].* $size," "$name.decode.log"
+            cmp "$name.reconstruction" "$name.software"
+            test "$(wc -c < "$name.software")" -eq "$((width * height * 3 * sample * 4))"
+            test "$("$tools/count-engine-submits" 0x21 "$name.sdk.drm.log")" -eq 4
+            test "$("$tools/count-engine-submits" 0x5d "$name.sdk.drm.log")" -eq 8
+
+            "$ffmpeg" -nostdin -v error -f lavfi -i "testsrc2=size=$size:rate=24" \
+                -frames:v 4 -an -pix_fmt "$input" -f rawvideo "$name.input"
+            timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.stock.drm.log" \
+                "$ffmpeg" -nostdin -hide_banner -xerror -v verbose -init_hw_device "vaapi=tegra:$node" \
+                -filter_hw_device tegra -f rawvideo -pixel_format "$input" -video_size "$size" -framerate 24 \
+                -i "$name.input" -an -vf hwupload -c:v hevc_vaapi -profile:v rext -level:v 4 \
+                -g 4 -bf 0 -refs 1 -i_qfactor 1 -i_qoffset 0 -qp 17 -rc_mode CQP -async_depth 1 \
+                -frames:v 4 -f hevc "$name.stock.hevc" > "$name.stock.log" 2>&1 ||
+                { tail -40 "$name.stock.log" >&2; exit 1; }
+            "$native" -nostdin -hide_banner -loglevel info -xerror -i "$name.stock.hevc" \
+                -f framemd5 "$name.stock.framemd5" > "$name.stock.decode.log" 2>&1
+            grep -Eq "Video: hevc [(]Rext[)], $format[(,].* $size," "$name.stock.decode.log"
+            test "$(grep -c '^[0-9]' "$name.stock.framemd5")" -eq 4
+            test "$("$tools/count-engine-submits" 0x21 "$name.stock.drm.log")" -eq 4
+            journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+            if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' \
+                  "$name.kernel.log"; then
+                exit 1
+            fi
+            sha256sum "$name.sdk.hevc" "$name.reconstruction" "$name.software" "$name.sdk.drm.log" \
+                "$name.stock.hevc" "$name.stock.framemd5" "$name.stock.drm.log" >> "$out/manifest.txt"
+            printf '%s %s verified through the VA client and stock FFmpeg\n' "$size" "$format"
+        done
+    done
+    exit 0
+fi
 
 for size in "${sizes[@]}"; do
     width=${size%x*}
