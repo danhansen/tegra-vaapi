@@ -6,6 +6,7 @@
 #include "va_hevc.hpp"
 #include "va_hevc_encode.hpp"
 #include "va_mpeg2.hpp"
+#include "va_mpeg4.hpp"
 #include "va_vp8.hpp"
 #include "va_vp9.hpp"
 
@@ -135,6 +136,7 @@ struct Picture {
     std::optional<Vp9Input> vp9;
     std::optional<Vp8Input> vp8;
     std::optional<Mpeg2Input> mpeg2;
+    std::optional<Mpeg4Input> mpeg4;
     std::shared_ptr<EncodeSession> encode;
     std::optional<H264EncodeInput> h264_encode;
     std::optional<HevcEncodeInput> hevc_encode;
@@ -157,6 +159,7 @@ struct Picture {
         vp9.reset();
         vp8.reset();
         mpeg2.reset();
+        mpeg4.reset();
         h264_encode.reset();
         hevc_encode.reset();
         retained.clear();
@@ -213,6 +216,7 @@ public:
     VAStatus enqueue_vp9(Picture &picture, Vp9DecodeData data);
     VAStatus enqueue_vp8(Picture &picture, Vp8DecodeData data);
     VAStatus enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data);
+    VAStatus enqueue_mpeg4(Picture &picture, Mpeg4DecodeData data);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
     void completed_cpu_access() { ready_.notify_all(); }
@@ -221,7 +225,7 @@ public:
 private:
     struct Decode {
         std::shared_ptr<DecodeSession> session;
-        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData, Mpeg2DecodeData> data;
+        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData, Mpeg2DecodeData, Mpeg4DecodeData> data;
         std::vector<DecodeReference> refs;
         H264Slots::PictureId id() const
         {
@@ -231,6 +235,8 @@ private:
                 return vp8->id;
             if (const auto *mpeg2 = std::get_if<Mpeg2DecodeData>(&data))
                 return mpeg2->id;
+            if (const auto *mpeg4 = std::get_if<Mpeg4DecodeData>(&data))
+                return mpeg4->id;
             if (const auto *hevc = std::get_if<HevcDecodeData>(&data))
                 return hevc->picture.id;
             return std::get<H264DecodeData>(data).picture.id;

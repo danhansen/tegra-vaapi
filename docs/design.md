@@ -371,6 +371,27 @@ appropriate fixtures before advertising the corresponding feature.
 Sprite, field and data-partitioned streams need separate capture and VA
 qualification. [NVIDIA firmware record](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvdec_drv.h) · [Published Tegra MPEG-4 command draft](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328559.html)
 
+### MPEG-4 Part 2 for VA clients
+
+`TEGRA_EXPERIMENTAL_MPEG4` exposes Simple and Advanced Simple
+decode at 320×240 with NV12 surfaces. It uses the existing VA
+surface generation checks for the forward and backward anchors.
+VA supplies one complete macroblock payload in the qualified
+resync-disabled path. Stock FFmpeg starts its buffer at the byte
+containing the first macroblock bit and supplies that bit's offset.
+It sends layer and picture metadata separately. [Stock FFmpeg MPEG-4 VA callback](https://ffmpeg.org/doxygen/trunk/vaapi__mpeg4_8c_source.html)
+
+Reconstruct the VOP prefix and coded header from the picture and
+slice fields, including the quantizer, rounding and motion codes.
+VA supplies B-picture reference distances separately and omits
+the absolute VOP time. Use a synthetic increment and choose
+the time-base code size so the header ends at the original bit
+offset. Preserve the macroblock bits and the original trailing
+padding. The shared NVDEC path appends its measured end records.
+The frontend rejects data partitioning, sprites, interlaced
+pictures, resync-enabled streams and partial slices outside the
+qualified path.
+
 ## Native GEM diagnostics
 
 The DRM observer snapshots an exported DMA-BUF through an observer-owned

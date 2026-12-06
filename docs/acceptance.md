@@ -136,8 +136,14 @@ bytes with each fenced vendor record. The direct probe is
 option with the submit guard to check the first set of bindings.
 Check actual output in display order, one decode and readback job per
 picture, and B-VOP prediction across an open GOP. Retain separate
-checks for the VA client and input features outside the two
-progressive qualification fixtures.
+checks for input features outside the two progressive qualification
+fixtures. Build with `-DTEGRA_EXPERIMENTAL_MPEG4=ON` and check both
+profiles against the default build with
+`tools/check-vaapi-vp9-config.py --codec mpeg4`. Run
+`tools/check-vaapi-mpeg4` in dry and live modes. Require the
+native VOP header reconstruction to preserve the macroblock bits
+and the firmware setup to match the direct path. Check B-picture
+output across a whole-second timestamp boundary.
 
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
 to test unadvertised profiles without submitting engine work. The gate generates

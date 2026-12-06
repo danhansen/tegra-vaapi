@@ -169,7 +169,8 @@ Mpeg2Decoded NvdecMpeg2::decode(const Mpeg2Picture &picture, const Mpeg2SliceStr
 Mpeg2Decoded NvdecMpeg2::decode(const Mpeg4Picture &picture, const std::byte *vop, std::size_t vop_size,
                                const Mpeg2Decoded *forward, const Mpeg2Decoded *backward)
 {
-    if (picture.width != 320 || picture.height != 240 || vop_size > max_payload_bytes(picture.width, picture.height))
+    if (!supports_mpeg4_extent(picture.width, picture.height) ||
+        vop_size > max_payload_bytes(picture.width, picture.height))
         throw std::invalid_argument("MPEG-4 VOP exceeds the qualified progressive transport layout");
     const auto layout = progressive_layout(picture.width, picture.height);
     const auto stream = mpeg4_vop_stream(vop, vop_size);

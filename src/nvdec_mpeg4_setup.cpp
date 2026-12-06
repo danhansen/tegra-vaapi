@@ -27,6 +27,16 @@ bool has_zero_weight(const std::array<std::uint8_t, 64> &matrix)
 
 } // namespace
 
+unsigned mpeg4_time_bits(unsigned resolution)
+{
+    if (!resolution || resolution > 65535)
+        throw std::invalid_argument("invalid MPEG-4 time increment resolution");
+    unsigned bits = 1;
+    for (unsigned value = (resolution - 1) >> 1; value; value >>= 1)
+        ++bits;
+    return bits;
+}
+
 std::vector<std::byte> mpeg4_vop_stream(const std::byte *data, std::size_t size)
 {
     if (!data || size < 5 || size > std::numeric_limits<std::uint32_t>::max() - eos.size() ||

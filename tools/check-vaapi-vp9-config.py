@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check MPEG-2, VP8 or VP9 profile exposure and render-target formats without decoding."""
+"""Check MPEG-2, MPEG-4, VP8 or VP9 profile exposure and render-target formats without decoding."""
 
 import argparse
 from ctypes import CDLL, POINTER, Structure, byref, c_int, c_uint, c_void_p
@@ -9,6 +9,7 @@ from pathlib import Path
 
 PROFILES = {
     "mpeg2": {1: 0x0001},  # MPEG-2 Main/NV12.
+    "mpeg4": {2: 0x0001, 3: 0x0001},  # Simple and Advanced Simple/NV12.
     "vp8": {14: 0x0001},
     "vp9": {19: 0x0001, 21: 0x0100},  # VP9 Profile 0/NV12 and Profile 2/P010.
 }

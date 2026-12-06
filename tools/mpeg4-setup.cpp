@@ -104,11 +104,7 @@ Layer parse_layer(Bits bits)
     bits.marker();
     layer.resolution = bits.read(16);
     bits.marker();
-    if (!layer.resolution)
-        throw std::invalid_argument("zero MPEG-4 time increment resolution");
-    picture.time_bits = 1;
-    for (unsigned value = (layer.resolution - 1) >> 1; value; value >>= 1)
-        ++picture.time_bits;
+    picture.time_bits = tegra::mpeg4_time_bits(layer.resolution);
     if (bits.read(1))
         bits.read(picture.time_bits); // Fixed VOP increment.
     bits.marker();

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 || ( $6 != dry && $6 != live ) ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER CAPTURE_DIR NEW_DISK_OUTPUT_DIR dry|live\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+capture=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+mode=$6
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$capture"/mpeg4-{simple,asp}.mkv
+} > "$out/manifest.txt"
+
+decode=( "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -hwaccel vaapi -hwaccel_device "$node"
+         -hwaccel_output_format vaapi -threads 1 -c:v mpeg4 )
+for fixture in mpeg4-simple mpeg4-asp; do
+    stem="$out/$fixture"
+    observe=(env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" TEGRA_DRM_BUFFERS=1
+             TEGRA_DRM_MPEG4_SETUP=1 LIBVA_TRACE="$stem.va")
+    if [[ $mode == dry ]]; then
+        if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+            "${observe[@]}" TEGRA_DRM_BLOCK_SUBMIT=1 "${decode[@]}" -i "$capture/$fixture.mkv" \
+            -an -frames:v 1 -vf hwdownload,format=nv12 -f null - > "$stem.log" 2>&1; then
+            printf '%s unexpectedly completed a guarded decode\n' "$fixture" >&2
+            exit 1
+        fi
+        grep -q 'submit.return .*blocked=1' "$stem.drm.log"
+        grep -q 'config.before .*method=0x404' "$stem.drm.log"
+        test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 0
+        printf '%s: guarded VA reached the MPEG-4 gather\n' "$fixture"
+        continue
+    fi
+    timeout -k 2 35 "${observe[@]}" "${decode[@]}" -i "$capture/$fixture.mkv" -an -vf hwdownload,format=nv12 \
+        -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$stem.nv12" > "$stem.log" 2>&1
+    test "$(stat -c %s "$stem.nv12")" -eq 1382400
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 12
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
+             awk '{sum += $1} END {print sum}')" -eq 12
+    cmp "$stem.nv12" "$capture/$fixture.hardware"
+    sha256sum "$stem.nv12" "$capture/$fixture.hardware" "$stem.drm.log" >> "$out/manifest.txt"
+    printf '%s: 12 MPEG-4 VA pictures matched the vendor in display order\n' "$fixture"
+done

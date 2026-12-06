@@ -1166,3 +1166,30 @@ passed. The MPEG-1 and both MPEG-2 VA regression fixtures retain
 their previous output exactly. The native MPEG-4 gate covers
 progressive 320×240 input and the tested matrix and motion modes.
 VA-API translation and wider feature coverage remain open.
+
+### Stock FFmpeg MPEG-4 Part 2 VA-API qualification
+
+`mpeg4-va-20261206T033333Z/` retains the experimental and default
+AArch64 modules, VA and DRM traces, pixel output, and hashes.
+Both Simple and Advanced Simple profiles negotiated NV12 with
+the option enabled. The default module rejected both profiles.
+The stock FFmpeg guarded first VOPs matched the qualification
+firmware setup and coded stream byte for byte.
+
+Each live progressive 320×240 fixture yielded twelve successful
+VA EndPicture callbacks, twelve NVDEC jobs and twelve VIC jobs.
+All 24 frames match the vendor in display order. The synthetic
+header check compares all 24 submitted setup regions exactly
+with the direct replay. Within the reconstructed VOPs it finds
+changes only in the five VOP time-increment bits. Macroblock
+bits and coded padding are byte-equivalent after masking those
+bits. The 6 fps Advanced Simple fixture crossed a whole-second
+boundary with B pictures. All twelve output frames stayed within
+two sample levels of native software and its maximum per-frame
+plane mean was below 0.036. No new NVDEC or SMMU fault was seen.
+
+All 20 host tests passed, and the focused VA buffer test passed
+with ASan and UBSan. The current experimental frontend
+is qualified for the tested progressive resolution and
+resync-disabled Simple and Advanced Simple paths. Broader
+resolutions and input features remain open.

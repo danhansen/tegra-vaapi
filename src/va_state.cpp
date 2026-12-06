@@ -285,8 +285,9 @@ VAStatus Display::retain_decode_references(Picture &picture)
                 if (std::find(ids.begin(), ids.end(), id) == ids.end())
                     ids.push_back(id);
             }
-    } else if (picture.mpeg2) {
-        for (const auto id : picture.mpeg2->references())
+    } else if (picture.mpeg2 || picture.mpeg4) {
+        const auto refs = picture.mpeg2 ? picture.mpeg2->references() : picture.mpeg4->references();
+        for (const auto id : refs)
             if (id != VA_INVALID_SURFACE && std::find(ids.begin(), ids.end(), id) == ids.end())
                 ids.push_back(id);
     } else {
@@ -372,6 +373,11 @@ VAStatus Display::enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data)
     return enqueue_referenced(picture, std::move(data));
 }
 
+VAStatus Display::enqueue_mpeg4(Picture &picture, Mpeg4DecodeData data)
+{
+    return enqueue_referenced(picture, std::move(data));
+}
+
 TiledSurface Display::decode(const Decode &job)
 {
     const auto resident = [&](VASurfaceID id) -> const TiledSurface & {
@@ -381,23 +387,28 @@ TiledSurface Display::decode(const Decode &job)
             throw std::invalid_argument("VA reference generation has not decoded");
         return *ref->surface->tiled;
     };
-    if (const auto *mpeg2 = std::get_if<Mpeg2DecodeData>(&job.data)) {
+    const auto *mpeg2 = std::get_if<Mpeg2DecodeData>(&job.data);
+    const auto *mpeg4 = std::get_if<Mpeg4DecodeData>(&job.data);
+    if (mpeg2 || mpeg4) {
         auto &session = *job.session;
-        if (session.failed && mpeg2->picture.type != 1)
-            throw std::invalid_argument("VA MPEG-2 session requires an intra picture after failure");
+        const bool intra = mpeg2 ? mpeg2->picture.type == 1 : mpeg4->picture.type == 0;
+        if (session.failed && !intra)
+            throw std::invalid_argument("VA MPEG session requires an intra picture after failure");
+        const auto &references = mpeg2 ? mpeg2->references : mpeg4->references;
         std::array<const Mpeg2Decoded *, 2> anchors{};
         for (unsigned slot = 0; slot < anchors.size(); ++slot) {
-            const auto id = mpeg2->references[slot];
+            const auto id = references[slot];
             if (id != VA_INVALID_SURFACE) {
                 anchors[slot] = resident(id).mpeg2.get();
                 if (!anchors[slot])
-                    throw std::invalid_argument("VA MPEG-2 input is not a resident MPEG-2 backing");
+                    throw std::invalid_argument("VA MPEG reference has no resident backing");
             }
         }
         if (!session.mpeg2)
             session.mpeg2 = std::make_unique<NvdecMpeg2>(device);
-        auto output = std::make_shared<Mpeg2Decoded>(
-            session.mpeg2->decode(mpeg2->picture, mpeg2->stream, anchors[0], anchors[1]));
+        auto output = std::make_shared<Mpeg2Decoded>(mpeg2
+            ? session.mpeg2->decode(mpeg2->picture, mpeg2->stream, anchors[0], anchors[1])
+            : session.mpeg2->decode(mpeg4->picture, mpeg4->vop.data(), mpeg4->vop.size(), anchors[0], anchors[1]));
         session.failed = false;
         return {nullptr, output->layout, nullptr, nullptr, nullptr, std::move(output)};
     }
@@ -683,7 +694,8 @@ void Display::process()
         if (result != VA_STATUS_SUCCESS && job.decode &&
             (std::holds_alternative<Vp8DecodeData>(job.decode->data) ||
              std::holds_alternative<Vp9DecodeData>(job.decode->data) ||
-             std::holds_alternative<Mpeg2DecodeData>(job.decode->data)))
+             std::holds_alternative<Mpeg2DecodeData>(job.decode->data) ||
+             std::holds_alternative<Mpeg4DecodeData>(job.decode->data)))
             job.decode->session->failed = true;
         if (job.encode) {
             auto &coded = *job.encode->coded;

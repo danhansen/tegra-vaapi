@@ -22,6 +22,7 @@ struct Mpeg4Picture {
 
 using Mpeg4FirmwareSetup = std::array<std::byte, 1024>;
 
+unsigned mpeg4_time_bits(unsigned resolution);
 std::vector<std::byte> mpeg4_vop_stream(const std::byte *data, std::size_t size);
 Mpeg4FirmwareSetup mpeg4_progressive_setup(const Mpeg4Picture &picture, std::size_t stream_size, unsigned pitch);
 
