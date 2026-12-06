@@ -3,6 +3,7 @@
 #include "backing.hpp"
 #include "drm.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 
@@ -24,6 +25,8 @@ private:
     void verify_device();
     int fd_ = -1;
     Ioctl ioctl_;
+    const bool allow_nvmap_ = true;
+    mutable std::atomic<bool> prefer_nvmap_{false};
 };
 
 class GemBuffer : public std::enable_shared_from_this<GemBuffer> {
@@ -37,13 +40,13 @@ public:
     public:
         CpuMap(CpuMap &&) noexcept = default;
         CpuMap &operator=(CpuMap &&) = delete;
+        ~CpuMap();
 
         std::byte *data() const { return static_cast<std::byte *>(buffer_->mapping_); }
 
     private:
         friend class GemBuffer;
-        explicit CpuMap(std::shared_ptr<GemBuffer> buffer)
-            : buffer_(std::move(buffer)), reservation_(buffer_->access_.reserve()) {}
+        explicit CpuMap(std::shared_ptr<GemBuffer> buffer);
 
         std::shared_ptr<GemBuffer> buffer_;
         BackingAccess::Reservation reservation_;
@@ -67,6 +70,7 @@ private:
     std::shared_ptr<const DrmDevice> device_;
     std::size_t size_;
     std::uint32_t handle_ = 0;
+    int dma_buf_ = -1;
     void *mapping_ = nullptr;
     BackingAccess access_;
 };

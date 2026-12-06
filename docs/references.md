@@ -2163,11 +2163,36 @@ Sizing each plane for the coded height while retaining the measured
 pitch reduces the high-depth 1080p reconstruction to 13,893,632
 bytes, about 46 percent less. The relocation trace confirms that
 the 1080p chroma offset falls from 16,777,216 to 8,912,896 bytes.
-The 10- and 12-bit VA runs still fail at that smaller allocation
-with the stock FFmpeg surface pool. No engine fault appears in
+Before the page-backed allocator was added, the 10- and 12-bit VA
+runs failed at that smaller allocation with the stock FFmpeg
+surface pool. No engine fault appears in
 the journal. Using the direct decoder without that pool, both
 high-depth streams submit 24 NVDEC and 24 VIC jobs and match every
 software frame hash. These runs separate the codec and layout
 qualification from full high-depth VA acceptance on this kernel.
 
 [VP9 reference scaling](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf#page=72) · [Tegra proposal to use shmem with a DMA IOMMU](https://www.mail-archive.com/dri-devel%40lists.freedesktop.org/msg646991.html)
+
+### Page-backed allocation after a contiguous GEM failure
+
+`cma-allocator/` captures the R36 NvMap probe, module and observer
+hashes, and complete stock FFmpeg runs. A 24.5 MiB IOVMM allocation
+imports into Tegra DRM and maps into both NVDEC and VIC without
+reducing the visible free CMA count in the probe. Tegra's usual GEM
+path on the tested kernel uses `dma_alloc_wc()` for these buffers.
+
+Both natural UHD runs reproduce the 13,893,632-byte contiguous
+allocation failure. Each then imports page-backed buffers and
+completes all 24 pictures, with 24 NVDEC submits and 24 VIC submits,
+exact software hashes and presentation timestamps. Two additional
+runs inject the first GEM failure to exercise page-backed buffers
+from the beginning. Both show successful PRIME imports and
+DMA-buf CPU synchronization, with the same images and timestamps.
+The tagged allocations generate no NvMap tag warnings.
+
+The same injected failure passes the existing HEVC transition gate
+at 8 and 10 bits, with 48 matching pictures per depth. The VP9
+encode gate also passes in both libva and stock FFmpeg at 320×240
+and 854×480. All 20 host tests pass on the same source revision.
+
+[Tegra GEM and DMA IOMMU allocation history](https://www.mail-archive.com/dri-devel%40lists.freedesktop.org/msg646991.html)

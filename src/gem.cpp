@@ -6,8 +6,11 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #include <fcntl.h>
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -25,6 +28,91 @@ void close_handle(const Ioctl &ioctl, std::uint32_t handle)
     close.handle = handle;
     ioctl(DRM_IOCTL_GEM_CLOSE, &close);
 }
+
+// NvMap R36 userspace ABI. An allocation handle can be an NvMap ID;
+// GET_FD exports a DMA-buf in either handle mode.
+struct NvmapHandle {
+    std::uint32_t value, handle;
+};
+
+struct NvmapAllocate {
+    std::uint32_t handle, heap_mask, flags, align;
+    std::int32_t numa_node;
+};
+
+constexpr auto nvmap_create = _IOWR('N', 0, NvmapHandle);
+constexpr auto nvmap_allocate = _IOW('N', 3, NvmapAllocate);
+constexpr auto nvmap_free = _IO('N', 4);
+constexpr auto nvmap_export = _IOWR('N', 15, NvmapHandle);
+constexpr std::uint32_t nvmap_iovmm = 1U << 30;
+constexpr std::uint32_t nvmap_write_combined_zeroed = (1U << 5) | 1;
+// Published NvBufSurfaceTag_VIDEO_CONVERT, encoded in the upper flag bits.
+constexpr std::uint32_t nvmap_video_convert_tag = 0x0f01U << 16;
+
+struct NvmapBuffer {
+    const int device = open("/dev/nvmap", O_RDWR | O_CLOEXEC);
+    std::uint32_t handle = 0;
+    int dma_buf = -1;
+
+    ~NvmapBuffer()
+    {
+        if (dma_buf >= 0)
+            close(dma_buf);
+        if (device >= 0) {
+            if (handle)
+                ::ioctl(device, nvmap_free, static_cast<unsigned long>(handle));
+            close(device);
+        }
+    }
+};
+
+bool import_nvmap(const Ioctl &drm, std::size_t size, std::uint32_t &handle, void *&mapping, int &dma_buf)
+{
+    if (size > std::numeric_limits<std::uint32_t>::max())
+        return false;
+    NvmapBuffer buffer;
+    if (buffer.device < 0)
+        return false;
+    NvmapHandle create{static_cast<std::uint32_t>(size), 0};
+    if (::ioctl(buffer.device, nvmap_create, &create) < 0 || !create.handle)
+        return false;
+    buffer.handle = create.handle;
+
+    NvmapAllocate allocate{buffer.handle, nvmap_iovmm, nvmap_write_combined_zeroed | nvmap_video_convert_tag, 0, -1};
+    if (::ioctl(buffer.device, nvmap_allocate, &allocate) < 0)
+        return false;
+    NvmapHandle exported{0, buffer.handle};
+    if (::ioctl(buffer.device, nvmap_export, &exported) < 0 ||
+        exported.value > static_cast<unsigned>(std::numeric_limits<int>::max()))
+        return false;
+    buffer.dma_buf = static_cast<int>(exported.value);
+
+    drm_prime_handle prime{};
+    prime.fd = buffer.dma_buf;
+    if (drm(DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime) < 0)
+        return false;
+    auto *address = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, buffer.dma_buf, 0);
+    if (address == MAP_FAILED) {
+        close_handle(drm, prime.handle);
+        return false;
+    }
+    // The GEM handle, mapping and exported descriptor outlive the NvMap
+    // allocator handle. The descriptor brackets CPU access.
+    handle = prime.handle;
+    mapping = address;
+    dma_buf = std::exchange(buffer.dma_buf, -1);
+    return true;
+}
+
+int sync_cpu(int fd, std::uint64_t phase) noexcept
+{
+    dma_buf_sync sync{phase | DMA_BUF_SYNC_RW};
+    int result;
+    do {
+        result = ::ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+    } while (result < 0 && (errno == EINTR || errno == EAGAIN));
+    return result;
+}
 }
 
 DrmDevice::DrmDevice(const char *path)
@@ -36,7 +124,7 @@ DrmDevice::DrmDevice(const char *path)
 }
 
 DrmDevice::DrmDevice(int fd, Ioctl transport)
-    : fd_(fcntl(fd, F_DUPFD_CLOEXEC, 0)), ioctl_(std::move(transport))
+    : fd_(fcntl(fd, F_DUPFD_CLOEXEC, 0)), ioctl_(std::move(transport)), allow_nvmap_(!ioctl_)
 {
     if (fd_ < 0)
         fail("duplicate libva DRM device");
@@ -73,10 +161,20 @@ GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size)
     if (size_ == 0)
         throw std::invalid_argument("empty GEM buffer");
     const auto &ioctl = device_->ioctl();
+    const bool prefer_nvmap = device_->prefer_nvmap_.load(std::memory_order_relaxed);
+    if (prefer_nvmap && import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_))
+        return;
     drm_tegra_gem_create create{};
     create.size = size_;
     if (ioctl(DRM_IOCTL_TEGRA_GEM_CREATE, &create) < 0) {
         const int error = errno;
+        if (error == ENOMEM && device_->allow_nvmap_ && !prefer_nvmap &&
+            import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_)) {
+            // Avoid repeated contiguous allocations and compaction on this
+            // display once its page-backed path is in use.
+            device_->prefer_nvmap_.store(true, std::memory_order_relaxed);
+            return;
+        }
         throw std::system_error(error, std::generic_category(),
                                 "create Tegra GEM buffer (" + std::to_string(size_) + " bytes)");
     }
@@ -102,6 +200,21 @@ GemBuffer::~GemBuffer()
 {
     munmap(mapping_, size_);
     close_handle(device_->ioctl(), handle_);
+    if (dma_buf_ >= 0)
+        close(dma_buf_);
+}
+
+GemBuffer::CpuMap::CpuMap(std::shared_ptr<GemBuffer> buffer)
+    : buffer_(std::move(buffer)), reservation_(buffer_->access_.reserve())
+{
+    if (buffer_->dma_buf_ >= 0 && sync_cpu(buffer_->dma_buf_, DMA_BUF_SYNC_START) < 0)
+        fail("begin Tegra DMA-buf CPU access");
+}
+
+GemBuffer::CpuMap::~CpuMap()
+{
+    if (buffer_ && buffer_->dma_buf_ >= 0 && sync_cpu(buffer_->dma_buf_, DMA_BUF_SYNC_END) < 0)
+        reservation_.poison();
 }
 
 EngineChannel::EngineChannel(std::shared_ptr<const DrmDevice> device, std::uint32_t class_id)

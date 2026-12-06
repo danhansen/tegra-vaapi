@@ -39,6 +39,7 @@ static int vp9_capture;
 static int vp9_segments;
 static int vp8_capture;
 static int block_submit;
+static atomic_int fail_first_gem;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
 
@@ -71,6 +72,7 @@ static void initialize(void)
     vp9_segments = getenv("TEGRA_DRM_VP9_SEGMENTS") != NULL;
     vp8_capture = getenv("TEGRA_DRM_VP8_SETUP") != NULL;
     block_submit = getenv("TEGRA_DRM_BLOCK_SUBMIT") != NULL;
+    atomic_store(&fail_first_gem, getenv("TEGRA_DRM_FAIL_FIRST_GEM") != NULL);
     if (!path)
         return;
 
@@ -771,6 +773,17 @@ static int forward(int fd, unsigned long request, uintptr_t arg)
     return real_ioctl ? real_ioctl(fd, request, arg) : (int)syscall(SYS_ioctl, fd, request, arg);
 }
 
+static int is_tegra(int fd)
+{
+    struct stat state;
+    if (fstat(fd, &state) < 0 || !S_ISCHR(state.st_mode) || major(state.st_rdev) != 226)
+        return 0;
+    char name[32] = "";
+    struct drm_version version = {.name_len = sizeof(name) - 1, .name = name};
+    return forward(fd, DRM_IOCTL_VERSION, (uintptr_t)&version) == 0 &&
+           strcmp(name, "tegra") == 0;
+}
+
 static int observes(unsigned long request, int fd)
 {
     switch (request) {
@@ -783,15 +796,8 @@ static int observes(unsigned long request, int fd)
     case OBSERVED_EXTENDED_SUBMIT:
     case DRM_IOCTL_TEGRA_SYNCPOINT_ALLOCATE:
     case DRM_IOCTL_TEGRA_SYNCPOINT_FREE:
-    case DRM_IOCTL_TEGRA_SYNCPOINT_WAIT: {
-        struct stat state;
-        if (fstat(fd, &state) < 0 || !S_ISCHR(state.st_mode) || major(state.st_rdev) != 226)
-            return 0;
-        char name[32] = "";
-        struct drm_version version = {.name_len = sizeof(name) - 1, .name = name};
-        return forward(fd, DRM_IOCTL_VERSION, (uintptr_t)&version) == 0 &&
-               strcmp(name, "tegra") == 0;
-    }
+    case DRM_IOCTL_TEGRA_SYNCPOINT_WAIT:
+        return is_tegra(fd);
     default:
         return 0;
     }
@@ -809,6 +815,18 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
 {
     int incoming_errno = errno;
     pthread_once(&initialize_once, initialize);
+    if (request == DRM_IOCTL_TEGRA_GEM_CREATE && atomic_load(&fail_first_gem) &&
+        is_tegra(fd) && atomic_exchange(&fail_first_gem, 0)) {
+        if (log_file) {
+            flockfile(log_file);
+            prefix(atomic_fetch_add(&sequence, 1) + 1, fd, "gem.create.inject");
+            fprintf(log_file, " errno=%d\n", ENOMEM);
+            fflush(log_file);
+            funlockfile(log_file);
+        }
+        errno = ENOMEM;
+        return -1;
+    }
     int trace = arg && log_file && observes(request, fd);
     int submit = request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT ||
                  request == OBSERVED_EXTENDED_SUBMIT;

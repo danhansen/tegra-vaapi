@@ -298,8 +298,13 @@ pass the depth to the gate. All three depths qualify 1280×720 to
 854×480 and back. Add the generator's `uhd` argument to exercise
 3840×2160 to 1920×1080 and back. Verify 24 byte-exact frames at
 every depth through the native decoder and the VA client. The 8-bit
-VA cases pass with and without ROI. High-depth VA runs still need
-to pass the contiguous allocation gate on the running kernel. Repeat with the generator's `roi` argument and
+VA cases pass with and without ROI. At 10 and 12 bits, repeat the
+stock FFmpeg gate with the observer's `TEGRA_DRM_FAIL_FIRST_GEM=1`
+setting. Require exactly one injected ENOMEM per FFmpeg decode,
+successful PRIME imports and DMA-buf CPU synchronization in the
+syscall trace, the same image hashes and timestamps, and no engine
+fault. Repeat under ordinary CMA pressure to verify that a real
+GEM allocation failure also reaches the fallback. Repeat with the generator's `roi` argument and
 the gate's matching `roi` argument at each depth. This variant uses
 temporal segmentation on both resize pictures. Require the input map
 to be zero on those pictures and the next picture to bind the

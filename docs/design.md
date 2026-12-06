@@ -33,6 +33,23 @@ A context is idle between pictures. BeginPicture validates and retains its targe
 
 Store one layout with fourcc, DRM modifier, visible and allocation geometry, plane pitches and offsets, and object sizes. Surface IDs reference storage through this description. Keep creation attributes, export descriptors, derived images and command relocations consistent with it. File descriptors, GEM handles, CPU mappings, channel mappings and fences have distinct owners. An exported descriptor transfers its own close-on-exec FD to the caller and keeps the allocation alive through the kernel's reference. VA clients must synchronize before external reads and before returning control after writes. Export alone does not transfer readiness. A successful import takes its own allocation reference without closing the caller's descriptor.
 
+Native GEM creation is the first allocation path. When it returns
+ENOMEM, try the R36 NvMap IOVMM heap if the caller can open
+`/dev/nvmap`. Allocate zeroed write-combined pages with the NVIDIA
+video-conversion tag, export the DMA-buf, and import it into the same
+Tegra DRM file. The NvMap allocator handle is transient. The GEM
+handle, CPU mapping, and close-on-exec DMA-buf descriptor stay with
+the buffer. PRIME and its channel mappings retain their own kernel
+references. After one successful fallback, prefer the page-backed
+allocator on that DRM display to avoid repeated CMA compaction.
+If fallback is unavailable, the caller receives the original
+allocation error.
+
+Imported buffers use the same backing reservations and fence
+lifetimes as native GEM buffers. A CPU mapping begins and ends
+DMA-buf CPU access while it holds the reservation. A failed end
+poisons the backing so another job cannot submit it. [Linux DMA-buf CPU access](https://docs.kernel.org/driver-api/dma-buf.html) · [NVIDIA NvBufSurface tags](https://docs.nvidia.com/jetson/archives/r35.6.0/ApiReference/group__ds__aaa.html)
+
 For each import, validate plane/object counts, ranges and pitch arithmetic, alignment, recognized modifier and permitted use. Start with linear NV12 and add validated 10- and 12-bit and block-linear layouts. Validate both decode reference layout and displayed output layout where they differ. Only advertise a linear CPU view of a layout we can actually map. Perform explicit VIC conversion to a compatible layout when required. Never reinterpret a different storage layout or narrow sample depth silently. A correct staged path can qualify separately from DMA-BUF zero-copy.
 
 Map each object into the relevant engine channel with the permissions the job needs. Keep mapping lifetime nested inside channel and storage lifetime. Hold submitted command/config, output and scratch storage until the job retires, including after client cancellation. For CPU access to DMA-BUF storage, use the required begin/end synchronization and honor decoder, processing and encoder fences. Validate actual transfer behavior with checksum tests and record all copies in benchmarks.

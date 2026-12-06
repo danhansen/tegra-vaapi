@@ -65,6 +65,9 @@ fi
 for engine in 0xf0 0x5d; do
     test "$("$tools/count-engine-submits" "$engine" "$out/va.drm.log")" -eq 24
 done
+if [[ -v TEGRA_DRM_FAIL_FIRST_GEM ]]; then
+    test "$(grep -c 'gem.create.inject errno=12' "$out/va.drm.log")" -eq 1
+fi
 test "$(grep -ahc 'vaCreateContext ret = VA_STATUS_SUCCESS' "$out"/va.*.thd-* | awk '{n += $1} END {print n}')" -eq 3
 test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out"/va.*.thd-* | awk '{n += $1} END {print n}')" -eq 24
 
