@@ -3188,3 +3188,43 @@ exports still hash to their original pictures after teardown. The
 guards block engine submissions and the live kernel logs contain no
 media-controller faults. The original linear FFmpeg mapping gate and
 all 22 host tests pass.
+
+### Two concurrent Xavier transcodes and progressive Go-VOD responses
+
+`concurrent-transcode-20261206/sweep/` compares the driver at
+`8cea4cd` with the bundled FFmpeg and NV MPI from
+`go-vod-jetson:11.1.4-l4t36.5.2-r6`. The inputs are distinct
+336-frame 1280×720 AVC clips. Both command lines produce 854×480
+H.264 Main at a 2 Mb/s CBR target with no B pictures. The VA path
+uses `scale_vaapi`. The NV MPI path requests decoder-side scaling
+and NV12 output. Every concurrent decoded frame digest matches its
+backend's isolated result for the same input. Each test uses its
+own worker and output, with the production services left running.
+
+| Backend | Isolated A fps | Isolated B fps | Two streams, aggregate fps | Two streams, launch to first output |
+|---|---:|---:|---:|---:|
+| VA-API | 94.4 | 82.2 | 146.1 | 0.16–0.17 s |
+| NV MPI | 101.6 | 65.6 | 107.6 | 1.69–1.74 s |
+
+The untraced totals include process startup. NV MPI also includes
+starting its rootless container. Measured after the first output in
+the dual run, the two VA streams sustain 75.6 and 85.5 fps, and the
+two NV MPI streams sustain 73.6 and 75.1 fps. With DRM tracing, VA
+has 336 NVDEC, 672 VIC and 336 NVENC jobs per stream. NV MPI has
+336 NVDEC and 680 or 681 observed VIC jobs per stream. The vendor
+NVENC observer also sees auxiliary submissions, so its raw encode
+counts are not used as frame counts. Both traced runs have extensive
+overlap between the two workers. The VA runs completed through a
+logged contiguous allocation failure, and the traced pair completed
+with a minimum sampled `CmaFree` of zero. No media-engine fault was
+reported. This is one comparison sweep on a live host. It leaves
+sustained load and kernel allocation accounting open.
+
+`concurrent-transcode-20261206/govod-dual/` records two distinct
+clients requesting the same synthetic video from one loopback
+Go-VOD daemon. Each complete response has 336 H.264 frames and
+stereo AAC, with the initial decoder parameters matching the first
+sample. The rendition workers each submit 336 NVDEC, 672 VIC and
+336 NVENC jobs. The submitted work overlaps for 6.18 seconds, and
+the first complete media bytes arrive in 3.41 and 3.46 seconds.
+The kernel log reports no new media faults.

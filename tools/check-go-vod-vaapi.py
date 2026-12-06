@@ -2,6 +2,7 @@
 """Exercise a pinned Go-VOD daemon against a synthetic loopback origin."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import http.server
 from http.client import IncompleteRead
@@ -283,6 +284,54 @@ def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None, *,
                    check=True)
 
 
+def fetch_concurrent_progressive(args, base, quality, profile, height, width):
+    start = threading.Barrier(2)
+
+    def rendition(client):
+        out = args.output / f"progressive-{client}"
+        out.mkdir()
+        start.wait(timeout=10)
+        data = fetch(base, f"{quality}.mp4", client, quality, True, out, attempts=1, timeout=60)
+        mp4 = out / "progressive.mp4"
+        mp4.write_bytes(data)
+        return out, mp4
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        workers = [pool.submit(rendition, client) for client in ("1123456789abcdef", "2123456789abcdef")]
+        videos = [worker.result() for worker in workers]
+    for out, mp4 in videos:
+        check_media(args.ffmpeg, args.ffprobe, mp4, height, 336, profile,
+                    hdr10=args.expect_hdr10_tonemap, expected_width=width)
+        verify_initial_avc_sample(args.ffprobe, mp4, out)
+    print("Both simultaneous progressive responses decoded all 336 frames and stereo AAC")
+
+
+def verify_progressive_overlap(output):
+    counter = Path(__file__).with_name("count-engine-submits")
+    streams = []
+    for args_path in sorted(output.glob("ffmpeg-*.args.json")):
+        argv = json.loads(args_path.read_text())
+        if "-f" not in argv or argv[argv.index("-f") + 1] != "mp4":
+            continue
+        trace = args_path.with_name(args_path.name.replace(".args.json", ".drm.log"))
+        counts = [int(subprocess.check_output([counter, engine, trace])) for engine in ("0xf0", "0x5d", "0x21")]
+        if counts != [336, 672, 336]:
+            raise RuntimeError(f"{trace}: unexpected engine counts {counts}")
+        with trace.open() as records:
+            times = [float(line.split()[0]) for line in records if "submit.return rc=0" in line]
+        streams.append((trace.name, counts, times))
+    if len(streams) != 2:
+        raise RuntimeError(f"expected two progressive encoder processes, got {len(streams)}")
+    start = max(min(times) for _, _, times in streams)
+    end = min(max(times) for _, _, times in streams)
+    results = [{"trace": trace, "engine_counts": counts,
+                "submits_in_overlap": sum(start <= t <= end for t in times)} for trace, counts, times in streams]
+    if min(row["submits_in_overlap"] for row in results) < 2:
+        raise RuntimeError("progressive FFmpeg processes did not submit overlapping engine jobs")
+    (output / "progressive-overlap.json").write_text(json.dumps({"seconds": end - start, "streams": results}, indent=2))
+    print(f"Progressive hardware submissions overlapped for {end - start:.2f}s")
+
+
 def rendition_engine_counts(output):
     counter = Path(__file__).with_name("count-engine-submits")
     totals = {"hls": [0, 0, 0], "mp4": [0, 0, 0]}
@@ -397,6 +446,8 @@ def main():
         parser.add_argument(name, type=lambda x: Path(x).resolve())
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--software", action="store_true")
+    mode.add_argument("--concurrent-progressive", action="store_true",
+                      help="open two simultaneous hardware MP4 renditions in one daemon")
     mode.add_argument("--va-fallback", action="store_true",
                       help="verify that VA requests fall back to software when Tegra submissions are denied")
     mode.add_argument("--blocked-va", action="store_true",
@@ -418,6 +469,8 @@ def main():
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
     args = parser.parse_args()
     guarded = args.blocked_va or args.va_fallback
+    if args.concurrent_progressive and (args.kind == "hls" or args.expect_software_decode):
+        parser.error("the concurrent gate requires progressive MP4 with hardware decode")
     if args.expect_software_decode and (args.software or guarded):
         parser.error("software-decode evidence requires live hardware encoding")
     if guarded and args.delay_progressive_moov:
@@ -534,7 +587,14 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         print("HLS late, backward, forward and EOF requests decoded 48 frames each with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"HLS: {error}")
-                if args.kind != "hls" and not (args.blocked_va or args.origin_fault):
+                if args.concurrent_progressive:
+                    try:
+                        fetch_concurrent_progressive(args, base, quality, profile, args.expect_height, args.expect_width)
+                        verify_progressive_overlap(out)
+                        completed.append("mp4")
+                    except (RuntimeError, subprocess.CalledProcessError) as error:
+                        errors.append(f"concurrent MP4: {error}")
+                elif args.kind != "hls" and not (args.blocked_va or args.origin_fault):
                     try:
                         data = fetch(base, f"{quality}.mp4", "1123456789abcdef", quality, vaapi, out)
                         mp4 = out / "progressive.mp4"

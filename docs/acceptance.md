@@ -915,6 +915,18 @@ For each encode test use a software decoder to confirm independent playback, fra
 - Run the Go-VOD gate with `--origin-fault truncate` and `--origin-fault stall` on the fast-start H.264/AAC fixture. Allow source probes to read the complete fixture. Cut the rendition workers off at the first media-data box and require empty HLS HTTP 408 and progressive HTTP 500 responses, with zero encode submissions from those workers. Verify that worker processes are gone after teardown and that healthy playback still passes.
 - Run `tools/check-go-vod-vaapi.py --blocked-va` on the synthetic SDR H.264/AAC fixture. Deny submissions for the daemon and all descendants, and confirm the rendition workers reached blocked H.264 NVDEC jobs. Check that repeated HLS segment requests yield no media. Reject any progressive HTTP 200 response when no video frames can be decoded, including a broken HTTP body with only audio samples. This option checks failure containment on the older pinned daemon. With the fallback candidate use `--va-fallback` to require the ordered four-mode probe, complete HLS and progressive responses, and zero successful hardware submits. Also run the ordinary hardware gate to confirm that the preferred mode still works. Use `--software` for the software control.
 - Run repeat and concurrency cases with bounded memory, full cleanup and no persistent kernel allocations after all users release them. Compare the current nvmpi stack for per-rendition startup latency, throughput and copies. Record at least single-session and concurrent results.
+- Use `tools/check-vaapi-concurrent-transcode.py` for two distinct
+  336-frame 720p AVC clips. Compare isolated and concurrent 480p
+  H.264 Main CBR outputs at the same target bitrate. Confirm exact
+  per-client decoded digests, record process-launch and first-output
+  timing separately from steady throughput, and repeat the dual
+  run with DRM tracing to prove overlapping hardware submissions.
+  Treat device-wide memory samples as observations of the test host.
+- Run `tools/check-go-vod-vaapi.py --concurrent-progressive --kind mp4`
+  with two independent clients on one loopback daemon. Verify the
+  initial AVC headers and decode each complete MP4, including audio.
+  Require two progressive workers with overlapping hardware requests,
+  and exactly 336 NVDEC, 672 VIC and 336 NVENC jobs per worker.
 - Verify every required combination with tool output and a results manifest. Any uncovered cases remain in the matrix until exercised or classified with evidence.
 
 Classify each unavailable case by the lowest proven limiting layer. Distinguish silicon or firmware limitations, kernel exposure, VA-API representation, FFmpeg negotiation, incomplete driver translation and missing fixtures. A row that is absent from the driver's advertised capabilities proves only what this driver exposes.
