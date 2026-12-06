@@ -6,6 +6,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -111,7 +112,7 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
           const BlockLinear420 &layout, const HevcScratch &scratch, unsigned stream_bytes,
           unsigned long_term_mask)
 {
-    // C5B0 nvdec_hevc_pic_s. Scaling lists and encryption are disabled.
+    // C5B0 nvdec_hevc_pic_s. Encryption is disabled.
     put(out, 0x30, stream_bytes);
     // Selector one preserves both Main10 and Main12 samples.
     put(out, 0x40, (3U << 2) | (1U << 8) | (unsigned(p.depth > 8) << 16));
@@ -128,7 +129,8 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
                                  (p.pcm->min_cb << 18) | (p.pcm->max_cb << 22) |
                                  (unsigned(p.pcm->disable_filter) << 26) : 0;
     put(out, 0x60, p.transform_depth_inter | (p.transform_depth_intra << 3) |
-                   (unsigned(p.amp) << 7) | (unsigned(p.sao) << 8) | pcm | (unsigned(p.temporal_mvp) << 27) |
+                   (unsigned(p.scaling_lists.has_value()) << 6) | (unsigned(p.amp) << 7) |
+                   (unsigned(p.sao) << 8) | pcm | (unsigned(p.temporal_mvp) << 27) |
                    (unsigned(p.smooth_intra) << 28));
     put(out, 0x64, unsigned(p.dependent_segments) | (p.extra_header_bits << 2) | (unsigned(p.sign_data_hiding) << 5) | (unsigned(p.cabac_init) << 6) |
                    (p.default_l0 << 7) |
@@ -368,6 +370,12 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
                     offset += 4;
                 }
         }
+    }
+
+    if (sequence.scaling_lists) {
+        static_assert(sizeof(HevcSequence::ScalingLists) == 1008, "NVDEC HEVC scaling-list payload");
+        const auto memory = work.scaling.pixels->map_cpu();
+        std::memcpy(memory.data(), &*sequence.scaling_lists, sizeof(*sequence.scaling_lists));
     }
 
     Gather gather(140);

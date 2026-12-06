@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    printf 'usage: %s FFMPEG_WITH_X265 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+out=$(realpath -m -- "$2")
+mkdir -m 700 "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+"$ffmpeg" -version > "$out/encoder.version"
+
+python3 -I -B - "$out/matrices.txt" <<'PY'
+from pathlib import Path
+import sys
+
+with Path(sys.argv[1]).open("w") as out:
+    for size in (4, 8, 16, 32):
+        width = min(size, 8)
+        planes = ("LUMA",) if size == 32 else ("LUMA", "CHROMAU", "CHROMAV")
+        for prediction, mode in enumerate(("INTRA", "INTER")):
+            for plane, name in enumerate(planes):
+                title = f"{mode}{size}X{size}_{name}"
+                print(title, file=out)
+                for y in range(width):
+                    # Independent rows and columns expose scan-order mistakes.
+                    row = [10 + (9 * x + 13 * y + 3 * plane + 8 * prediction + size) % 39
+                           for x in range(width)]
+                    print(",".join(map(str, row)) + ",", file=out)
+                if size >= 16:
+                    print(f"{title}_DC", file=out)
+                    print(f"{17 + plane + 4 * prediction + size},", file=out)
+PY
+
+for row in 'custom-main10 main10 yuv420p10le custom' 'default-main10 main10 yuv420p10le default' \
+           'flat-main10 main10 yuv420p10le off' 'custom-main12 main12 yuv420p12le custom' \
+           'custom-main444 main444-8 yuv444p custom' 'custom-main444-10 main444-10 yuv444p10le custom'; do
+    read -r name profile format mode <<< "$row"
+    if [[ $mode == custom ]]; then mode="$out/matrices.txt"; fi
+    "$ffmpeg" -nostdin -hide_banner -v warning -xerror -f lavfi \
+        -i "testsrc2=size=320x256:rate=24,format=$format" -an -frames:v 12 \
+        -c:v libx265 -pix_fmt "$format" -profile:v "$profile" -preset medium \
+        -x265-params "pools=2:frame-threads=1:ctu=32:wpp=0:weightp=0:weightb=0:ref=1:open-gop=0:keyint=12:min-keyint=12:scenecut=0:bframes=2:b-adapt=0:b-pyramid=0:repeat-headers=1:scaling-list=$mode" \
+        -f hevc "$out/$name.bit" > "$out/$name.encode.log" 2>&1
+done
+cat "$out"/{custom,flat,default,custom}-main10.bit > "$out/switch-main10.bit"
+(cd "$out" && sha256sum ./*.bit matrices.txt > SHA256SUMS)

@@ -4,6 +4,7 @@
 #include "hevc_slice.hpp"
 #include "vic.hpp"
 
+#include <cstdint>
 #include <mutex>
 #include <vector>
 
@@ -33,6 +34,11 @@ struct HevcSequence {
         bool disable_filter;
     };
     std::optional<Pcm> pcm;
+    struct ScalingLists {
+        std::uint8_t dc16[6], dc32[2], reserved[8]{};
+        std::uint8_t matrix4[6][16], matrix8[6][64], matrix16[6][64], matrix32[2][64];
+    };
+    std::optional<ScalingLists> scaling_lists;
     HevcTileGrid tiles;
     HevcRpsSyntax rps;
 };

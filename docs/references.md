@@ -4008,3 +4008,30 @@ jobs. The official Main10 frames also match the vendor P010
 hashes. The host suite passes all 22 tests and the installed-driver
 gate still passes all 29 capability pairs and the exact high-end
 Main12 readback.
+
+
+### HEVC scaling-list conformance
+
+`hevc-scaling-lists-20261206/` contains the official SLIST_A
+input, vendor capture, synthetic matrices, and staged-driver
+results. The first capture comparison showed that all four VA
+matrix sizes require transposition. The next ten submitted
+scaling-table payloads match the vendor byte order and values,
+apart from two inferred DC locations where VA supplies 16 and
+the vendor table contains zero. The first 12 output pictures
+match NVIDIA's output exactly.
+[FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
+
+The staged module matches native FFmpeg on all 149 test pictures.
+These include 65 SLIST_A pictures with SPS and PPS matrices,
+48 Main10 pictures switching among custom, disabled, default
+and custom lists, and 36 custom-list Main12 and Main 4:4:4
+pictures. In the 48-picture trace the SPS enable bit follows
+the four GOPs exactly. FFmpeg reinitializes its VA decoder at
+the SPS changes. The small-picture regression matches all 80
+hardware frames and both guarded software fallbacks. All 22
+host tests pass and the kernel windows contain no media faults.
+
+QMATRIX_A also uses Range Extensions transform-skip rotation
+and implicit residual DPCM. That fixture remains open while
+the corresponding Range Extensions features are unimplemented.

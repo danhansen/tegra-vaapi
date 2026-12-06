@@ -22,6 +22,17 @@ VAStatus read_record(std::optional<T> &field, unsigned size, const std::vector<s
     return VA_STATUS_SUCCESS;
 }
 
+// NVDEC stores matrix columns contiguously. VA supplies raster rows.
+template<std::size_t Width, std::size_t Count>
+void transpose_scaling_lists(std::uint8_t (&destination)[Count][Width * Width],
+                             const std::uint8_t (&source)[Count][Width * Width])
+{
+    for (std::size_t i = 0; i < Count; ++i)
+        for (std::size_t y = 0; y < Width; ++y)
+            for (std::size_t x = 0; x < Width; ++x)
+                destination[i][y * Width + x] = source[i][x * Width + y];
+}
+
 template<std::size_t N>
 std::vector<unsigned> tile_extents(const std::uint16_t (&minus_one)[N], unsigned count, unsigned total)
 {
@@ -59,6 +70,8 @@ VAStatus HevcInput::append(VABufferType type, unsigned element_size, const std::
         parameters = extension->base;
         return VA_STATUS_SUCCESS;
     }
+    case VAIQMatrixBufferType:
+        return read_record(iq_matrix, element_size, bytes);
     case VASliceParameterBufferType: {
         if (!parameters || !pending.empty() ||
             (element_size != sizeof(VASliceParameterBufferHEVC) &&
@@ -110,6 +123,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         throw std::invalid_argument("incomplete VA HEVC picture");
     const auto &p = *parameters;
     const auto &f = p.pic_fields.bits;
+    if (bool(f.scaling_list_enabled_flag) != iq_matrix.has_value())
+        throw std::invalid_argument("HEVC picture does not match its scaling-list buffer");
     const bool uhd = f.chroma_format_idc == 1 && p.bit_depth_luma_minus8 <= 2;
     if (!NvdecHevc::valid_extent(p.pic_width_in_luma_samples, p.pic_height_in_luma_samples, uhd))
         throw std::invalid_argument("unsupported VA HEVC coded extent");
@@ -186,7 +201,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         (p.bit_depth_luma_minus8 != 0 && p.bit_depth_luma_minus8 != 2 && p.bit_depth_luma_minus8 != 4) ||
         p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
         (f.chroma_format_idc != 1 && (!full_chroma || p.bit_depth_luma_minus8 == 4)) ||
-        f.separate_colour_plane_flag || f.scaling_list_enabled_flag ||
+        f.separate_colour_plane_flag ||
         f.constrained_intra_pred_flag || f.transquant_bypass_enabled_flag ||
         h.output_flag_present_flag ||
         h.slice_segment_header_extension_present_flag ||
@@ -197,6 +212,15 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
 
     HevcDecodeData result;
     auto &seq = result.sequence;
+    if (iq_matrix) {
+        auto &lists = seq.scaling_lists.emplace();
+        std::memcpy(lists.dc16, iq_matrix->ScalingListDC16x16, sizeof(lists.dc16));
+        std::memcpy(lists.dc32, iq_matrix->ScalingListDC32x32, sizeof(lists.dc32));
+        transpose_scaling_lists<4>(lists.matrix4, iq_matrix->ScalingList4x4);
+        transpose_scaling_lists<8>(lists.matrix8, iq_matrix->ScalingList8x8);
+        transpose_scaling_lists<8>(lists.matrix16, iq_matrix->ScalingList16x16);
+        transpose_scaling_lists<8>(lists.matrix32, iq_matrix->ScalingList32x32);
+    }
     seq.width = p.pic_width_in_luma_samples;
     seq.height = p.pic_height_in_luma_samples;
     seq.depth = 8 + p.bit_depth_luma_minus8;

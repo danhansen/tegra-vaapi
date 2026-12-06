@@ -820,6 +820,21 @@ Run `tools/check-installed-va-driver` and verify the advertised
 tests must accept the advertised endpoints and issue no engine jobs.
 [FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
 
+## HEVC scaling lists
+
+Run `tools/generate-hevc-scaling-fixtures` with FFmpeg and
+libx265, add `SLIST_A_Sony_4.bit` from FATE, and run
+`tools/check-vaapi-hevc-sps-reference-sets --scaling`.
+SLIST_A tests SPS matrices and PPS replacements. The generated
+Main10 stream switches among custom, disabled and default lists.
+Use the generated Main12 and both Main 4:4:4 fixtures to cover
+native high-bit-depth and full-chroma readback. Require exact
+software frame hashes and presentation order, one NVDEC submit
+and one VIC readback per picture, and a clear kernel window.
+For firmware inspection, enable `TEGRA_DRM_BUFFERS=1` and
+`TEGRA_DRM_HEVC_SETUP=1` on a short SLIST_A decode.
+[FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
+
 ## Encode inventory
 
 | Family | Coverage required |

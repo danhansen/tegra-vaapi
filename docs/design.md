@@ -930,6 +930,20 @@ existing tiled pitch and 64-aligned scratch calculations cover
 the lower bound. The boundary comes from Xavier vendor tests and
 independent decode of all five advertised profiles.
 
+## HEVC decode scaling lists
+
+Each VA picture with scaling lists enabled requires one
+`VAIQMatrixBufferHEVC` with the effective matrices, including
+the inferred defaults when applicable. The VA frontend copies
+the DC coefficients and transposes the raster matrices for
+NVDEC's column order. The worker writes a 1,008-byte payload
+under the session lock before setting bit 6 of the SPS word at
+`0x60` and submitting the existing `0x580` relocation. The next
+picture reuses the allocation and supplies its own matrix when
+the feature is enabled. When it is disabled, the flag tells
+firmware to bypass the table.
+[libva inverse quantization matrices](https://intel.github.io/libva/structVAIQMatrixBufferHEVC.html) · [Tegra scaling-list buffer layout](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328553.html)
+
 ## HEVC decode filter and PCM controls
 
 Carry the PPS filter defaults in NVDEC's picture setup. The
