@@ -22,7 +22,7 @@ std::size_t align(std::size_t value, unsigned alignment)
 BlockLinear420 decode_layout(const Vp8Dimensions &size)
 {
     if (size.horizontal_scale || size.vertical_scale ||
-        !((size.width == 320 && size.height == 240) || (size.width == 1280 && size.height == 720)))
+        !NvdecVp8::supports_extent(size.width, size.height))
         throw std::invalid_argument("VP8 geometry outside the qualification fixtures");
     const auto pitch = static_cast<unsigned>(align(size.width, 64));
     // VP8's firmware GOB selector zero represents two GOBs. The VIC
@@ -78,17 +78,30 @@ struct NvdecVp8::Workspace {
     }
 };
 
-struct NvdecVp8::Output {
+struct Vp8Backing {
+    const EngineChannel *const owner;
     Buffer picture;
 
-    Output(const std::shared_ptr<const DrmDevice> &device,
-           const std::shared_ptr<EngineChannel> &channel, const BlockLinear420 &layout)
-        : picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw) {}
+    Vp8Backing(const std::shared_ptr<const DrmDevice> &device,
+               const std::shared_ptr<EngineChannel> &channel, const BlockLinear420 &layout)
+        : owner(channel.get()),
+          picture(device, channel, layout.uv_offset + align(layout.chroma_size(), plane_alignment), rw) {}
 };
 
-void Vp8Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target) const
+bool Vp8Decoded::poisoned() const
 {
-    vic.detile_420(pixels_, layout, destination, target);
+    return backing_->picture.pixels->poisoned();
+}
+
+void Vp8Decoded::detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
+                        std::optional<VicRect> region) const
+{
+    vic.detile_420(backing_->picture.pixels, layout, destination, target, region);
+}
+
+bool NvdecVp8::supports_extent(unsigned width, unsigned height)
+{
+    return (width == 320 && height == 240) || (width == 1280 && height == 720);
 }
 
 NvdecVp8::NvdecVp8(std::shared_ptr<const DrmDevice> device)
@@ -105,23 +118,56 @@ NvdecVp8::~NvdecVp8() = default;
 
 Vp8Decoded NvdecVp8::decode(const std::vector<std::byte> &packet)
 {
-    if (packet.size() > 1572864 - page)
+    if (packet.size() > max_packet_bytes)
         throw std::invalid_argument("VP8 packet exceeds the qualification stream limit");
     std::lock_guard lock(mutex_);
     if (pending_)
         throw std::logic_error("VP8 decoder has an unresolved submission");
 
     const auto frame = parse_vp8_frame(packet, dimensions_);
+    const auto previous = references_;
+    return submit_picture(packet, frame, frame.key ? References{} : previous);
+}
+
+Vp8Decoded NvdecVp8::decode_coded(const std::vector<std::byte> &partitions, const Vp8Frame &description,
+                                  const std::array<const Vp8Decoded *, 3> &references)
+{
+    if (partitions.size() > max_packet_bytes || description.control.offset)
+        throw std::invalid_argument("VP8 VA submission requires a bounded prefix-free partition payload");
+    const auto frame = parse_vp8_partitions(partitions, description.dimensions, description.key,
+                                            description.version, description.control.bytes);
+    std::lock_guard lock(mutex_);
+    if (pending_)
+        throw std::logic_error("VP8 decoder has an unresolved submission");
+    References inputs{};
+    if (!frame.key) {
+        if (!work_ || dimensions_.width != frame.dimensions.width || dimensions_.height != frame.dimensions.height)
+            throw std::invalid_argument("VA VP8 prediction requires a key picture at this extent");
+        for (unsigned slot = 0; slot < references.size(); ++slot) {
+            const auto *reference = references[slot];
+            if (!reference || reference->backing_->owner != channel_.get() ||
+                reference->layout.width != dimensions_.width || reference->layout.height != dimensions_.height ||
+                reference->poisoned())
+                throw std::invalid_argument("VA VP8 reference is not a usable resident picture in this session");
+            inputs[slot] = reference->backing_;
+        }
+    }
+    return submit_picture(partitions, frame, inputs);
+}
+
+Vp8Decoded NvdecVp8::submit_picture(const std::vector<std::byte> &packet, const Vp8Frame &frame,
+                                      const References &inputs)
+{
     const auto layout = decode_layout(frame.dimensions);
     const auto setup = vp8_xavier_picture_setup(frame, packet.size(), layout.stride);
     const auto length = packet.size() - frame.control.offset;
 
     std::vector<BackingAccess::Reservation> reference_uses;
     if (!frame.key) {
-        for (auto ref = references_.begin(); ref != references_.end(); ++ref) {
+        for (auto ref = inputs.begin(); ref != inputs.end(); ++ref) {
             if (!*ref)
                 throw std::invalid_argument("VP8 inter picture lacks a committed reference");
-            if (std::find(references_.begin(), ref, *ref) == ref)
+            if (std::find(inputs.begin(), ref, *ref) == ref)
                 reference_uses.push_back((*ref)->picture.pixels->access_.reserve());
         }
     }
@@ -136,7 +182,7 @@ Vp8Decoded NvdecVp8::decode(const std::vector<std::byte> &packet)
     const auto required = align(length + page, page);
     if (!work.stream || work.stream->pixels->size() < required)
         work.stream = std::make_unique<Buffer>(device_, channel_, required, read);
-    auto output = std::make_shared<Output>(device_, channel_, layout);
+    auto output = std::make_shared<Vp8Backing>(device_, channel_, layout);
 
     {
         const auto map = work.setup.pixels->map_cpu();
@@ -158,13 +204,13 @@ Vp8Decoded NvdecVp8::decode(const std::vector<std::byte> &packet)
     bind(gather, 0x424, work.status.range());
     bind(gather, 0x540, work.common.mapping.range(0, nvdec_vp8_probability_bytes));
     bind(gather, 0x418, work.common.mapping.range(nvdec_vp8_probability_bytes, work.history_bytes));
-    const auto bind_output = [&](unsigned slot, const Output &source) {
+    const auto bind_output = [&](unsigned slot, const Vp8Backing &source) {
         const auto &map = source.picture.mapping;
         bind(gather, 0x430 + 4 * slot, map.range(0, layout.luma_size()), sector);
         bind(gather, 0x474 + 4 * slot, map.range(layout.uv_offset, layout.chroma_size()), sector);
     };
-    for (unsigned slot = 0; slot < references_.size(); ++slot)
-        bind_output(slot, frame.key ? *output : *references_[slot]);
+    for (unsigned slot = 0; slot < inputs.size(); ++slot)
+        bind_output(slot, frame.key ? *output : *inputs[slot]);
     bind_output(3, *output);
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
@@ -190,6 +236,7 @@ Vp8Decoded NvdecVp8::decode(const std::vector<std::byte> &packet)
     if (replacement)
         work_ = std::move(replacement);
     pending_ = std::move(output);
+    pending_references_ = inputs;
 
     NvdecStatus report{};
     try {
@@ -207,6 +254,7 @@ Vp8Decoded NvdecVp8::decode(const std::vector<std::byte> &packet)
     }
 
     ++picture_index_;
+    pending_references_.fill(nullptr);
     const auto blocks = ((layout.width + 15) / 16) * ((layout.height + 15) / 16);
     if (report.failed() || report.macroblocks != blocks) {
         pending_.reset();
@@ -221,11 +269,12 @@ Vp8Decoded NvdecVp8::decode(const std::vector<std::byte> &packet)
 
     const auto next = next_vp8_references(frame);
     auto completed = std::move(pending_);
-    const std::array candidates{references_[0], references_[1], references_[2], completed};
+    const std::array<std::shared_ptr<const Vp8Backing>, 4> candidates{
+        inputs[0], inputs[1], inputs[2], completed};
     for (unsigned slot = 0; slot < references_.size(); ++slot)
         references_[slot] = candidates[static_cast<unsigned>(next[slot])];
     dimensions_ = frame.dimensions;
-    return {completed->picture.pixels, layout, frame.visible};
+    return {std::move(completed), layout, frame.visible};
 }
 
 }  // namespace tegra

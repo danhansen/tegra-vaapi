@@ -5,20 +5,23 @@
 
 namespace tegra {
 
+struct Vp8Backing;
+
 class Vp8Decoded {
 public:
     const BlockLinear420 layout;
     const bool visible;
 
-    void detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target) const;
-    bool poisoned() const { return pixels_->poisoned(); }
+    void detile(Vic42 &vic, const std::shared_ptr<GemBuffer> &destination, Nv12Layout target,
+                std::optional<VicRect> region = std::nullopt) const;
+    bool poisoned() const;
 
 private:
     friend class NvdecVp8;
-    Vp8Decoded(std::shared_ptr<GemBuffer> pixels, BlockLinear420 layout, bool visible)
-        : layout(layout), visible(visible), pixels_(std::move(pixels)) {}
+    Vp8Decoded(std::shared_ptr<const Vp8Backing> backing, BlockLinear420 layout, bool visible)
+        : layout(layout), visible(visible), backing_(std::move(backing)) {}
 
-    std::shared_ptr<GemBuffer> pixels_;
+    std::shared_ptr<const Vp8Backing> backing_;
 };
 
 // Direct VP8 transport for isolated qualification of the measured input fixtures.
@@ -27,19 +30,26 @@ public:
     explicit NvdecVp8(std::shared_ptr<const DrmDevice> device);
     ~NvdecVp8();
 
+    static constexpr std::size_t max_packet_bytes = 1572864 - 4096;
+    static bool supports_extent(unsigned width, unsigned height);
     Vp8Decoded decode(const std::vector<std::byte> &packet);
+    Vp8Decoded decode_coded(const std::vector<std::byte> &partitions, const Vp8Frame &frame,
+                            const std::array<const Vp8Decoded *, 3> &references);
 
 private:
     struct Workspace;
-    struct Output;
+    using References = std::array<std::shared_ptr<const Vp8Backing>, 3>;
+    Vp8Decoded submit_picture(const std::vector<std::byte> &packet, const Vp8Frame &frame,
+                              const References &inputs);
 
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint sync_;
     std::unique_ptr<Workspace> work_;
     Vp8Dimensions dimensions_;
-    std::array<std::shared_ptr<Output>, 3> references_{};
-    std::shared_ptr<Output> pending_;
+    References references_{};
+    References pending_references_{};
+    std::shared_ptr<Vp8Backing> pending_;
     std::uint32_t picture_index_ = 0;
     std::mutex mutex_;
 };

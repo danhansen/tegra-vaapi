@@ -26,6 +26,8 @@ struct Vp8Frame {
     unsigned version = 0, filter_level = 0, sharpness = 0, quantizer = 0;
     bool key = false, visible = false, simple_filter = false;
     bool segmented = false, update_segment_map = false, update_segment_features = false;
+    bool adjust_loop_filter = false, update_loop_filter = false;
+    bool golden_sign_bias = false, alternate_sign_bias = false;
     bool refresh_entropy = false, refresh_golden = false, refresh_alternate = false, refresh_last = false;
     Vp8Copy copy_golden = Vp8Copy::keep, copy_alternate = Vp8Copy::keep;
 };
@@ -34,6 +36,10 @@ struct Vp8Frame {
 // and the full token partition layout. Firmware consumes the remaining
 // arithmetic-coded header and macroblock data.
 Vp8Frame parse_vp8_frame(const std::vector<std::byte> &packet, Vp8Dimensions previous = {});
+
+// VA clients submit from the beginning of the Boolean control partition.
+Vp8Frame parse_vp8_partitions(const std::vector<std::byte> &packet, Vp8Dimensions dimensions,
+                             bool key, unsigned version, std::size_t control_bytes);
 
 // Logical backing to retain in each GOLDEN, ALTREF and LAST slot after a
 // successful decode. Copy operations can refer to another newly copied slot.

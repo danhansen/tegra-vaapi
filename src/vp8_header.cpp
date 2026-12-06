@@ -66,6 +66,41 @@ void parse_tokens(const std::vector<std::byte> &packet, Vp8Frame &frame)
     }
 }
 
+void parse_control(const std::vector<std::byte> &packet, Vp8Frame &frame)
+{
+    VpxBoolDecoder bits(packet, frame.control.offset, frame.control.offset + frame.control.bytes);
+    if (frame.key) {
+        if (bits.read())
+            throw std::invalid_argument("reserved VP8 color space");
+        bits.read(); // Clamping type.
+    }
+    parse_segmentation(bits, frame);
+    frame.simple_filter = bits.read();
+    frame.filter_level = bits.literal(6);
+    frame.sharpness = bits.literal(3);
+    frame.adjust_loop_filter = bits.read();
+    frame.update_loop_filter = frame.adjust_loop_filter && bits.read();
+    if (frame.update_loop_filter)
+        skip_optional_deltas(bits, 8, 6);
+    frame.token_count = 1U << bits.literal(2);
+    frame.quantizer = bits.literal(7);
+    skip_optional_deltas(bits, 5, 4);
+
+    frame.refresh_golden = frame.key || bits.read();
+    frame.refresh_alternate = frame.key || bits.read();
+    if (!frame.refresh_golden)
+        frame.copy_golden = read_copy(bits);
+    if (!frame.refresh_alternate)
+        frame.copy_alternate = read_copy(bits);
+    if (!frame.key) {
+        frame.golden_sign_bias = bits.read();
+        frame.alternate_sign_bias = bits.read();
+    }
+    frame.refresh_entropy = bits.read();
+    frame.refresh_last = frame.key || bits.read();
+    parse_tokens(packet, frame);
+}
+
 }  // namespace
 
 Vp8Frame parse_vp8_frame(const std::vector<std::byte> &packet, Vp8Dimensions previous)
@@ -95,33 +130,23 @@ Vp8Frame parse_vp8_frame(const std::vector<std::byte> &packet, Vp8Dimensions pre
     if (!frame.dimensions.width || !frame.dimensions.height)
         throw std::invalid_argument("missing VP8 coded dimensions");
 
-    VpxBoolDecoder bits(packet, frame.control.offset, frame.control.offset + frame.control.bytes);
-    if (frame.key) {
-        if (bits.read())
-            throw std::invalid_argument("reserved VP8 color space");
-        bits.read(); // Clamping type.
-    }
-    parse_segmentation(bits, frame);
-    frame.simple_filter = bits.read();
-    frame.filter_level = bits.literal(6);
-    frame.sharpness = bits.literal(3);
-    if (bits.read() && bits.read())
-        skip_optional_deltas(bits, 8, 6);
-    frame.token_count = 1U << bits.literal(2);
-    frame.quantizer = bits.literal(7);
-    skip_optional_deltas(bits, 5, 4);
+    parse_control(packet, frame);
+    return frame;
+}
 
-    frame.refresh_golden = frame.key || bits.read();
-    frame.refresh_alternate = frame.key || bits.read();
-    if (!frame.refresh_golden)
-        frame.copy_golden = read_copy(bits);
-    if (!frame.refresh_alternate)
-        frame.copy_alternate = read_copy(bits);
-    if (!frame.key)
-        bits.literal(2); // GOLDEN and ALTREF sign bias.
-    frame.refresh_entropy = bits.read();
-    frame.refresh_last = frame.key || bits.read();
-    parse_tokens(packet, frame);
+Vp8Frame parse_vp8_partitions(const std::vector<std::byte> &packet, Vp8Dimensions dimensions,
+                             bool key, unsigned version, std::size_t control_bytes)
+{
+    if (!dimensions.width || !dimensions.height || dimensions.width > 0x3fff ||
+        dimensions.height > 0x3fff || version > 3 || !control_bytes || control_bytes > 0x7ffff ||
+        control_bytes >= packet.size())
+        throw std::invalid_argument("invalid VP8 partition payload or picture metadata");
+    Vp8Frame frame;
+    frame.dimensions = dimensions;
+    frame.key = key;
+    frame.version = version;
+    frame.control = {0, control_bytes};
+    parse_control(packet, frame);
     return frame;
 }
 

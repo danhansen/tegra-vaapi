@@ -30,6 +30,7 @@ static int motion_capture;
 static int enc_setup_capture;
 static int hevc_capture;
 static int vp9_capture;
+static int block_submit;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
 
@@ -43,6 +44,7 @@ static void initialize(void)
     enc_setup_capture = getenv("TEGRA_DRM_NVENC_SETUP") != NULL;
     hevc_capture = getenv("TEGRA_DRM_HEVC_SETUP") != NULL;
     vp9_capture = getenv("TEGRA_DRM_VP9_SETUP") != NULL;
+    block_submit = getenv("TEGRA_DRM_BLOCK_SUBMIT") != NULL;
     if (!path)
         return;
 
@@ -573,15 +575,24 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         funlockfile(log_file);
     }
 
+    // Reject configured dry runs before forwarding even if trace setup failed.
+    const int blocked = submit && block_submit;
     errno = incoming_errno;
-    int result = forward(fd, request, arg);
+    int result;
+    if (blocked) {
+        errno = ECANCELED;
+        result = -1;
+    } else {
+        result = forward(fd, request, arg);
+    }
     int result_errno = errno;
     int waited = 0;
     uint32_t waited_syncpoint = 0, waited_threshold = 0;
     if (trace && submit) {
         flockfile(log_file);
         prefix(number, fd, "submit.return");
-        fprintf(log_file, " rc=%d errno=%d\n", result, result < 0 ? result_errno : 0);
+        fprintf(log_file, " rc=%d errno=%d%s\n", result, result < 0 ? result_errno : 0,
+                blocked ? " blocked=1" : "");
         funlockfile(log_file);
     }
     if (submit && status.fd >= 0 && result == 0) {

@@ -728,3 +728,33 @@ updates and exact macroblock count are candidate settings.
 The public Tegra implementation and offline prior do not prove
 those settings on this Xavier. VP8 remains outside VA capability
 advertisement.
+
+### Experimental prefix-free VP8 VA frontend
+
+The VP8 VA frontend accepts stock FFmpeg's full Boolean control
+partition and token data after FFmpeg removes the uncompressed
+tag. It reconstructs the 19-bit control length from the VA
+partition record, verifies each active token size and accepts the
+compact derived probability and quantization buffers. The actual
+coded submission reparses the bounded partition payload. The worker
+uses the caller's explicit resident reference generations rather
+than substituting its raw decoder's predicted slots.
+
+The native and VA paths retain the writable mapping inside the
+immutable VP8 backing. The host test selects an older client
+backing that no longer occupies a raw prediction slot, injects
+an ambiguous completion and releases the caller's reference.
+The submitted mappings remain pinned and the retired backing
+is poisoned. All fourteen host tests passed.
+
+`frontend-vp8-va-20261206T010759Z/` retains the native test
+logs, AArch64 builds and FFmpeg traces. Libva negotiated the
+opt-in VP8 NV12 profile and left it hidden in the default build.
+With the observer and inherited kernel filter active, stock
+FFmpeg reached the VP8 gather for the archived 1280×720 key
+picture and the generated eight-partition and segmented key
+pictures. The traces show submission denial before forwarding.
+An older observer is rejected before launching FFmpeg. This
+qualifies stock VA buffer ingestion through gather assembly.
+Decoded pixels, hidden and inter pictures through stock VA,
+and actual Xavier firmware execution remain open.

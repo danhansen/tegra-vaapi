@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 10 || ! $7 =~ ^[0-9]+x[0-9]+$ || ! $8 =~ ^[1-9][0-9]*$ ||
+      ! $9 =~ ^[1-9][0-9]*$ || ( ${10} != dry && ${10} != live ) ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER INPUT I420_REFERENCE NEW_DISK_OUTPUT_DIR SIZE CODED PRESENTED dry|live\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+input=$(realpath -- "$4")
+software=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+size=$7
+coded=$8
+presented=$9
+mode=${10}
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BUFFERS TEGRA_DRM_BLOCK_SUBMIT
+run=(timeout --kill-after=2 45 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/ffmpeg.drm.log"
+     LIBVA_TRACE="$out/ffmpeg.va" "$ffmpeg" -nostdin -hide_banner -v verbose -xerror
+     -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -threads 1
+     -c:v vp8 -i "$input" -map 0:v:0 -vf hwdownload,format=nv12)
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$input" "$software"
+} > "$out/manifest.txt"
+
+if [[ $mode == dry ]]; then
+    # Test the active interposer with an invalid fd before opening VA.
+    LD_PRELOAD="$observer" TEGRA_DRM_BLOCK_SUBMIT=1 python3 -B - <<'BLOCKER'
+import ctypes
+import errno
+
+ioctl = ctypes.CDLL(None, use_errno=True).ioctl
+ioctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p]
+for request in (0xc0406454, 0xc0486454):
+    if ioctl(-1, request, None) != -1 or ctypes.get_errno() != errno.ECANCELED:
+        raise SystemExit("DRM observer did not block channel submissions")
+BLOCKER
+    if TEGRA_DRM_BLOCK_SUBMIT=1 env -u LD_PRELOAD python3 -B "$tools/block-tegra-submits.py" \
+        "${run[@]}" -frames:v 1 -f null - > "$out/ffmpeg.log" 2>&1; then
+        printf 'unexpected successful hardware decode with submits blocked\n' >&2
+        exit 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$out/ffmpeg.drm.log"
+    grep -q 'gather 10100002 00000080 00000005' "$out/ffmpeg.drm.log"
+    test "$("$tools/count-engine-submits" 0xf0 "$out/ffmpeg.drm.log")" -eq 0
+    test "$("$tools/count-engine-submits" 0x5d "$out/ffmpeg.drm.log")" -eq 0
+    printf 'Stock FFmpeg reached the VP8 gather with hardware submits blocked\n'
+    exit 0
+fi
+
+"${run[@]}" -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$out/hardware.nv12" \
+    > "$out/ffmpeg.log" 2>&1 || { tail -40 "$out/ffmpeg.log" >&2; exit 1; }
+grep -q 'pixfmt:vaapi' "$out/ffmpeg.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/ffmpeg.drm.log")" -eq "$coded"
+test "$("$tools/count-engine-submits" 0x5d "$out/ffmpeg.drm.log")" -ge 1
+"$ffmpeg" -nostdin -v error -xerror -f rawvideo -pixel_format yuv420p -video_size "$size" \
+    -i "$software" -c:v rawvideo -threads:v 1 -pix_fmt nv12 -f rawvideo "$out/reference.nv12"
+width=${size%x*}
+height=${size#*x}
+test "$(stat -c %s "$out/hardware.nv12")" -eq "$((width * height * 3 / 2 * presented))"
+cmp "$out/hardware.nv12" "$out/reference.nv12"
+sha256sum "$out/hardware.nv12" "$out/reference.nv12" "$out/ffmpeg.drm.log" >> "$out/manifest.txt"
+printf 'VA VP8 decoded %s coded pictures and matched %s software presentations\n' "$coded" "$presented"

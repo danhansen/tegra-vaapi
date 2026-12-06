@@ -53,6 +53,8 @@ void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &l
     const auto &tiled = *surface.tiled;
     if (tiled.vp9)
         tiled.vp9->detile(vic_, linear, layout, region);
+    else if (tiled.vp8)
+        tiled.vp8->detile(vic_, linear, layout, region);
     else if (tiled.hevc_reconstruction)
         tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
     else if (surface.format == Pixel420::p010)
@@ -270,10 +272,12 @@ VAStatus Display::retain_decode_references(Picture &picture)
     if (picture.h264) {
         for (const auto &ref : picture.h264->references())
             ids.push_back(ref.picture_id);
-    } else if (picture.vp9) {
-        const auto &fields = picture.vp9->parameters->pic_fields.bits;
-        if (fields.frame_type && !fields.intra_only)
-            for (const auto id : picture.vp9->references()) {
+    } else if (picture.vp8 || picture.vp9) {
+        const bool inter = picture.vp8 ? picture.vp8->parameters->pic_fields.bits.key_frame
+            : picture.vp9->parameters->pic_fields.bits.frame_type &&
+              !picture.vp9->parameters->pic_fields.bits.intra_only;
+        if (inter)
+            for (const auto id : picture.vp8 ? picture.vp8->references() : picture.vp9->references()) {
                 if (id == VA_INVALID_SURFACE)
                     return VA_STATUS_ERROR_INVALID_SURFACE;
                 if (std::find(ids.begin(), ids.end(), id) == ids.end())
@@ -333,7 +337,8 @@ VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
     return queue({nullptr, picture.destination, std::move(job), std::nullopt, std::nullopt});
 }
 
-VAStatus Display::enqueue_vp9(Picture &picture, Vp9DecodeData data)
+template<class Data>
+VAStatus Display::enqueue_vpx(Picture &picture, Data data)
 {
     if (next_picture_id_ == std::numeric_limits<H264Slots::PictureId>::max())
         return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
@@ -346,8 +351,42 @@ VAStatus Display::enqueue_vp9(Picture &picture, Vp9DecodeData data)
     return queue({nullptr, picture.destination, std::move(job), std::nullopt, std::nullopt});
 }
 
+VAStatus Display::enqueue_vp9(Picture &picture, Vp9DecodeData data)
+{
+    return enqueue_vpx(picture, std::move(data));
+}
+
+VAStatus Display::enqueue_vp8(Picture &picture, Vp8DecodeData data)
+{
+    return enqueue_vpx(picture, std::move(data));
+}
+
 TiledSurface Display::decode(const Decode &job)
 {
+    const auto resident = [&](VASurfaceID id) -> const TiledSurface & {
+        const auto ref = std::find_if(job.refs.begin(), job.refs.end(),
+                                      [id](const auto &value) { return value.surface_id == id; });
+        if (ref == job.refs.end() || ref->surface->resident != ref->identity || !ref->surface->tiled)
+            throw std::invalid_argument("VA reference generation has not decoded");
+        return *ref->surface->tiled;
+    };
+    if (const auto *vp8 = std::get_if<Vp8DecodeData>(&job.data)) {
+        auto &session = *job.session;
+        if (session.failed && !vp8->frame.key)
+            throw std::invalid_argument("VA VP8 session requires a key picture after failure");
+        std::array<const Vp8Decoded *, 3> inputs{};
+        if (!vp8->frame.key)
+            for (unsigned slot = 0; slot < inputs.size(); ++slot) {
+                inputs[slot] = resident(vp8->references[slot]).vp8.get();
+                if (!inputs[slot])
+                    throw std::invalid_argument("VA VP8 input is not a VP8 reference backing");
+            }
+        if (!session.vp8)
+            session.vp8 = std::make_unique<NvdecVp8>(device);
+        auto output = std::make_shared<Vp8Decoded>(session.vp8->decode_coded(vp8->partitions, vp8->frame, inputs));
+        session.failed = false;
+        return {nullptr, output->layout, nullptr, nullptr, std::move(output)};
+    }
     if (const auto *vp9 = std::get_if<Vp9DecodeData>(&job.data)) {
         auto &session = *job.session;
         // A completed failure or an omitted dependency can recover on a
@@ -360,12 +399,9 @@ TiledSurface Display::decode(const Decode &job)
             const auto id = vp9->references[slot];
             if (id == VA_INVALID_SURFACE)
                 continue;
-            const auto ref = std::find_if(job.refs.begin(), job.refs.end(),
-                                          [id](const auto &value) { return value.surface_id == id; });
-            if (ref == job.refs.end() || ref->surface->resident != ref->identity ||
-                !ref->surface->tiled || !ref->surface->tiled->vp9)
-                throw std::invalid_argument("VA VP9 reference generation has not decoded");
-            references[slot] = ref->surface->tiled->vp9.get();
+            references[slot] = resident(id).vp9.get();
+            if (!references[slot])
+                throw std::invalid_argument("VA VP9 input is not a VP9 reference backing");
         }
         if (!session.vp9)
             session.vp9 = std::make_unique<NvdecVp9>(device);
@@ -613,7 +649,9 @@ void Display::process()
             // through completed_status().
             job.destination->failure = result;
         }
-        if (result != VA_STATUS_SUCCESS && job.decode && std::holds_alternative<Vp9DecodeData>(job.decode->data))
+        if (result != VA_STATUS_SUCCESS && job.decode &&
+            (std::holds_alternative<Vp8DecodeData>(job.decode->data) ||
+             std::holds_alternative<Vp9DecodeData>(job.decode->data)))
             job.decode->session->failed = true;
         if (job.encode) {
             auto &coded = *job.encode->coded;

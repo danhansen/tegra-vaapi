@@ -68,7 +68,12 @@ NVDEC recovery, run the known-good decode control and capture the
 same vendor streams on Xavier, including probability and history
 data. Use `tools/check-nvdec-vp8` to compare direct NV12 output
 with the retained I420 software reference and count actual
-NVDEC and VIC jobs before publishing a VA profile.
+NVDEC and VIC jobs before enabling the VA profile by default.
+The experimental VA profile builds with
+`-DTEGRA_EXPERIMENTAL_VP8=ON`. Use `tools/check-vaapi-vp8`
+in dry mode to verify stock FFmpeg's prefix-free input with
+transmission blocked. Live mode must pass exact pixels and
+engine counts after the direct decoder qualifies.
 
 ## Encode inventory
 

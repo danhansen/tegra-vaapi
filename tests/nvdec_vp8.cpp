@@ -1,6 +1,7 @@
 #include "fake_nvdec.hpp"
 #include "nvdec_vp8.hpp"
 #include "nvdec_vp8_setup.hpp"
+#include "vp8_test_packet.hpp"
 
 #include <stdexcept>
 
@@ -10,35 +11,6 @@ using namespace tegra::test;
 
 constexpr unsigned golden = 0x430, alternate = 0x434, last = 0x438, current = 0x43c;
 constexpr unsigned setup = 0x404, payload = 0x408, probability = 0x540, history = 0x418;
-
-enum class Picture { key, hidden_alt, refresh_golden_and_last, copy_references };
-
-std::vector<std::byte> packet(Picture picture)
-{
-    const bool key = picture == Picture::key;
-    const auto length = key ? 13U : 14U;
-    const auto tag = (length << 5) | (picture != Picture::hidden_alt ? 16U : 0U) | unsigned(!key);
-    std::vector<std::byte> bytes{std::byte(tag), std::byte(tag >> 8), std::byte(tag >> 16)};
-    if (key)
-        bytes.insert(bytes.end(), {std::byte{0x9d}, std::byte{0x01}, std::byte{0x2a},
-                                  std::byte{0x40}, std::byte{0x01}, std::byte{0xf0}, std::byte{0}});
-    const auto start = bytes.size();
-    // These Boolean prefix bytes encode the reference operations. The
-    // synthetic transport treats macroblock and token data as opaque.
-    bytes.resize(start + length);
-    bytes[start + 2] = key ? std::byte{0x08} : std::byte{0x20};
-    switch (picture) {
-    case Picture::key: bytes[start + 3] = std::byte{0x08}; break;
-    case Picture::hidden_alt: bytes[start + 3] = std::byte{0x10}; break;
-    case Picture::refresh_golden_and_last:
-        bytes[start + 3] = std::byte{0x20};
-        bytes[start + 4] = std::byte{0xc0};
-        break;
-    case Picture::copy_references: bytes[start + 3] = std::byte{0x0a}; break;
-    }
-    bytes.push_back(std::byte{0x80});
-    return bytes;
-}
 
 template<class Error, class Run>
 void reject(Run run)
@@ -78,7 +50,7 @@ void check_transport()
     FakeDrm fake;
     {
         NvdecVp8 decoder(fake.device());
-        const auto key = packet(Picture::key);
+        const auto key = vp8_packet(Vp8TestPicture::key);
         const auto first = decoder.decode(key);
         check_payload(fake, key, 10);
         check_initial_scratch(fake);
@@ -105,7 +77,7 @@ void check_transport()
         const auto common = fake.binding(probability).mapping;
         fake.write_binding_byte(probability, 0x4cb, std::byte{0xa5});
         fake.write_binding_byte(history, 0, std::byte{0x5a});
-        const auto hidden_packet = packet(Picture::hidden_alt);
+        const auto hidden_packet = vp8_packet(Vp8TestPicture::hidden_alt);
         const auto hidden = decoder.decode(hidden_packet);
         CHECK(!hidden.visible && fake.method_value(0x40c) == 1);
         check_payload(fake, hidden_packet, 3);
@@ -115,18 +87,18 @@ void check_transport()
         const auto hidden_mapping = fake.binding(current).mapping;
         CHECK(hidden_mapping != first_mapping && fake.binding(alternate).mapping == first_mapping);
 
-        const auto refreshed = decoder.decode(packet(Picture::refresh_golden_and_last));
+        const auto refreshed = decoder.decode(vp8_packet(Vp8TestPicture::refresh_golden_and_last));
         CHECK(refreshed.visible);
         CHECK(fake.binding(alternate).mapping == hidden_mapping && fake.binding(golden).mapping == first_mapping);
         const auto refreshed_mapping = fake.binding(current).mapping;
-        decoder.decode(packet(Picture::copy_references));
+        decoder.decode(vp8_packet(Vp8TestPicture::copy_references));
         CHECK(fake.binding(alternate).mapping == hidden_mapping);
         CHECK(fake.binding(golden).mapping == refreshed_mapping && fake.binding(last).mapping == refreshed_mapping);
 
         // The ordered copies make all three references alias the golden
         // generation. Keep this old job state through an ambiguous wait.
         fake.outcome = Outcome::no_status;
-        reject<std::runtime_error>([&] { decoder.decode(packet(Picture::copy_references)); });
+        reject<std::runtime_error>([&] { decoder.decode(vp8_packet(Vp8TestPicture::copy_references)); });
         CHECK(fake.binding(golden).mapping == refreshed_mapping &&
               fake.binding(alternate).mapping == refreshed_mapping && fake.binding(last).mapping == refreshed_mapping);
         CHECK(refreshed.poisoned() && !hidden.poisoned() && !first.poisoned() && fake.last_job_mapped());
@@ -141,7 +113,7 @@ void check_key_reseed()
     FakeDrm fake;
     {
         NvdecVp8 decoder(fake.device());
-        const auto key = packet(Picture::key);
+        const auto key = vp8_packet(Vp8TestPicture::key);
         const auto first = decoder.decode(key);
         const auto common = fake.binding(probability).mapping;
         fake.write_binding_byte(probability, 0, std::byte{0});
@@ -151,9 +123,9 @@ void check_key_reseed()
         check_initial_scratch(fake);
 
         fake.outcome = Outcome::macroblock_error;
-        reject<std::runtime_error>([&] { decoder.decode(packet(Picture::hidden_alt)); });
+        reject<std::runtime_error>([&] { decoder.decode(vp8_packet(Vp8TestPicture::hidden_alt)); });
         CHECK(!first.poisoned() && !active.poisoned());
-        reject<std::invalid_argument>([&] { decoder.decode(packet(Picture::hidden_alt)); });
+        reject<std::invalid_argument>([&] { decoder.decode(vp8_packet(Vp8TestPicture::hidden_alt)); });
         fake.outcome = Outcome::success;
         CHECK(decoder.decode(key).visible);
         check_initial_scratch(fake);

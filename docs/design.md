@@ -222,6 +222,41 @@ status-count convention still require a matching vendor trace
 and independent pixel readback.
 [Published Tegra VP8 implementation](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328565.html) · [libvpx reference commits](https://github.com/webmproject/libvpx/blob/main/vp8/decoder/onyxd_if.c#L204-L239)
 
+### VP8 for VA clients
+
+Stock FFmpeg removes the uncompressed tag before passing its
+all-data VP8 slice. The slice still carries the complete Boolean
+control partition and the token length table. Recover the control
+length by adding the application-reported remaining control bytes
+to the macroblock bit offset rounded up to bytes. Require the
+19-bit VP8 size limit, verify each active token length against
+the original packet and ignore inactive partition entries.
+Retain VA's compact probability and quantization records only
+for shape and duplication checks. The hardware decodes the
+original control data and keeps its own writable state.
+[FFmpeg VP8 VA callback](https://ffmpeg.org/doxygen/trunk/vaapi__vp8_8c_source.html)
+
+The worker binds GOLDEN, ALTREF and LAST to the caller's
+resident VA generations in that order. The raw-packet decoder
+tracks its own logical slots, while VA uses references supplied
+by the caller. The immutable output retains its channel mapping
+so a still-live client surface can be passed after the raw
+reference map has advanced. Hold every submitted reference
+through completion or unresolved teardown. Publish any
+successful destination regardless of hidden presentation.
+VA input omits the visibility and key-frame scaling bits.
+The VA worker handles ordering and failed dependencies as for
+VP9.
+
+The experimental VP8 profile remains off by default. For a
+blocked-submit smoke run, use the tracing observer and a kernel
+filter inherited by FFmpeg. The filter denies both legacy and
+current Tegra submits regardless of argument structure size.
+The gate verifies denial on an invalid descriptor before it
+opens the decoder and checks that stock FFmpeg reaches a VP8
+gather. Live acceptance uses the separate pixel and engine-count
+mode.
+
 ## Implementation order
 
 1. Record the MMAPI traces and map public ABI declarations to observed values. Inventory the local kernel, engine classes and firmware. Establish a minimal direct job on both codec engines using generated inputs.

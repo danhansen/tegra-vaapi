@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check VP9 profile exposure and render-target formats without decoding."""
+"""Check VP8 or VP9 profile exposure and render-target formats without decoding."""
 
 import argparse
 from ctypes import CDLL, POINTER, Structure, byref, c_int, c_uint, c_void_p
@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 
-PROFILES = {19: 0x0001, 21: 0x0100}  # VA VP9 Profile 0/NV12 and Profile 2/P010.
+VP9_PROFILES = {19: 0x0001, 21: 0x0100}  # VA VP9 Profile 0/NV12 and Profile 2/P010.
 VLD = 1
 UNSUPPORTED_PROFILE = 0x0C
 INVALID_PARAMETER = 0x12
@@ -26,22 +26,22 @@ def check_empty_picture(va, display, config, target):
         context = c_uint()
         status = va.vaCreateContext(display, config, 320, 240, 1, byref(surface), 1, byref(context))
         if status:
-            raise RuntimeError(f"could not create VA VP9 context: {status:#x}")
+            raise RuntimeError(f"could not create VA VPx context: {status:#x}")
         try:
             # EndPicture rejects incomplete uploads and clears BeginPicture
             # state, so the same surface is still admissible on retry.
             for _ in range(2):
                 if va.vaBeginPicture(display, context, surface):
-                    raise RuntimeError("VA VP9 BeginPicture failed")
+                    raise RuntimeError("VA VPx BeginPicture failed")
                 if va.vaEndPicture(display, context) != INVALID_PARAMETER:
-                    raise RuntimeError("VA VP9 accepted an empty picture")
+                    raise RuntimeError("VA VPx accepted an empty picture")
         finally:
             va.vaDestroyContext(display, context)
     finally:
         va.vaDestroySurfaces(display, byref(surface), 1)
 
 
-def configure(driver, device, enabled):
+def configure(driver, device, enabled, codec):
     os.environ.update(LIBVA_DRIVER_NAME="tegra_direct", LIBVA_DRIVERS_PATH=str(driver.resolve()))
     va = CDLL("libva.so.2")
     drm = CDLL("libva-drm.so.2")
@@ -73,7 +73,8 @@ def configure(driver, device, enabled):
         profiles = (c_int * va.vaMaxNumProfiles(display))()
         if va.vaQueryConfigProfiles(display, profiles, byref(count)):
             raise RuntimeError("VA profile query failed")
-        for profile, target in PROFILES.items():
+        formats = VP9_PROFILES if codec == "vp9" else {14: 0x0001}
+        for profile, target in formats.items():
             if (profile in profiles[:count.value]) != enabled:
                 raise RuntimeError(f"unexpected VA exposure for profile {profile}")
             attribute = Attribute(0, 0)  # VAConfigAttribRTFormat.
@@ -81,7 +82,7 @@ def configure(driver, device, enabled):
             if enabled and (status or attribute.value != target):
                 raise RuntimeError(f"wrong VA render-target format for profile {profile}")
             if not enabled and status != UNSUPPORTED_PROFILE:
-                raise RuntimeError(f"default driver accepted VP9 profile {profile}")
+                raise RuntimeError(f"default driver accepted VPx profile {profile}")
             config = c_uint()
             status = va.vaCreateConfig(display, profile, VLD, None, 0, byref(config))
             if enabled:
@@ -92,12 +93,13 @@ def configure(driver, device, enabled):
                 finally:
                     va.vaDestroyConfig(display, config)
             elif status != UNSUPPORTED_PROFILE:
-                raise RuntimeError(f"default driver created VP9 profile {profile}")
+                raise RuntimeError(f"default driver created VPx profile {profile}")
     finally:
         if initialized:
             va.vaTerminate(display)
         os.close(fd)
-    print(f"VA VP9 profiles {'enabled with NV12/P010' if enabled else 'disabled by default'}")
+    active = "enabled with NV12" + ("/P010" if codec == "vp9" else "")
+    print(f"VA {codec.upper()} profiles {active if enabled else 'disabled by default'}")
 
 
 def main():
@@ -105,8 +107,9 @@ def main():
     parser.add_argument("driver_directory", type=Path)
     parser.add_argument("expected", choices=("on", "off"))
     parser.add_argument("--device", default="/dev/dri/renderD128")
+    parser.add_argument("--codec", choices=("vp8", "vp9"), default="vp9")
     args = parser.parse_args()
-    configure(args.driver_directory, args.device, args.expected == "on")
+    configure(args.driver_directory, args.device, args.expected == "on", args.codec)
 
 
 if __name__ == "__main__":
