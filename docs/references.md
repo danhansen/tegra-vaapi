@@ -2640,6 +2640,33 @@ including the archived JPEG IDCT tolerance and the exact
 VP9 reconstruction. The complete acceptance plan tracks the
 remaining cases separately.
 
+### Baseline JPEG through the advertised NVJPG size limits
+
+`nvjpg-boundary-20261206/qualified/` records guarded and live
+stock FFmpeg tests at 16×16, 4094×2174 and 4096×4096. At each
+size the full-range NV12 input encodes to baseline 4:2:0 JPEG
+and decodes at the same visible size. The encoder and decoder
+each submit one NVJPG job. The two larger quality-90 encodes
+exceed 46 dB source PSNR on each plane.
+
+The four additional 4096×4096 decode fixtures cover grayscale,
+4:2:2 horizontal, 4:2:2 vertical and 4:4:4. Every plane in all
+seven baseline decode cases differs from native software by
+at most one sample value. The submit guards permit zero
+hardware jobs and the live kernel windows record no media
+faults. The manifest hashes refer to the uncompressed pixel
+bytes.
+
+For the fallback controls in `unsupported/`, ImageMagick
+resizes the generator's PPM to 320×240 and uses
+`-interlace Plane -quality 90` for progressive JPEG and
+`-colorspace CMYK -interlace none -quality 90` for CMYK.
+With VA requested and hardware submissions blocked, stock
+FFmpeg selects software for progressive JPEG and matches
+explicit software. The CMYK VA request receives invalid
+parameter at EndPicture before attempting an engine submit.
+Explicit software decode succeeds for that fixture.
+
 ### Host sanitizer refresh
 
 `host-sanitizers-20261206T134155Z/` contains the ASan/UBSan

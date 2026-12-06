@@ -21,13 +21,13 @@ families** and all four listed encode families.
 |---|---|---|
 | AVC decode | Default | Constrained Baseline, Main and High through 4K. MBAFF, PAFF and MVC have separate tests within their narrower limits. |
 | HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 | Main and Main10 match software through 8K. Main 4:4:4 and Main 4:4:4 10 match through 1080p at a 1088-line coded height. Main12 matches native software at the 1920×1088 coded-size limit, with cropped and uncropped output. |
-| JPEG decode | Default | NVJPG baseline and mixed-header MJPEG. Tests include grayscale, 4:2:0, 4:2:2 and 4:4:4 and account for IDCT rounding. |
+| JPEG decode | Default | NVJPG baseline and mixed-header MJPEG. Grayscale, 4:2:0, both 4:2:2 orientations and 4:4:4 match the software IDCT tolerance through 4096×4096. |
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Default | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. Main and High CQP B pictures pass at cropped and full 4K. High also passes 4K60 CBR and VBR with B pictures. Lossless 4:4:4 has a separate geometry and codec gate. |
 | HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. Main 4:4:4 and Main 4:4:4 10 pass CQP, CBR and VBR through 1080p, including B-picture GOPs. |
-| JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
+| JPEG encode | Default | Baseline NV12 from 16×16 through 4096×4096, with quality and packed-header checks and MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. CBR and VBR through 4K30 pass in builds linked with libvpx RTC. |
 
 MPEG-1, MPEG-2 and VC-1 have additional evidence outside the six
@@ -372,6 +372,14 @@ and readback for the six fixtures, a mixed-header MJPEG stream,
 and a libva client that queues the second image without any table
 buffers. VA and direct NVJPG outputs must agree byte for byte after
 repacking 4:2:0 as NV12.
+
+Use `tools/generate-jpeg-boundary-fixtures` and
+`tools/check-vaapi-jpeg-boundary` for minimum-size, MCU-cropped
+and maximum-size quality-90 baseline 4:2:0 roundtrips, plus the
+other four decode layouts at 4096×4096. Require one NVJPG job for
+each encode or decode, correct visible dimensions and at most
+one sample value of difference from native software IDCT on
+every plane.
 
 Use `tools/check-nvdec-hevc-444` with the SDK HEVC encode captures
 to verify 8-bit and 10-bit 4:4:4 native decode of eight-picture

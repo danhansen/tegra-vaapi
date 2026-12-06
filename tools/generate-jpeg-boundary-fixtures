@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 3 ]]; then
+    printf 'usage: %s FFMPEG MAGICK NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+magick=$(realpath -- "$2")
+out=$(realpath -m -- "$3")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" MAGICK_TEMPORARY_PATH="$out/tmp"
+"$ffmpeg" -nostdin -v error -xerror -f lavfi -i testsrc2=size=4096x4096:rate=24 \
+    -frames:v 1 -c:v ppm -threads:v 1 -f image2pipe - > "$out/pattern.ppm"
+for case in gray 422h 422v 444; do
+    case "$case" in
+        gray) layout=(-colorspace Gray -type Grayscale) ;;
+        422h) layout=(-sampling-factor 2x1,1x1,1x1) ;;
+        422v) layout=(-sampling-factor 1x2,1x1,1x1) ;;
+        444) layout=(-sampling-factor 1x1,1x1,1x1) ;;
+    esac
+    "$magick" -limit thread 2 "$out/pattern.ppm" "${layout[@]}" -interlace none -quality 90 "$out/$case.jpg"
+done
+"$ffmpeg" -version > "$out/ffmpeg.version"
+"$magick" -version > "$out/magick.version"
+(cd "$out" && sha256sum ./*.jpg > SHA256SUMS)
