@@ -1502,3 +1502,52 @@ The B fixture exercises non-temporal base pictures that are
 retained for their dependent views. Stock FFmpeg 9.0.2 still
 uses the separately verified base-only path.
 [libva Stereo High profile](https://intel.github.io/libva/group__api__core.html) · [GStreamer MVC VA buffers](https://github.com/GStreamer/gstreamer-vaapi/blob/master/gst-libs/gst/vaapi/gstvaapidecoder_h264.c)
+
+### HEVC 4:2:2 format checks on Xavier
+
+`hevc-422-L39aF8Vs/` retains matched x265 320×256 four-picture
+fixtures, native software outputs, headers, vendor submits and
+the parsed status summary. The generator uses 24 Hz `testsrc2`,
+a single reference GOP with `keyint=4:bframes=0` and native
+4:2:2 at 8, 10 and 12 bits. Compare lossless fixtures with
+`lossless=1` and lossy fixtures with `qp=26`. Read the
+firmware error word and decoded block counters for each submit.
+
+| Fixture | Firmware result |
+|---|---|
+| 4:2:0 8-bit lossless and lossy, 4:4:4 8-bit lossless | Four pictures per fixture, with 1,280 intra and inter blocks combined per picture and error zero |
+| 4:2:2 8-bit lossless and lossy | Four submissions each, all error 3 with zero decoded blocks |
+| 4:2:2 10-bit lossless | Four submissions, two error 3 and two error 5, all with zero decoded blocks |
+| 4:2:2 10-bit lossy | Four submissions, all error 3 with zero decoded blocks |
+| 4:2:2 12-bit lossless | Vendor capture-plane configuration failed before NVDEC submission |
+
+The 8- and 10-bit setups carry chroma_format_idc=2. The wrapper can
+return raw frames even when the engine reports zero decoded blocks.
+The firmware results reproduce with lossless and lossy input on this
+stack. Keep the tested 4:2:2 profiles outside VA qualification.
+[NVIDIA Video Codec SDK format support](https://developer.nvidia.com/video-codec-sdk) · [NVIDIA NVDEC picture and status ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+### VC-1 Advanced vendor capture on Xavier
+
+`vc1-reference-tD7Kylgp/small/complete/` retains a successful
+OMX decode of the first twelve access units of the FATE
+`SA00040.vc1` stream at 176×144. Use `ffprobe -f vc1
+-show_packets -show_entries packet=pos,size -of json` to split
+the access units from the source. The reference harness is the
+archived `qualified-omx` probe with its component name changed
+from `OMX.Nvidia.h265.decode` to `OMX.Nvidia.vc1.decode`. The
+capture uses the R36.5.2 NVIDIA libraries and the observer's
+`TEGRA_DRM_VC1_SETUP=1` setting for coded input and slice offsets.
+The source and binary hashes are retained alongside the result.
+
+The first job selects application 2 and control 0x2052. It contains
+56 gather words and 14 relocations, with setup at 0x404,
+compressed data at 0x408, offsets at 0x410 and completion status
+at 0x424. Twelve records report 99 completed macroblocks each,
+zero macroblock errors and zero firmware errors. The twelve
+exported NV12 frames match native FFmpeg byte for byte. This
+qualifies a vendor reference for direct VC-1 work. The separate
+720×480 Advanced fixture exceeded the OMX harness's default
+compressed buffer, and the WMV3 Main fixture remains available
+for profile coverage.
+[FFmpeg VC-1 conformance assets](https://fate-suite.ffmpeg.org/vc1/) · [NVIDIA VC-1 picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
