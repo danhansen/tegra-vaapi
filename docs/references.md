@@ -2697,3 +2697,41 @@ The captured NVIDIA VBR defaults put zero in both state fields.
 CBR initial state and setup matched byte for byte. The VA VBR
 setup matched the other vendor rate fields. No media fault
 appeared in the kernel log.
+
+### Xavier HEVC B-picture reference
+
+`hevc-b-encode-20261206/` records six `hevc_nvmpi` runs at
+320×240 in Main and Main10. Each output decodes sixteen
+pictures and contains zero B slices when FFmpeg requests
+`-bf 0`, `-bf 1` or `-bf 2`. The wrapper's
+`nvmpi.h` describes its B-frame control as H.264-only.
+NVIDIA documents a separate direct V4L2 encoder control that
+also applies to Xavier HEVC.
+[NVIDIA V4L2 encoder controls](https://docs.nvidia.com/jetson/archives/r36.4/ApiReference/group__V4L2Enc.html)
+
+The retained NVIDIA SDK sample in
+`state/xavier-encode-matrix/tools/video_encode` runs inside
+the pinned image with the same observer, devices and setup
+capture options. Use
+`video_encode INPUT 320 240 H265 OUTPUT -p PROFILE -br 750000 -fps 24 1 -ifi 8 -idri 8 -nbf N`.
+The inputs are planar YUV420 for Main and P010 for Main10.
+Each SDK run independently decodes sixteen pictures. For both
+profiles the one-B setting produces six B slices and the
+two-B setting produces eight. No new media fault appears in
+the kernel logs.
+
+`verified-b-pictures.tsv` records 27 B submissions whose
+firmware status, POC, explicit short-term RPS and reconstructed
+anchor bindings match the emitted slices. In the Main10 two-B
+run the observer missed the setup and status for picture
+indices 12 and 13, which the software decoder still decoded.
+Every verified B picture is a disposable TRAIL_N. Its RPS at
+0x1c8 carries one used negative delta and one used positive
+delta. The first negative and positive delta-minus-one
+entries are at 0x1cc and 0x1ee, with the used masks at 0x1ec
+and 0x20e. Both anchor planes are bound to prior reconstructions.
+The HEVC B gathers use alternating ME buffers and omit the
+H.264 COLOC methods. Codec-specific temporal scaling and the
+relationship between HEVC list descriptors and surface relocation
+slots still need to be derived before independent submission.
+[NVIDIA NVENC firmware ABI](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvenc_drv.h)
