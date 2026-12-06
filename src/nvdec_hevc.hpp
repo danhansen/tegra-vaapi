@@ -24,10 +24,10 @@ struct HevcSequence {
     unsigned chroma_format = 1;
     bool amp = false, transform_skip = false, deblocking_control = false;
     bool cabac_init = false, deblocking_disabled = false, list_modification = false, dependent_segments = false;
-    unsigned sps_rps_count = 0, extra_header_bits = 0, poc_bits = 8;
+    unsigned extra_header_bits = 0, poc_bits = 8;
     bool loop_filter_across_tiles = false;
     HevcTileGrid tiles;
-    std::vector<HevcShortRef> sps_refs;
+    HevcRpsSyntax rps;
 };
 
 struct HevcPicture {

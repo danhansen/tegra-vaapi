@@ -1319,14 +1319,21 @@ VIC for linear readback. VA exposes 444P for eight-bit surfaces
 and Y410 for ten-bit surfaces. Download converts the layout
 without spatial chroma resampling or reducing sample depth.
 
-The submitted slice syntax can select one SPS short-term set
-containing the preceding picture, or carry its own unpredicted
-set. The VA reference descriptors identify the single selected
-SPS reference and the active lists are checked before queueing.
-The parser consumes the explicit inter-prediction flag when an
-inline set follows an SPS set. The 4:4:4 path programs the
-supported transform, CABAC, deblocking and list controls from
-the VA picture parameters.
+The short-term reference path parses unpredicted inline sets
+directly. For SPS-selected or predicted inline sets, the
+long-format VA client supplies the resolved decoded picture
+buffer and current-reference flags. Order past pictures by
+descending POC and future pictures by ascending POC. Match
+active references to their retained reconstruction, allowing an
+inactive picture to have no retained backing after random access.
+The parser verifies the SPS selector or consumes the predicted
+inline syntax up to the client-supplied RBSP bit count. It then
+validates each independent slice's reference lists and carries
+the complete bit span from POC through the RPS to the firmware.
+[libva HEVC picture parameters](https://github.com/intel/libva/blob/master/va/va_dec_hevc.h)
+
+The 4:4:4 path programs the supported transform, CABAC,
+deblocking and list controls from the VA picture parameters.
 
 The SDK fixture generator leaves the Main 4:4:4 depth constraints
 unset. The acceptance gate supplies those VPS and SPS metadata

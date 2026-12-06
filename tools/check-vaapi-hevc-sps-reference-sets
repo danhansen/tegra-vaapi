@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER RPLM_FIXTURES NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" \
+    "$fixtures"/RPLM_{A,B}_qualcomm_4.bit > "$out/manifest.sha256"
+common=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5)
+for test_case in A B; do
+    input="$fixtures/RPLM_${test_case}_qualcomm_4.bit"
+    stem="$out/$test_case"
+    "${common[@]}" -err_detect crccheck+explode -hwaccel none -f hevc -c:v hevc \
+        -i "$input" -pix_fmt nv12 "${output[@]}" "$stem.software.frames" > "$stem.software.log" 2>&1
+    test "$(grep -c '^[0-9]' "$stem.software.frames")" -eq 300
+
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    status=0
+    timeout -k 2 90 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
+        "${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi \
+        -f hevc -c:v hevc -i "$input" -vf hwdownload,format=nv12 "${output[@]}" "$stem.va.frames" \
+        > "$stem.va.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then exit 1; fi
+    if (( status != 0 )); then tail -35 "$stem.va.log" >&2; exit "$status"; fi
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 300
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 300
+    cmp "$stem.software.frames" "$stem.va.frames"
+    printf 'RPLM_%s: all 300 hardware frames match native software in display order\n' "$test_case"
+done

@@ -3913,6 +3913,24 @@ stream and the corresponding default flags in the second slices.
 All 22 host tests passed and no new media faults were recorded.
 [HEVC list construction](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.265-202601-I%21%21PDF-E&lang=e&type=items#page=143) · [NVIDIA NVDEC picture layout](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvdec_drv.h)
 
-The H.265.1 RPLM_A fixture uses an SPS containing 11 short-term
-sets and remains an open conformance case.
-[FFmpeg conformance fixture directory](https://fate-suite.ffmpeg.org/hevc-conformance/)
+### SPS-selected and predicted inline HEVC reference sets
+
+`hevc-sps-reference-sets-20261206/` contains the two official RPLM
+fixtures, their header traces and the staged-driver results.
+Both streams carry 11 SPS short-term sets. RPLM_A uses SPS
+selectors in 287 slices and predicted inline syntax in three.
+RPLM_B uses SPS selectors in 861 slices and predicted inline
+syntax in nine. The separate vendor RPLM_A capture matches the
+first 40 native frame hashes. Its observed SPS-selected hardware
+setup uses 13 skipped bits, comprising eight POC bits, the SPS
+selection flag, and the four-bit set index.
+[FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/) · [NVIDIA NVDEC picture layout](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/classes/video/nvdec_drv.h)
+
+All 600 VA pictures match native software frame hashes and
+timestamps in display order, with 300 NVDEC jobs and 300 VIC
+readbacks per stream. The native decoder's checksum verification
+reports no errors. The 32 native 4:4:4 single-set and 144 weighted
+prediction regression pictures match their software or validated
+direct-decode references. All 22 host tests pass, including the
+new SPS-selector and predicted-inline boundary checks. The live
+acceptance logs record no new media faults.

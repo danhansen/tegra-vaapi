@@ -749,8 +749,19 @@ slices. In the two-slice case the first slice changes ordering
 and the second uses the default lists. Verify the fixture changes
 software-decoded pixels and that each stream still matches the
 hardware path exactly across all 24 frames. Count NVDEC and VIC
-jobs independently. The broader H.265.1 RPLM_A fixture also needs
-support for multiple SPS short-term reference picture sets.
+jobs independently.
+
+Download `RPLM_A_qualcomm_4.bit` and `RPLM_B_qualcomm_4.bit` from
+the FATE conformance suite and run
+`tools/check-vaapi-hevc-sps-reference-sets`. Each stream exercises
+11 SPS short-term sets, including all selector indices, and
+inline sets predicted from the SPS. The B fixture has three
+slices per picture. Require 300 NVDEC jobs, 300 VIC readbacks
+and 300 matching display-order frame checksums per stream.
+Run the native reference with decoded-picture checksum validation
+enabled. Repeat the ordinary inline, weighted-prediction and
+single-SPS-set HEVC gates against the same staged build.
+[FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
 
 ## Encode inventory
 

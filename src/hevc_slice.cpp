@@ -108,8 +108,8 @@ void parse_lists(Rbsp &bits, HevcSlice &slice, const HevcListSyntax &syntax)
     }
 }
 
-HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::vector<HevcShortRef> &sps_refs,
-                      unsigned sps_count, unsigned extra_header_bits, unsigned ctb_count, unsigned poc_bits,
+HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const HevcRpsSyntax &rps,
+                      unsigned extra_header_bits, unsigned ctb_count, unsigned poc_bits,
                       bool dependent_segments, const HevcSlice *parent, const HevcListSyntax *list_syntax)
 {
     if (end - begin < 8 || !std::equal(start.begin(), start.end(), begin) || begin[5] != std::byte{1} ||
@@ -154,24 +154,54 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::v
     if ((type == HevcSliceType::i) != (idr || cra))
         throw std::invalid_argument("HEVC slice type contradicts the NAL type");
 
-    HevcSlice slice{type, idr, cra, idr || cra || bool(nal & 1), false, 0, 0, address, nal, {}, {}, {}};
+    HevcSlice slice{type, idr, cra, idr || cra || bool(nal & 1), false, 0, 0, address, nal, {}, {}, {}, {}};
     if (idr) {
+        if (rps.inline_bits.value_or(0))
+            throw std::invalid_argument("HEVC IDR has unexpected inline reference syntax");
         if (!bits.has_more_bytes())
             throw std::invalid_argument("HEVC IDR has no slice data");
         return slice;
     }
 
-    if (sps_count > 1)
-        throw std::invalid_argument("unsupported HEVC SPS reference-set count");
+    if (rps.sps_count > 64 || rps.resolved.size() > 15)
+        throw std::invalid_argument("invalid HEVC short-term reference set extent");
     const auto start_bit = bits.position();
     slice.poc_lsb = bits.read(poc_bits);
-    if (bits.read(1)) {
-        if (sps_count != 1 || sps_refs.empty() || sps_refs.size() > 15)
+    const bool from_sps = bits.read(1);
+    const auto rps_start = bits.position();
+    if (from_sps) {
+        if (!rps.sps_count || (rps.resolved.empty() && type != HevcSliceType::i) ||
+            rps.inline_bits.value_or(0))
             throw std::invalid_argument("unavailable HEVC SPS short-term reference set");
-        slice.short_term = sps_refs;
+        const auto index = bits.read(bit_width(rps.sps_count - 1));
+        if (index >= rps.sps_count)
+            throw std::invalid_argument("HEVC short-term reference set index exceeds SPS count");
+        slice.sps_rps_index = index;
+        slice.short_term = rps.resolved;
+    } else if (rps.sps_count && bits.read(1)) {
+        // The client resolves the SPS dependencies before submitting the VA
+        // picture. Use its DPB and the supplied RBSP bit count to resume
+        // parsing at the next slice field.
+        if (!rps.inline_bits || *rps.inline_bits > 80 ||
+            (rps.resolved.empty() && type != HevcSliceType::i))
+            throw std::invalid_argument("unavailable HEVC predicted short-term reference set");
+        bits.ue(rps.sps_count - 1); // delta_idx_minus1
+        bits.read(1); // delta_rps_sign
+        bits.ue(32767); // abs_delta_rps_minus1
+        const auto rps_end = rps_start + *rps.inline_bits;
+        if (bits.position() >= rps_end)
+            throw std::invalid_argument("invalid HEVC predicted short-term reference syntax length");
+        for (unsigned i = 0; bits.position() < rps_end; ++i) {
+            if (i == 16)
+                throw std::invalid_argument("too many HEVC predicted reference flags");
+            if (!bits.read(1)) {
+                if (bits.position() == rps_end)
+                    throw std::invalid_argument("missing HEVC predicted reference use-delta flag");
+                bits.read(1); // use_delta_flag
+            }
+        }
+        slice.short_term = rps.resolved;
     } else {
-        if (sps_count && bits.read(1))
-            throw std::invalid_argument("inter-predicted HEVC reference sets are unsupported");
         const auto negative = bits.ue(15);
         const auto positive = bits.ue(15 - negative);
         int delta = 0;
@@ -184,6 +214,8 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::v
             delta += 1 + static_cast<int>(bits.ue(127));
             slice.short_term.push_back({delta, bits.read(1) != 0});
         }
+        if (rps.inline_bits && bits.position() - rps_start != *rps.inline_bits)
+            throw std::invalid_argument("HEVC inline short-term reference syntax length differs from VA metadata");
     }
     slice.skip_bits = bits.position() - start_bit;
     if (cra && std::any_of(slice.short_term.begin(), slice.short_term.end(), [](const auto &ref) { return ref.used; }))
@@ -197,12 +229,11 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const std::v
 
 }  // namespace
 
-HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const std::vector<HevcShortRef> &sps_refs,
-                          unsigned sps_count, unsigned extra_header_bits)
+HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const HevcRpsSyntax &rps, unsigned extra_header_bits)
 {
     if (annex_b.size() < 8 || annex_b.size() > hevc_max_access_unit_bytes)
         throw std::invalid_argument("invalid HEVC slice extent");
-    return parse_slice(annex_b.data(), annex_b.data() + annex_b.size(), sps_refs, sps_count,
+    return parse_slice(annex_b.data(), annex_b.data() + annex_b.size(), rps,
                        extra_header_bits, 1, 8, false, nullptr, nullptr);
 }
 
@@ -233,8 +264,7 @@ std::vector<unsigned> HevcTileGrid::scan_order(unsigned columns, unsigned rows) 
 }
 
 std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &annex_b, unsigned ctb_count,
-                                            const std::vector<HevcShortRef> &sps_refs, unsigned sps_count,
-                                            unsigned extra_header_bits, unsigned poc_bits,
+                                            const HevcRpsSyntax &rps, unsigned extra_header_bits, unsigned poc_bits,
                                             const std::vector<unsigned> &tile_scan, bool dependent_segments,
                                             const HevcListSyntax *list_syntax)
 {
@@ -249,7 +279,7 @@ std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &anne
             throw std::invalid_argument("truncated HEVC slice");
         const auto *next = std::search(begin + 6, end, start.begin(), start.end());
         const auto *parent = slices.empty() ? nullptr : &slices.back();
-        auto slice = parse_slice(begin, next, sps_refs, sps_count, extra_header_bits, ctb_count, poc_bits,
+        auto slice = parse_slice(begin, next, rps, extra_header_bits, ctb_count, poc_bits,
                                  dependent_segments, parent, list_syntax);
         if (slices.empty()) {
             if (slice.segment_address)
@@ -262,6 +292,7 @@ std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &anne
             if (scan(slice.segment_address) <= scan(slices.back().segment_address) ||
                 slice.type != first.type || slice.nal_type != first.nal_type ||
                 slice.poc_lsb != first.poc_lsb || slice.skip_bits != first.skip_bits ||
+                slice.sps_rps_index != first.sps_rps_index ||
                 !std::equal(first.short_term.begin(), first.short_term.end(), slice.short_term.begin(),
                             slice.short_term.end(), same_ref))
                 throw std::invalid_argument("HEVC slices disagree on picture, reference set or order");

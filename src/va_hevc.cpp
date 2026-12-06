@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 
 namespace tegra::va {
@@ -114,21 +115,25 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         throw std::invalid_argument("unsupported VA HEVC coded extent");
     const auto &h = p.slice_parsing_fields.bits;
     const bool full_chroma = f.chroma_format_idc == 3;
-    std::vector<HevcShortRef> sps_refs;
-    if (p.num_short_term_ref_pic_sets == 1 && !h.IdrPicFlag) {
-        // The first supported SPS mode is the single preceding picture.
-        // VA supplies that POC and its active-reference category.
-        constexpr auto active = VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE | VA_PICTURE_HEVC_RPS_ST_CURR_AFTER;
-        const auto begin = std::begin(p.ReferenceFrames), end = std::end(p.ReferenceFrames);
-        const auto count = [&](const auto &ref) {
-            return ref.picture_id != VA_INVALID_SURFACE && !(ref.flags & VA_PICTURE_HEVC_INVALID) &&
-                   (ref.flags & active);
-        };
-        const auto ref = std::find_if(begin, end, count);
-        if (ref != end && std::find_if(ref + 1, end, count) == end &&
-            (ref->flags & active) == VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE &&
-            std::int64_t(ref->pic_order_cnt) + 1 == p.CurrPic.pic_order_cnt)
-            sps_refs.push_back({-1, true});
+    constexpr auto rps_flags = VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE |
+                               VA_PICTURE_HEVC_RPS_ST_CURR_AFTER | VA_PICTURE_HEVC_RPS_LT_CURR;
+    HevcRpsSyntax rps{p.num_short_term_ref_pic_sets, {}, p.st_rps_bits};
+    if (rps.sps_count && !h.IdrPicFlag) {
+        for (const auto &ref : p.ReferenceFrames) {
+            if (ref.picture_id == VA_INVALID_SURFACE || (ref.flags & VA_PICTURE_HEVC_INVALID))
+                continue;
+            const auto delta = std::int64_t(ref.pic_order_cnt) - p.CurrPic.pic_order_cnt;
+            if (!delta || delta < std::numeric_limits<int>::min() || delta > std::numeric_limits<int>::max())
+                throw std::invalid_argument("invalid HEVC resolved reference POC");
+            rps.resolved.push_back({static_cast<int>(delta), (ref.flags & rps_flags) != 0});
+        }
+        // RPS ordering is nearest past picture first, then nearest future
+        // picture first. VA's DPB array has no required ordering.
+        std::sort(rps.resolved.begin(), rps.resolved.end(), [](const auto &a, const auto &b) {
+            if ((a.delta_poc < 0) != (b.delta_poc < 0))
+                return a.delta_poc < 0;
+            return a.delta_poc < 0 ? a.delta_poc > b.delta_poc : a.delta_poc < b.delta_poc;
+        });
     }
     const auto log2_ctb = 3U + p.log2_min_luma_coding_block_size_minus3 + p.log2_diff_max_min_luma_coding_block_size;
     if (log2_ctb != 5 && log2_ctb != 6)
@@ -147,8 +152,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
                                      1U + p.num_ref_idx_l1_default_active_minus1},
                                     h.sps_temporal_mvp_enabled_flag != 0,
                                     h.sample_adaptive_offset_enabled_flag != 0};
-    const auto coded_slices = parse_hevc_access_unit(stream, columns * rows, sps_refs,
-        p.num_short_term_ref_pic_sets, p.num_extra_slice_header_bits, poc_bits, tile_scan,
+    const auto coded_slices = parse_hevc_access_unit(stream, columns * rows, rps,
+        p.num_extra_slice_header_bits, poc_bits, tile_scan,
         h.dependent_slice_segments_enabled_flag, h.lists_modification_present_flag ? &list_syntax : nullptr);
     if (coded_slices.size() != slices.size())
         throw std::invalid_argument("HEVC slice data contains unexpected extra NAL units");
@@ -176,9 +181,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         h.long_term_ref_pics_present_flag || h.output_flag_present_flag ||
         h.pps_slice_chroma_qp_offsets_present_flag || h.deblocking_filter_override_enabled_flag ||
         h.slice_segment_header_extension_present_flag ||
-        p.num_short_term_ref_pic_sets > 1 || p.num_long_term_ref_pic_sps ||
+        p.num_long_term_ref_pic_sps ||
         p.pps_beta_offset_div2 || p.pps_tc_offset_div2 ||
-        p.st_rps_bits != (nal.idr ? 0 : nal.skip_bits - poc_bits - 1) ||
         (h.IdrPicFlag != 0) != nal.idr || (h.RapPicFlag != 0) != (nal.idr || nal.cra))
         throw std::invalid_argument("VA picture is outside the qualified HEVC path");
 
@@ -219,12 +223,11 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     seq.dependent_segments = h.dependent_slice_segments_enabled_flag;
     seq.deblocking_disabled = h.pps_disable_deblocking_filter_flag;
     seq.list_modification = h.lists_modification_present_flag;
-    seq.sps_rps_count = p.num_short_term_ref_pic_sets;
     seq.extra_header_bits = p.num_extra_slice_header_bits;
     seq.poc_bits = poc_bits;
     seq.loop_filter_across_tiles = f.tiles_enabled_flag && f.loop_filter_across_tiles_enabled_flag;
     seq.tiles = std::move(tiles);
-    seq.sps_refs = std::move(sps_refs);
+    seq.rps = std::move(rps);
     result.picture.idr = nal.idr;
     result.picture.cra = nal.cra;
     result.picture.reference = nal.reference;
@@ -245,8 +248,6 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
             std::find_if(existing + 1, end, matches) != end)
             throw std::invalid_argument("HEVC RPS reference has no unique progressive VA surface");
 
-        constexpr auto rps_flags = VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE |
-                                   VA_PICTURE_HEVC_RPS_ST_CURR_AFTER | VA_PICTURE_HEVC_RPS_LT_CURR;
         const unsigned expected = !ref.used ? 0 : ref.delta_poc < 0
             ? VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE : VA_PICTURE_HEVC_RPS_ST_CURR_AFTER;
         if ((existing->flags & rps_flags) != expected)

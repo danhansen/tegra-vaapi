@@ -7,10 +7,10 @@
 
 namespace {
 
-void invalid(const std::vector<std::byte> &sample)
+void invalid(const std::vector<std::byte> &sample, const tegra::HevcRpsSyntax &rps = {})
 {
     try {
-        tegra::parse_hevc_slice(sample);
+        tegra::parse_hevc_slice(sample, rps);
         std::abort();
     } catch (const std::invalid_argument &) {}
 }
@@ -35,7 +35,7 @@ int main()
         std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}, std::byte{2}, std::byte{1},
         std::byte{0xe4}, std::byte{0x0a}, std::byte{0x6a}, std::byte{0x7c}, std::byte{0x20}, std::byte{0},
     };
-    const auto extra = tegra::parse_hevc_slice(extended, {}, 0, 2);
+    const auto extra = tegra::parse_hevc_slice(extended, {}, 2);
     CHECK(extra.type == picture.type && extra.poc_lsb == picture.poc_lsb &&
           extra.skip_bits == picture.skip_bits && extra.short_term.size() == picture.short_term.size());
     for (std::size_t i = 0; i < extra.short_term.size(); ++i) {
@@ -43,7 +43,7 @@ int main()
         CHECK(extra.short_term[i].used == picture.short_term[i].used);
     }
     try {
-        tegra::parse_hevc_slice(extended, {}, 0, 8);
+        tegra::parse_hevc_slice(extended, {}, 8);
         std::abort();
     } catch (const std::invalid_argument &) {}
 
@@ -53,6 +53,25 @@ int main()
     auto sps_selected = predictive;
     sps_selected[7] |= std::byte{4};
     invalid(sps_selected);
+    const tegra::HevcRpsSyntax sps{3, {{-4, true}, {1, true}}, 0};
+    sps_selected[7] = std::byte{0x2e}; // SPS flag and two-bit index 2.
+    const auto selected = tegra::parse_hevc_slice(sps_selected, sps);
+    CHECK(selected.sps_rps_index == 2 && selected.skip_bits == 11 &&
+          selected.short_term.size() == 2 && selected.short_term[0].delta_poc == -4);
+    sps_selected[7] = std::byte{0x2f};
+    invalid(sps_selected, sps);
+
+    const std::vector predicted{
+        std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}, std::byte{2}, std::byte{1},
+        std::byte{0xd0}, std::byte{0x2b}, std::byte{0x68}, std::byte{0x80},
+    };
+    auto inline_rps = sps;
+    inline_rps.inline_bits = 7;
+    const auto derived = tegra::parse_hevc_slice(predicted, inline_rps);
+    CHECK(!derived.sps_rps_index && derived.skip_bits == 16 && derived.short_term.size() == 2);
+    inline_rps.inline_bits = 6; // Stops before the required use-delta flag.
+    invalid(predicted, inline_rps);
+
     auto embedded_nal = predictive;
     embedded_nal.insert(embedded_nal.end(), {std::byte{0}, std::byte{0}, std::byte{1}, std::byte{2}});
     invalid(embedded_nal);
@@ -66,12 +85,12 @@ int main()
                                  byte{0x2b}, byte{0x80}};
     auto access_unit = first_idr;
     access_unit.insert(access_unit.end(), second_idr.begin(), second_idr.end());
-    const auto slices = tegra::parse_hevc_access_unit(access_unit, 4, {}, 0, 0);
+    const auto slices = tegra::parse_hevc_access_unit(access_unit, 4, {}, 0);
     CHECK(slices.size() == 2 && slices.front().idr && slices.back().idr &&
           slices.front().segment_address == 0 && slices.back().segment_address == 1);
     const auto reject_access_unit = [](const auto &unit) {
         try {
-            tegra::parse_hevc_access_unit(unit, 4, {}, 0, 0);
+            tegra::parse_hevc_access_unit(unit, 4, {}, 0);
             std::abort();
         } catch (const std::invalid_argument &) {}
     };
@@ -110,24 +129,24 @@ int main()
                                  byte{0x29}, byte{0x80}, byte{0x80}};
     tiled_picture.insert(tiled_picture.end(), tile_left.begin(), tile_left.end());
     tiled_picture.insert(tiled_picture.end(), tile_right.begin(), tile_right.end());
-    const auto tiled_slices = tegra::parse_hevc_access_unit(tiled_picture, 8, {}, 0, 0, 8, tile_scan);
+    const auto tiled_slices = tegra::parse_hevc_access_unit(tiled_picture, 8, {}, 0, 8, tile_scan);
     CHECK(tiled_slices.size() == 3 && tiled_slices[1].segment_address == 4 &&
           tiled_slices[2].segment_address == 2);
     const std::vector short_poc{byte{0}, byte{0}, byte{0}, byte{1}, byte{2}, byte{1},
                                 byte{0xe2}, byte{0x5f}, byte{0xe8}, byte{0x67}};
-    const auto short_slices = tegra::parse_hevc_access_unit(short_poc, 104, {}, 0, 0, 4);
+    const auto short_slices = tegra::parse_hevc_access_unit(short_poc, 104, {}, 0, 4);
     CHECK(short_slices.size() == 1 && short_slices[0].poc_lsb == 1);
 
     auto dependent_picture = first_idr;
     const std::vector continuation{byte{0}, byte{0}, byte{0}, byte{1}, byte{0x28}, byte{1},
                                     byte{0x36}, byte{0x80}};
     dependent_picture.insert(dependent_picture.end(), continuation.begin(), continuation.end());
-    const auto segments = tegra::parse_hevc_access_unit(dependent_picture, 4, {}, 0, 0, 8, {}, true);
+    const auto segments = tegra::parse_hevc_access_unit(dependent_picture, 4, {}, 0, 8, {}, true);
     CHECK(segments.size() == 2 && !segments[0].dependent && segments[1].dependent &&
           segments[1].segment_address == 1 && segments[1].type == segments[0].type);
     const auto reject_dependent = [](const auto &unit) {
         try {
-            tegra::parse_hevc_access_unit(unit, 4, {}, 0, 0, 8, {}, true);
+            tegra::parse_hevc_access_unit(unit, 4, {}, 0, 8, {}, true);
             std::abort();
         } catch (const std::invalid_argument &) {}
     };
