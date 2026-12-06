@@ -602,8 +602,16 @@ disposable B slices, and exact software-decoded pixels against
 the display-order reconstruction. Decode the second GOP again
 from its IDR and compare its eight pictures. Use
 `tools/check-nvenc-h264-b-capture.py` with `--reset-me-at-idr`
-to verify the picture setup and reference bindings. This
-qualifies the native transport; exercise VA-API separately.
+to verify the picture setup and reference bindings.
+
+For the VA path, build with `-DTEGRA_EXPERIMENTAL_H264_B=ON`.
+Run stock `h264_vaapi` on the same 16 pictures with `-profile:v main
+-level:v 2.1 -rc_mode CQP -qp 25 -g 8 -refs 1 -b_depth 1`.
+Use `-bf 1` and `-bf 2` and require six and eight B slices.
+Pass `--poc-step 1 --reset-me-at-idr` to the trace checker.
+Compare decoded frames to the source in display order and
+rerun the `-bf 0` control. Wider resolutions and bitrate
+modes remain open for B-picture encoding.
 
 For H.264 4K encode, check the full-size High and cropped Main
 NVIDIA traces before running `tools/check-nvenc-h264-uhd`.

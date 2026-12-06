@@ -104,8 +104,8 @@ def references(setup, offset, moves, decoded):
     return pictures
 
 
-def check_temporal(setup, poc, l0, l1):
-    distances = bytes(((poc - ref.poc) // 2 if ref else -1) & 255 for ref in l0 + l1)
+def check_temporal(setup, poc, l0, l1, poc_step):
+    distances = bytes(((poc - ref.poc) // poc_step if ref else -1) & 255 for ref in l0 + l1)
     if setup[0xd8:0xe8] != distances:
         raise ValueError("signed temporal distances differ")
 
@@ -120,11 +120,11 @@ def check_temporal(setup, poc, l0, l1):
             if past and forward_only:
                 scale = 256
             elif past and future and future.poc != past.poc:
-                delta = (future.poc - past.poc) // 2
+                delta = (future.poc - past.poc) // poc_step
                 if not 1 <= delta <= 127:
                     raise ValueError("fixture requires forward temporal scaling without clipping")
                 reciprocal = (16384 + delta // 2) // delta
-                scale = (((poc - past.poc) // 2) * reciprocal + 32) >> 6
+                scale = (((poc - past.poc) // poc_step) * reciprocal + 32) >> 6
             scales.append(scale)
         masks.append(mask)
     if struct.unpack_from("<64h", setup, 0xe8) != tuple(scales):
@@ -133,7 +133,7 @@ def check_temporal(setup, poc, l0, l1):
         raise ValueError("equal-POC masks differ")
 
 
-def check_capture(trace, headers, picture_count, b_count, expected_missing, reset_me_at_idr=False):
+def check_capture(trace, headers, picture_count, b_count, expected_missing, reset_me_at_idr=False, poc_step=2):
     jobs, slices = read_jobs(trace), read_slices(headers)
     if len(jobs) != picture_count or len(slices) != picture_count:
         raise ValueError(f"expected {picture_count} jobs and slices, found {len(jobs)} and {len(slices)}")
@@ -185,7 +185,7 @@ def check_capture(trace, headers, picture_count, b_count, expected_missing, rese
             else:
                 l0 = references(setup, 0xc8, job.moves, decoded)
                 l1 = references(setup, 0xd0, job.moves, decoded)
-                check_temporal(setup, poc, l0, l1)
+                check_temporal(setup, poc, l0, l1, poc_step)
                 anchor = l0[0]
                 if picture_type == 1:
                     if not anchor or not l1[0] or not anchor.poc < poc < l1[0].poc:
@@ -216,10 +216,11 @@ def main():
     parser.add_argument("--missing-gather", type=int, action="append", default=[])
     parser.add_argument("--reset-me-at-idr", action="store_true",
                         help="allow the direct driver's scratch rotation to restart at each IDR")
+    parser.add_argument("--poc-step", type=int, choices=(1, 2), default=2)
     args = parser.parse_args()
     try:
         check_capture(args.trace, args.headers, args.pictures, args.b_pictures, set(args.missing_gather),
-                      args.reset_me_at_idr)
+                      args.reset_me_at_idr, args.poc_step)
     except (KeyError, ValueError, struct.error) as error:
         parser.exit(1, f"{args.trace}: {error}\n")
 

@@ -35,6 +35,7 @@ struct H264Headers {
     bool transform8x8 = false;
     bool constrained_high = false;
     std::optional<H264Hrd> packed_nal_hrd{};
+    unsigned reorder_frames = 0;
     bool baseline() const { return profile_idc == 66; }
     bool high() const { return profile_idc == 100; }
     bool lossless_444() const { return profile_idc == 244; }

@@ -67,6 +67,12 @@ void check_b_submission()
             std::abort();
         } catch (const std::invalid_argument &) {}
         CHECK(fake.submits == submitted);
+        picture.poc_step = 1;
+        try {
+            encoder.encode_b(vic, source, source_layout, picture, surfaces[2]);
+            std::abort();
+        } catch (const std::invalid_argument &) {}
+        CHECK(fake.submits == submitted);
     }
     CHECK(fake.empty());
 }

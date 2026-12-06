@@ -2622,5 +2622,18 @@ The native software decoder matched every hardware reconstruction
 byte for byte in display order and reproduced the same second GOP
 when decoding from its IDR. Both runs had clean kernel traces.
 The 12-picture I/P regression produced the same bitstream and
-reconstructions as the previous build. VA-API B-picture
-negotiation and submission remain open.
+reconstructions as the previous build.
+
+With `TEGRA_EXPERIMENTAL_H264_B=ON`, libva advertises one
+active anchor per prediction list for H.264 Main. Stock FFmpeg
+9.0.2 exercised 320×240 Main CQP with `-g 8 -refs 1 -bf 1`
+and `-bf 2`, using `-b_depth 1` in both cases. The VA worker
+retains both scheduled anchor generations. It uses the client's
+unit-step POC and firmware-generated slices with temporal direct
+prediction. The retained runs at `h264-b-va-20261206/` contain
+6 and 8 disposable B pictures, respectively. Both streams decoded
+16 frames in software and the closest source frame matched each
+decoded frame in display order. All 32 gathers passed the reference
+and temporal-control checker. There were no media faults. The
+I/P control decoded byte-identically to the earlier VA run.
+[FFmpeg 9.0.2 H.264 VA-API encoder](https://raw.githubusercontent.com/FFmpeg/FFmpeg/n9.0.2/libavcodec/vaapi_encode_h264.c)

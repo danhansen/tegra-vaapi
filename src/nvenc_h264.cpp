@@ -257,7 +257,7 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     set_le(data, 0x170, sizes.macroblocks);
     if (frame) {
         set_u16(data, 0x17c, frame);
-        set_u16(data, 0x17e, headers.poc_type == 0 ? poc * 2 : 0);
+        set_u16(data, 0x17e, headers.poc_type == 0 ? poc * parameters.poc_step : 0);
     } else {
         set_u16(data, 0x180, idr_pic_id);
     }
@@ -276,8 +276,8 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
     const unsigned max_qp = rate && rate->max_qp ? rate->max_qp : 51U;
     set_le(data, slice_table + 8, (min_qp << 8) | (max_qp << 16));
     if (frame)
-        // Two active L0 entries and one L1 for B, one active L0 for P.
-        set_le(data, slice_table + 12, 1 | (unsigned(bidirectional) << 1));
+        // Override the active references. B pictures use one L1 entry.
+        set_le(data, slice_table + 12, 1 | (bidirectional ? (parameters.b_l0_references - 1) << 1 : 0));
 }
 
 void method(tegra::Gather &gather, unsigned reg, unsigned value)
@@ -526,7 +526,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto uv_offset = layout_444_ ? layout_444_->uv_offset : layout.uv_offset;
     const auto uv_pitch = layout_444_ ? layout_444_->chroma_stride : layout.stride;
     const auto rate = validate_rate(parameters.rate ? parameters.rate : rate_, headers.lossless_444());
-    if ((bidirectional && !reordered) ||
+    if ((bidirectional && (!reordered || parameters.b_l0_references < 1 || parameters.b_l0_references > 2)) ||
+        (parameters.poc_step != 2 && (!reordered || parameters.poc_step != 1)) ||
         (reordered && (rate || headers.profile_idc != 77 || headers.poc_type != 0 ||
                        headers.poc_bits != 8 || headers.frame_number_bits != 8 ||
                        headers.max_references != 2 || headers.default_l0_references != 1 ||
@@ -557,7 +558,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (index_ == std::numeric_limits<unsigned>::max())
         throw std::overflow_error("NVENC picture index exhausted");
     if (predicted && (!ip_compatible || !ip_sequence_ || active_headers_ != header_bytes ||
-                      reordered_ != reordered || !anchor_ || !reconstruction ||
+                      reordered_ != reordered || active_poc_step_ != parameters.poc_step || !anchor_ || !reconstruction ||
                       anchor_->backing == reconstruction || anchor_->backing == source ||
                       gop_frame_ >= max_ip_frames - 1))
         throw std::invalid_argument("inter picture requires a distinct reconstruction and active H.264 GOP");
@@ -582,7 +583,9 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         const NvencH264Reference latest{reordered ? anchor_->colocated_slot : 0, anchor_->poc_in_frames};
         if (bidirectional) {
             l0[0] = NvencH264Reference{previous_anchor_->colocated_slot, previous_anchor_->poc_in_frames};
-            l0[1] = l1[0] = latest;
+            l1[0] = latest;
+            if (parameters.b_l0_references == 2)
+                l0[1] = latest;
         } else {
             l0[0] = latest;
         }
@@ -736,6 +739,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (!predicted) {
         last_idr_ = idr;
         reordered_ = reordered;
+        active_poc_step_ = parameters.poc_step;
         ip_sequence_ = ip_compatible;
         active_headers_ = ip_sequence_ ? std::move(header_bytes) : std::vector<std::byte>{};
     }

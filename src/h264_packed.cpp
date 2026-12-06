@@ -144,9 +144,10 @@ void read_vui(RbspReader &bits, H264Headers &headers)
         bits.read(1); // Motion vectors over picture boundaries.
         require(bits.ue() <= 16 && bits.ue() <= 16, "invalid packed H.264 bitstream denominators");
         require(bits.ue() <= 16 && bits.ue() <= 16, "invalid packed H.264 motion-vector limits");
-        require(bits.ue() == 0, "packed H.264 reordering is unsupported");
+        const auto reorder = bits.ue();
+        require(reorder <= headers.reorder_frames, "packed H.264 reordering exceeds the VA sequence");
         const auto dpb = bits.ue();
-        require(dpb >= headers.max_references && dpb <= 16, "invalid packed H.264 DPB size");
+        require(dpb >= headers.max_references && dpb >= reorder && dpb <= 16, "invalid packed H.264 DPB size");
         // The level check must cover the buffering actually declared by SPS VUI.
         headers.max_references = dpb;
     }

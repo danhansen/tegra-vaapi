@@ -372,7 +372,12 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
         case VAConfigAttribRateControl:
             return h264_profile(profile) || profile == VAProfileHEVCMain || profile == VAProfileHEVCMain10
                 ? VA_RC_CQP | VA_RC_CBR | VA_RC_VBR : VA_RC_CQP;
-        case VAConfigAttribEncMaxRefFrames: return 1;
+        case VAConfigAttribEncMaxRefFrames:
+#ifdef TEGRA_EXPERIMENTAL_H264_B
+            if (profile == VAProfileH264Main)
+                return 1 | (1U << 16);
+#endif
+            return 1;
         case VAConfigAttribEncPackedHeaders:
             if (h264_profile(profile))
                 return VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_PICTURE |

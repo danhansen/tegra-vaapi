@@ -161,6 +161,9 @@ struct EncodeSession {
     std::weak_ptr<Surface> scheduled_reference;
     std::uint64_t reference_epoch = 0;
     unsigned frame_num = 0;
+    std::weak_ptr<Surface> previous_h264_anchor;
+    std::uint64_t previous_h264_epoch = 0;
+    unsigned h264_poc = 0, previous_h264_poc = 0, last_h264_b_poc = 0;
 };
 
 struct DecodeReference {
@@ -326,6 +329,7 @@ private:
         std::shared_ptr<Buffer> coded;
         std::variant<NvencIdrParameters, HevcEncodeParameters, Vp9EncodeParameters, JpegEncodeParameters> parameters;
         std::shared_ptr<Surface> reference;
+        std::shared_ptr<Surface> past_anchor{};
     };
     struct Job {
         std::shared_ptr<Surface> source;

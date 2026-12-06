@@ -37,7 +37,7 @@ void validate_level(const H264Headers &headers, unsigned width_mb, unsigned heig
         throw std::invalid_argument("picture rate exceeds the H.264 level");
 }
 
-void write_vui(Rbsp &sps, const H264Vui &vui, unsigned references)
+void write_vui(Rbsp &sps, const H264Vui &vui, unsigned references, unsigned reorder_frames)
 {
     sps.bit(vui.aspect);
     if (vui.aspect) {
@@ -74,7 +74,7 @@ void write_vui(Rbsp &sps, const H264Vui &vui, unsigned references)
         sps.ue(1); // Default maximum bits per macroblock denominator.
         sps.ue(vui.mv_horizontal);
         sps.ue(vui.mv_vertical);
-        sps.ue(0); // IDR-only pictures never reorder.
+        sps.ue(reorder_frames);
         sps.ue(references);
     }
 }
@@ -92,7 +92,7 @@ void validate_h264_headers(const H264Headers &headers)
         !headers.level || headers.level > 62 || (headers.poc_type != 0 && headers.poc_type != 2) ||
         headers.frame_number_bits < 4 ||
         headers.frame_number_bits > 16 || headers.poc_bits < 4 || headers.poc_bits > 16 ||
-        headers.max_references > 16 || !headers.default_l0_references ||
+        headers.max_references > 16 || headers.reorder_frames > headers.max_references || !headers.default_l0_references ||
         headers.default_l0_references > 16 || headers.initial_qp > 51)
         throw std::invalid_argument("invalid H.264 encode parameters");
 
@@ -145,7 +145,7 @@ std::vector<std::byte> h264_headers(const H264Headers &headers)
     }
     sps.bit(headers.vui.has_value());
     if (headers.vui)
-        write_vui(sps, *headers.vui, headers.max_references);
+        write_vui(sps, *headers.vui, headers.max_references, headers.reorder_frames);
     sps.finish(output, {0x67});
 
     Rbsp pps;

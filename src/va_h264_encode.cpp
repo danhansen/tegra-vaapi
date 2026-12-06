@@ -36,12 +36,11 @@ bool invalid_ref(const VAPictureH264 &ref)
     return ref.picture_id == VA_INVALID_SURFACE || (ref.flags & VA_PICTURE_H264_INVALID);
 }
 
-bool progressive_picture(const VAPictureH264 &picture, unsigned frame)
+bool progressive_picture(const VAPictureH264 &picture, unsigned frame, int order)
 {
     constexpr auto forbidden = VA_PICTURE_H264_INVALID | VA_PICTURE_H264_TOP_FIELD |
                                VA_PICTURE_H264_BOTTOM_FIELD | VA_PICTURE_H264_NON_EXISTING |
                                VA_PICTURE_H264_LONG_TERM_REFERENCE;
-    const auto order = static_cast<int>(2 * frame);
     return picture.picture_id != VA_INVALID_SURFACE && !(picture.flags & forbidden) &&
            picture.frame_idx == frame && picture.TopFieldOrderCnt == order &&
            picture.BottomFieldOrderCnt == order;
@@ -150,14 +149,17 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
         throw std::invalid_argument("unsupported lossless H.264 encode extent");
     const auto layout = NvencH264::input_layout(width, height);
     const bool ip = seq.intra_period > 1;
+    const bool reordered = seq.ip_period > 1;
     const bool high = profile == VAProfileH264High;
     const bool baseline = profile == VAProfileH264ConstrainedBaseline;
     if (seq.seq_parameter_set_id || !seq.intra_period ||
         seq.intra_period > NvencH264::max_ip_frames || seq.intra_idr_period != seq.intra_period ||
-        seq.ip_period > 1 || (ip && (seq.ip_period != 1 || seq.max_num_ref_frames != 1 ||
-                                    seq.seq_fields.bits.log2_max_frame_num_minus4 != 4 ||
-                                    (seq.seq_fields.bits.pic_order_cnt_type == 0 &&
-                                     seq.seq_fields.bits.log2_max_pic_order_cnt_lsb_minus4 != 4))) ||
+        (reordered && (!ip || seq.ip_period > 3 || profile != VAProfileH264Main ||
+                       seq.seq_fields.bits.pic_order_cnt_type != 0 || width != 320 || height != 240)) ||
+        (ip && (!seq.ip_period || seq.max_num_ref_frames != (reordered ? 2U : 1U) ||
+                seq.seq_fields.bits.log2_max_frame_num_minus4 != 4 ||
+                (seq.seq_fields.bits.pic_order_cnt_type == 0 &&
+                 seq.seq_fields.bits.log2_max_pic_order_cnt_lsb_minus4 != 4))) ||
         seq.picture_width_in_mbs * 16U != coded_width ||
         seq.picture_height_in_mbs * 16U != coded_height ||
         seq.bit_depth_luma_minus8 || seq.bit_depth_chroma_minus8 || seq.max_num_ref_frames > 4 ||
@@ -170,9 +172,23 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
     const auto &p = *picture;
     const auto &sl = *slice;
     const bool idr = p.pic_fields.bits.idr_pic_flag != 0;
-    if (p.pic_parameter_set_id || p.seq_parameter_set_id || !p.pic_fields.bits.reference_pic_flag ||
+    const bool b = sl.slice_type % 5 == 1;
+    const unsigned poc = reordered ? sl.pic_order_cnt_lsb : 2U * p.frame_num;
+    const auto lists_match = [&](unsigned index, const VAPictureH264 &ref) {
+        const auto &expected = p.ReferenceFrames[index];
+        return ref.picture_id == expected.picture_id &&
+            progressive_picture(ref, expected.frame_idx, expected.TopFieldOrderCnt);
+    };
+    const auto ref_order = [&](unsigned index, unsigned frame) {
+        const auto &ref = p.ReferenceFrames[index];
+        return progressive_picture(ref, frame, reordered ? ref.TopFieldOrderCnt : int(2 * frame)) &&
+            ref.TopFieldOrderCnt >= 0 && unsigned(ref.TopFieldOrderCnt) < seq.intra_period * (reordered ? 1U : 2U);
+    };
+    if (p.pic_parameter_set_id || p.seq_parameter_set_id || bool(p.pic_fields.bits.reference_pic_flag) == b ||
+        (b && (!reordered || p.frame_num < 2)) ||
         (idr ? p.frame_num != 0 : !ip || !p.frame_num || p.frame_num >= seq.intra_period) ||
-        !progressive_picture(p.CurrPic, p.frame_num) ||
+        !progressive_picture(p.CurrPic, p.frame_num, poc) ||
+        (reordered && (poc >= seq.intra_period || (idr && poc))) ||
         (bool(p.pic_fields.bits.entropy_coding_mode_flag) != !(baseline || lossless)) ||
         ((!high && !lossless) && p.pic_fields.bits.transform_8x8_mode_flag) ||
         (lossless && !p.pic_fields.bits.transform_8x8_mode_flag) || p.pic_fields.bits.pic_order_present_flag ||
@@ -181,21 +197,24 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
         p.pic_fields.bits.pic_scaling_matrix_present_flag ||
         p.chroma_qp_index_offset || p.second_chroma_qp_index_offset ||
         p.num_ref_idx_l1_active_minus1 || (ip && p.num_ref_idx_l0_active_minus1) ||
-        !std::all_of(std::begin(p.ReferenceFrames) + (idr ? 0 : 1),
+        !std::all_of(std::begin(p.ReferenceFrames) + (idr ? 0 : b ? 2 : 1),
                      std::end(p.ReferenceFrames), invalid_ref) ||
-        (!idr && !progressive_picture(p.ReferenceFrames[0], p.frame_num - 1)))
+        (!idr && !ref_order(0, p.frame_num - (b ? 2 : 1))) ||
+        (b && (!ref_order(1, p.frame_num - 1) ||
+               p.ReferenceFrames[0].TopFieldOrderCnt >= int(poc) ||
+               p.ReferenceFrames[1].TopFieldOrderCnt <= int(poc))))
         throw std::invalid_argument("unsupported H.264 encode picture fields");
     const int qp = static_cast<int>(p.pic_init_qp) + sl.slice_qp_delta;
-    if ((idr ? sl.slice_type != 2 && sl.slice_type != 7 : sl.slice_type != 0 && sl.slice_type != 5) ||
+    if ((sl.slice_type > 9 || sl.slice_type % 5 != (idr ? 2U : b ? 1U : 0U)) ||
         sl.macroblock_info != VA_INVALID_ID ||
         sl.pic_parameter_set_id || sl.macroblock_address ||
         sl.num_macroblocks != (coded_width / 16) * (coded_height / 16) ||
-        (seq.seq_fields.bits.pic_order_cnt_type == 0 && sl.pic_order_cnt_lsb != 2U * p.frame_num) ||
-        (!idr && (sl.RefPicList0[0].picture_id != p.ReferenceFrames[0].picture_id ||
-                  !progressive_picture(sl.RefPicList0[0], p.frame_num - 1) ||
-                  sl.num_ref_idx_l0_active_minus1 ||
+        (seq.seq_fields.bits.pic_order_cnt_type == 0 && sl.pic_order_cnt_lsb != poc) ||
+        (!idr && (!lists_match(0, sl.RefPicList0[0]) ||
+                  sl.num_ref_idx_l0_active_minus1 || sl.num_ref_idx_l1_active_minus1 ||
+                  (b && !lists_match(1, sl.RefPicList1[0])) ||
                   !std::all_of(std::begin(sl.RefPicList0) + 1, std::end(sl.RefPicList0), invalid_ref) ||
-                  !std::all_of(std::begin(sl.RefPicList1), std::end(sl.RefPicList1), invalid_ref))) ||
+                  !std::all_of(std::begin(sl.RefPicList1) + unsigned(b), std::end(sl.RefPicList1), invalid_ref))) ||
         sl.disable_deblocking_filter_idc || sl.cabac_init_idc ||
         sl.slice_alpha_c0_offset_div2 || sl.slice_beta_offset_div2 ||
         p.pic_init_qp > 51 || (lossless ? qp != 0 : qp < 1 || qp > 51))
@@ -211,6 +230,12 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
         // a repeated ID when a client submits one on successive IDRs.
         static_cast<unsigned>(qp), sl.idr_pic_id, true,
     };
+    if (reordered) {
+        parameters.display_order = poc;
+        parameters.poc_step = 1;
+        parameters.b_l0_references = 1;
+        parameters.headers.reorder_frames = seq.ip_period - 1;
+    }
     if (seq.vui_parameters_present_flag) {
         const auto flags = seq.vui_fields.bits;
         parameters.headers.vui = H264Vui{

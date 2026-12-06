@@ -28,6 +28,8 @@ struct NvencIdrParameters {
     H264PackedPrefix prefix{};
     // Frame units since IDR. Set on every picture of an explicitly reordered GOP.
     std::optional<unsigned> display_order{};
+    unsigned poc_step = 2;
+    unsigned b_l0_references = 2;
 };
 
 struct NvencH264Result {
@@ -95,6 +97,7 @@ private:
     std::optional<ReferencePicture> anchor_, previous_anchor_;
     unsigned next_me_slot_ = 1;
     unsigned last_b_poc_ = 0;
+    unsigned active_poc_step_ = 2;
     bool reordered_ = false;
     unsigned gop_frame_ = 0;
     std::optional<NvencH264RateControl> active_rate_;

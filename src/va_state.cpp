@@ -352,6 +352,8 @@ VAStatus Display::queue(Job job)
         coded.queued = true;
         if (queued.encode->reference)
             ++queued.encode->reference->pending;
+        if (queued.encode->past_anchor)
+            ++queued.encode->past_anchor->pending;
     }
     ready_.notify_all();
     return VA_STATUS_SUCCESS;
@@ -378,6 +380,15 @@ VAStatus Display::enqueue_encode(Picture &picture)
     auto &session = *picture.encode;
     auto parameters = input.finish(*seq, picture.profile, session.coded_width, session.coded_height,
                                    picture.encode_frame_rate, picture.packed_headers, picture.encode_headers);
+    const bool reordered = parameters.display_order.has_value();
+#ifndef TEGRA_EXPERIMENTAL_H264_B
+    if (reordered)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+#endif
+    if (reordered && session.rc_mode != VA_RC_CQP)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const bool bidirectional = input.slice->slice_type % 5 == 1;
+    const auto poc = parameters.display_order.value_or(2U * input.picture->frame_num);
     const auto &rate = input.rate_control ? input.rate_control : picture.encode_rate;
     const auto &hrd = input.hrd ? input.hrd : picture.encode_hrd;
     if (session.rc_mode == VA_RC_CBR || session.rc_mode == VA_RC_VBR) {
@@ -401,15 +412,31 @@ VAStatus Display::enqueue_encode(Picture &picture)
         source_layout.width > session.coded_width || source_layout.height > session.coded_height)
         return VA_STATUS_ERROR_INVALID_SURFACE;
 
-    std::shared_ptr<Surface> reference;
+    std::shared_ptr<Surface> reference, past_anchor;
     if (!input.picture->pic_fields.bits.idr_pic_flag) {
-        reference = surfaces.lookup(input.picture->ReferenceFrames[0].picture_id);
-        if (!reference || reference == reconstructed || reference == picture.destination ||
-            reference->format != source_format || reference != session.scheduled_reference.lock() ||
-            reference->write_epoch != session.reference_epoch ||
-            (!reference->pending && reference->completed_status() != VA_STATUS_SUCCESS))
+        const auto &latest = input.picture->ReferenceFrames[unsigned(bidirectional)];
+        reference = surfaces.lookup(latest.picture_id);
+        const auto valid_anchor = [&](const auto &surface, const auto &scheduled, std::uint64_t epoch) {
+            return surface && surface != reconstructed && surface != picture.destination &&
+                surface->format == source_format && surface == scheduled.lock() &&
+                surface->write_epoch == epoch &&
+                (surface->pending || surface->completed_status() == VA_STATUS_SUCCESS);
+        };
+        if (!valid_anchor(reference, session.scheduled_reference, session.reference_epoch))
             return VA_STATUS_ERROR_INVALID_SURFACE;
-        if (input.picture->frame_num != session.frame_num + 1)
+        if (bidirectional) {
+            const auto &past = input.picture->ReferenceFrames[0];
+            past_anchor = surfaces.lookup(past.picture_id);
+            if (past_anchor == reference || !valid_anchor(past_anchor, session.previous_h264_anchor,
+                                                           session.previous_h264_epoch))
+                return VA_STATUS_ERROR_INVALID_SURFACE;
+            if (past.TopFieldOrderCnt != int(session.previous_h264_poc) ||
+                poc <= session.last_h264_b_poc)
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
+        if (input.picture->frame_num != session.frame_num + 1 ||
+            latest.TopFieldOrderCnt != int(session.h264_poc) ||
+            (reordered && !bidirectional && (poc <= session.h264_poc || poc - session.h264_poc > seq->ip_period)))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
     }
     auto effective = h264_headers(parameters.headers, parameters.packed);
@@ -417,7 +444,7 @@ VAStatus Display::enqueue_encode(Picture &picture)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     auto headers = parameters.packed;
     const auto result = queue({picture.destination, reconstructed, std::nullopt, std::nullopt,
-                               Encode{picture.encode, coded, std::move(parameters), reference}});
+                               Encode{picture.encode, coded, std::move(parameters), reference, past_anchor}});
     if (result == VA_STATUS_SUCCESS) {
         picture.encode_sequence = seq;
         picture.encode_rate = rate;
@@ -426,9 +453,18 @@ VAStatus Display::enqueue_encode(Picture &picture)
         picture.encode_header_bytes = std::move(effective);
         if (input.frame_rate)
             picture.encode_frame_rate = input.frame_rate;
-        session.scheduled_reference = reconstructed;
-        session.reference_epoch = reconstructed->write_epoch;
-        session.frame_num = input.picture->frame_num;
+        if (bidirectional) {
+            session.last_h264_b_poc = poc;
+        } else {
+            session.previous_h264_anchor = reordered ? reference : nullptr;
+            session.previous_h264_epoch = session.reference_epoch;
+            session.previous_h264_poc = session.h264_poc;
+            session.scheduled_reference = reconstructed;
+            session.reference_epoch = reconstructed->write_epoch;
+            session.frame_num = input.picture->frame_num;
+            session.h264_poc = poc;
+            session.last_h264_b_poc = 0;
+        }
     }
     return result;
 }
@@ -1153,6 +1189,8 @@ void Display::process()
                 check_source(*ref.surface);
         if (job.encode && job.encode->reference)
             check_source(*job.encode->reference);
+        if (job.encode && job.encode->past_anchor)
+            check_source(*job.encode->past_anchor);
         lock.unlock();
         std::optional<TiledSurface> tiled;
         std::vector<std::byte> packet;
@@ -1289,9 +1327,11 @@ void Display::process()
                         linear = linear_for_encode(source);
                         input_layout = source.layout;
                     }
-                    auto output = encoded.reference
-                        ? encoder->encode_p(vic_, linear, input_layout, parameters, reconstructed.pixels)
-                        : encoder->encode_idr(vic_, linear, input_layout, parameters, reconstructed.pixels);
+                    auto output = encoded.past_anchor
+                        ? encoder->encode_b(vic_, linear, input_layout, parameters, reconstructed.pixels)
+                        : encoded.reference
+                            ? encoder->encode_p(vic_, linear, input_layout, parameters, reconstructed.pixels)
+                            : encoder->encode_idr(vic_, linear, input_layout, parameters, reconstructed.pixels);
                     packet = std::move(output.packet);
                     average_qp = output.average_qp;
                     tiled = std::move(reconstructed);
@@ -1361,6 +1401,8 @@ void Display::process()
             coded.queued = false;
             if (job.encode->reference)
                 --job.encode->reference->pending;
+            if (job.encode->past_anchor)
+                --job.encode->past_anchor->pending;
         }
         if (job.source)
             --job.source->pending;
