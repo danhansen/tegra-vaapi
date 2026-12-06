@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 6 ]]; then
-    printf 'usage: %s DIRECT_PROBE NATIVE_FFMPEG DRM_OBSERVER NV12_320x240 NV12_854x480 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || $7 != --constrained-high ) ]]; then
+    printf 'usage: %s DIRECT_PROBE NATIVE_FFMPEG DRM_OBSERVER NV12_320x240 NV12_854x480 NEW_DISK_OUTPUT_DIR [--constrained-high]\n' "$0" >&2
     exit 2
 fi
 probe=$(realpath -- "$1")
@@ -22,13 +22,15 @@ unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HE
     sha256sum "$probe" "$native" "$observer" "$small" "$cropped"
 } > "$out/manifest.txt"
 
+modes=(high high-4x4)
+if [[ $# == 7 ]]; then modes=(high constrained-high); fi
 for size in 320x240 854x480; do
     width=${size%x*}
     height=${size#*x}
     if [[ $size == 320x240 ]]; then input="$small"; level=21; else input="$cropped"; level=30; fi
-    for mode in high high-4x4; do
+    for mode in "${modes[@]}"; do
         run="$out/$size-$mode"
-        if [[ $mode == high ]]; then transform=1; else transform=0; fi
+        if [[ $mode == high-4x4 ]]; then transform=0; else transform=1; fi
         timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
             "$probe" "$node" "$run.264" --geometry "$width" "$height" "$level" "--$mode" \
             "$input" --ip "$run.reconstruction" > "$run.probe.log" 2>&1 || { cat "$run.probe.log"; exit 1; }
@@ -42,6 +44,20 @@ for size in 320x240 854x480; do
         grep -qE 'profile_idc +[01]+ = 100$' "$run.headers.log"
         grep -qE "transform_8x8_mode_flag +[01]+ = $transform\$" "$run.headers.log"
         sha256sum "$run.264" "$run.reconstruction" "$run.software" "$run.drm.log" >> "$out/manifest.txt"
-        printf '%s High transform_8x8=%s: all eight reconstructions match native software\n' "$size" "$transform"
+        if [[ $mode == constrained-high ]]; then
+            grep -qE 'constraint_set4_flag +[01]+ = 1$' "$run.headers.log"
+            grep -qE 'constraint_set5_flag +[01]+ = 1$' "$run.headers.log"
+        fi
+        printf '%s %s transform_8x8=%s: all eight reconstructions match native software\n' "$size" "$mode" "$transform"
     done
+    if [[ $# == 7 ]]; then
+        python3 -I -B - "$out/$size-high.264" "$out/$size-constrained-high.264" <<'PYBITS'
+from pathlib import Path
+import sys
+high, constrained = (Path(path).read_bytes() for path in sys.argv[1:])
+if (high[:7] != bytes((0, 0, 0, 1, 0x67, 100, 0)) or
+    constrained != high[:6] + bytes((0x0c,)) + high[7:]):
+    raise SystemExit("Constrained High stream differs outside the SPS constraint byte")
+PYBITS
+    fi
 done

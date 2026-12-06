@@ -147,6 +147,8 @@ void validate_sps(const std::vector<std::byte> &nal, H264Headers expected)
     } else {
         require(!(constraints & forbidden), "unsupported packed H.264 SPS constraints");
     }
+    if (expected.constrained_high)
+        require((constraints & 0x0c) == 0x0c, "packed H.264 SPS omits Constrained High flags");
     require(bits.read(8) == expected.level && bits.ue() == 0, "packed H.264 SPS level or ID differs from VA");
     if (expected.high())
         require(bits.ue() == 1 && bits.ue() == 0 && bits.ue() == 0 && bits.read(2) == 0,

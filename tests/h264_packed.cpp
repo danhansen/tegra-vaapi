@@ -65,6 +65,19 @@ int main()
             duplicate.insert(duplicate.end(), packed.sps.begin(), packed.sps.end());
             rejects([&] { split_h264_packed_headers(duplicate, true); });
         }
+        auto high = main;
+        high.profile_idc = 100;
+        high.transform8x8 = true;
+        const auto ordinary = split_h264_packed_headers(h264_headers(high), true);
+        auto constrained = high;
+        constrained.constrained_high = true;
+        const auto flagged = split_h264_packed_headers(h264_headers(constrained), true);
+        require(flagged.sps[6] == std::byte{0x0c} && flagged.pps == ordinary.pps);
+        require(h264_headers(high, flagged) == h264_headers(constrained));
+        rejects([&] { h264_headers(constrained, ordinary); });
+        main.constrained_high = true;
+        rejects([&] { h264_headers(main); });
+
         using B = std::byte;
         const std::vector<B> raw{B{0}, B{0}, B{0}, B{0}, B{1}, B{0x67}, B{0x12}, B{0}, B{0}, B{1}, B{0x80}};
         const std::vector<B> normalized{B{0}, B{0}, B{0}, B{1}, B{0x67}, B{0x12}, B{0}, B{0}, B{3}, B{1}, B{0x80}};

@@ -1244,3 +1244,25 @@ with CAVLC and rejects a CABAC PPS or a missing constraint.
 The sampled Main and High outputs match the previously qualified
 binary byte for byte. The functional Baseline cases exercise
 progressive 8-bit 4:2:0 and constant-QP I/P coding.
+
+### Xavier H.264 Constrained High encode
+
+`nvenc-h264-constrained-high-20261206T035554Z/` retains the
+matched NVIDIA SDK High and Constrained High captures. All eight
+8 KiB picture setup records match byte for byte. The resulting
+elementary streams differ only at the SPS constraint byte, where
+Constrained High sets bits 4 and 5. [NVIDIA encoder profile documentation](https://docs.nvidia.com/jetson/archives/r36.4.4/DeveloperGuide/SD/Multimedia/AcceleratedGstreamer.html)
+
+The native High and Constrained High runs reproduce that same
+SPS-only difference at 320×240 and cropped 854×480. Each of the
+four mode and size combinations encodes eight I/P pictures, and
+all reconstructed NV12 frames match the independent software
+decoder. The VA client uses the ordinary High profile and supplies
+a packed SPS with both constraint flags. Its two NVENC jobs emit
+one CABAC IDR and one P picture with the supplied signaling, which
+both decode independently. The Main packed-header regression and
+all 20 host tests pass.
+
+The stock FFmpeg 9.0.2 VA encoder offers the ordinary High profile.
+The checked Constrained High VA path uses packed SPS input from
+the VA client. [FFmpeg H.264 VA encoder profile table](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vaapi_encode_h264.c)

@@ -29,6 +29,7 @@ struct H264Headers {
     std::optional<H264Vui> vui{};
     unsigned profile_idc = 77;
     bool transform8x8 = false;
+    bool constrained_high = false;
     bool baseline() const { return profile_idc == 66; }
     bool high() const { return profile_idc == 100; }
     bool cabac() const { return !baseline(); }

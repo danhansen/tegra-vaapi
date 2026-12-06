@@ -423,6 +423,14 @@ P pictures, including the two entropy-dependent quantization
 control words. Validate packed SPS constraints and PPS entropy
 before handing off any frame.
 
+Constrained High shares the progressive High command and CABAC
+I/P path. Its SPS sets constraints 4 and 5, while the profile ID
+and PPS stay the same. The vendor's matched High and Constrained
+High captures use identical firmware setup. VA clients use the
+ordinary High profile with a packed Constrained High SPS. The
+packed-header checks preserve those flags and reject incompatible
+slice syntax.
+
 ## Native GEM diagnostics
 
 The DRM observer snapshots an exported DMA-BUF through an observer-owned

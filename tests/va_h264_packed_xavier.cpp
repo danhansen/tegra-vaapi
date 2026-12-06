@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include <memory>
+#include <string_view>
 
 namespace {
 void check(bool condition, const char *message)
@@ -27,12 +29,13 @@ void require_status(VAStatus status)
 
 constexpr unsigned width = 320, height = 240;
 
-void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
+void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets,
+              VAProfile requested = VAProfileH264Main, std::FILE *output = nullptr)
 {
     VAConfigAttrib attributes[] = {{VAConfigAttribRateControl, VA_RC_CQP},
                                    {VAConfigAttribEncPackedHeaders, mode}};
     VAConfigID config;
-    require_status(vaCreateConfig(va, VAProfileH264Main, VAEntrypointEncSlice, attributes, 2, &config));
+    require_status(vaCreateConfig(va, requested, VAEntrypointEncSlice, attributes, 2, &config));
     std::array<VAConfigAttrib, 16> reported;
     VAProfile profile;
     VAEntrypoint entrypoint;
@@ -80,6 +83,7 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
     picture.pic_fields.bits.idr_pic_flag = 1;
     picture.pic_fields.bits.reference_pic_flag = 1;
     picture.pic_fields.bits.entropy_coding_mode_flag = 1;
+    picture.pic_fields.bits.transform_8x8_mode_flag = requested == VAProfileH264High;
     picture.pic_fields.bits.deblocking_filter_control_present_flag = 1;
     for (auto &ref : picture.ReferenceFrames)
         ref.picture_id = VA_INVALID_SURFACE;
@@ -121,9 +125,11 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
           "missing coded picture or complementary parameter set");
     check(std::equal(expected.sps.begin(), expected.sps.end(), bytes) &&
           std::equal(expected.pps.begin(), expected.pps.end(), bytes + expected.sps.size()), "unexpected emitted SPS/PPS");
+    if (output)
+        check(std::fwrite(bytes, 1, segment->size, output) == segment->size, "could not write coded IDR");
     require_status(vaUnmapBuffer(va, coded));
 
-    if (mode == VA_ENC_PACKED_HEADER_PICTURE) {
+    if (mode == VA_ENC_PACKED_HEADER_PICTURE || output) {
         picture.ReferenceFrames[0] = picture.CurrPic;
         picture.CurrPic.picture_id = surfaces[2];
         picture.CurrPic.frame_idx = 1;
@@ -133,28 +139,41 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
         slice.slice_type = 0;
         slice.pic_order_cnt_lsb = 2;
         slice.RefPicList0[0] = picture.ReferenceFrames[0];
-        const auto submit_p = [&](std::vector<std::byte> supplied) {
+        const auto submit_p = [&](const std::vector<std::byte> *supplied) {
             require_status(vaCreateBuffer(va, context, VAEncPictureParameterBufferType, sizeof(picture), 1, &picture, buffers));
             require_status(vaCreateBuffer(va, context, VAEncSliceParameterBufferType, sizeof(slice), 1, &slice, buffers + 1));
-            require_status(vaCreateBuffer(va, context, VAEncPackedHeaderParameterBufferType, sizeof(header), 1, &header, buffers + 2));
-            require_status(vaCreateBuffer(va, context, VAEncPackedHeaderDataBufferType,
-                                          supplied.size(), 1, supplied.data(), buffers + 3));
+            unsigned count = 2;
+            auto data = supplied ? *supplied : std::vector<std::byte>{};
+            if (supplied) {
+                require_status(vaCreateBuffer(va, context, VAEncPackedHeaderParameterBufferType, sizeof(header), 1, &header, buffers + count++));
+                require_status(vaCreateBuffer(va, context, VAEncPackedHeaderDataBufferType,
+                                              data.size(), 1, data.data(), buffers + count++));
+            }
             require_status(vaBeginPicture(va, context, surfaces[0]));
-            require_status(vaRenderPicture(va, context, buffers, 4));
+            require_status(vaRenderPicture(va, context, buffers, count));
             const auto status = vaEndPicture(va, context);
-            for (unsigned i = 0; i < 4; ++i)
+            for (unsigned i = 0; i < count; ++i)
                 require_status(vaDestroyBuffer(va, buffers[i]));
             return status;
         };
-        check(submit_p(sets.pps) == VA_STATUS_ERROR_INVALID_PARAMETER,
-              "changed packed PPS was accepted inside a GOP");
-        require_status(submit_p(nal));
+        if (mode == VA_ENC_PACKED_HEADER_PICTURE) {
+            check(submit_p(&sets.pps) == VA_STATUS_ERROR_INVALID_PARAMETER,
+                  "changed packed PPS was accepted inside a GOP");
+            require_status(submit_p(&nal));
+        } else {
+            require_status(submit_p(nullptr));
+        }
         require_status(vaSyncBuffer(va, coded, VA_TIMEOUT_INFINITE));
         require_status(vaMapBuffer(va, coded, &mapped));
         const auto *p_segment = static_cast<const VACodedBufferSegment *>(mapped);
-        check(p_segment->size > expected.pps.size() &&
-              std::equal(expected.pps.begin(), expected.pps.end(), static_cast<const std::byte *>(p_segment->buf)),
-              "an explicitly supplied PPS was not emitted before the P slice");
+        if (mode == VA_ENC_PACKED_HEADER_PICTURE)
+            check(p_segment->size > expected.pps.size() &&
+                  std::equal(expected.pps.begin(), expected.pps.end(), static_cast<const std::byte *>(p_segment->buf)),
+                  "an explicitly supplied PPS was not emitted before the P slice");
+        if (output)
+            check(p_segment->size && !p_segment->next &&
+                  std::fwrite(p_segment->buf, 1, p_segment->size, output) == p_segment->size,
+                  "could not write coded P picture");
         require_status(vaUnmapBuffer(va, coded));
     }
     require_status(vaDestroyContext(va, context));
@@ -166,20 +185,35 @@ void exercise(VADisplay va, unsigned mode, const tegra::H264PackedHeaders &sets)
 int main(int argc, char **argv)
 {
     try {
-        check(argc == 2, "expected a DRM render node");
+        const bool constrained = argc == 4 && std::string_view(argv[2]) == "--constrained-high";
+        check(argc == 2 || constrained, "expected a DRM render node [--constrained-high OUTPUT.264]");
         const int fd = open(argv[1], O_RDWR | O_CLOEXEC);
         check(fd >= 0, "could not open DRM render node");
         VADisplay va = vaGetDisplayDRM(fd);
         check(va, "could not create VA display");
         int major, minor;
         require_status(vaInitialize(va, &major, &minor));
-        const tegra::H264Headers syntax{width, height, 21, 8, 8, 1, 1};
+        tegra::H264Headers syntax{width, height, 21, 8, 8, 1, 1};
+        if (constrained) {
+            syntax.profile_idc = 100;
+            syntax.transform8x8 = true;
+            syntax.constrained_high = true;
+        }
         const auto sets = tegra::split_h264_packed_headers(tegra::h264_headers(syntax), true);
-        exercise(va, VA_ENC_PACKED_HEADER_SEQUENCE, sets);
-        exercise(va, VA_ENC_PACKED_HEADER_PICTURE, sets);
+        if (constrained) {
+            const auto close_file = [](std::FILE *file) { std::fclose(file); };
+            std::unique_ptr<std::FILE, decltype(close_file)> output(std::fopen(argv[3], "wb"), close_file);
+            check(bool(output), "could not open coded output");
+            exercise(va, VA_ENC_PACKED_HEADER_SEQUENCE, sets, VAProfileH264High, output.get());
+            check(std::fflush(output.get()) == 0, "could not flush coded output");
+        } else {
+            exercise(va, VA_ENC_PACKED_HEADER_SEQUENCE, sets);
+            exercise(va, VA_ENC_PACKED_HEADER_PICTURE, sets);
+        }
         require_status(vaTerminate(va));
         close(fd);
-        std::puts("SPS-only and PPS-only VA configurations emit correct sets, including PPS on a P picture");
+        std::puts(constrained ? "VA High retained the Constrained High SPS across I/P encoding"
+                              : "SPS-only and PPS-only VA configurations emit correct sets, including PPS on a P picture");
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

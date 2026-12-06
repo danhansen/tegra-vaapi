@@ -179,6 +179,12 @@ Use `tools/check-nvenc-h264-baseline` for Constrained Baseline.
 Compare the direct readback with software decode and confirm
 stock VA I/P encoding at 320×240 and cropped 854×480. Check
 profile 66, constraint set 1 and CAVLC in the emitted syntax.
+Run `tools/check-nvenc-h264-high --constrained-high` with the
+required paths to compare direct High and Constrained High output
+and reconstructions. Run `va-h264-packed-xavier DRM_NODE
+--constrained-high OUTPUT.264` to check High VA encoding with
+the application-provided constraint flags, and independently
+decode the resulting IDR and P picture.
 
 For each encode test use a software decoder to confirm independent playback, frame count, GOP/keyframe placement, output dimensions/profile/level and retained precision. Check bitrate tolerance in the tested window and report the quantizer or mode used. Malformed driver status or empty packets fail qualification.
 
