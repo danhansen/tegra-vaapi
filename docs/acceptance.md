@@ -107,6 +107,17 @@ encoder with `--prime-tiled` and `--prime-tiled-target`. Compare the
 software or native reference for every frame and retain guard,
 engine and kernel traces.
 
+For native allocation, run the same decode fixtures through stock
+FFmpeg using `hwmap=derive_device=drm:mode=read,format=drm_prime`
+and `-f null -`, with the readback probe set to
+`VA_PRIME_TEST_TARGETS=allocated`. Derive the VA device from the
+DRM render node. Require one NVDEC submit and zero VIC submits per
+frame, and compare the probe's raw output with software. The probe
+retains the first exported descriptor for each VA ID and verifies
+its bytes after the application reuses IDs and tears down VA. Repeat
+with `VA_PRIME_TEST_TARGETS=allocated-copy` to request a mismatched
+GOB height and require the two VIC jobs per frame for conversion.
+
 For codec PRIME2 export, run the HEVC SDK test at each depth with
 `--prime-recon`. Export a completed reconstruction as read-only,
 then submit another IDR into that surface. Compare the original

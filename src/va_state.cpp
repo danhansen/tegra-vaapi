@@ -119,13 +119,21 @@ void Display::detile_444(const TiledSurface &tiled, const std::shared_ptr<GemBuf
         tiled.hevc_reconstruction->detile(vic_, linear, layout, region);
 }
 
-void Display::store_native(const Surface &surface, const std::shared_ptr<GemBuffer> &linear)
+std::shared_ptr<GemBuffer> Display::allocate_native(const BlockLinear420 &layout)
+{
+    return std::make_shared<GemBuffer>(device, layout.uv_offset + layout.chroma_size());
+}
+
+std::shared_ptr<GemBuffer> Display::store_native(const Surface &surface, const std::shared_ptr<GemBuffer> &linear)
 {
     const auto &native = *surface.native_layout;
+    auto destination = surface.sharing == Surface::Sharing::native_allocation
+        ? allocate_native(native) : surface.backing;
     if (native.format == Pixel420::p010)
-        vic_.tile_p010(linear, p010_layout(surface.layout), surface.backing, native);
+        vic_.tile_p010(linear, p010_layout(surface.layout), destination, native);
     else
-        vic_.tile_420(linear, surface.layout, surface.backing, native);
+        vic_.tile_420(linear, surface.layout, destination, native);
+    return destination;
 }
 
 std::shared_ptr<GemBuffer> Display::linear_for_encode(const Surface &surface)
@@ -1290,6 +1298,7 @@ void Display::process()
         std::vector<std::byte> packet;
         unsigned average_qp = 0;
         std::shared_ptr<GemBuffer> output;
+        std::optional<BlockLinear420> published_native;
         if (result == VA_STATUS_SUCCESS) {
             const auto failed = job.decode ? VA_STATUS_ERROR_DECODING_ERROR :
                 job.encode ? VA_STATUS_ERROR_ENCODING_ERROR : VA_STATUS_ERROR_OPERATION_FAILED;
@@ -1480,7 +1489,22 @@ void Display::process()
                         vic_.blit_nv12(source.backing, source.layout, output, target, job.source_region);
                     }
                 }
-                if (project && output != job.destination->backing) {
+                // AVC and HEVC decode give each picture its own GEM. Keep
+                // that allocation immutable while an exported FD can own it.
+                if (tiled && job.decode && job.destination->sharing == Surface::Sharing::native_allocation &&
+                    (std::holds_alternative<H264DecodeData>(job.decode->data) ||
+                     std::holds_alternative<HevcDecodeData>(job.decode->data))) {
+                    const auto &layout = tiled->layout;
+                    const auto &requested = *job.destination->native_layout;
+                    if (tiled->pixels && !tiled->video_444 && !layout.vu_order &&
+                        layout.format == requested.format && layout.block_height == requested.block_height &&
+                        layout.width == requested.width && layout.height == requested.height &&
+                        layout.stride == layout.uv_stride() && layout.uv_offset % (512U << layout.block_height) == 0) {
+                        published_native = layout;
+                        output = tiled->pixels;
+                    }
+                }
+                if (project && !published_native && output != job.destination->backing) {
                     const auto &destination = *job.destination;
                     const auto layout = destination.layout;
                     if (tiled) {
@@ -1496,10 +1520,8 @@ void Display::process()
                     if (!destination.native_layout)
                         output = destination.backing;
                 }
-                if (job.destination && job.destination->native_layout) {
-                    store_native(*job.destination, output);
-                    output = job.destination->backing;
-                }
+                if (job.destination && job.destination->native_layout && !published_native)
+                    output = store_native(*job.destination, output);
             } catch (const std::bad_alloc &) {
                 result = VA_STATUS_ERROR_ALLOCATION_FAILED;
             } catch (const std::system_error &error) {
@@ -1513,6 +1535,8 @@ void Display::process()
         if (job.destination && result == VA_STATUS_SUCCESS) {
             job.destination->tiled = std::move(tiled);
             job.destination->backing = std::move(output);
+            if (published_native)
+                job.destination->native_layout = published_native;
             job.destination->resident = job.decode ? job.decode->id() : 0;
             job.destination->failure = VA_STATUS_SUCCESS;
         } else if (job.destination) {

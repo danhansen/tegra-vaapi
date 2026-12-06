@@ -575,10 +575,10 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     const bool mpeg4 = mpeg4_profile(config->profile);
     const bool mvc = config->profile == VAProfileH264StereoHigh;
     const bool vc1 = vc1_profile(config->profile);
+    const bool prime_layouts = config->formats & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10);
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA |
-            (config->formats & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10)
-                ? VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 : 0)),
+            (prime_layouts ? VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 : 0)),
         attribute(VASurfaceAttribMinWidth, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_width : encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg4 ? NvdecMpeg2::mpeg4_min_width : mpeg2 ? NvdecMpeg2::min_width : vp9 ? NvdecVp9::min_width : vp8 ? NvdecVp8::min_width : vc1 ? vc1_min_width : decode ? h264_min_width : 16),
         attribute(VASurfaceAttribMinHeight, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_height : encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg4 ? NvdecMpeg2::mpeg4_min_height : mpeg2 ? NvdecMpeg2::min_height : vp9 ? NvdecVp9::min_height : vp8 ? NvdecVp8::min_height : vc1 ? vc1_min_height : decode ? h264_min_height : 16),
         attribute(VASurfaceAttribMaxWidth, get, jpeg ? jpeg_max_extent : vp9_encode ? NvencVp9::max_width : encode && hevc ? NvencHevc::max_width(hevc_444) : encode ? NvencH264::max_width(h264_lossless) : hevc ? (hevc_uhd ? NvdecHevc::max_width : NvdecHevc::narrow_max_width) : vp9 ? NvdecVp9::max_width : vp8 ? NvdecVp8::max_width : mpeg4 || mpeg2 ? NvdecMpeg2::max_width : vc1 ? vc1_max_width : decode ? (mvc ? h264_narrow_max_width : h264_max_width) : max_extent),
@@ -588,7 +588,7 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
         Pixel420::nv12, Pixel420::p010, Pixel420::p012, Pixel444::nv24, Pixel444::p410,
         PixelJpeg::gray, PixelJpeg::yuv422h, PixelJpeg::yuv422v};
     const auto allowed = [&](SurfaceFormat pixels) { return config->formats & rt_format(pixels); };
-    const unsigned required = std::size(available) +
+    const unsigned required = std::size(available) + prime_layouts +
         std::count_if(candidates.begin(), candidates.end(), allowed);
     const bool short_list = attrs && *count < required;
     *count = required;
@@ -598,7 +598,13 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
         for (auto pixels : candidates)
             if (allowed(pixels))
                 *attrs++ = attribute(VASurfaceAttribPixelFormat, set, fourcc(pixels));
-        std::copy(std::begin(available), std::end(available), attrs);
+        attrs = std::copy(std::begin(available), std::end(available), attrs);
+        if (prime_layouts) {
+            VASurfaceAttrib modifier{VASurfaceAttribDRMFormatModifiers, VA_SURFACE_ATTRIB_SETTABLE, {}};
+            modifier.value.type = VAGenericValueTypePointer;
+            modifier.value.value.p = nullptr;
+            *attrs = modifier;
+        }
     }
     return VA_STATUS_SUCCESS;
 }
@@ -712,6 +718,7 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
     unsigned memory = VA_SURFACE_ATTRIB_MEM_TYPE_VA;
     bool memory_set = false;
     const VADRMPRIMESurfaceDescriptor *external = nullptr;
+    const VADRMFormatModifierList *modifiers = nullptr;
     for (unsigned index = 0; index < attr_count; ++index) {
         const auto &attr = attrs[index];
         if (!(attr.flags & VA_SURFACE_ATTRIB_SETTABLE))
@@ -720,6 +727,12 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
             if (external || attr.value.type != VAGenericValueTypePointer || !attr.value.value.p)
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
             external = static_cast<const VADRMPRIMESurfaceDescriptor *>(attr.value.value.p);
+            continue;
+        }
+        if (attr.type == VASurfaceAttribDRMFormatModifiers) {
+            if (modifiers || attr.value.type != VAGenericValueTypePointer || !attr.value.value.p)
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            modifiers = static_cast<const VADRMFormatModifierList *>(attr.value.value.p);
             continue;
         }
         if (attr.value.type != VAGenericValueTypeInteger)
@@ -745,7 +758,7 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
     const bool import = memory == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
     if (memory != VA_SURFACE_ATTRIB_MEM_TYPE_VA && !import)
         return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
-    if (import != bool(external))
+    if (import != bool(external) || (import && modifiers))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
 
     return protect([&] {
@@ -759,6 +772,29 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
                 surface->format = pixels;
                 if (import)
                     import_prime_surface(*surface, state.device, external[created]);
+                if (modifiers) {
+                    const auto &list = modifiers[created];
+                    if (!list.num_modifiers || !list.modifiers)
+                        throw std::invalid_argument("empty VA DRM modifier list");
+                    const auto last = list.modifiers + list.num_modifiers;
+                    const auto selected = std::find_if(list.modifiers, last, [&](std::uint64_t value) {
+                        const unsigned bh = value & 15;
+                        return value == DRM_FORMAT_MOD_LINEAR || (prime_linear_format(pixels) &&
+                            bh <= 5 && value == xavier_block_linear(bh));
+                    });
+                    if (selected == last)
+                        throw std::invalid_argument("unsupported VA DRM modifier list");
+                    if (*selected != DRM_FORMAT_MOD_LINEAR) {
+                        const unsigned bh = *selected & 15;
+                        const unsigned block_rows = 8U << bh;
+                        const unsigned pitch = (width * sample_bytes(pixels) + 63) & ~63U;
+                        const auto offset = std::size_t(pitch) * ((height + block_rows - 1) & ~(block_rows - 1));
+                        surface->native_layout = BlockLinear420{width, height, pitch, bh, offset, false,
+                                                                 std::get<Pixel420>(pixels)};
+                        surface->backing = state.allocate_native(*surface->native_layout);
+                        surface->sharing = Surface::Sharing::native_allocation;
+                    }
+                }
                 ids[created] = state.surfaces.insert(std::move(surface));
             }
         } catch (...) {
@@ -788,7 +824,8 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         const auto status = state.wait(*surface, lock, VA_TIMEOUT_INFINITE);
         if (status != VA_STATUS_SUCCESS)
             return status;
-        const bool projection = surface->sharing == Surface::Sharing::exported_projection ||
+        const bool native_allocation = surface->sharing == Surface::Sharing::native_allocation;
+        const bool projection = native_allocation || surface->sharing == Surface::Sharing::exported_projection ||
                                 surface->tiled.has_value();
         if (projection && (flags & VA_EXPORT_SURFACE_READ_WRITE) != VA_EXPORT_SURFACE_READ_ONLY)
             return VA_STATUS_ERROR_INVALID_SURFACE;
@@ -798,7 +835,7 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         auto backing = view.luma;
         surface->cpu_busy = true;
         const auto sharing = surface->sharing;
-        if (projection)
+        if (projection && !native_allocation)
             surface->sharing = Surface::Sharing::exported_projection;
         else if (!surface->prime_shared())
             surface->sharing = Surface::Sharing::exported_linear;
@@ -1548,7 +1585,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
                 if (surface->native_layout) {
                     auto staging = state.allocate(surface->layout);
                     state.transfer_linear_image({surface->layout, staging}, *image->buffer, row_bytes, true);
-                    state.store_native(*surface, staging);
+                    linear = state.store_native(*surface, staging);
                 } else {
                     state.transfer_linear_image(surface->linear_view(linear), *image->buffer, row_bytes, true);
                 }

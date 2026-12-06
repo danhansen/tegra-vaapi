@@ -3174,3 +3174,17 @@ linear projection. Separately backed tiled planes, compressed
 modifiers and native no-copy export of driver-owned codec buffers
 remain outside this qualification.
 [NVIDIA TRM GOB addressing](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/a/0/8/a0808d84bcb2524b5ee54ddea208b294887cd42e.pdf#page=245)
+
+### No-copy DRM export of opted-in AVC and HEVC decoder surfaces
+
+`prime-native-decode-20261206/final/` records stock FFmpeg `hwmap`
+with driver-allocated block-linear NV12 and P010 targets. At the
+matching 16-GOB height, both 12-picture clips match software and
+submit exactly 12 NVDEC jobs and zero VIC jobs. Requesting a
+4-GOB height retains the same pixels and submits 24 VIC jobs
+per clip for conversion. The test holds 7 AVC and 8 HEVC DMA-BUFs
+open through 5 and 4 VA surface ID reuses respectively. All retained
+exports still hash to their original pictures after teardown. The
+guards block engine submissions and the live kernel logs contain no
+media-controller faults. The original linear FFmpeg mapping gate and
+all 22 host tests pass.

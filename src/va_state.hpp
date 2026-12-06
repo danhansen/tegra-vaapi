@@ -96,7 +96,7 @@ struct Surface {
         return split ? Linear420View{split->layout, luma, split->chroma, split->chroma_pitch}
                      : Linear420View{layout, luma};
     }
-    enum class Sharing { private_surface, exported_linear, imported, exported_projection };
+    enum class Sharing { private_surface, exported_linear, imported, exported_projection, native_allocation };
     Sharing sharing = Sharing::private_surface;
     bool prime_shared() const { return sharing != Sharing::private_surface; }
     bool codec_target() const { return sharing != Sharing::exported_linear; }
@@ -315,7 +315,8 @@ public:
     std::shared_ptr<GemBuffer> transfer_444(const Surface &surface, Image &image, bool upload);
     void download_jpeg(const Surface &surface, Image &image);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
-    void store_native(const Surface &surface, const std::shared_ptr<GemBuffer> &linear);
+    std::shared_ptr<GemBuffer> allocate_native(const BlockLinear420 &layout);
+    std::shared_ptr<GemBuffer> store_native(const Surface &surface, const std::shared_ptr<GemBuffer> &linear);
     static void transfer_linear_image(const Linear420View &view, Buffer &image,
                                       unsigned row_bytes, bool upload);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);

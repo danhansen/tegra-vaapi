@@ -84,6 +84,21 @@ VIC when converting between this storage and pitch-linear staging.
 Internal reference buffers and DRM PRIME2 objects keep independent
 lifetimes. [Linux DRM modifier definitions](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/master/include/uapi/drm/drm_fourcc.h)
 
+A caller allocating driver-owned NV12 or P010 surfaces may opt into
+native storage with `VASurfaceAttribDRMFormatModifiers`. The driver
+selects a supported modifier from each surface's list. When an AVC
+or HEVC decode produces a fresh GEM with matching visible geometry,
+format and modifier, publish that GEM as the surface's native storage.
+This path needs no VIC work. If geometry or modifier differs, convert
+through VIC into a newly allocated tiled buffer with the selected
+modifier. CPU writes and VPP also publish replacement allocations for
+this surface type to protect any retained decode references or
+exports. New exports are read-only snapshots. A client exports each
+new picture and can keep previous descriptors after the VA ID is
+reused or destroyed. Imported native objects keep stable identity and
+are updated in place under their existing fence and synchronization
+contract.
+
 For each import, validate plane/object counts, ranges and pitch arithmetic, alignment, recognized modifier and permitted use. Start with linear NV12 and add validated 10- and 12-bit and block-linear layouts. Validate both decode reference layout and displayed output layout where they differ. Only advertise a linear CPU view of a layout we can actually map. Perform explicit VIC conversion to a compatible layout when required. Never reinterpret a different storage layout or narrow sample depth silently. A correct staged path can qualify separately from DMA-BUF zero-copy.
 
 Map each object into the relevant engine channel with the permissions the job needs. Keep mapping lifetime nested inside channel and storage lifetime. Hold submitted command/config, output and scratch storage until the job retires, including after client cancellation. For CPU access to DMA-BUF storage, use the required begin/end synchronization and honor decoder, processing and encoder fences. Validate actual transfer behavior with checksum tests and record all copies in benchmarks.
