@@ -21,7 +21,7 @@ std::vector<unsigned char> read_file(const char *path)
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
-std::vector<tegra::H264SliceStream> fixture_pictures(const std::vector<unsigned char> &annex_b)
+std::vector<tegra::H264SliceStream> fixture_pictures(const std::vector<unsigned char> &annex_b, bool mvc = false)
 {
     std::vector<tegra::H264SliceStream> pictures;
     std::size_t nal = 0;
@@ -30,7 +30,7 @@ std::vector<tegra::H264SliceStream> fixture_pictures(const std::vector<unsigned 
         if (!have_nal || nal >= end)
             return;
         const unsigned type = annex_b[nal] & 31;
-        if (type != 1 && type != 5)
+        if (type != 1 && type != 5 && !(mvc && type == 20))
             return;
         // The qualified reference fixtures have exactly one slice per picture.
         tegra::H264Slices picture(4 * 1024 * 1024, 255);
@@ -241,6 +241,85 @@ std::vector<unsigned char> decode_paff(const std::shared_ptr<tegra::DrmDevice> &
     return output;
 }
 
+std::vector<unsigned char> decode_mvc(const std::shared_ptr<tegra::DrmDevice> &device,
+                                     const std::vector<tegra::H264SliceStream> &streams,
+                                     std::istream &plan)
+{
+    std::vector<tegra::H264Picture> pictures;
+    std::map<unsigned, unsigned> last_use;
+    for (unsigned index = 0; index < streams.size(); ++index) {
+        tegra::H264Picture picture;
+        picture.mvc.emplace();
+        auto &c = picture.controls;
+        unsigned idr, reference, view, count;
+        unsigned cabac, pic_order, deblock, redundant, transform;
+        if (!(plan >> picture.id >> view >> idr >> reference >> picture.frame_number >>
+              picture.top_order >> picture.bottom_order >> c.log2_poc_minus4 >>
+              c.log2_frame_number_minus4 >> c.poc_type >> c.initial_qp_minus26 >>
+              cabac >> pic_order >> c.ref_l0_minus1 >> c.ref_l1_minus1 >> deblock >>
+              redundant >> transform >> c.weighted_bipred >> count) ||
+            picture.id != index + 1 || view != (index % 2) || idr > 1 || reference > 1 || count > 16)
+            throw std::invalid_argument("invalid MVC fixture picture plan");
+        picture.mvc->view_id = view;
+        picture.idr = idr;
+        picture.reference = reference;
+        c.cabac = cabac;
+        c.bottom_field_order_in_frame = pic_order;
+        c.deblock_control = deblock;
+        c.redundant_pic_count = redundant;
+        c.transform8x8 = transform;
+        for (unsigned entry = 0; entry < count; ++entry) {
+            tegra::H264Reference ref{};
+            unsigned long_term;
+            if (!(plan >> ref.id >> ref.frame_index >> ref.top_order >> ref.bottom_order >> long_term) ||
+                !ref.id || ref.id >= picture.id || long_term > 1)
+                throw std::invalid_argument("invalid MVC fixture reference");
+            ref.long_term = long_term;
+            last_use[ref.id] = index;
+            picture.refs.push_back(ref);
+        }
+        for (auto &list : picture.mvc->inter_view) {
+            unsigned size;
+            if (!(plan >> size) || size > 16)
+                throw std::invalid_argument("invalid MVC fixture inter-view list");
+            list.resize(size);
+            for (auto &entry : list)
+                if (!(plan >> entry) || entry >= count)
+                    throw std::invalid_argument("invalid MVC fixture inter-view reference");
+        }
+        pictures.push_back(std::move(picture));
+    }
+
+    tegra::NvdecH264 decoder(device, 16, fixture_layout.width, fixture_layout.height, true, true);
+    tegra::Vic42 vic(device);
+    const auto linear = std::make_shared<tegra::GemBuffer>(device, fixture_layout.size());
+    std::map<unsigned, std::shared_ptr<tegra::GemBuffer>> surfaces;
+    std::array<std::map<int, std::vector<unsigned char>>, 2> views;
+    for (unsigned index = 0; index < pictures.size(); ++index) {
+        auto &picture = pictures[index];
+        for (auto &ref : picture.refs)
+            ref.pixels = surfaces.at(ref.id);
+        const auto decoded = decoder.decode(streams[index], picture);
+        if (last_use.count(picture.id))
+            surfaces.emplace(picture.id, decoded.pixels);
+        auto &output = views.at(picture.mvc->view_id);
+        if (!output.emplace(picture.top_order, detile(vic, decoded, linear)).second)
+            throw std::invalid_argument("duplicate MVC view presentation order");
+        picture.refs.clear();
+        for (auto it = surfaces.begin(); it != surfaces.end();) {
+            if (last_use.at(it->first) == index)
+                it = surfaces.erase(it);
+            else
+                ++it;
+        }
+    }
+    std::vector<unsigned char> output;
+    for (const auto &view : views)
+        for (const auto &frame : view)
+            output.insert(output.end(), frame.second.begin(), frame.second.end());
+    return output;
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -255,9 +334,27 @@ int main(int argc, char **argv)
         if (!(soc_id >> soc) || soc != 25)
             throw std::runtime_error("this probe requires Tegra194");
 
-        const auto streams = fixture_pictures(read_file(argv[2]));
+        const std::string_view profile = argv[1];
+        const auto streams = fixture_pictures(read_file(argv[2]), profile == "mvc");
         const auto expected = read_file(argv[3]);
-        if (std::string_view(argv[1]) == "paff") {
+        if (profile == "mvc") {
+            if (argc < 6 || streams.size() != 24 || expected.size() != fixture_layout.size() * 24)
+                throw std::invalid_argument("expected the 24-picture MVC fixture and its picture plan");
+            std::ifstream plan(argv[5]);
+            auto device = std::make_shared<tegra::DrmDevice>(argc == 7 ? argv[6] : "/dev/dri/renderD128");
+            const auto actual = decode_mvc(device, streams, plan);
+            std::ofstream out(argv[4], std::ios::binary);
+            if (!out.write(reinterpret_cast<const char *>(actual.data()), actual.size()))
+                throw std::runtime_error("could not save MVC output");
+            for (unsigned view = 0; view < 2; ++view) {
+                const auto offset = view * 12 * fixture_layout.size();
+                const bool match = std::equal(actual.begin() + offset,
+                    actual.begin() + offset + 12 * fixture_layout.size(), expected.begin() + offset);
+                std::printf("MVC view %u: 12 pictures, software match=%s\n", view, match ? "yes" : "no");
+            }
+            return actual == expected ? 0 : 1;
+        }
+        if (profile == "paff") {
             if (argc < 6 || streams.size() != 24 ||
                 expected.size() != paff_layout.width * paff_layout.height * 3 / 2 * 12)
                 throw std::invalid_argument("expected the 24-field PAFF fixture and its picture plan");

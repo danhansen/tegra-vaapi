@@ -102,6 +102,56 @@ void check_h264()
     CHECK(fake.empty());
 }
 
+void check_h264_mvc()
+{
+    const auto slice = [](std::initializer_list<unsigned> header) {
+        std::vector<std::byte> bytes;
+        for (const auto value : header)
+            bytes.push_back(static_cast<std::byte>(value));
+        tegra::H264Slices slices(64, 2);
+        slices.append(tegra::SlicePiece::complete, bytes.data(), bytes.size(), 0, bytes.size());
+        return slices.finish();
+    };
+    FakeDrm fake;
+    {
+        tegra::NvdecH264 decoder(fake.device(), 4, 320, 240, true, true);
+        tegra::H264Picture base;
+        base.mvc.emplace();
+        auto dependent = base;
+        dependent.mvc->view_id = 1;
+        dependent.id = 2;
+        dependent.idr = false;
+        const auto idr_slice = slice({0x65, 0x80});
+        const auto mvc_slice = slice({0x54, 0x40, 0, 0x41, 0x80});
+        reject<std::invalid_argument>([&] { decoder.decode(mvc_slice, dependent); });
+        const auto first = decoder.decode(idr_slice, base);
+        dependent.refs = {{1, first.pixels, 0, 0, 0, false}, {1, first.pixels, 0, 0, 0, false}};
+        dependent.mvc->inter_view = {{{0}, {1}}};
+        const auto second = decoder.decode(mvc_slice, dependent);
+        CHECK(fake.nvdec_submits == 2);
+        const auto config = fake.read_binding(0x404, 705);
+        CHECK(config[672] == std::byte{1} && config[673] == std::byte{1});
+        CHECK(config[688] == std::byte{0} && config[704] == std::byte{1});
+        CHECK(config[192] == config[208]);
+
+        auto next_base = base;
+        next_base.id = 3;
+        next_base.idr = false;
+        next_base.frame_number = 1;
+        next_base.refs = {{1, first.pixels, 0, 0, 0, false}};
+        const auto third = decoder.decode(slice({0x41, 0x80}), next_base);
+        dependent.id = 4;
+        dependent.frame_number = 1;
+        dependent.refs = {{2, second.pixels, 0, 0, 0, false},
+                          {3, third.pixels, 1, 0, 0, false},
+                          {3, third.pixels, 1, 0, 0, false}};
+        dependent.mvc->inter_view = {{{1}, {2}}};
+        decoder.decode(mvc_slice, dependent);
+        CHECK(fake.nvdec_submits == 4);
+    }
+    CHECK(fake.empty());
+}
+
 void check_hevc(Outcome failure)
 {
     const std::vector<std::byte> idr{
@@ -144,6 +194,7 @@ int main()
     check_vp9(Outcome::macroblock_error);
     check_vp9(Outcome::statistics_only);
     check_h264();
+    check_h264_mvc();
     check_hevc(Outcome::macroblock_error);
     check_hevc(Outcome::no_status);
 }

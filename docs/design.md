@@ -136,6 +136,34 @@ structure. The completed pair can be published as a reference after both
 jobs succeed. If the second submission fails, retire the pair, withhold the
 surface and require a new IDR before prediction resumes.
 
+## H.264 two-view MVC transport
+
+A two-view NVDEC session submits the base and dependent views in
+access-unit order, using application 3 and the ordinary H.264
+setup and synchronization methods. Validate NAL type 20's MVC
+extension, view identifier and reference bit on the dependent
+picture. Reserve one physical reconstruction and co-located motion
+slot per picture. Retain the other view's live temporal backings
+across the current submission, even when those surfaces are absent
+from the current firmware DPB.
+
+The dependent picture carries picture-local inter-view reference
+arrays for list 0 and list 1. Each entry is a DPB index. The same base
+picture can occupy two DPB entries for the two lists and must map
+to one retained backing. Validate those entries against the base
+picture of the current access unit. Keep the current base backing
+eligible for cross-view prediction even when it is outside the
+temporal reference set. An IDR starts a new two-view sequence.
+The direct transport publishes each view as its own NV12 output
+after its own fence and status check.
+
+VA's H.264 picture and slice records carry the cross-view reference
+surface and slice reference lists, as used by the GStreamer MVC
+frontend. The VA driver still needs to identify the view from its
+slice, map those records to firmware DPB aliases, and qualify an
+end-to-end client that exposes the dependent surface.
+[GStreamer H.264 VA translation](https://github.com/GStreamer/gstreamer-vaapi/blob/master/gst-libs/gst/vaapi/gstvaapidecoder_h264.c)
+
 ## HEVC state required for inter pictures
 
 The first HEVC transport uses one dedicated decode context and retains a common filter object and 17 colocated-motion slots. The filter offsets refer to one address space and must be checked with their complete spans. Publish output only after the HEVC-specific counters and firmware status pass. A failed or ambiguous submission prevents this session from reusing scratch. The validated P010 NVDEC and VIC bindings distinguish the firmware stride in samples from the byte extent of the GEM planes.

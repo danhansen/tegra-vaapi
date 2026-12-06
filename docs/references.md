@@ -1449,3 +1449,31 @@ The FFmpeg native software output supplies the pixel oracle.
 The fixtures exercised top-first complementary field pairs;
 bottom-first PAFF still needs a separate fixture.
 [FFmpeg H.264 conformance assets](https://fate-suite.ffmpeg.org/h264-conformance/) · [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+
+### H.264 MVC base and dependent views on Xavier
+
+`h264-mvc-A8zx5FZ5/` retains the vendor capture, independent JM
+per-view reconstructions, typed firmware-reference plans, and direct
+qualification. The existing `xavier-decode-matrix/make-stereo.sh`
+describes fixture generation. AVC input SHA-256 is
+`ad214286a1704e2ef2a12677e4472669829da63fa2fbd64e3575ae9272ec839a`.
+The two views are an asymmetric original and its mirror. JM 19.0
+revision `fab245b`, built with the same compiler settings as the PAFF
+encoder, independently decoded both views with
+`ldecod.exe -d decoder.cfg -p InputFile=mvc.h264
+-p OutputFile=mvc-oracle.yuv -p DecodeAllLayers=1`. Repack each I420
+sequence as NV12 and concatenate the base and dependent sequences
+in that order for the direct gate.
+[JM 19.0 source](https://github.com/linzhenan/JM/tree/fab245b)
+
+The vendor submitted all 24 pictures, including dependent type 20
+NAL units. Its reference table contained one alias of the current
+base backing for each inter-view list. Both vendor map selections
+previously produced the same interleaved output. The direct decoder
+matched all 12 independent JM frames in each separately extracted
+view, byte for byte, with 24 NVDEC and 24 VIC jobs. The pinned
+FFmpeg 9.0.2 VA run decoded the 12 base-view frames exactly.
+Dependent-view VA submission remains to be qualified. The pinned
+FFmpeg H.264 decoder has no MVC view-selection option.
+[NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h) · [FFmpeg MVC software decoder proposal](https://www.mail-archive.com/ffmpeg-devel%40ffmpeg.org/msg190357.html)

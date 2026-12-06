@@ -55,6 +55,12 @@ struct H264Reference {
     bool field_coded = false;
 };
 
+struct H264Mvc {
+    unsigned view_id = 0;
+    // Entry indices in refs, distinct from the reconstruction slot.
+    std::array<std::vector<unsigned>, 2> inter_view;
+};
+
 struct H264Picture {
     H264Controls controls;
     H264Slots::PictureId id = 1;
@@ -63,6 +69,7 @@ struct H264Picture {
     bool idr = true, reference = true;
     unsigned field = 0; // Zero is a frame, one is top, two is bottom.
     std::vector<H264Reference> refs;
+    std::optional<H264Mvc> mvc;
     // From the codec's scaling lists, in the firmware's raster order.
     std::array<std::uint8_t, 224> scaling = [] {
         std::array<std::uint8_t, 224> flat{};
@@ -84,7 +91,7 @@ using H264MotionObserver = std::function<void(const std::byte *, std::size_t)>;
 class NvdecH264 {
 public:
     NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
-              unsigned width, unsigned height, bool frame_mbs_only = true);
+              unsigned width, unsigned height, bool frame_mbs_only = true, bool mvc = false);
     ~NvdecH264();
     bool requires_reset() const;
     NvdecH264(const NvdecH264 &) = delete;
@@ -113,7 +120,11 @@ private:
     Syncpoint syncpoint_;
     H264Slots slots_;
     unsigned max_references_;
-    const bool frame_mbs_only_;
+    const bool frame_mbs_only_, mvc_;
+    std::array<std::vector<H264Slots::PictureId>, 2> mvc_live_;
+    bool awaiting_dependent_view_ = false;
+    unsigned dependent_view_id_ = 0;
+    H264Slots::PictureId mvc_base_id_ = 0;
     BlockLinear420 layout_;
     std::uint32_t picture_index_ = 0;
     bool failed_pair_ = false;

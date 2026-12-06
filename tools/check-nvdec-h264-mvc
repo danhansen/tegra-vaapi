@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s PROBE OBSERVER MVC_ANNEX_B VENDOR_DRM_LOG GROUPED_SOFTWARE_NV12 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+input=$(realpath -- "$3")
+vendor=$(realpath -- "$4")
+software=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION
+{
+    uname -r
+    sha256sum "$probe" "$observer" "$input" "$vendor" "$software"
+} > "$out/manifest.txt"
+python3 -I -B "$tools/h264-fixture-plan.py" --mvc "$vendor" > "$out/mvc.plan"
+
+if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+    env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+    "$probe" mvc "$input" "$software" "$out/guard.nv12" "$out/mvc.plan" "$node" > "$out/guard.log" 2>&1; then
+    printf 'MVC unexpectedly completed a guarded decode\n' >&2
+    exit 1
+fi
+grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+
+timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/live.drm.log" \
+    "$probe" mvc "$input" "$software" "$out/views.nv12" "$out/mvc.plan" "$node" | tee "$out/live.log"
+test "$("$tools/count-engine-submits" 0xf0 "$out/live.drm.log")" -eq 24
+test "$("$tools/count-engine-submits" 0x5d "$out/live.drm.log")" -eq 24
+cmp "$out/views.nv12" "$software"
+
+frame_bytes=$((1280 * 720 * 3 / 2))
+for view in 0 1; do
+    dd if="$out/views.nv12" of="$out/view$view.nv12" bs="$frame_bytes" skip="$((12 * view))" count=12 status=none
+done
+sha256sum "$out/mvc.plan" "$out"/view[01].nv12 "$out/live.drm.log" >> "$out/manifest.txt"

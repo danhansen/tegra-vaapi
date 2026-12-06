@@ -76,10 +76,21 @@ void validate(const H264SliceStream &stream, const H264Picture &picture)
             throw std::invalid_argument("short H.264 slice");
         const auto nal = std::to_integer<unsigned>(stream.bytes[pos + 3]);
         if (stream.bytes[pos] != std::byte{0} || stream.bytes[pos + 1] != std::byte{0} ||
-            stream.bytes[pos + 2] != std::byte{1} ||
-            (nal & 0x9f) != (picture.idr ? 5U : 1U) ||
+            stream.bytes[pos + 2] != std::byte{1} || (nal & 0x80) ||
             ((nal & 0x60) != 0) != picture.reference)
             throw std::invalid_argument("H.264 slice NAL contradicts its picture parameters");
+        const auto type = nal & 31;
+        if (picture.mvc && picture.mvc->view_id) {
+            if (type != 20 || stream.offsets[index + 1] - pos < 8)
+                throw std::invalid_argument("expected H.264 MVC slice extension");
+            const unsigned mvc_flags = std::to_integer<unsigned>(stream.bytes[pos + 4]);
+            const unsigned view_low = std::to_integer<unsigned>(stream.bytes[pos + 6]);
+            const unsigned view = (std::to_integer<unsigned>(stream.bytes[pos + 5]) << 2) | (view_low >> 6);
+            if ((mvc_flags & 0x80) || !(view_low & 1) || view != picture.mvc->view_id || picture.idr)
+                throw std::invalid_argument("unsupported H.264 MVC extension header");
+        } else if (type != (picture.idr ? 5U : 1U)) {
+            throw std::invalid_argument("H.264 slice NAL contradicts its picture type");
+        }
     }
     if (p.log2_frame_number_minus4 > 12 || p.log2_poc_minus4 > 12 || p.poc_type > 2 ||
         p.poc_type == 1 || p.ref_l0_minus1 > 15 || p.ref_l1_minus1 > 15 ||
@@ -91,7 +102,8 @@ void validate(const H264SliceStream &stream, const H264Picture &picture)
 }
 
 void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &picture,
-          const H264Slots::Plan &plan, const BlockLinear420 &layout, bool second_field)
+          const H264Slots::Plan &plan, const BlockLinear420 &layout, bool second_field,
+          const std::array<unsigned, H264Slots::reference_count> &ref_plan_index)
 {
     const auto &p = picture.controls;
     std::fill_n(config, config_size, std::byte{0});
@@ -129,7 +141,7 @@ void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &p
     store(config, 188, static_cast<std::uint32_t>(picture.bottom_order));
     for (unsigned index = 0; index < picture.refs.size(); ++index) {
         const auto &ref = picture.refs[index];
-        const auto slot = plan.reference_slots()[index];
+        const auto slot = plan.reference_slots()[ref_plan_index[index]];
         const auto entry = !p.frame_mbs_only ? plan.reference_entries()[index] : index;
         const unsigned dpb = 192 + 16 * entry;
         const unsigned marking = ref.long_term ? 2 : 1;
@@ -142,6 +154,14 @@ void pack(std::byte *config, const H264SliceStream &stream, const H264Picture &p
     }
     std::transform(picture.scaling.begin(), picture.scaling.end(), config + 448,
                    [](std::uint8_t element) { return static_cast<std::byte>(element); });
+    if (picture.mvc) {
+        for (unsigned list = 0; list < 2; ++list) {
+            const auto &references = picture.mvc->inter_view[list];
+            config[672 + list] = static_cast<std::byte>(references.size());
+            for (unsigned index = 0; index < references.size(); ++index)
+                config[688 + 16 * list + index] = static_cast<std::byte>(references[index]);
+        }
+    }
     store(config, 720, 1); // lossless_ipred8x8_filter_enable
 }
 
@@ -204,9 +224,9 @@ struct NvdecH264::Job {
 };
 
 NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
-                     unsigned width, unsigned height, bool frame_mbs_only)
+                     unsigned width, unsigned height, bool frame_mbs_only, bool mvc)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
-      syncpoint_(device_->ioctl()), max_references_(max_references), frame_mbs_only_(frame_mbs_only),
+      syncpoint_(device_->ioctl()), max_references_(max_references), frame_mbs_only_(frame_mbs_only), mvc_(mvc),
       layout_(decode_layout(width, height, frame_mbs_only))
 {
     if (channel_->channel().version() != 0x19 ||
@@ -235,10 +255,18 @@ void NvdecH264::validate_picture(const H264SliceStream &stream, const H264Pictur
         (picture.field && controls.frame_mbs_only) ||
         (controls.mbaff && (controls.frame_mbs_only || !controls.direct8x8 || picture.field)))
         throw std::invalid_argument("H.264 picture does not match the session frame geometry");
+    if (picture.mvc.has_value() != mvc_ || (mvc_ && (!controls.frame_mbs_only || picture.field)))
+        throw std::invalid_argument("H.264 MVC picture does not match the session");
+    if (picture.mvc) {
+        for (const auto &list : picture.mvc->inter_view)
+            if (list.size() > H264Slots::reference_count || (!picture.mvc->view_id && !list.empty()) ||
+                std::any_of(list.begin(), list.end(), [&](unsigned index) { return index >= picture.refs.size(); }))
+                throw std::invalid_argument("invalid H.264 MVC inter-view list");
+    }
     const auto external_references = std::count_if(picture.refs.begin(), picture.refs.end(), [&](const auto &ref) {
         return !second_field || ref.id != picture.id;
     });
-    if (static_cast<unsigned>(external_references) > max_references_ ||
+    if ((!mvc_ && static_cast<unsigned>(external_references) > max_references_) ||
         picture.refs.size() > H264Slots::reference_count ||
         std::any_of(picture.refs.begin(), picture.refs.end(), [](const auto &ref) {
             return ref.fields == 0 || ref.fields > 3 || (ref.fields != 3 && !ref.field_coded);
@@ -290,11 +318,52 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     if (pending_ || failed_pair_)
         throw std::logic_error("NVDEC session requires reset");
     const bool second_field = bool(paired_pixels);
-    const bool retain = picture.reference || first_reference;
+    const bool mvc_base = picture.mvc && !picture.mvc->view_id;
+    // The base view can be needed by its dependent even when it is not a
+    // temporal reference. Keep its slot through the current access unit.
+    const bool retain = picture.reference || first_reference || mvc_base;
     std::vector<H264Slots::PictureId> reference_ids;
     reference_ids.reserve(picture.refs.size());
-    for (const auto &ref : picture.refs)
-        reference_ids.push_back(ref.id);
+    std::array<unsigned, H264Slots::reference_count> ref_plan_index{};
+    for (unsigned index = 0; index < picture.refs.size(); ++index) {
+        const auto id = picture.refs[index].id;
+        const auto existing = std::find(reference_ids.begin(), reference_ids.end(), id);
+        ref_plan_index[index] = static_cast<unsigned>(existing - reference_ids.begin());
+        if (!picture.mvc || existing == reference_ids.end())
+            reference_ids.push_back(id);
+    }
+
+    unsigned view = 0;
+    std::vector<H264Slots::PictureId> mvc_retained;
+    if (picture.mvc) {
+        view = picture.mvc->view_id != 0;
+        if (!picture.idr && view != unsigned(awaiting_dependent_view_))
+            throw std::invalid_argument("H.264 MVC pictures must arrive in base/dependent order");
+        if (view && dependent_view_id_ && dependent_view_id_ != picture.mvc->view_id)
+            throw std::invalid_argument("H.264 MVC dependent view changed without an IDR");
+        for (const auto &list : picture.mvc->inter_view)
+            for (const auto index : list)
+                if (picture.refs[index].id != mvc_base_id_)
+                    throw std::invalid_argument("H.264 MVC inter-view reference is not the current base view");
+        for (unsigned index = 0; index < picture.refs.size(); ++index) {
+            const auto &lists = picture.mvc->inter_view;
+            if (std::any_of(lists.begin(), lists.end(), [&](const auto &list) {
+                    return std::find(list.begin(), list.end(), index) != list.end();
+                }))
+                continue;
+            const auto id = picture.refs[index].id;
+            if (std::find(mvc_retained.begin(), mvc_retained.end(), id) == mvc_retained.end())
+                mvc_retained.push_back(id);
+        }
+        if (picture.reference)
+            mvc_retained.push_back(picture.id);
+        if (!picture.idr)
+            for (const auto id : mvc_live_[1 - view])
+                if (std::find(reference_ids.begin(), reference_ids.end(), id) == reference_ids.end())
+                    reference_ids.push_back(id);
+    }
+    if (reference_ids.size() > max_references_ + unsigned(second_field))
+        throw std::invalid_argument("H.264 retained backings exceed the session reference limit");
     const auto plan = slots_.plan(picture.id, reference_ids, picture.idr, retain, paired_slot);
 
     // The previous OP_DONE was verified before pending_ was cleared. Reuse
@@ -311,19 +380,21 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     std::vector<BackingAccess::Reservation> reference_uses;
     reference_uses.reserve(picture.refs.size());
     for (std::size_t index = 0; index < picture.refs.size(); ++index) {
-        const auto slot = plan.reference_slots().at(index);
+        const auto slot = plan.reference_slots()[ref_plan_index[index]];
         const auto &ref = picture.refs[index];
         if (second_field && ref.id == picture.id)
             continue; // The destination mapping also binds the decoded first field.
         const auto &pixels = ref.pixels;
         if (!pixels || slot_pixels_[slot].lock() != pixels)
             throw std::invalid_argument("H.264 reference backing does not match the decoded slot");
+        if (job->refs[slot])
+            continue; // MVC can bind one backing in both inter-view lists.
         reference_uses.push_back(pixels->access_.reserve());
         job->refs[slot] = std::make_unique<ChannelMapping>(channel_, pixels, input);
     }
     {
         H264Setup setup;
-        pack(setup.data(), stream, picture, plan, layout_, second_field);
+        pack(setup.data(), stream, picture, plan, layout_, second_field, ref_plan_index);
         if (observer)
             observer(setup);
         auto map = workspace.config.buffer->map_cpu();
@@ -421,6 +492,18 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
                                  " cycles=" + std::to_string(report.cycles));
     auto done = std::move(pending_);
     slots_.commit(plan);
+    if (picture.mvc) {
+        if (picture.idr) {
+            mvc_live_[1].clear();
+            dependent_view_id_ = 0;
+        }
+        if (view)
+            dependent_view_id_ = picture.mvc->view_id;
+        else
+            mvc_base_id_ = picture.id;
+        mvc_live_[view] = std::move(mvc_retained);
+        awaiting_dependent_view_ = !view;
+    }
     auto &slot_pixels = slot_pixels_[plan.destination()];
     if (retain)
         slot_pixels = done->pixels.buffer;

@@ -48,12 +48,48 @@ def paff_plan(payloads, parser):
             backings[slot] = picture
 
 
+def mvc_plan(payloads, parser):
+    """Describe the two-view JM fixture without copying raw firmware structures."""
+    if len(payloads) != 24:
+        parser.error("expected 24 MVC submissions")
+    backings = {}
+    for index, payload in enumerate(payloads):
+        flags, current, top, bottom = struct.unpack_from("<IIii", payload, 176)
+        view = index % 2
+        counts = payload[672:674]
+        if any(count > 16 for count in counts) or bool(any(counts)) != bool(view):
+            parser.error("expected alternating base and dependent pictures")
+        slots = []
+        for entry in range(16):
+            word, ref_top, ref_bottom, number = struct.unpack_from("<IiiI", payload, 192 + 16 * entry)
+            if word & 0x3000:
+                if entry != len(slots) or word & 0x3000 != 0x3000 or word & 0x18000:
+                    parser.error("unsupported MVC reference layout in fixture")
+                ref = backings.get(word & 127)
+                if ref is None:
+                    parser.error("expected a previously reconstructed MVC picture")
+                slots.append((ref, number, ref_top, ref_bottom, (word >> 14) & 1))
+        picture = index + 1
+        data = [picture, view, int(index == 0), (flags >> 4) & 1,
+                (current >> 14) & 65535, top, bottom,
+                struct.unpack_from("<I", payload, 88)[0], (flags >> 8) & 15,
+                (flags >> 14) & 3, ((flags >> 16) & 63) - (64 if flags & 0x200000 else 0),
+                *struct.unpack_from("<7I", payload, 112), current & 3]
+        print(*data, len(slots), *(v for ref in slots for v in ref),
+              *(v for start, count in zip((688, 704), counts)
+                for v in (count, *payload[start:start + count])))
+        if flags & 16:
+            backings[(current >> 2) & 127] = picture
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--input", type=Path, help="original container fixture")
     parser.add_argument("--sha256", help="expected SHA-256 of the original container")
-    parser.add_argument("--paff", action="store_true", help="synthetic complementary field fixture")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--paff", action="store_true", help="synthetic complementary field fixture")
+    mode.add_argument("--mvc", action="store_true", help="synthetic two-view fixture")
     args = parser.parse_args()
     if bool(args.input) != bool(args.sha256):
         parser.error("--input and --sha256 must be supplied together")
@@ -69,6 +105,9 @@ def main():
         payloads.append(bytes.fromhex("".join(fields[fields.index("data") + 1:])))
     if args.paff:
         paff_plan(payloads, parser)
+        return
+    if args.mvc:
+        mvc_plan(payloads, parser)
         return
     for payload in payloads:
         controls, current, top, bottom = struct.unpack_from("<IIii", payload, 176)
