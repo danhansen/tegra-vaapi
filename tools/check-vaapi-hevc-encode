@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 6 && $# != 7 ]]; then
-    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_SDK_PROBE NEW_DISK_OUTPUT_DIR [SIZE|--444|--b1|--b2]\n' "$0" >&2
+    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_SDK_PROBE NEW_DISK_OUTPUT_DIR [SIZE|--444|--b1|--b2|--444-b1|--444-b2]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -14,11 +14,16 @@ tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 sizes=(320x240 854x480)
 b_frames=0
+full_chroma=0
 frames=8
 prediction=(-g 4 -bf 0)
-if [[ ${7:-} == --b1 || ${7:-} == --b2 ]]; then
-    sizes=(320x240)
-    b_frames=${7#--b}
+if [[ ${7:-} == --b[12] || ${7:-} == --444-b[12] ]]; then
+    if [[ $7 == --444-b* ]]; then
+        full_chroma=1
+    else
+        sizes=(320x240)
+    fi
+    b_frames=${7: -1}
     frames=16
     prediction=(-g 8 -bf "$b_frames" -b_depth 1 -b_qfactor 1 -b_qoffset 0)
 elif [[ $# == 7 && $7 != --444 ]]; then
@@ -104,6 +109,15 @@ for size in "${sizes[@]}"; do
         format=nv12
         profile=main
         if [[ $depth == 10 ]]; then format=p010le; profile=main10; fi
+        upload=hwupload
+        if (( full_chroma )); then
+            profile=rext
+            format=yuv444p
+            if [[ $depth == 10 ]]; then
+                format=yuv444p10le
+                upload=format=xv30le,hwupload
+            fi
+        fi
         if [[ $size == 320x240 && $depth == 10 && $b_frames == 0 ]]; then
             qp=4
             python3 "$tools/p010-vpp-steps.py" generate "$name.planar"
@@ -116,7 +130,7 @@ for size in "${sizes[@]}"; do
 
         encode=("$ffmpeg" -nostdin -hide_banner -xerror -v verbose -init_hw_device "vaapi=tegra:$node"
             -filter_hw_device tegra -f rawvideo -pixel_format "$format" -video_size "$size" -framerate 24
-            -i "$name.input" -an -vf hwupload -c:v hevc_vaapi -profile:v "$profile" -level:v "$level"
+            -i "$name.input" -an -vf "$upload" -c:v hevc_vaapi -profile:v "$profile" -level:v "$level"
             "${prediction[@]}" -refs 1 -i_qfactor 1 -i_qoffset 0 -qp "$qp" -rc_mode CQP -async_depth 1)
         if (( b_frames )); then
             if timeout -k 2 20 python3 -I -B "$tools/block-tegra-submits.py" env LD_PRELOAD="$observer" \
@@ -137,31 +151,32 @@ for size in "${sizes[@]}"; do
 
         test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
         vic_jobs=$frames
-        if ((width % 32 || height % 32)); then vic_jobs=$((frames * 2)); fi
+        if ((!full_chroma && (width % 32 || height % 32))); then vic_jobs=$((frames * 2)); fi
         test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$vic_jobs"
         grep -aq 'VAEntrypointEncSlice' "$name.va".*
         "$native" -nostdin -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
             -pix_fmt "$format" -f rawvideo "$name.software"
         "$ffmpeg" -nostdin -hide_banner -v info -xerror -i "$name.hevc" -c copy -bsf:v trace_headers \
             -f null - > "$name.headers.log" 2>&1
-        python3 - "$name" "$width" "$height" "$depth" "$qp" "$level_idc" "$frames" "$b_frames" <<'PY'
+        python3 - "$name" "$width" "$height" "$depth" "$qp" "$level_idc" "$frames" "$b_frames" "$full_chroma" <<'PY'
 from pathlib import Path
 from struct import unpack_from
 import re
 import sys
 
 prefix = Path(sys.argv[1])
-width, height, depth, qp, level, frames, b_frames = map(int, sys.argv[2:])
+width, height, depth, qp, level, frames, b_frames, full_chroma = map(int, sys.argv[2:])
 headers = prefix.with_suffix(".headers.log").read_text()
 fields = {name: [int(value) for value in re.findall(rf" {name} +[01]+ = (-?\d+)", headers)]
-          for name in ("general_level_idc", "general_profile_idc", "slice_type", "slice_qp_delta")}
+          for name in ("general_level_idc", "general_profile_idc", "chroma_format_idc", "slice_type", "slice_qp_delta")}
 gops = {
     0: [2, 1, 1, 1],
     1: [2, 1, 0, 1, 0, 1, 0, 1],
     2: [2, 1, 0, 0, 1, 0, 0, 1],
 }
 if (set(fields["general_level_idc"]) != {level} or
-        set(fields["general_profile_idc"]) != {1 if depth == 8 else 2} or
+        set(fields["general_profile_idc"]) != {4 if full_chroma else 1 if depth == 8 else 2} or
+        set(fields["chroma_format_idc"]) != {3 if full_chroma else 1} or
         fields["slice_type"] != gops[b_frames] * 2 or fields["slice_qp_delta"] != [qp - 26] * frames):
     raise SystemExit(f"{prefix}: unexpected HEVC headers {fields}")
 if b_frames:
@@ -178,7 +193,7 @@ if b_frames:
 source = prefix.with_suffix(".input").read_bytes()
 output = prefix.with_suffix(".software").read_bytes()
 stride = width if depth == 8 else 2 * width
-frame_bytes = stride * height * 3 // 2
+frame_bytes = stride * height * 3 // (1 if full_chroma else 2)
 if len(source) != frame_bytes * frames or len(output) != len(source):
     raise SystemExit(f"{prefix}: wrong visible frame dimensions or count")
 if depth == 10 and qp == 4:
@@ -193,9 +208,9 @@ if depth == 10 and qp == 4:
                 if unpack_from("<H", source, index) != unpack_from("<H", output, index):
                     raise SystemExit(f"{prefix}: 10-bit precision step changed")
 else:
-    for plane in range(2):
+    for plane in range(3 if full_chroma else 2):
         errors = []
-        rows = height >> plane
+        rows = height if full_chroma else height >> plane
         for frame in range(frames):
             start = frame * frame_bytes + plane * height * stride
             for y in (*range(0, rows, 11), rows - 1):
@@ -205,8 +220,9 @@ else:
                         error = abs(source[position] - output[position])
                     else:
                         position = start + y * stride + 2 * x
-                        got = unpack_from("<H", output, position)[0] >> 6
-                        want = unpack_from("<H", source, position)[0] >> 6
+                        shift = 0 if full_chroma else 6
+                        got = unpack_from("<H", output, position)[0] >> shift
+                        want = unpack_from("<H", source, position)[0] >> shift
                         error = abs(got - want)
                     errors.append(error)
         mean = sum(errors) / len(errors)

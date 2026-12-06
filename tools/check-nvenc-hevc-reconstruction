@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 4 && ( $# != 5 || $5 != --444 ) ]]; then
-    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR [--444]\n' "$0" >&2
+if [[ $# != 4 && ( $# != 5 || $5 != --444 && $5 != --444-b ) ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER NATIVE_FFMPEG NEW_DISK_OUTPUT_DIR [--444|--444-b]\n' "$0" >&2
     exit 2
 fi
 probe=$(realpath -- "$1")
@@ -22,10 +22,15 @@ unset TEGRA_DRM_BUFFERS TEGRA_DRM_H264_STREAM TEGRA_DRM_H264_MOTION TEGRA_DRM_HE
 sizes=(320x240 854x480 1920x1080)
 modes=(8 10)
 frames=1
-if [[ ${5:-} == --444 ]]; then
+if [[ ${5:-} == --444* ]]; then
     sizes=(320x240 854x480)
     modes=(nv24 p410)
     frames=4
+fi
+sequence=("$frames")
+if [[ ${5:-} == --444-b ]]; then
+    frames=16
+    sequence=("$frames" 8 --b)
 fi
 for size in "${sizes[@]}"; do
     width=${size%x*}
@@ -43,7 +48,7 @@ for size in "${sizes[@]}"; do
         test -n "$cursor"
         status=0
         timeout -k 2 12 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
-            "$probe" "$node" "$name.hevc" "$width" "$height" "$mode" 17 "$name" "$frames" \
+            "$probe" "$node" "$name.hevc" "$width" "$height" "$mode" 17 "$name" "${sequence[@]}" \
             > "$name.probe.log" 2>&1 || status=$?
         journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
         if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' \
@@ -57,10 +62,16 @@ for size in "${sizes[@]}"; do
         "$native" -nostdin -hide_banner -loglevel info -xerror -threads 1 -c:v hevc -i "$name.hevc" \
             -pix_fmt "$format" -f rawvideo "$name.software" > "$name.decode.log" 2>&1
         grep -Eq "Video: hevc .* $expected[(,].* $size," "$name.decode.log"
-        if [[ ${5:-} == --444 ]]; then
+        if [[ ${5:-} == --444* ]]; then
             grep -q 'Video: hevc (Rext)' "$name.decode.log"
-            test "$(grep -c 'HEVC IDR ' "$name.probe.log")" -eq 1
-            test "$(grep -c 'HEVC P ' "$name.probe.log")" -eq "$((frames - 1))"
+            if [[ ${5:-} == --444-b ]]; then
+                test "$(grep -c 'HEVC IDR ' "$name.probe.log")" -eq 2
+                test "$(grep -c 'HEVC P ' "$name.probe.log")" -eq 6
+                test "$(grep -c 'HEVC B ' "$name.probe.log")" -eq 8
+            else
+                test "$(grep -c 'HEVC IDR ' "$name.probe.log")" -eq 1
+                test "$(grep -c 'HEVC P ' "$name.probe.log")" -eq "$((frames - 1))"
+            fi
         fi
         test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
         test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$((2 * frames))"

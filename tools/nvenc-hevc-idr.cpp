@@ -84,8 +84,8 @@ int main(int argc, char **argv)
         const auto qp = number(argv[6]);
         if (depth != 8 && depth != 10)
             throw std::invalid_argument("bit depth must be 8 or 10");
-        if (reordered && (gop != 8 || frames % gop || full_chroma))
-            throw std::invalid_argument("HEVC B-picture probe needs complete eight-picture 4:2:0 GOPs");
+        if (reordered && (gop != 8 || frames % gop))
+            throw std::invalid_argument("HEVC B-picture probe needs complete eight-picture GOPs");
         if (full_chroma && check_lifetime)
             throw std::invalid_argument("retained 4:4:4 readback is not implemented in this probe");
         std::optional<tegra::NvencRateControl> rate;
@@ -137,7 +137,7 @@ int main(int argc, char **argv)
                     }
                 }
             } else if (full_chroma) {
-                fill_444(*source, encoder->source_layout_444(), frame);
+                fill_444(*source, encoder->source_layout_444(), display_frame);
             } else {
                 auto pixels = source->map_cpu();
                 for (unsigned row = 0; row < layout.height * 3 / 2; ++row) {
@@ -189,8 +189,11 @@ int main(int argc, char **argv)
             if (check_lifetime && frame < 4)
                 retained.push_back(picture.reconstruction);
             if (inspect_reconstruction) {
-                if (reordered)
-                    linear.seekp(std::streamoff(display_frame) * width * height * 3 / 2 * (depth == 10 ? 2 : 1));
+                if (reordered) {
+                    const auto frame_bytes = std::streamoff(width) * height * (full_chroma ? 6 : 3) / 2 *
+                                             (depth == 10 ? 2 : 1);
+                    linear.seekp(display_frame * frame_bytes);
+                }
                 write_bytes(linear, encoder->download_reconstruction(vic, picture.reconstruction));
             }
             std::printf("wrote %zu bytes for %u-bit %ux%u HEVC %s at requested QP %u, average QP %u"

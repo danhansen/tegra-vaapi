@@ -382,7 +382,7 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
                 ? VA_RC_CQP | VA_RC_CBR | VA_RC_VBR : VA_RC_CQP;
         case VAConfigAttribEncMaxRefFrames:
 #ifdef TEGRA_EXPERIMENTAL_HEVC_B
-            if (hevc_uhd_profile(profile))
+            if (hevc_profile(profile))
                 return 1 | (1U << 16);
 #endif
 #ifdef TEGRA_EXPERIMENTAL_H264_B

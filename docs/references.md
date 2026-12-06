@@ -2380,8 +2380,25 @@ explicit end-frame limit failed while queuing an input buffer. A
 natural-EOF retry emitted a decodable 10-bit 4:4:4 stream with nine
 pictures, including four B pictures. The SDK reported encode success
 before Podman cleanup encountered a full filesystem. The vendor traces
-and decoded counts are retained alongside the I/P VBR evidence. The
-VA-API B-picture path still needs its own qualification.
+and decoded counts are retained alongside the I/P VBR evidence.
+
+`hevc444-b-20261206/` qualifies the VA-API reordering path. The native
+probe reproduces all 64 reconstructed pictures byte for byte through
+independent software decode at 320×240 and 854×480. The stock VA gate
+decodes 128 CQP pictures with one or two B pictures between anchors.
+Picture order, short-term references, chroma format and fidelity on
+all three planes match the test criteria. The Main and Main10
+two-B-picture controls and all 22 host tests also pass. The larger
+raw artifacts in this run are gzip-compressed. The manifest hashes
+refer to their uncompressed bytes.
+
+The eight stock FFmpeg CBR and VBR trials each decode 240 pictures.
+The one-B runs contain 90 B pictures and the two-B runs contain
+120. The preceding fenced rate state carries across all submissions,
+including IDRs. Against a 1 Mbit/s target, CBR averages 1,079,066 to
+1,110,503 bit/s and VBR averages 1,060,463 to 1,077,299 bit/s. Both
+two-B CBR runs match the NVIDIA rate fields. The board test windows
+contain no new media faults.
 
 ### HEVC Main and Main10 at 3840×2160
 

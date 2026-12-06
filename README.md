@@ -20,8 +20,9 @@ The default build exposes AVC, HEVC, VP9 Profile 0/2, VC-1,
 MPEG-2 Main, MPEG-4 Part 2 Simple/Advanced Simple and baseline JPEG
 decode. VP9 Profile 2 and HEVC Main12 include P012 readback.
 It also exposes AVC, HEVC, VP9 Profile 0 and baseline JPEG encode,
-plus VIC video processing. AVC Main/High and HEVC Main/Main10
-encode support up to two B-pictures between anchors. Set
+plus VIC video processing. AVC Main/High and HEVC Main, Main10,
+Main 4:4:4 and Main 4:4:4 10 encode support up to two B pictures
+between anchors. Set
 `TEGRA_EXPERIMENTAL_H264_B=OFF` or `TEGRA_EXPERIMENTAL_HEVC_B=OFF`
 at CMake configuration time to disable reordered encode for that codec.
 VP8 decode is opt-in with `TEGRA_EXPERIMENTAL_VP8=ON`. Stock

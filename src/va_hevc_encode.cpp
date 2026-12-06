@@ -98,7 +98,7 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
         seq.log2_min_transform_block_size_minus2 || seq.log2_diff_max_min_transform_block_size != 3 ||
         seq.max_transform_hierarchy_depth_inter != 3 || seq.max_transform_hierarchy_depth_intra != 3 ||
         !seq.intra_period || seq.intra_period > 256 || seq.intra_idr_period != seq.intra_period ||
-        (reordered && (seq.ip_period > 3 || full)))
+        seq.ip_period > 3)
         throw std::invalid_argument("unsupported HEVC encode sequence");
     if (poc < 0 || static_cast<unsigned>(poc) >= seq.intra_period || ((poc == 0) != idr) ||
         (b && (!reordered || idr)) || bool(p.pic_fields.bits.reference_pic_flag) == b ||
