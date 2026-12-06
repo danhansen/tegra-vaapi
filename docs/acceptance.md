@@ -1119,6 +1119,22 @@ For each encode test use a software decoder to confirm independent playback, fra
   NVENC jobs. On the separate signed-offset fixture, require
   Cb −5 and Cr +3 in the guarded setup bytes at 0x68 and exact
   native software pixels for all 12 frames.
+- Apply `tools/patches/ffmpeg-scale-vaapi-rotation.patch` to a
+  separate FFmpeg 9.0.2 build with VA-API and libdrm. Run
+  `tools/check-ffmpeg-fused-vaapi-rotation` with the captured NV12
+  vendor frames from the 4:4:4 transform test. Require one VIC job
+  and exact reference pixels for each of the six rotation cases,
+  correct sample aspect ratio for a quarter-turn, and an active
+  transform for a same-size NV12 half-turn. The scale dimensions
+  are evaluated before rotation.
+- Run the Go-VOD portrait gate with `--transpose fused` against
+  the 10-bit 4:4:4 fixture, then repeat progressive with
+  `--transpose vaapi`. Require 336 NVDEC and NVENC jobs in both
+  progressive runs, with 672 VIC jobs in the fused run and 1008
+  with separate scaling and rotation. Compare frame timestamps,
+  dimensions, audio and decoded pixels. For the software pixel
+  reference decode the source with autorotation disabled, then
+  use `transpose=cclock,scale=480:854:flags=bilinear,format=yuv420p`.
 - For HEVC Main12, package the cropped 1920×1088 Main12 fixture with
   `tools/make-go-vod-main12-fixture` and run `tools/check-go-vod-vaapi.py
   --drm-trace-only` against the resulting 1080p MP4. Require 48 frames in

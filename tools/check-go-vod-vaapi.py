@@ -310,11 +310,16 @@ def fetch_concurrent_progressive(args, base, quality, profile, height, width):
     print("Both simultaneous progressive responses decoded all 336 frames and stereo AAC")
 
 
+def effective_worker_args(args_path):
+    effective = args_path.with_name(args_path.name.replace(".args.json", ".effective.json"))
+    return json.loads((effective if effective.exists() else args_path).read_text())
+
+
 def verify_progressive_overlap(output):
     counter = Path(__file__).with_name("count-engine-submits")
     streams = []
     for args_path in sorted(output.glob("ffmpeg-*.args.json")):
-        argv = json.loads(args_path.read_text())
+        argv = effective_worker_args(args_path)
         if "-f" not in argv or argv[argv.index("-f") + 1] != "mp4":
             continue
         trace = args_path.with_name(args_path.name.replace(".args.json", ".drm.log"))
@@ -373,7 +378,7 @@ def verify_transpose(output, mode, expected):
     completed = set()
     expected_filter = "transpose_vaapi=" if mode == "vaapi" else "transpose="
     for args_path in output.glob("ffmpeg-*.args.json"):
-        argv = json.loads(args_path.read_text())
+        argv = effective_worker_args(args_path)
         if "-f" not in argv or "-vf" not in argv:
             continue
         kind = argv[argv.index("-f") + 1]
@@ -381,7 +386,12 @@ def verify_transpose(output, mode, expected):
         if kind not in expected or not trace.exists() or not int(subprocess.check_output([counter, "0x21", trace])):
             continue
         filters = argv[argv.index("-vf") + 1].split(",")
-        if "-noautorotate" not in argv or not any(stage.startswith(expected_filter) for stage in filters):
+        if mode == "fused":
+            rotated = any(stage.startswith("scale_vaapi=") and ":rotation=" in stage for stage in filters)
+            rotated = rotated and not any(stage.startswith("transpose_vaapi=") for stage in filters)
+        else:
+            rotated = any(stage.startswith(expected_filter) for stage in filters)
+        if "-noautorotate" not in argv or not rotated:
             raise RuntimeError(f"{kind}: expected explicit {mode} transpose, got {filters}")
         completed.add(kind)
     if completed != set(expected):
@@ -494,7 +504,7 @@ def main():
     parser.add_argument("--expect-width", type=int,
                         help="require this output width with display rotation cleared")
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
-    parser.add_argument("--transpose", choices=("vaapi", "software"),
+    parser.add_argument("--transpose", choices=("vaapi", "software", "fused"),
                         help="request explicit rotation and verify the corresponding FFmpeg filter during VA encoding")
     parser.add_argument("--drm-trace-only", action="store_true",
                         help="skip verbose libva buffers while retaining engine submissions")
@@ -533,6 +543,19 @@ if {bool(args.qualified_main or args.delay_progressive_moov)!r} and "h264_vaapi"
 if {bool(args.origin_fault)!r} and "-f" in argv and argv[argv.index("-f") + 1] in ("hls", "mp4"):
     pos = argv.index("-i")
     argv[pos:pos] = ["-user_agent", "GoVOD-Origin-Fault-Fixture/" + argv[argv.index("-f") + 1]]
+if {(args.transpose == "fused")!r} and "h264_vaapi" in argv and "-vf" in argv:
+    pos = argv.index("-vf") + 1
+    stages = argv[pos].split(",")
+    rotation_names = {{"1": "clock", "2": "cclock", "4": "reversal",
+                       "clock": "clock", "cclock": "cclock", "reversal": "reversal"}}
+    for i in range(len(stages) - 1):
+        if stages[i].startswith("scale_vaapi=") and stages[i + 1].startswith("transpose_vaapi="):
+            direction = stages[i + 1].split("=", 1)[1].removeprefix("dir=")
+            rotation = rotation_names.get(direction)
+            if rotation:
+                stages[i:i + 2] = [stages[i] + ":rotation=" + rotation]
+                argv[pos] = ",".join(stages)
+            break
 if argv != sys.argv[1:]:
     base.with_suffix(".effective.json").write_text(json.dumps(argv))
 ffmpeg = {str(args.ffmpeg)!r}

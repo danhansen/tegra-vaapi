@@ -3788,3 +3788,33 @@ driver's zscale-verified output. The NV12 and 4:4:4 SDR color
 regressions and all 22 host tests pass. The live windows show
 no new media faults.
 [NVIDIA high-depth surface formats](https://docs.nvidia.com/jetson/archives/r35.6.0/ApiReference/group__ds__aaa.html)
+
+
+### Fused scaling and rotation in the FFmpeg client
+
+`govod-fused-rotation-20261206/` captures the optional companion
+build with `rotation` on `scale_vaapi`. FFmpeg evaluates its scale
+dimensions and aspect-ratio policy before the quarter-turn. The
+driver sees geometry, output format and rotation in one VideoProc
+request. All six raw 8-bit and 10-bit 4:4:4 tests match NVIDIA's
+NV12 reference exactly with one VIC job each. The non-square input
+gets 120×160 output with its sample aspect ratio inverted to 1:2.
+The same-size NV12 half-turn also reaches VIC and reverses the
+luma markers. The separate-filter control matches the previous
+portrait fixture's progressive output byte for byte.
+[FFmpeg VA-API transpose filter](https://raw.githubusercontent.com/FFmpeg/FFmpeg/master/libavfilter/vf_transpose_vaapi.c)
+
+The opt-in Go-VOD runner changes the adjacent scale and transpose
+filters in its observed FFmpeg invocation. On the 10-bit 4:4:4
+portrait clip, the resulting 480×854 HLS and progressive responses
+pass seeks, frame-count and stereo-AAC checks. Both progressive
+runs have 336 NVDEC and 336 NVENC jobs. VIC submissions fall
+from 1008 to 672. The paired loopback requests finish in 6.78 s
+and 6.13 s, respectively.
+
+All 336 decoded timestamps and durations agree. Luma is identical
+between the two VIC paths. Chroma is resampled at different points
+in the fused and separate pipelines. Against the software
+rotate-then-bilinear-scale reference, average PSNR is 35.18 dB
+for fused and 32.73 dB for separate on this clip. The test windows
+record no new media faults.

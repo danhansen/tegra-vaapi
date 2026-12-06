@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s PATCHED_FFMPEG DRIVER_DIR OBSERVER VENDOR_FRAMES NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+driver=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+vendor=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$ffmpeg" "$driver/tegra_direct_drv_video.so" "$observer" > "$out/manifest.sha256"
+python3 -I -B - "$out" <<'PY'
+from array import array
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+y = bytes(96 if x < 160 else 144 for x in range(320)) * 240
+u = bytes([48]) * (320 * 120) + bytes([60]) * (320 * 120)
+v = bytes([176]) * (320 * 120) + bytes([188]) * (320 * 120)
+pattern = y + u + v
+(out / "8.raw").write_bytes(pattern)
+(out / "10.raw").write_bytes(array("H", (sample << 2 for sample in pattern)).tobytes())
+PY
+base=("$ffmpeg" -nostdin -hide_banner -v error -xerror
+    -init_hw_device "vaapi=rot:$node" -filter_hw_device rot)
+run_traced() {
+    local stem=$1 cursor status=0
+    shift
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" "${base[@]}" "$@" \
+        > "$stem.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        return 1
+    fi
+    if (( status != 0 )); then cat "$stem.log" >&2; return "$status"; fi
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 1
+}
+
+for depth in 8 10; do
+    planar=yuv444p
+    upload=yuv444p
+    if [[ $depth == 10 ]]; then planar=yuv444p10le; upload=xv30le; fi
+    input=(-f rawvideo -pixel_format "$planar" -video_size 320x240 -i "$out/$depth.raw")
+    for row in 'clock 270' 'cclock 90' 'reversal 180'; do
+        read -r rotation reference <<< "$row"
+        stem="$out/$depth-$rotation"
+        filter="format=$upload,hwupload,scale_vaapi=w=160:h=120:format=nv12:rotation=$rotation,hwdownload,format=nv12"
+        run_traced "$stem" "${input[@]}" -vf "$filter" -an -frames:v 1 -threads:v 1 -c:v rawvideo \
+            -f rawvideo "$stem.nv12"
+        test "$(stat -c %s "$stem.nv12")" -eq 28800
+        cmp "$stem.nv12" "$vendor/$depth-$reference.nv12"
+        sha256sum "$stem.nv12" "$vendor/$depth-$reference.nv12" "$stem.drm" >> "$out/manifest.sha256"
+        printf '%s-bit %s: one VIC job and exact NVIDIA NV12 pixels\n' "$depth" "$rotation"
+    done
+done
+stem="$out/aspect"
+run_traced "$stem" -f rawvideo -pixel_format yuv444p -video_size 320x240 -i "$out/8.raw" \
+    -vf 'setsar=2/1,hwupload,scale_vaapi=w=160:h=120:format=nv12:rotation=clock,hwdownload,format=nv12' \
+    -an -frames:v 1 -threads:v 1 -c:v rawvideo -f framemd5 "$stem.frames"
+grep -Fxq '#dimensions 0: 120x160' "$stem.frames"
+grep -Fxq '#sar 0: 1/2' "$stem.frames"
+printf 'Quarter-turn swaps dimensions and inverts the sample aspect ratio\n'
+
+stem="$out/same-size"
+run_traced "$stem" -f rawvideo -pixel_format yuv444p -video_size 320x240 -i "$out/8.raw" \
+    -vf 'format=nv12,hwupload,scale_vaapi=rotation=reversal,hwdownload,format=nv12' \
+    -an -frames:v 1 -threads:v 1 -c:v rawvideo -f rawvideo "$stem.nv12"
+python3 -I -B - "$stem.nv12" <<'PY'
+from pathlib import Path
+import sys
+
+frame = Path(sys.argv[1]).read_bytes()
+assert len(frame) == 320 * 240 * 3 // 2
+assert [frame[4 * 320 + x] for x in (4, 315)] == [144, 96]
+print("Same-size NV12 half-turn uses VIC and reverses the luma markers")
+PY

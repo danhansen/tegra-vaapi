@@ -1,0 +1,119 @@
+--- a/libavfilter/vf_scale_vaapi.c
++++ b/libavfilter/vf_scale_vaapi.c
+@@ -33,6 +33,7 @@
+     char *output_format_string;
+ 
+     int   mode;
++    int   rotation;
+ 
+     char *w_expr;      // width expression string
+     char *h_expr;      // height expression string
+@@ -68,14 +69,39 @@
+ }
+ 
+ 
++static int scale_vaapi_check_rotation(AVFilterContext *avctx)
++{
++    VAAPIVPPContext *vpp_ctx = avctx->priv;
++    ScaleVAAPIContext *ctx = avctx->priv;
++    VAProcPipelineCaps caps = { 0 };
++    VAStatus status;
++
++    if (ctx->rotation == VA_ROTATION_NONE)
++        return 0;
++
++    status = vaQueryVideoProcPipelineCaps(vpp_ctx->hwctx->display, vpp_ctx->va_context,
++                                         NULL, 0, &caps);
++    if (status != VA_STATUS_SUCCESS) {
++        av_log(avctx, AV_LOG_ERROR, "Failed to query rotation capabilities: %d (%s).\n",
++               status, vaErrorStr(status));
++        return AVERROR(EIO);
++    }
++    if (!(caps.rotation_flags & (1U << ctx->rotation))) {
++        av_log(avctx, AV_LOG_ERROR, "VAAPI driver does not support the requested rotation.\n");
++        return AVERROR(EINVAL);
++    }
++    return 0;
++}
++
+ static int scale_vaapi_config_output(AVFilterLink *outlink)
+ {
+     AVFilterLink *inlink     = outlink->src->inputs[0];
+     AVFilterContext *avctx   = outlink->src;
+     VAAPIVPPContext *vpp_ctx = avctx->priv;
+     ScaleVAAPIContext *ctx   = avctx->priv;
++    const int swap = ctx->rotation == VA_ROTATION_90 || ctx->rotation == VA_ROTATION_270;
+     double w_adj = 1.0;
+-    int err;
++    int err, scale_w, scale_h;
+ 
+     if ((err = ff_scale_eval_dimensions(ctx,
+                                         ctx->w_expr, ctx->h_expr,
+@@ -93,7 +119,12 @@
+     if (err < 0)
+         return err;
+ 
+-    if (inlink->w == vpp_ctx->output_width && inlink->h == vpp_ctx->output_height &&
++    scale_w = vpp_ctx->output_width;
++    scale_h = vpp_ctx->output_height;
++    if (swap)
++        FFSWAP(int, vpp_ctx->output_width, vpp_ctx->output_height);
++
++    if (ctx->rotation == VA_ROTATION_NONE && inlink->w == scale_w && inlink->h == scale_h &&
+         (vpp_ctx->input_frames->sw_format == vpp_ctx->output_format ||
+          vpp_ctx->output_format == AV_PIX_FMT_NONE) &&
+         ctx->colour_primaries == AVCOL_PRI_UNSPECIFIED &&
+@@ -110,9 +141,11 @@
+     if (ctx->reset_sar)
+         outlink->sample_aspect_ratio = (AVRational){1, 1};
+     else if (inlink->sample_aspect_ratio.num)
+-        outlink->sample_aspect_ratio = av_mul_q((AVRational){outlink->h * inlink->w, outlink->w * inlink->h}, inlink->sample_aspect_ratio);
++        outlink->sample_aspect_ratio = av_mul_q((AVRational){scale_h * inlink->w, scale_w * inlink->h}, inlink->sample_aspect_ratio);
+     else
+         outlink->sample_aspect_ratio = inlink->sample_aspect_ratio;
++    if (swap && outlink->sample_aspect_ratio.num)
++        outlink->sample_aspect_ratio = av_inv_q(outlink->sample_aspect_ratio);
+ 
+     return 0;
+ }
+@@ -154,6 +187,10 @@
+                                            AV_SIDE_DATA_PROP_SIZE_DEPENDENT);
+     }
+ 
++    if (ctx->rotation != VA_ROTATION_NONE) {
++        output_frame->sample_aspect_ratio = outlink->sample_aspect_ratio;
++        av_frame_remove_side_data(output_frame, AV_FRAME_DATA_DISPLAYMATRIX);
++    }
+     if (ctx->colour_primaries != AVCOL_PRI_UNSPECIFIED)
+         output_frame->color_primaries = ctx->colour_primaries;
+     if (ctx->colour_transfer != AVCOL_TRC_UNSPECIFIED)
+@@ -171,6 +208,7 @@
+         goto fail;
+ 
+     params.filter_flags |= ctx->mode;
++    params.rotation_state = ctx->rotation;
+ 
+     err = ff_vaapi_vpp_render_picture(avctx, &params, output_frame);
+     if (err < 0)
+@@ -198,6 +236,7 @@
+ 
+     ff_vaapi_vpp_ctx_init(avctx);
+     vpp_ctx->pipeline_uninit = ff_vaapi_vpp_pipeline_uninit;
++    vpp_ctx->build_filter_params = scale_vaapi_check_rotation;
+ 
+     if (ctx->output_format_string) {
+         vpp_ctx->output_format = av_get_pix_fmt(ctx->output_format_string);
+@@ -234,6 +273,13 @@
+ #define OFFSET(x) offsetof(ScaleVAAPIContext, x)
+ #define FLAGS (AV_OPT_FLAG_FILTERING_PARAM|AV_OPT_FLAG_VIDEO_PARAM)
+ static const AVOption scale_vaapi_options[] = {
++    { "rotation", "rotate after evaluating the scale dimensions", OFFSET(rotation), AV_OPT_TYPE_INT,
++      { .i64 = VA_ROTATION_NONE }, VA_ROTATION_NONE, VA_ROTATION_270, FLAGS, .unit = "rotation" },
++    { "none", "no rotation", 0, AV_OPT_TYPE_CONST, { .i64 = VA_ROTATION_NONE }, .flags = FLAGS, .unit = "rotation" },
++    { "clock", "rotate clockwise", 0, AV_OPT_TYPE_CONST, { .i64 = VA_ROTATION_90 }, .flags = FLAGS, .unit = "rotation" },
++    { "reversal", "rotate by half-turn", 0, AV_OPT_TYPE_CONST, { .i64 = VA_ROTATION_180 }, .flags = FLAGS, .unit = "rotation" },
++    { "cclock", "rotate counter-clockwise", 0, AV_OPT_TYPE_CONST, { .i64 = VA_ROTATION_270 }, .flags = FLAGS, .unit = "rotation" },
++
+     { "w", "Output video width",
+       OFFSET(w_expr), AV_OPT_TYPE_STRING, {.str = "iw"}, .flags = FLAGS },
+     { "h", "Output video height",
