@@ -49,6 +49,24 @@ struct Surface {
     {
         return (backing && backing->poisoned()) || (tiled && tiled->poisoned());
     }
+
+    // Query while the display metadata mutex is held.
+    VAStatus completed_status() const
+    {
+        if (failure != VA_STATUS_SUCCESS)
+            return failure;
+        return poisoned() ? VA_STATUS_ERROR_OPERATION_FAILED : VA_STATUS_SUCCESS;
+    }
+
+    VAStatus query_status(VASurfaceStatus &status) const
+    {
+        if (pending || cpu_busy) {
+            status = VASurfaceRendering;
+            return VA_STATUS_SUCCESS;
+        }
+        status = VASurfaceReady;
+        return completed_status();
+    }
 };
 
 struct Config {
@@ -152,6 +170,7 @@ struct Image {
 class Display {
 public:
     explicit Display(int fd);
+    explicit Display(std::shared_ptr<DrmDevice> device);
     ~Display();
 
     // Queue admission and VA object metadata are serialized by this mutex.

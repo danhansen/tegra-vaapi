@@ -162,6 +162,26 @@ contract also permits omitting the uncompressed header. That case
 requires translation from VA's derived quantization and filter
 parameters and remains in the acceptance matrix. [libva VP9 decode interface](https://github.com/intel/libva/blob/master/va/va_dec_vp9.h)
 
+### VA surface completion and prediction failures
+
+Surface synchronization, status queries and dependency checks use
+the same result for a completed generation. A surface keeps its own
+stored result. Backing poison makes an otherwise successful
+generation unusable, including when a VIC readback fails outside
+the display worker. The worker propagates a failed dependency to
+the queued destination without replacing any input's own result.
+A rendering query reports the pending work without exposing an
+older generation's failure. Keep that older result for FIFO
+consumers until the replacement generation completes.
+
+Queue admission keeps strong references to surface objects and
+captures their scheduled generation IDs. Removing a public surface
+ID prevents new admissions through it. The admitted jobs continue
+to own their surfaces until execution and release the references
+when they complete. For VP9, a skipped picture invalidates the
+prediction chain even when a later picture only names unaffected
+slots. A known completed error permits key-frame recovery.
+
 ## Implementation order
 
 1. Record the MMAPI traces and map public ABI declarations to observed values. Inventory the local kernel, engine classes and firmware. Establish a minimal direct job on both codec engines using generated inputs.

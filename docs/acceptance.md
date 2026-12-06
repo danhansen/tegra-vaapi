@@ -24,6 +24,16 @@ block counts. The fake ioctl transport uses shared CPU mappings and
 checks that an ambiguous job's mappings stay live, its references
 are poisoned, and a later attempt submits no new work.
 
+The host `tegra-va-worker-vp9` test runs the display worker
+against controlled waits. It checks zero-time polling while two
+pictures are queued, pinning of a destroyed surface through its
+queued consumer, hidden-picture reference use, stale-generation
+rejection and recovery after skipped dependencies. It also holds
+a VIC wait during readback, queues a dependent decode and injects
+a timeout. The dependent decode must inherit the existing backing
+failure without submitting an NVDEC job, and a fresh key picture
+must restore the NVDEC prediction chain.
+
 ## Decode inventory
 
 | Family | Coverage required |

@@ -93,6 +93,12 @@ if(LIBVA_INCLUDE_DIR)
     target_include_directories(tegra-va-vp9-test SYSTEM PRIVATE "${LIBVA_INCLUDE_DIR}")
     target_link_libraries(tegra-va-vp9-test PRIVATE tegra_transport)
     add_test(NAME tegra-va-vp9 COMMAND tegra-va-vp9-test)
+    add_executable(tegra-va-worker-vp9-test tests/va_worker_vp9.cpp src/va_state.cpp src/va_vp9.cpp
+      src/va_h264.cpp src/va_h264_encode.cpp src/va_hevc.cpp src/va_hevc_encode.cpp)
+    target_include_directories(tegra-va-worker-vp9-test SYSTEM PRIVATE "${LIBVA_INCLUDE_DIR}")
+    target_link_libraries(tegra-va-worker-vp9-test PRIVATE tegra_transport Threads::Threads)
+    add_test(NAME tegra-va-worker-vp9 COMMAND tegra-va-worker-vp9-test)
+
   endif()
   set_target_properties(tegra_direct_drv_video PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)
 endif()

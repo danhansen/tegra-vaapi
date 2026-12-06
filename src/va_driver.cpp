@@ -855,8 +855,7 @@ VAStatus surface_status(VADriverContextP ctx, VASurfaceID id, VASurfaceStatus *o
         return VA_STATUS_ERROR_INVALID_SURFACE;
     if (!out)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    *out = (surface->pending || surface->cpu_busy) ? VASurfaceRendering : VASurfaceReady;
-    return surface->failure;
+    return surface->query_status(*out);
 }
 
 VAStatus image_formats(VADriverContextP, VAImageFormat *formats, int *count)

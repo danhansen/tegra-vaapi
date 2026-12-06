@@ -25,10 +25,12 @@ bool engine_available(const std::shared_ptr<DrmDevice> &device, unsigned engine)
 }
 }
 
-Display::Display(int fd) : device(std::make_shared<DrmDevice>(fd)),
-                          h264_available(engine_available(device, 0xf0)),
-                          encode_available(engine_available(device, 0x21)), vic_(device),
-                          worker_(&Display::process, this) {}
+Display::Display(int fd) : Display(std::make_shared<DrmDevice>(fd)) {}
+
+Display::Display(std::shared_ptr<DrmDevice> drm)
+    : device(std::move(drm)), h264_available(engine_available(device, 0xf0)),
+      encode_available(engine_available(device, 0x21)), vic_(device),
+      worker_(&Display::process, this) {}
 
 Display::~Display()
 {
@@ -128,7 +130,7 @@ VAStatus Display::queue(Job job)
 {
     if (stopping_ || jobs_.size() >= 64)
         return VA_STATUS_ERROR_HW_BUSY;
-    if (job.source && !job.source->pending && job.source->failure != VA_STATUS_SUCCESS)
+    if (job.source && !job.source->pending && job.source->completed_status() != VA_STATUS_SUCCESS)
         return VA_STATUS_ERROR_OPERATION_FAILED;
     jobs_.push_back(std::move(job));
     auto &queued = jobs_.back();
@@ -192,7 +194,7 @@ VAStatus Display::enqueue_encode(Picture &picture)
         if (!reference || reference == reconstructed || reference == picture.destination ||
             reference->format != Pixel420::nv12 || reference != session.scheduled_reference.lock() ||
             reference->write_epoch != session.reference_epoch ||
-            (!reference->pending && reference->failure != VA_STATUS_SUCCESS))
+            (!reference->pending && reference->completed_status() != VA_STATUS_SUCCESS))
             return VA_STATUS_ERROR_INVALID_SURFACE;
         if (input.picture->frame_num != session.frame_num + 1)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -244,7 +246,7 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
         reference = surfaces.lookup(input.picture->reference_frames[0].picture_id);
         if (!reference || reference == reconstructed || reference == picture.destination ||
             reference != session.scheduled_reference.lock() || reference->write_epoch != session.reference_epoch ||
-            (!reference->pending && reference->failure != VA_STATUS_SUCCESS))
+            (!reference->pending && reference->completed_status() != VA_STATUS_SUCCESS))
             return VA_STATUS_ERROR_INVALID_SURFACE;
         if (parameters.poc != session.frame_num + 1)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -286,7 +288,7 @@ VAStatus Display::retain_decode_references(Picture &picture)
         auto surface = surfaces.lookup(id);
         if (!surface || surface == picture.destination || !surface->scheduled ||
             surface->scheduled_owner.lock() != picture.decode ||
-            (!surface->pending && surface->failure != VA_STATUS_SUCCESS))
+            (!surface->pending && surface->completed_status() != VA_STATUS_SUCCESS))
             return VA_STATUS_ERROR_INVALID_SURFACE;
         const auto identity = surface->scheduled;
         picture.retained.push_back({std::move(surface), identity, id});
@@ -462,9 +464,7 @@ VAStatus Display::wait(Surface &surface, std::unique_lock<std::mutex> &lock,
 {
     if (!wait_until(ready_, lock, timeout_ns, [&] { return surface.pending == 0 && !surface.cpu_busy; }))
         return VA_STATUS_ERROR_TIMEDOUT;
-    if (surface.failure == VA_STATUS_SUCCESS && surface.poisoned())
-        return VA_STATUS_ERROR_OPERATION_FAILED;
-    return surface.failure;
+    return surface.completed_status();
 }
 
 void Display::process()
@@ -487,14 +487,17 @@ void Display::process()
         auto job = std::move(jobs_.front());
         jobs_.pop_front();
         VAStatus result = VA_STATUS_SUCCESS;
-        if (job.source && job.source->failure != VA_STATUS_SUCCESS)
-            result = job.source->failure;
+        const auto check_source = [&](const Surface &surface) {
+            if (result == VA_STATUS_SUCCESS)
+                result = surface.completed_status();
+        };
+        if (job.source)
+            check_source(*job.source);
         if (job.decode)
             for (const auto &ref : job.decode->refs)
-                if (ref.surface->failure != VA_STATUS_SUCCESS)
-                    result = ref.surface->failure;
-        if (job.encode && job.encode->reference && job.encode->reference->failure != VA_STATUS_SUCCESS)
-            result = job.encode->reference->failure;
+                check_source(*ref.surface);
+        if (job.encode && job.encode->reference)
+            check_source(*job.encode->reference);
         lock.unlock();
         std::optional<TiledSurface> tiled;
         std::vector<std::byte> packet;
@@ -605,14 +608,9 @@ void Display::process()
             job.destination->resident = job.decode ? job.decode->id() : 0;
             job.destination->failure = VA_STATUS_SUCCESS;
         } else {
-            if (job.source && job.source->poisoned())
-                job.source->failure = result;
-            if (job.decode)
-                for (const auto &ref : job.decode->refs)
-                    if (ref.surface->poisoned())
-                        ref.surface->failure = result;
-            if (job.encode && job.encode->reference && job.encode->reference->poisoned())
-                job.encode->reference->failure = result;
+            // Only this destination belongs to the failed operation.
+            // Inputs keep their own results and report backing poison
+            // through completed_status().
             job.destination->failure = result;
         }
         if (result != VA_STATUS_SUCCESS && job.decode && std::holds_alternative<Vp9DecodeData>(job.decode->data))

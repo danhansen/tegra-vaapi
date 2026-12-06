@@ -634,3 +634,39 @@ The sanitizer builds use the existing bunnybox cross-build container
 for its native GCC runtimes. The 24 segmented VP9 offline comparisons
 also pass. These runs submit no Xavier decode jobs and do not identify
 the root cause of the earlier hardware fault.
+
+### VA worker generation and dependency tests
+
+Previously, a failed VIC download could poison a VP9 surface while
+the public status query still reported it ready and successful. A
+pending replacement could also report the preceding generation's
+error. Status queries, synchronization and dependency checks now
+use the same completed-surface result. The worker propagates a
+failed dependency to its destination and keeps each input's own
+result.
+
+The real display worker runs against a fake DRM transport in
+`tegra-va-worker-vp9`. While a key picture's fence is held, a
+second picture queues against its pending reference. Both polls
+time out immediately. Removing the key's public ID and dropping
+the test's own pointer leaves the reference alive until its queued
+consumer completes. A hidden picture publishes a usable backing.
+A different live backing for the same logical slot fails before
+submission, and a reference generation changed after admission
+to the picture assembly is rejected at enqueue.
+
+The test pauses VIC readback and then injects a timeout while a
+dependent VP9 job is queued. The source and dependent destination
+report the backing failure. The dependent submits no NVDEC job,
+and a later inter picture using a healthy slot fails until a
+fresh key picture. The test uses the worker and download paths
+directly. It sets the CPU access flag in the fixture rather than
+invoking the public `vaGetImage` callback.
+
+`frontend-va-worker-20261206T003944Z/verified/` contains the
+AArch64 module and logs. All eleven host tests pass normally,
+with ASan/UBSan and separately with TSan. The new worker test
+passes another 100 runs under each sanitizer build. The libva
+configuration check opens the AArch64 module and submits no
+NVDEC or VIC jobs. Hardware concurrency and recovery remain
+separate acceptance checks.
