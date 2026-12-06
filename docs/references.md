@@ -2479,3 +2479,11 @@ that cropped case. The direct and VA guard traces match the
 vendor's geometry fields, with zero hardware submissions.
 All 20 host tests pass. Live verification of the padded
 candidate and the 4K bitrate matrix require a board reboot.
+
+`guard-samples-zero-map/` adds an input-content check to both
+cropped guards. The observer samples the first visible, last visible
+and first padded rows of the luma and interleaved chroma planes.
+All 23,040 sampled bytes per path match the raw source and limited-range
+padding. Guarded captures use a zero-offset DMA-buf mapping so row
+addresses remain relative to the complete object. The six geometry
+checks and all 20 host tests also pass.

@@ -25,7 +25,7 @@ run_guarded() {
     shift 2
     if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
         env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
-        "$@" > "$stem.guard.log" 2>&1; then
+        "${guard_options[@]}" "$@" > "$stem.guard.log" 2>&1; then
         printf '%s completed despite the submit guard\n' "$stem" >&2
         exit 1
     fi
@@ -53,6 +53,39 @@ def vic_geometry(path):
 if vic_geometry(sys.argv[1]) != vic_geometry(sys.argv[2]):
     raise SystemExit(f'{sys.argv[2]}: VIC upload geometry differs from the vendor setup')
 PYVIC
+    if ((${#guard_options[@]})); then
+        python3 -I -B - "$input" "$stem.guard.drm" "$width" "$height" <<'PYINPUT'
+from pathlib import Path
+import re
+import sys
+
+raw, trace = map(Path, sys.argv[1:3])
+width, height = map(int, sys.argv[3:])
+stride = (width + 255) & ~255
+coded_height = (height + 15) & ~15
+lines = [line for line in trace.read_text().splitlines() if ' vic.input.before ' in line]
+if len(lines) != 4:
+    raise SystemExit(f'{trace}: expected two guarded input samples per plane')
+with raw.open('rb') as source:
+    for plane, method, neutral in ((0, '0x1200', 16), (1, '0x1204', 128)):
+        uv = width * height if plane else 0
+        rows = height >> plane
+        expected = []
+        for row in (0, rows - 1):
+            source.seek(uv + row * width)
+            data = source.read(width)
+            if len(data) != width:
+                raise SystemExit(f'{raw}: short reference input row')
+            expected.append(data + bytes([neutral]) * (stride - width))
+        if coded_height > height:
+            expected[-1] += bytes([neutral]) * stride
+        matches = [bytes.fromhex(line.split(' data ', 1)[1])
+                   for line in lines if re.search(rf' method={method} ', line)]
+        if matches != expected:
+            raise SystemExit(f'{trace}: crop padding or visible {method} sample differs')
+print(f'{trace}: guarded luma and chroma edge samples match the source and padding')
+PYINPUT
+    fi
     if [[ $guard_only == --guard-only ]]; then
         printf '%s: vendor-matched VIC geometry with submits blocked\n' "$stem"
         return
@@ -77,6 +110,10 @@ for spec in 'baseline constrained_baseline 3840x2160 60 52 66 cavlc high' \
     width=${size%x*}
     height=${size#*x}
     input="$reference/$source/input.nv12"
+    guard_options=()
+    if (( (width | height) % 16 )); then
+        guard_options=("TEGRA_DRM_VIC_GUARD_ROWS=$(( (width + 255) & ~255 )):$height:$(( (height + 15) & ~15 ))")
+    fi
     direct_opts=()
     if [[ $name != main ]]; then direct_opts=("--$name"); fi
     direct="$out/$name-direct"

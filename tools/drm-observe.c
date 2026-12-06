@@ -41,6 +41,7 @@ static int vp9_segments;
 static int vp8_capture;
 static int block_submit;
 static int nvmap_capture;
+static unsigned vic_guard_stride, vic_guard_height, vic_guard_coded_height;
 static atomic_int fail_first_gem;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
@@ -76,6 +77,17 @@ static void initialize(void)
     vp8_capture = getenv("TEGRA_DRM_VP8_SETUP") != NULL;
     block_submit = getenv("TEGRA_DRM_BLOCK_SUBMIT") != NULL;
     nvmap_capture = getenv("TEGRA_DRM_NVMAP") != NULL;
+    const char *rows = getenv("TEGRA_DRM_VIC_GUARD_ROWS");
+    unsigned stride, height, coded_height;
+    char trailing;
+    if (block_submit && rows && strlen(rows) < 24 &&
+        sscanf(rows, "%6u:%6u:%6u%c", &stride, &height, &coded_height, &trailing) == 3 &&
+        stride && stride <= 16384 && height >= 2 && height % 2 == 0 &&
+        coded_height >= height && coded_height <= 16384 && coded_height % 2 == 0) {
+        vic_guard_stride = stride;
+        vic_guard_height = height;
+        vic_guard_coded_height = coded_height;
+    }
     atomic_store(&fail_first_gem, getenv("TEGRA_DRM_FAIL_FIRST_GEM") != NULL);
     if (!path)
         return;
@@ -304,9 +316,13 @@ static void record_payload(unsigned long id, int drm_fd, const char *label, int 
     if (bytes && dma_fd >= 0 && page > 0 &&
         fstat(dma_fd, &info) == 0 && info.st_size > 0 &&
         offset <= (uint64_t)info.st_size && length <= (uint64_t)info.st_size - offset) {
-        const size_t delta = offset % (uint64_t)page;
+        // Tegra GEM exports can map from the object start even for a
+        // nonzero file offset. The guarded VIC samples need exact rows.
+        const uint64_t base = strcmp(label, "vic.input.before") == 0
+            ? 0 : offset - offset % (uint64_t)page;
+        const size_t delta = offset - base;
         const size_t map_length = delta + length;
-        void *view = mmap(NULL, map_length, PROT_READ, MAP_SHARED, dma_fd, (off_t)(offset - delta));
+        void *view = mmap(NULL, map_length, PROT_READ, MAP_SHARED, dma_fd, (off_t)base);
         if (view == MAP_FAILED) {
             capture = "mmap";
             failure = errno;
@@ -589,6 +605,20 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
     case 0x5d:
         if (method == 0x708)
             config_size = 2960;
+        if (vic_guard_stride && (method == 0x1200 || method == 0x1204)) {
+            const unsigned visible_rows = vic_guard_height >> (method == 0x1204);
+            const size_t edge_rows = vic_guard_coded_height > vic_guard_height ? 2 : 1;
+            const uint64_t offset = reloc->reloc.target_offset;
+            const uint64_t edge = (uint64_t)(visible_rows - 1) * vic_guard_stride;
+            const int dma = mapped_fd(fd, context, reloc->mapping);
+            record_before(id, fd, "vic.input.before", dma, offset, vic_guard_stride,
+                          method, reloc->mapping, reloc->reloc.gather_offset_words);
+            if (edge <= UINT64_MAX - offset)
+                record_before(id, fd, "vic.input.before", dma, offset + edge, edge_rows * vic_guard_stride,
+                              method, reloc->mapping, reloc->reloc.gather_offset_words);
+            if (dma >= 0)
+                close(dma);
+        }
         break;
     }
     if (config_size) {

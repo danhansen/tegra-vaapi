@@ -553,6 +553,8 @@ For H.264 4K encode, check the full-size High and cropped Main
 NVIDIA traces before running `tools/check-nvenc-h264-uhd`.
 The optional `--guard-only` mode verifies that both direct and VA
 paths form the measured VIC geometry with submissions blocked.
+Use the corresponding `tegra-drm-observe` build to verify the
+cropped fixture's visible luma and chroma edges and neutral padding.
 In live mode, require exact hardware reconstructions against
 software for eight direct pictures per profile and eight decoded
 VA pictures with the negotiated profile, level and visible size.
