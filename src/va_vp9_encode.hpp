@@ -12,7 +12,7 @@ namespace tegra::va {
 struct Vp9EncodeParameters {
     unsigned width, height;
     bool key;
-    unsigned filter;
+    unsigned filter, qindex;
 };
 
 struct Vp9EncodeInput {

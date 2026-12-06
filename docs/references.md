@@ -2871,3 +2871,37 @@ The direct inter-picture scratch allocations match the SDK.
 The VA coded bounds are 3840×2176. The existing 320×240
 and 854×480 cases and all 22 host tests pass. No tested run
 logged a media fault.
+
+### VP9 quantizer and bitrate references
+
+`vp9-rate-reference-20261206/` holds two 32-picture VP9
+Profile 0 SDK captures from the same 320×240 NV12 input.
+The CBR command sets `-rc cbr -br 500000 -pbr 500000`.
+The VBR command sets `-rc vbr -br 300000 -pbr 500000`.
+Both set `-vbs 1000000 -fps 24 1 --sp -ifi 8 -idri 8`.
+Use the SDK, patched libraries and observer from
+`tools/capture-nvenc-vp9`. Each stream independently decodes
+32 pictures. CBR averages 494,376 bit/s and selects Q indices
+80–118. VBR averages 306,732 bit/s and selects 90–161.
+Both retain firmware command 0x1103 throughout. The SDK
+passes the chosen Q index in the setup on each picture
+instead of selecting the H.264 or HEVC hardware rate modes.
+
+The independent driver takes the exact Q index in the table
+at 0x2e8 and the index rounded down to a multiple of four in
+the slice word at 0x400. The firmware returns the corresponding
+quarter-scale QP. The driver signals the full Q index in the
+bitstream. The filter field uses the captured flag at 0x2e6
+when the level exceeds 32.
+
+`vp9-qindex-20261206/` retains libva and stock FFmpeg
+CQP runs at Q indices 24, 146 and 255. Each run decodes
+eight pictures with the requested index. All libva
+reconstructions match software exactly. A separate Q index
+255 run checks filter level 63 in the firmware and headers.
+The established Q index 80 cases and all 22 host tests pass.
+CBR and VBR in the independent driver still require a host
+controller. Upstream libvpx v1.17.0 exposes both modes in
+its real-time VP9 controller, with post-encode byte-count
+feedback through `libvpxrc.a`.
+[libvpx real-time VP9 controller](https://github.com/webmproject/libvpx/blob/v1.17.0/vp9/ratectrl_rtc.cc)

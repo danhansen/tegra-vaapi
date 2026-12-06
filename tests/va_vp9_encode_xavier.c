@@ -62,7 +62,9 @@ static void put_le(unsigned char *buf, unsigned offset, unsigned value, unsigned
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 7);
+    CHECK(argc == 7 || argc == 8);
+    const unsigned qindex = argc == 8 ? strtoul(argv[7], NULL, 10) : 80;
+    CHECK(qindex > 0 && qindex <= 255);
     const unsigned width = atoi(argv[2]), height = atoi(argv[3]);
     CHECK(width >= 320 && width <= 3840 && height >= 240 && height <= 2160 && (width | height) % 2 == 0);
     const struct geometry g = {width, height, (width + 63) & ~63U, (height + 63) & ~63U};
@@ -102,9 +104,9 @@ int main(int argc, char **argv)
         VA(vaUnmapBuffer(va, in.buf));
         VA(vaPutImage(va, source, in.image_id, 0, 0, width, height, 0, 0, width, height));
         if (!i)
-            CHECK(submit(va, ctx, g, source, recon[i], VA_INVALID_SURFACE, coded[i], i, 79) ==
+            CHECK(submit(va, ctx, g, source, recon[i], VA_INVALID_SURFACE, coded[i], i, 0) ==
                   VA_STATUS_ERROR_INVALID_PARAMETER);
-        VA(submit(va, ctx, g, source, recon[i], i % gop ? recon[i - 1] : VA_INVALID_SURFACE, coded[i], i, 80));
+        VA(submit(va, ctx, g, source, recon[i], i % gop ? recon[i - 1] : VA_INVALID_SURFACE, coded[i], i, qindex));
     }
     CHECK(fgetc(input) == EOF && fclose(input) == 0);
     VA(vaDestroyContext(va, ctx));

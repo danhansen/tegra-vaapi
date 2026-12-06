@@ -13,7 +13,6 @@ namespace {
 
 constexpr unsigned page = 4096;
 constexpr unsigned plane_alignment = 128 * 1024;
-constexpr unsigned quantizer = 80;
 constexpr unsigned read = DRM_TEGRA_CHANNEL_MAP_READ;
 constexpr unsigned rw = DRM_TEGRA_CHANNEL_MAP_READ_WRITE;
 constexpr unsigned sector = DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT;
@@ -111,8 +110,10 @@ void bind(Gather &gather, unsigned address, BufferRange range, unsigned flags = 
 
 }  // namespace
 
-static NvencVp9Setup picture_setup(unsigned width, unsigned height, unsigned frame_index, unsigned filter)
+static NvencVp9Setup picture_setup(unsigned width, unsigned height, unsigned frame_index, unsigned filter, unsigned qindex)
 {
+    if (!qindex || qindex > 255 || filter > 63)
+        throw std::invalid_argument("invalid VP9 Q index or filter level");
     const auto g = geometry(width, height);
     NvencVp9Setup data{};
     put(data, 0, 0xc5b70006);
@@ -142,7 +143,9 @@ static NvencVp9Setup picture_setup(unsigned width, unsigned height, unsigned fra
     put(data, 0x180, 0xffc0c7 | (ceil_log2(4 * g.sb) << 8));
     put(data, 0x2c4, 0x10000000 | ((height / 8) << 16) | align(width, 4));
     put(data, 0x2d8, filter);
-    put(data, 0x2e8, 0x20202000 | quantizer);
+    if (filter > 32)
+        put(data, 0x2e4, 1U << 20); // baselevel_gt32 at byte 0x2e6.
+    put(data, 0x2e8, 0x20202000 | qindex);
     put(data, 0x2ec, 0x20202020);
     for (unsigned offset = 0x2f4; offset <= 0x310; offset += 4)
         put(data, offset, 0x78da);
@@ -150,7 +153,8 @@ static NvencVp9Setup picture_setup(unsigned width, unsigned height, unsigned fra
     put(data, 0x328, align(320 * g.sb, 256));
     put(data, 0x32c, 1024 * g.sb);
     put(data, 0x330, 1024 * g.sb);
-    put(data, 0x400, (quantizer << 17) | (4 * g.sb));
+    // The slice field uses quarter-scale QP. The quant table keeps the full Q index.
+    put(data, 0x400, ((qindex & ~3U) << 17) | (4 * g.sb));
     // Xavier stores this superblock-derived count in a packed 14-bit field.
     put(data, 0xa00, ((12 * g.sb) & 0x3fffU) << 16);
 
@@ -179,9 +183,9 @@ static NvencVp9Setup picture_setup(unsigned width, unsigned height, unsigned fra
     return data;
 }
 
-NvencVp9Setup nvenc_vp9_key_setup(unsigned width, unsigned height)
+NvencVp9Setup nvenc_vp9_key_setup(unsigned width, unsigned height, unsigned qindex)
 {
-    return picture_setup(width, height, 0, 7);
+    return picture_setup(width, height, 0, 7, qindex);
 }
 
 struct NvencVp9::Workspace {
@@ -243,23 +247,23 @@ bool NvencVp9::supports_extent(unsigned width, unsigned height)
 }
 
 NvencVp9Picture NvencVp9::encode_keyframe(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                        Nv12Layout source_layout, unsigned filter)
+                                        Nv12Layout source_layout, unsigned filter, unsigned qindex)
 {
-    return encode(vic, std::move(source), source_layout, filter, true);
+    return encode(vic, std::move(source), source_layout, filter, qindex, true);
 }
 
 NvencVp9Picture NvencVp9::encode_inter(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                     Nv12Layout source_layout, unsigned filter)
+                                     Nv12Layout source_layout, unsigned filter, unsigned qindex)
 {
-    return encode(vic, std::move(source), source_layout, filter, false);
+    return encode(vic, std::move(source), source_layout, filter, qindex, false);
 }
 
 NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                               Nv12Layout source_layout, unsigned filter, bool key)
+                               Nv12Layout source_layout, unsigned filter, unsigned qindex, bool key)
 {
     const auto width = source_layout.width, height = source_layout.height;
-    if (filter > 63)
-        throw std::invalid_argument("invalid VP9 filter level");
+    if (!qindex || qindex > 255 || filter > 63)
+        throw std::invalid_argument("invalid VP9 Q index or filter level");
     std::lock_guard lock(mutex_);
     if (key) {
         work_.reset();
@@ -275,7 +279,7 @@ NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     vic.tile_420(std::move(source), source_layout, w.input.pixels, upload);
     auto reconstruction = std::make_unique<Workspace::Reconstruction>(device_, w.channel, g);
     {
-        const auto data = picture_setup(width, height, w.index, filter);
+        const auto data = picture_setup(width, height, w.index, filter, qindex);
         const auto setup_map = w.setup.pixels->map_cpu();
         std::copy(data.begin(), data.end(), setup_map.data());
         const auto probs = vp9_xavier_encode_probabilities(key);
@@ -358,15 +362,15 @@ NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto length = word(report.data(), 8);
     const auto type = word(report.data(), 16);
     if (word(report.data(), 0) != w.index || word(report.data(), 4) != 2 ||
-        (type & 0xffff) != (key ? 0U : 1U) || type >> 16 != quantizer / 4 ||
+        (type & 0xffff) != (key ? 0U : 1U) || type >> 16 != qindex / 4 ||
         !length || length > g.capacity - 4)
         throw std::runtime_error("invalid VP9 completion record");
     const auto coded = w.packet.pixels->map_cpu();
     if (word(coded.data(), 0))
         throw std::runtime_error("unexpected VP9 tile prefix");
     const std::vector<std::byte> tile(coded.data() + 4, coded.data() + 4 + length);
-    auto bytes = key ? vp9_xavier_key_frame(width, height, quantizer, filter, tile)
-                     : vp9_xavier_inter_frame(width, height, quantizer, filter, tile);
+    auto bytes = key ? vp9_xavier_key_frame(width, height, qindex, filter, tile)
+                     : vp9_xavier_inter_frame(width, height, qindex, filter, tile);
     pad_reference_edge(w.pending->y, g.width, width, height, 1);
     pad_reference_edge(w.pending->uv, g.width, width, height / 2, 2);
     w.previous = std::move(w.pending);

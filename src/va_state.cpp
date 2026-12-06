@@ -1265,10 +1265,10 @@ void Display::process()
                     const auto &source = *job.source;
                     auto linear = linear_for_encode(source);
                     auto output = params.key
-                        ? session.vp9_encoder->encode_keyframe(vic_, linear, source.layout, params.filter)
-                        : session.vp9_encoder->encode_inter(vic_, linear, source.layout, params.filter);
+                        ? session.vp9_encoder->encode_keyframe(vic_, linear, source.layout, params.filter, params.qindex)
+                        : session.vp9_encoder->encode_inter(vic_, linear, source.layout, params.filter, params.qindex);
                     packet = std::move(output.packet);
-                    average_qp = 80;
+                    average_qp = params.qindex;
                     session.vp9_encode_reference = output.luma;
                     tiled = TiledSurface{std::move(output.luma), output.layout};
                     tiled->vp9_encode_chroma = std::move(output.chroma);

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if (( $# < 6 )); then
-    printf 'usage: %s DRIVER_DIR VA_CLIENT FFMPEG OBSERVER SDK_CAPTURE_DIR NEW_DISK_OUTPUT_DIR [WIDTHxHEIGHT ...]\n' "$0" >&2
+    printf 'usage: %s DRIVER_DIR VA_CLIENT FFMPEG OBSERVER SDK_CAPTURE_DIR NEW_DISK_OUTPUT_DIR [--qindex=VALUE] [WIDTHxHEIGHT ...]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -11,8 +11,17 @@ observer=$(realpath -- "$4")
 reference=$(realpath -- "$5")
 out=$(realpath -m -- "$6")
 shift 6
-sizes=(320x240 854x480)
-if (( $# )); then sizes=("$@"); fi
+qindex=80
+sizes=()
+for option; do
+    case "$option" in
+        --qindex=*)
+            qindex=${option#--qindex=}
+            if [[ ! $qindex =~ ^[1-9][0-9]{0,2}$ ]] || (( qindex > 255 )); then exit 2; fi ;;
+        *) sizes+=("$option") ;;
+    esac
+done
+if (( ! ${#sizes[@]} )); then sizes=(320x240 854x480); fi
 tools=$(dirname -- "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 mkdir -m 700 -- "$out" "$out/tmp"
@@ -65,6 +74,10 @@ if [bool(packet[0] & 4) for _, packet in frames] != [False, True, True, True] * 
 if not all(packet[0] & 1 for _, packet in frames):
     raise SystemExit("VP9 hardware encoder must signal error-resilient context handling")
 PY
+    "$ffmpeg" -nostdin -hide_banner -v info -xerror -i "$name.ivf" -c:v copy -bsf:v trace_headers \
+        -f null - > "$name.headers.log" 2>&1
+    awk -v expected="$qindex" '/ base_q_idx / { if ($NF != expected) exit 1; ++count }
+        END { if (count != 8) exit 1 }' "$name.headers.log"
     sha256sum "$name.ivf" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
 }
 
@@ -76,7 +89,7 @@ for size in "${sizes[@]}"; do
     test -n "$cursor"
     status=0
     timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
-        "$client" "$node" "$width" "$height" "$reference/$size.nv12" "$name.ivf" "$name.recon" \
+        "$client" "$node" "$width" "$height" "$reference/$size.nv12" "$name.ivf" "$name.recon" "$qindex" \
         > "$name.log" 2>&1 || status=$?
     check_kernel
     check_stream
@@ -99,7 +112,7 @@ for size in "${sizes[@]}"; do
     timeout -k 2 20 env LIBVA_TRACE="$name.va" LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
         "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -init_hw_device "vaapi=tegra:$node" \
         -filter_hw_device tegra -f rawvideo -pixel_format nv12 -video_size "$size" -framerate 24 \
-        -i "$reference/$size.nv12" -an -vf hwupload -c:v vp9_vaapi -rc_mode CQP -global_quality 80 \
+        -i "$reference/$size.nv12" -an -vf hwupload -c:v vp9_vaapi -rc_mode CQP -global_quality "$qindex" \
         -i_qfactor 1 -i_qoffset 0 -g 4 -bf 0 -refs 1 -loop_filter_level 11 -loop_filter_sharpness 0 \
         -async_depth 1 -frames:v 8 -f ivf "$name.ivf" > "$name.log" 2>&1 || status=$?
     check_kernel

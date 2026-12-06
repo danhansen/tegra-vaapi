@@ -11,7 +11,7 @@ namespace tegra {
 using NvencVp9Setup = std::array<std::byte, 4096>;
 
 // Build the encoder setup for a visible NV12 Profile 0 key picture.
-NvencVp9Setup nvenc_vp9_key_setup(unsigned width, unsigned height);
+NvencVp9Setup nvenc_vp9_key_setup(unsigned width, unsigned height, unsigned qindex = 80);
 
 struct NvencVp9Picture {
     std::vector<std::byte> packet;
@@ -29,13 +29,13 @@ public:
     static bool supports_extent(unsigned width, unsigned height);
 
     NvencVp9Picture encode_keyframe(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                    Nv12Layout source_layout, unsigned filter = 7);
+                                    Nv12Layout source_layout, unsigned filter = 7, unsigned qindex = 80);
     NvencVp9Picture encode_inter(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                 Nv12Layout source_layout, unsigned filter = 11);
+                                 Nv12Layout source_layout, unsigned filter = 11, unsigned qindex = 80);
 
 private:
     NvencVp9Picture encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                           Nv12Layout source_layout, unsigned filter, bool key);
+                           Nv12Layout source_layout, unsigned filter, unsigned qindex, bool key);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::unique_ptr<Workspace> work_;

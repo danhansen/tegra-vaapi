@@ -28,7 +28,7 @@ families** and all four listed encode families.
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. The experimental build verifies Main and High CQP B pictures through cropped and full 4K, and High B pictures at 4K60 in CBR and VBR. Lossless 4:4:4 has a separate geometry and codec gate. |
 | HEVC encode | Default I/P, experimental B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
-| VP9 encode | Default | Profile 0 NV12 I/P at fixed Q index 80 through 3840×2160. Coded height can reach 2176. Other rate modes still need qualification. |
+| VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. Other rate modes still need qualification. |
 
 MPEG-1, MPEG-2 and VC-1 have additional evidence outside the six
 decode families in this count. MPEG-2 Main uses the experimental
@@ -845,4 +845,7 @@ then run `tools/check-nvenc-vp9-keyframe --ip` and
 geometry and probability seed, guard the VIC upload, and compare
 the hardware and software reconstructions. Require two four-picture
 GOPs and exact visible dimensions in every stream. Exercise the VA encode
-entry point via the libva client and stock FFmpeg.
+entry point via the libva client and stock FFmpeg. Rerun the
+320×240 fixture with `--qindex=24`, `--qindex=146` and
+`--qindex=255` to check firmware quantizer mapping and
+the exact Q index signalled in each picture.

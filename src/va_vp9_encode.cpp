@@ -59,7 +59,7 @@ Vp9EncodeParameters Vp9EncodeInput::finish(const VAEncSequenceParameterBufferVP9
         flags.segmentation_enabled || flags.segmentation_temporal_update || flags.segmentation_update_map ||
         flags.lossless_mode || flags.comp_prediction_mode || flags.auto_segmentation || flags.super_frame_flag ||
         p.log2_tile_rows || p.log2_tile_columns || p.skip_frame_flag || p.number_skip_frames ||
-        p.skip_frames_size || p.refresh_frame_flags != 0xff || p.luma_ac_qindex != 80 ||
+        p.skip_frames_size || p.refresh_frame_flags != 0xff || !p.luma_ac_qindex ||
         p.luma_dc_qindex_delta || p.chroma_ac_qindex_delta || p.chroma_dc_qindex_delta ||
         p.sharpness_level || p.filter_level > 63)
         throw std::invalid_argument("unsupported VP9 encode picture tools or quantizer");
@@ -68,7 +68,7 @@ Vp9EncodeParameters Vp9EncodeInput::finish(const VAEncSequenceParameterBufferVP9
         throw std::invalid_argument("VP9 encoder accepts only the preceding LAST reference");
     // The driver supplies the error-resilient header because the firmware
     // inter path uses that reference and probability-context policy.
-    return {width, height, key, p.filter_level};
+    return {width, height, key, p.filter_level, p.luma_ac_qindex};
 }
 
 } // namespace tegra::va
