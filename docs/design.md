@@ -675,3 +675,42 @@ at 320×240 and 854×480. Stock FFmpeg produces identical decoded
 pictures with complete tables, omitted Huffman tables, and a
 sequence whose first packet carries the Huffman tables and whose
 remaining packets reuse them.
+
+### NVJPG baseline JPEG and MJPEG decode
+
+NVJPG class 0xc0 uses application 1 for JPEG decode. It reads the
+setup at 0x708 and the entropy scan followed by EOI at 0x710.
+The status block at 0x70c reports the consumed scan length without
+EOI. The decoder writes pitch-linear Y, U and V at 0x714, 0x718 and
+0x71c. The class-0xc0 trace confirms the channel ABI
+and a fence for each captured picture. In the grayscale path only
+the luma allocation is published.
+
+The 4096-byte setup carries four DC and four AC slots with stride
+0x134. The 16 code-length counts in each slot are little-endian
+words, and its symbol list begins at 0x90. The component descriptors
+begin at 0x9a0 and store the horizontal and vertical block factors,
+quantizer, AC selector and DC selector. Quantization steps at 0x9c0
+follow JPEG zig-zag order. Native planar output uses selector 3.
+The output strides and allocated row counts cover the complete
+MCU rows, with a bounded input allocation after EOI for engine
+lookahead.
+
+The generated setup matched the SDK's 320×240 captures byte for
+byte for 4:2:0, horizontal 4:2:2, 4:4:4 and gray. Direct NVJPG
+also decoded vertical 4:2:2 and a cropped 854×480 image with
+restart markers. Independent native software decode agreed to
+within one code value across all six fixtures. The sequence probe
+retains quantization and Huffman tables after successful decode
+and applies them to the next scan when they are omitted. The
+same abbreviated frame is rejected when decoded on its own
+without any quantization tables. The parser accepts canonical
+sampling factors for these formats. An equivalent 4:2:2 ratio
+using repeated chroma blocks inside each MCU timed out during
+direct evaluation and is rejected before submission.
+
+Reference traces and inputs are under
+`state/vaapi-tegra-review/nvjpg-decode-reference-20261206T052219Z`
+and the additional inputs are named `422v.jpg` and `restart.jpg`
+under the directory named by `current-nvjpg-decode-extended`.
+[NVJPG firmware definitions](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328553.html)

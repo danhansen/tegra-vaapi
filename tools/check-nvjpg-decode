@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DIRECT_PROBE DRM_OBSERVER SOFTWARE_FFMPEG SDK_CAPTURE_DIR EXTENDED_FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+probe=$(realpath -- "$1")
+observer=$(realpath -- "$2")
+decoder=$(realpath -- "$3")
+reference=$(realpath -- "$4")
+extended=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+{
+    uname -r
+    "$decoder" -version
+    sha256sum "$probe" "$observer" "$decoder"
+} > "$out/manifest.txt"
+
+run_traced()
+{
+    local name=$1 cursor status=0
+    shift
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" "$@" \
+        > "$name.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then
+        exit 1
+    fi
+    if ((status)); then cat "$name.log" >&2; exit "$status"; fi
+}
+
+for spec in '420 yuvj420p' '422h yuvj422p' '444 yuvj444p' 'gray gray' '422v yuvj440p' 'restart yuvj420p'; do
+    read -r fixture pix <<< "$spec"
+    input="$reference/$fixture.jpg"
+    name="$out/$fixture"
+    if [[ "$fixture" == 422v || "$fixture" == restart ]]; then
+        input="$extended/$fixture.jpg"
+    else
+        "$probe" --setup "$input" "$name.setup"
+        python3 - "$reference/$fixture.drm.log" "$name.setup" <<'PY'
+from pathlib import Path
+import sys
+
+trace, setup = map(Path, sys.argv[1:])
+lines = trace.read_text().splitlines()
+line, = (line for line in lines if "config.before" in line and "size=4096" in line and "method=0x708 " in line)
+if bytes.fromhex(line.split(" data ")[1]) != setup.read_bytes():
+    raise SystemExit("generated decoder setup differs from vendor capture")
+PY
+    fi
+    run_traced "$name" "$probe" "$node" "$input" "$name.yuv"
+    test "$("$tools/count-engine-submits" 0xc0 "$name.drm.log")" -eq 1
+    "$decoder" -nostdin -v error -xerror -threads 1 -c:v mjpeg -i "$input" -pix_fmt "$pix" -f rawvideo "$name.software"
+    python3 - "$name.yuv" "$name.software" <<'PY'
+from pathlib import Path
+import sys
+
+direct, software = (Path(p).read_bytes() for p in sys.argv[1:])
+if not direct or len(direct) != len(software):
+    raise SystemExit("NVJPG decoded plane extent differs from software")
+errors = [abs(a - b) for a, b in zip(direct, software)]
+if max(errors) > 1:
+    raise SystemExit(f"JPEG decode differs by up to {max(errors)} code values")
+print(f"{Path(sys.argv[1]).stem}: max error {max(errors)}, MAE {sum(errors) / len(errors):.5f}")
+PY
+    sha256sum "$input" "$name.yuv" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
+done
+
+python3 - "$reference/420.jpg" "$out/abbreviated.jpg" <<'PY'
+from pathlib import Path
+import sys
+
+source, output = map(Path, sys.argv[1:])
+jpeg = source.read_bytes()
+result = bytearray(jpeg[:2])
+pos = 2
+while jpeg[pos] == 0xff:
+    marker = jpeg[pos + 1]
+    length = int.from_bytes(jpeg[pos + 2:pos + 4], "big")
+    if marker == 0xda:
+        result.extend(jpeg[pos:])
+        output.write_bytes(result)
+        break
+    if marker not in (0xc4, 0xdb):
+        result.extend(jpeg[pos:pos + 2 + length])
+    pos += 2 + length
+else:
+    raise SystemExit("missing SOS in JPEG fixture")
+PY
+if "$probe" --setup "$out/abbreviated.jpg" "$out/abbreviated.setup"; then
+    printf 'accepted a standalone JPEG missing its quantization tables\n' >&2
+    exit 1
+fi
+run_traced "$out/sequence" "$probe" --sequence "$node" "$out/sequence.yuv" "$reference/420.jpg" "$out/abbreviated.jpg"
+test "$("$tools/count-engine-submits" 0xc0 "$out/sequence.drm.log")" -eq 2
+cat "$out/420.yuv" "$out/420.yuv" | cmp "$out/sequence.yuv" -
+printf 'MJPEG abbreviated frame reused the preceding quantization and Huffman tables\n'

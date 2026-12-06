@@ -61,6 +61,15 @@ Leave `TEGRA_DRM_VP9_SEGMENTS` unset for this fixed keyframe comparison.
 
 Decode acceptance checks include actual pixel depth, frame count, expected output extent/range, sample checksums or accepted differences, and correct presentation order after seeks and changes. For an unsupported profile or a midstream failure, verify a deterministic error and successful playback through the general fallback where applicable.
 
+Use `tools/check-nvjpg-decode` with the SDK decoder captures and
+extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical
+4:2:2, 4:4:4, grayscale, restart markers on a cropped picture, and
+table reuse in a two-picture sequence. Native planes may differ from
+software JPEG IDCT by at most one code value on these fixtures.
+Require one completed NVJPG job per coded picture and reject
+unqualified MCU layouts before submission. VA negotiation and
+application decode are separate gates.
+
 The VP9 VA gate builds with `-DTEGRA_EXPERIMENTAL_VP9=ON`.
 Run `tools/check-vaapi-vp9-config.py` against both builds, then
 `tools/check-vaapi-vp9` on isolated complete-frame IVF fixtures

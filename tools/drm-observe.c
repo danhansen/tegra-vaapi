@@ -464,14 +464,16 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
         }
         break;
     case 0xc0:
-        if (nvjpg_capture && codec == 2) {
+        if (nvjpg_capture && (codec == 1 || codec == 2)) {
             if (method == 0x708)
                 record_mapping_payload(id, fd, context, method, reloc, "config.before", 4096, 1);
             else if (method == 0x70c)
                 select_after(fd, context, method, reloc, &status->status, 0, 128, 1);
             else if (method == 0x710) {
-                record_mapping_payload(id, fd, context, method, reloc, "jpeg.packet.before", 1024, 1);
-                select_after(fd, context, method, reloc, &status->jpeg_packet, 0, 32768, 1);
+                record_mapping_payload(id, fd, context, method, reloc, "jpeg.packet.before",
+                                       codec == 1 ? 32768 : 1024, 1);
+                if (codec == 2)
+                    select_after(fd, context, method, reloc, &status->jpeg_packet, 0, 32768, 1);
             }
         }
         break;
