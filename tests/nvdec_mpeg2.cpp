@@ -173,7 +173,12 @@ int main()
         auto field = packet;
         field[3] = std::byte{0x0c};
         rejects<std::invalid_argument>([&] { decoder.decode(picture, field); });
+        picture.type = 4;
+        auto bi_packet = packet;
+        bi_packet[4] = std::byte{0xe0};
+        const auto bi = decoder.decode(picture, bi_packet);
         picture.type = 2;
+        rejects<std::invalid_argument>([&] { decoder.decode(picture, packet, &bi); });
         decoder.decode(picture, packet, &key);
 
         picture.profile = Vc1Profile::main;

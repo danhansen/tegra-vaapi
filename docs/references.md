@@ -1757,3 +1757,29 @@ is set. The firmware passed the independent oracle while matching
 NVIDIA on both real-motion sequences.
 
 [VC-1 picture syntax and range-reduction rules](https://pub.smpte.org/doc/st421/20060224-pub/st0421-2006.pdf#page=140) · [Published Tegra VC-1 decode reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328560.html) · [FATE VC-1 fixtures](https://fate-suite.ffmpeg.org/vc1/)
+
+
+### VC-1 BI pictures and fields through VA-API
+
+`vc1-bi-hQ42B9c9/` retains the first hardware trials, vendor
+Main reference, reproducible fixtures, and acceptance output.
+The fixture generator reuses an existing intra payload while
+changing the picture type and the syntax specific to BI.
+The SA10143 variants replace its first B/B pair with B/BI,
+BI/B, or BI/BI. Their neighboring interlaced anchors are
+unchanged. Each fixture drains 30 identical NV12 pictures
+through native FFmpeg and the VA driver. The Main clip retains
+the normal decoder differences on the seven original B frames.
+It matches the R36.5.2 NVIDIA OMX output byte for byte.
+
+| Fixture | Reference | NVDEC jobs | Exact output pictures |
+|---|---|---:|---:|
+| SA00040 with progressive BI | native FFmpeg | 16 | 16 |
+| SMM0005 with progressive BI | NVIDIA OMX | 24 | 24 |
+| SA10143 with B/BI | native FFmpeg | 60 | 30 |
+| SA10143 with BI/B | native FFmpeg | 60 | 30 |
+| SA10143 with BI/BI | native FFmpeg | 60 | 30 |
+
+The host test also decodes a BI after an I, rejects it as
+a P-picture reference, then decodes successfully using the I.
+[VC-1 specification](https://pub.smpte.org/doc/st421/20060224-pub/st0421-2006.pdf) · [FATE conformance sources](https://fate-suite.ffmpeg.org/vc1/)

@@ -9,6 +9,12 @@ namespace tegra::va {
 
 enum class Vc1Field { none, first, second };
 
+constexpr unsigned vc1_field_type(unsigned pair, bool first)
+{
+    const auto field_bit = (pair >> (first ? 1 : 0)) & 1;
+    return (pair >= 4 ? 3 : 1) + field_bit;
+}
+
 struct Vc1DecodeData {
     Vc1Picture picture;
     std::vector<std::byte> stream;

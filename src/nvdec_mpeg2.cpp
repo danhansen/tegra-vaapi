@@ -306,11 +306,12 @@ Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, cons
         throw std::logic_error("MPEG decoder has an unresolved submission");
 
     const bool intra = type == 1, bidirectional = type == 3;
+    const bool bi = is_vc1_version(version) && type == 4;
     const bool is_mpeg4 = version == MpegVersion::mpeg4;
     const bool changes_sequence = !work_ || work_->width != layout.width || work_->height != layout.height ||
         work_->version != version;
-    if ((!intra && (needs_intra_ || changes_sequence || !references[0])) ||
-        bidirectional != (references[1] != nullptr))
+    if ((!intra && !bi && (needs_intra_ || changes_sequence || !references[0])) ||
+        (bi && references[0]) || bidirectional != (references[1] != nullptr))
         throw std::invalid_argument("MPEG picture does not have the required anchors");
     std::array<std::shared_ptr<const Mpeg2Backing>, 2> anchors;
     std::vector<BackingAccess::Reservation> uses;
@@ -438,8 +439,8 @@ Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, cons
                                  " error=" + std::to_string(report.error) +
                                  " slice_error=" + std::to_string(report.slice_error));
     }
-    needs_intra_ = false;
-    return {std::move(pending_), layout, !bidirectional};
+    needs_intra_ = bi && (needs_intra_ || changes_sequence);
+    return {std::move(pending_), layout, !bidirectional && !bi};
 }
 
 } // namespace tegra

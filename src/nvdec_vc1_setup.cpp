@@ -49,7 +49,7 @@ Mpeg2FirmwareSetup vc1_picture_setup(const Vc1Picture &p, const Mpeg2SliceStream
 {
     constexpr unsigned picture_scratch_bytes = 0x400;
     const bool advanced = p.profile == Vc1Profile::advanced;
-    if (!vc1_extent(p.width, p.height) || p.type < 1 || p.type > 3 || p.dquant > 2 || p.quantizer > 3 || p.max_b_frames > 7 ||
+    if (!vc1_extent(p.width, p.height) || p.type < 1 || p.type > 4 || p.dquant > 2 || p.quantizer > 3 || p.max_b_frames > 7 ||
         ((p.luma_range || p.chroma_range) && !advanced) ||
         (p.range_reduction && p.profile != Vc1Profile::main) || (p.reduced_range && !p.range_reduction) ||
         p.luma_range.value_or(0) > 7 || p.chroma_range.value_or(0) > 7 ||

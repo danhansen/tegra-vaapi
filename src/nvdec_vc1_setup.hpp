@@ -13,7 +13,7 @@ enum class Vc1Profile : unsigned { simple = 0, main = 1, advanced = 3 };
 struct Vc1Picture {
     Vc1Profile profile = Vc1Profile::advanced;
     unsigned width = 0, height = 0;
-    unsigned type = 0; // 1 = I, 2 = P or skipped P, 3 = B.
+    unsigned type = 0; // 1 = I, 2 = P or skipped P, 3 = B, 4 = BI.
     unsigned dquant = 0, quantizer = 0, max_b_frames = 0;
     bool multires = false, syncmarker = false;
     bool postproc = false, pulldown = false, tfcntr = false, finterp = false, psf = false;

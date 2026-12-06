@@ -144,6 +144,14 @@ one VIC readback per display frame and two NVDEC jobs per paired
 field. The chroma-only fixture must retain exact unscaled luma
 through all inter-predicted pictures.
 
+Run `tools/check-vaapi-vc1-bi` for the verified disposable
+intra pictures. The fixture generator reuses intra data to
+produce one progressive Advanced BI, one WMV3 Main BI
+and three field-pair variants. Require exact native software
+for Advanced, exact NVIDIA OMX for Main, and no extra output
+or loss of presentation order. The host transport test must
+reject supplying the decoded BI picture as a later P anchor.
+
 Use `tools/check-vaapi-hevc-base-view` with the two-layer 1280×720
 MV-HEVC Annex B fixture. Keep the views distinct in the native
 software oracle. Require the base view to reach a blocked gather,

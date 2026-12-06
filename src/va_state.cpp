@@ -757,8 +757,6 @@ VAStatus Display::enqueue_vc1(Picture &picture, Vc1DecodeData data)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     if (data.field == Vc1Field::none) {
         picture.field.reset();
-        if (data.picture.type != 1 && data.references[0] == VA_INVALID_SURFACE)
-            return VA_STATUS_ERROR_INVALID_SURFACE;
         return enqueue_referenced(picture, std::move(data));
     }
     if (data.field == Vc1Field::first)
@@ -769,9 +767,9 @@ VAStatus Display::enqueue_vc1(Picture &picture, Vc1DecodeData data)
         first->picture.luma_range != data.picture.luma_range || first->picture.chroma_range != data.picture.chroma_range)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     const auto pair_type = (std::to_integer<unsigned>(first->stream[4]) >> 3) & 7;
-    const auto first_type = pair_type >= 4 ? 3 : 1 + (pair_type >> 1);
-    const auto second_type = pair_type >= 4 ? 3 : 1 + (pair_type & 1);
-    if (pair_type > 4 || first->picture.type != first_type || data.picture.type != second_type)
+    const auto first_type = vc1_field_type(pair_type, true);
+    const auto second_type = vc1_field_type(pair_type, false);
+    if (first->picture.type != first_type || data.picture.type != second_type)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (first_type == second_type) {
         if (picture.retained.size() != pending->references.size() ||
@@ -786,7 +784,14 @@ VAStatus Display::enqueue_vc1(Picture &picture, Vc1DecodeData data)
     }
     auto pair = std::move(*first);
     pair.second_field = std::move(data.stream);
-    picture.retained = std::move(pending->references);
+    // BI is intra-coded but disposable. When paired with B, the B field
+    // supplies the prediction anchors even if it was submitted second.
+    if (first_type == 4 && second_type == 3) {
+        pair.picture.type = second_type;
+        pair.references = data.references;
+    } else {
+        picture.retained = std::move(pending->references);
+    }
     picture.field.reset();
     return enqueue_referenced(picture, std::move(pair));
 }
@@ -807,7 +812,8 @@ TiledSurface Display::decode(const Decode &job)
         auto &session = *job.session;
         const bool intra = mpeg2 ? mpeg2->picture.type == 1 :
             mpeg4 ? mpeg4->picture.type == 0 : vc1->picture.type == 1;
-        if (session.failed && !intra)
+        const bool bi = vc1 && vc1->picture.type == 4;
+        if (session.failed && !intra && !bi)
             throw std::invalid_argument("VA MPEG session requires an intra picture after failure");
         const auto &references = mpeg2 ? mpeg2->references : mpeg4 ? mpeg4->references : vc1->references;
         std::array<const Mpeg2Decoded *, 2> anchors{};
@@ -839,7 +845,8 @@ TiledSurface Display::decode(const Decode &job)
             return session.mpeg2->decode(mpeg2->picture, mpeg2->stream, anchors[0], anchors[1]);
         };
         auto output = std::make_shared<Mpeg2Decoded>(decode_picture());
-        session.failed = false;
+        if (!bi)
+            session.failed = false;
         return {nullptr, output->layout, nullptr, nullptr, nullptr, std::move(output)};
     }
     if (const auto *vp8 = std::get_if<Vp8DecodeData>(&job.data)) {

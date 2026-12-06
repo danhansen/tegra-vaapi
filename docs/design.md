@@ -496,8 +496,15 @@ range. It converts a reference when the current picture and
 anchor use different ranges. Only a range-reduced picture
 needs separate display planes. The display transform expands
 both components by a factor of two around 128 while the
-original reference stays resident. BI field pairs have separate
-qualification requirements.
+original reference stays resident.
+
+BI pictures are intra coded and disposable. They carry no
+prediction references of their own and cannot become anchors or
+reset the decoder after a failed reference picture. For
+field pictures, validate both VA field types against the
+compressed FPTYPE. A mixed B/BI pair keeps only the B field's
+two anchor generations. After both field jobs complete, publish
+the woven backing once and keep it out of the reference set.
 [VC-1 VA buffer interface](https://intel.github.io/libva/va_8h_source.html) · [NVIDIA VC-1 picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
 
 ## MPEG-4 Part 2 picture submission

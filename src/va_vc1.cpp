@@ -24,11 +24,7 @@ unsigned picture_type(const VAPictureParameterBufferVC1 &picture)
     if (picture.picture_fields.bits.frame_coding_mode == field_interlace) {
         // FPTYPE enumerates field pairs. FFmpeg uses the homogeneous pair
         // values for the type of each individually submitted field.
-        if (type < 4) {
-            const auto bit = picture.picture_fields.bits.is_first_field ? 1 : 0;
-            return 1 + ((type >> bit) & 1);
-        }
-        return 3;
+        return vc1_field_type(type, picture.picture_fields.bits.is_first_field);
     }
     return type == 4 ? 2 : type + 1;
 }
@@ -51,11 +47,13 @@ VAStatus Vc1Input::append(VABufferType type, unsigned element_size, const std::v
             f.frame_coding_mode > field_interlace || (f.frame_coding_mode && !s.interlace) ||
             (s.rangered && profile_ != Vc1Profile::main) || (p.range_reduction_frame && !s.rangered) ||
             (p.range_mapping_fields.value && profile_ != Vc1Profile::advanced) || p.picture_resolution_index ||
-            (field ? f.picture_type > 4 : (f.picture_type > 2 && f.picture_type != 4)) ||
+            (!field && f.picture_type > 4) ||
+            (profile_ == Vc1Profile::simple && picture_type(p) >= 3) ||
             p.inloop_decoded_picture != VA_INVALID_SURFACE)
             return invalid;
-        if ((picture_type(p) >= 2 && !is_second_p_field() && p.forward_reference_picture == VA_INVALID_SURFACE) ||
-            (picture_type(p) == 3 && p.backward_reference_picture == VA_INVALID_SURFACE))
+        const auto coded = picture_type(p);
+        if (((coded == 2 || coded == 3) && !is_second_p_field() && p.forward_reference_picture == VA_INVALID_SURFACE) ||
+            (coded == 3 && p.backward_reference_picture == VA_INVALID_SURFACE))
             return VA_STATUS_ERROR_INVALID_SURFACE;
         return VA_STATUS_SUCCESS;
     }
@@ -121,7 +119,7 @@ std::array<VASurfaceID, 2> Vc1Input::references() const
 {
     const auto &p = parameters_.value();
     const auto type = picture_type(p);
-    return {type >= 2 ? p.forward_reference_picture : VA_INVALID_SURFACE,
+    return {type == 2 || type == 3 ? p.forward_reference_picture : VA_INVALID_SURFACE,
             type == 3 ? p.backward_reference_picture : VA_INVALID_SURFACE};
 }
 
