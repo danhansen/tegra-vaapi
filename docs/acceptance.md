@@ -25,8 +25,8 @@ families** and all four listed encode families.
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Experimental, with P012 separately enabled | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Experimental | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
-| AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. The experimental build verifies Main and High CQP B pictures through cropped and full 4K, and High B pictures at 4K60 in CBR and VBR. Lossless 4:4:4 has a separate geometry and codec gate. |
-| HEVC encode | Default I/P, experimental B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
+| AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. Main and High CQP B pictures pass at cropped and full 4K. High also passes 4K60 CBR and VBR with B pictures. Lossless 4:4:4 has a separate geometry and codec gate. |
+| HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. The 4:4:4 profiles have separate lower-resolution CQP evidence. |
 | JPEG encode | Default | Baseline NV12 input, quality and packed-header checks, including MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. CBR and VBR through 4K30 pass in builds linked with libvpx RTC. |
 
@@ -42,8 +42,8 @@ Use the `tegra-va-capabilities` tool with `--check-bounds` under
 the formats and context bounds through stock libva, creates
 contexts at both reported endpoints, and checks rejection above
 each maximum. Require zero engine submits. The snapshot records
-23 profile/entrypoint pairs by default and 30 with all five
-experimental flags enabled. Both builds expose ten encode pairs
+23 profile/entrypoint pairs by default and 30 with the five
+optional decode flags enabled. Both builds expose ten encode pairs
 and one VPP pair.
 
 The family witnesses establish functional coverage at the cited
@@ -668,6 +668,16 @@ The size cycle should allocate once for 4K and once for 8K.
 | VP8/VP9 and JPEG | Exercise each availability claim from the board inventory, with an explicit VP9 encode test and confirmed engine class for JPEG. For JPEG cover chroma and quality controls and verify frame-to-frame table behavior for MJPEG output where available. |
 | AV1 and remaining formats | Verify capability response and application fallback on unsupported combinations. Do not infer encode support from working decode. |
 
+Run `tools/check-vaapi-forced-idr` against the clean default build.
+Force mid-GOP IDRs at display frames 7 and 19 with a scheduled GOP
+length of 36. Verify actual IDR NALs at each requested boundary and
+compare independent decode from each IDR against the corresponding
+continuous output. Exercise AVC Baseline, Main and High and HEVC
+Main and Main10 with the applicable I/P and B-picture settings. The
+range cases check the H.264 elementary stream for full and limited
+range and the BT.709 matrix, then compare all decoded samples with
+the original four-frame test patterns.
+
 Use `tools/check-nvenc-h264-baseline` for Constrained Baseline.
 Compare the direct readback with software decode and confirm
 stock VA I/P encoding at 320×240 and cropped 854×480. Check
@@ -682,8 +692,7 @@ from its IDR and compare its eight pictures. Use
 `tools/check-nvenc-h264-b-capture.py` with `--reset-me-at-idr`
 to verify the picture setup and reference bindings.
 
-For the VA path, build with `-DTEGRA_EXPERIMENTAL_H264_B=ON`.
-Run stock `h264_vaapi` on the same 16 pictures with `-profile:v main
+With B-picture encoding enabled in the default build, run stock `h264_vaapi` on the same 16 pictures with `-profile:v main
 -level:v 2.1 -rc_mode CQP -qp 25 -g 8 -refs 1 -b_depth 1`.
 Use `-bf 1` and `-bf 2` and require six and eight B slices.
 Pass `--poc-step 1 --reset-me-at-idr` to the trace checker.
@@ -726,8 +735,7 @@ explicit negative and positive references, disposable B NAL
 units, the moving input marker, byte-exact display-order
 reconstruction, and independent playback from the second IDR.
 
-For HEVC B pictures through VA-API, build with
-`-DTEGRA_EXPERIMENTAL_HEVC_B=ON` and run the existing
+For HEVC B pictures through the default VA-API build, run
 `tools/check-vaapi-hevc-encode` with `--b1` and `--b2`.
 Require both Main and Main10 to encode and decode 16 pictures
 in display order, including six and eight disposable B slices.
@@ -828,8 +836,12 @@ including across IDRs. Separately run `va-hevc-encode-xavier` with
 `--rate-reset` for both bit depths under the fenced RC observer and
 compare the coded reconstruction with software decode. Pass the trace
 to `tools/check-hevc-rate-trace.py --reset` to verify changed settings,
-unchanged settings, and explicit resets within a GOP. HEVC stream HRD
-signaling needs separate qualification.
+unchanged settings, and explicit resets within a GOP. For stream HRD signaling, compare NVIDIA VPS, SPS and SEI evidence
+before treating it as a hardware parity requirement. The retained
+4K60 Main and Main10 CBR/VBR SDK clips have no VUI or buffering and
+picture timing SEI. The direct driver's SPS timing has a separate
+check above. HEVC HRD delivery for a client that explicitly needs
+it remains unqualified.
 
 At 3840×2160, run `tools/check-nvenc-hevc-ip` for both bit depths.
 Require independent software decode of both GOPs and the isolated

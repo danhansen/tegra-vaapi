@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG FFPROBE DRM_OBSERVER AVC_FIXTURE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+ffprobe=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+input=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS TEGRA_DRM_FAIL_FIRST_GEM
+{
+    uname -r
+    "$ffmpeg" -version
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$ffprobe" "$observer" "$input"
+} > "$out/manifest.txt"
+
+guarded_encode() {
+    local name=$1 ext=$2 frames=$3 cursor code=0
+    shift 3
+    if timeout -k 2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
+        python3 "$tools/block-tegra-submits.py" "$@" "$name.guard.$ext" > "$name.guard.log" 2>&1; then
+        printf 'guarded encode unexpectedly succeeded\n' >&2
+        exit 1
+    fi
+    grep -q 'blocked=1' "$name.guard.drm"
+    test "$(bash "$tools/count-engine-submits" 0x5d "$name.guard.drm")" -eq 0
+    test "$(bash "$tools/count-engine-submits" 0x21 "$name.guard.drm")" -eq 0
+
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm" \
+        "$@" "$name.$ext" > "$name.log" 2>&1 || code=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$name.kernel.log"
+    if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then exit 1; fi
+    if [[ $code != 0 ]]; then cat "$name.log" >&2; exit "$code"; fi
+    test "$(bash "$tools/count-engine-submits" 0x21 "$name.drm")" -eq "$frames"
+}
+
+for spec in 'h264 constrained_baseline nv12 0' 'h264 main nv12 0' 'h264 main nv12 2' 'h264 high nv12 2' \
+            'hevc main nv12 0' 'hevc main nv12 2' 'hevc main10 p010le 0' 'hevc main10 p010le 2'; do
+    read -r codec profile format depth <<< "$spec"
+    name="$out/$codec-$profile-b$depth"
+    options=()
+    if [[ $depth != 0 ]]; then options=(-b_depth 1); fi
+    cmd=("$ffmpeg" -nostdin -hide_banner -xerror -v error -init_hw_device "vaapi=va:$node" -filter_hw_device va
+        -threads 1 -c:v h264 -i "$input" -an -vf "scale=320:240,format=$format,hwupload"
+        -c:v "${codec}_vaapi" -profile:v "$profile" -level:v 2.1 -g 36 -refs 1 -bf "$depth" "${options[@]}"
+        -rc_mode CQP -qp 25 -force_key_frames 'expr:eq(n,7)+eq(n,19)' -frames:v 24 -f mp4)
+    guarded_encode "$name" mp4 24 "${cmd[@]}"
+
+    "$ffprobe" -v error -select_streams v:0 -show_entries stream=width,height,profile:frame=key_frame,pict_type \
+        -of json "$name.mp4" > "$name.frames.json"
+    "$ffmpeg" -nostdin -v error -xerror -i "$name.mp4" -map 0:v:0 -c:v copy \
+        -bsf:v "${codec}_mp4toannexb" -f "$codec" "$name.$codec"
+    python3 - "$ffmpeg" "$name" "$codec" "$depth" "$profile" "$format" <<'PY'
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ffmpeg, name, codec, depth, profile, pixel_format = sys.argv[1:]
+metadata = json.loads(Path(name + '.frames.json').read_text())
+expected_profile = {'constrained_baseline': 'Constrained Baseline', 'main': 'Main',
+                    'high': 'High', 'main10': 'Main 10'}[profile]
+assert metadata['streams'] == [{'profile': expected_profile, 'width': 320, 'height': 240}], metadata['streams']
+frames = metadata['frames']
+starts = [0, 7, 19]
+assert len(frames) == 24
+assert [i for i, frame in enumerate(frames) if frame['key_frame']] == starts
+assert any(frame['pict_type'] == 'B' for frame in frames) == bool(int(depth))
+
+packet = Path(f'{name}.{codec}').read_bytes()
+ids = []
+prefix = 0
+vcl = 0
+nals = list(re.finditer(rb'\x00\x00(?:\x00)?\x01', packet))
+for index, nal in enumerate(nals):
+    byte = packet[nal.end()]
+    kind = byte & 31 if codec == 'h264' else byte >> 1 & 63
+    is_vcl = 1 <= kind <= 5 if codec == 'h264' else kind < 32
+    if kind in ((5,) if codec == 'h264' else (19, 20)):
+        ids.append(nals[prefix].start())
+    if is_vcl:
+        vcl += 1
+        prefix = index + 1
+assert len(ids) == len(starts) and ids[0] == 0 and vcl == 24, (ids, vcl)
+
+
+def decode(path):
+    text = subprocess.check_output([ffmpeg, '-nostdin', '-v', 'error', '-xerror', '-err_detect', 'explode',
+                                   '-threads', '1', '-c:v', codec, '-i', path, '-an', '-pix_fmt', pixel_format,
+                                   '-fps_mode', 'passthrough', '-f', 'framemd5', '-'], text=True, timeout=30)
+    return [line.split(',')[-1].strip() for line in text.splitlines() if not line.startswith('#')]
+
+
+whole = decode(name + '.mp4')
+assert len(whole) == 24
+for index, (start, end) in enumerate(zip(starts, starts[1:] + [24], strict=True)):
+    gop = Path(f'{name}.gop-{start}.{codec}')
+    boundary = (ids + [len(packet)])[index + 1]
+    gop.write_bytes(packet[ids[index]:boundary])
+    assert decode(gop) == whole[start:end], f'{gop}: independent decode diverged at the IDR'
+print(f'{codec} {profile} bf={depth}: IDRs at {starts}, each GOP decodes independently')
+PY
+done
+
+python3 - "$out" <<'PY_IN'
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+for name, levels in (('pc', (0, 32, 224, 255)), ('tv', (16, 43, 208, 235))):
+    luma = b''.join(bytes([level]) * 80 for level in levels) * 240
+    chroma = bytes([128]) * (320 * 240 // 2)
+    (out / f'range-{name}.nv12').write_bytes((luma + chroma) * 4)
+PY_IN
+for range in pc tv; do
+    name="$out/range-$range"
+    guarded_encode "$name" h264 4 "$ffmpeg" -nostdin -hide_banner -v error -xerror \
+        -init_hw_device "vaapi=va:$node" -filter_hw_device va -f rawvideo -video_size 320x240 \
+        -pixel_format nv12 -framerate 24 -color_range "$range" -colorspace bt709 -i "$name.nv12" -an \
+        -vf "scale=in_range=$range:out_range=$range:out_color_matrix=bt709,format=nv12,hwupload" \
+        -c:v h264_vaapi -profile:v main -level:v 2.1 -g 4 -refs 1 -bf 0 -rc_mode CQP -qp 22 \
+        -color_range "$range" -f h264
+    "$ffprobe" -v error -select_streams v:0 -show_entries stream=color_range,color_space -of json \
+        "$name.h264" > "$name.color.json"
+    python3 - "$name.color.json" "$range" <<'PY_COLOR'
+import json
+import sys
+from pathlib import Path
+stream, = json.loads(Path(sys.argv[1]).read_text())['streams']
+assert stream == {'color_range': sys.argv[2], 'color_space': 'bt709'}, stream
+PY_COLOR
+    "$ffmpeg" -nostdin -v error -xerror -c:v h264 -i "$name.h264" -an -f rawvideo "$name.yuv"
+    # Neutral chroma has identical bytes in planar and NV12 storage.
+    cmp "$name.nv12" "$name.yuv"
+    printf 'H.264 %s range and BT.709 matrix preserved, four decoded frames match exactly\n' "$range"
+done

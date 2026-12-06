@@ -3228,3 +3228,27 @@ sample. The rendition workers each submit 336 NVDEC, 672 VIC and
 336 NVENC jobs. The submitted work overlaps for 6.18 seconds, and
 the first complete media bytes arrive in 3.41 and 3.46 seconds.
 The kernel log reports no new media faults.
+
+### Forced AVC and HEVC IDRs in the default build
+
+`forced-idr-20261206/default-matrix/` records guarded and live stock
+FFmpeg runs against the clean ARM64 build in `default-bin/`. B-picture
+encoding is enabled by default for the qualified AVC Main/High and
+HEVC Main/Main10 modes. All eight 24-frame cases emit IDRs at
+presentation indices 0, 7 and 19, with independently decodable GOPs.
+The decoded hashes from each GOP match the same frames from the
+complete MP4. The H.264 range controls preserve the BT.709 matrix,
+full or limited range signalling and exact sample values in their
+four-frame inputs. All 22 host tests and the guarded capability
+bounds check pass. `forced-idr-20261206/default-govod/` also passes
+HLS seeks and EOF and a complete 336-frame progressive response
+with the same default driver. The live kernel logs show no media
+faults.
+
+`forced-idr-20261206/headers/` retains `trace_headers` output from
+four archived, 16-picture 4K60 Xavier SDK samples for HEVC Main and
+Main10 in CBR and VBR. Each stream has one VPS, SPS and PPS. The VPS
+and SPS omit timing information, and there are no SEI NAL units.
+Those samples establish a vendor reference with rate control and no
+explicit stream HRD model. The new driver's existing VUI timing and
+rate-control checks cover a separate requirement.
