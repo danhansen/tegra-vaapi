@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# -lt 6 || $# -gt 7 || ( $6 != dry && $6 != live ) ||
-      ( $# == 7 && ! $7 =~ ^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$ ) ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER CAPTURE_DIR NEW_DISK_OUTPUT_DIR dry|live [VISIBLE_SIZE]\n' "$0" >&2
+      ( $# == 7 && $7 != --field-pictures && ! $7 =~ ^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$ ) ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER CAPTURE_DIR NEW_DISK_OUTPUT_DIR dry|live [VISIBLE_SIZE|--field-pictures]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -12,11 +12,19 @@ capture=$(realpath -- "$4")
 out=$(realpath -m -- "$5")
 mode=$6
 size=${7:-320x240}
-width=${size%x*}
-height=${size#*x}
+extension=mkv
+pictures=12
+pixel_options=()
 dry_fixtures=(progressive interlaced)
 live_fixtures=(progressive progressive-custom interlaced)
-if [[ $# == 7 ]]; then
+if [[ $size == --field-pictures ]]; then
+    size=320x256
+    extension=m2v
+    pictures=24
+    pixel_options=(--field-pictures)
+    dry_fixtures=(top/field bottom/field)
+    live_fixtures=(top/field bottom/field)
+elif [[ $# == 7 ]]; then
     live_fixtures=()
     for fixture in progressive interlaced; do
         if [[ -f $capture/$fixture.mkv ]]; then
@@ -29,6 +37,8 @@ if [[ $# == 7 ]]; then
     fi
     dry_fixtures=("${live_fixtures[@]}")
 fi
+width=${size%x*}
+height=${size#*x}
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 mkdir -m 700 -- "$out" "$out/tmp"
@@ -37,18 +47,21 @@ unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
 {
     uname -r
     "$ffmpeg" -version
-    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$capture"/*.mkv
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer"
+    for fixture in "${live_fixtures[@]}"; do
+        sha256sum "$capture/$fixture.$extension"
+    done
 } > "$out/manifest.txt"
 
 decode=( "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -hwaccel vaapi -hwaccel_device "$node"
          -hwaccel_output_format vaapi -threads 1 -c:v mpeg2video )
 if [[ $mode == dry ]]; then
     for fixture in "${dry_fixtures[@]}"; do
-        stem="$out/$fixture"
+        stem="$out/${fixture%%/*}"
         if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
             env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" TEGRA_DRM_BUFFERS=1 \
             TEGRA_DRM_MPEG2_SETUP=1 TEGRA_DRM_BLOCK_SUBMIT=1 LIBVA_TRACE="$stem.va" \
-            "${decode[@]}" -i "$capture/$fixture.mkv" -an -frames:v 1 -vf hwdownload,format=nv12 -f null - \
+            "${decode[@]}" -i "$capture/$fixture.$extension" -an -frames:v 1 -vf hwdownload,format=nv12 -f null - \
             > "$stem.log" 2>&1; then
             printf '%s unexpectedly completed a guarded VA decode\n' "$fixture" >&2
             exit 1
@@ -62,23 +75,23 @@ if [[ $mode == dry ]]; then
 fi
 
 for fixture in "${live_fixtures[@]}"; do
-    stem="$out/$fixture"
+    stem="$out/${fixture%%/*}"
     timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" \
-        "${decode[@]}" -i "$capture/$fixture.mkv" -an -vf hwdownload,format=nv12 \
+        "${decode[@]}" -i "$capture/$fixture.$extension" -an -vf hwdownload,format=nv12 \
         -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$stem.nv12" > "$stem.log" 2>&1
     test "$(stat -c %s "$stem.nv12")" -eq "$((width * height * 3 / 2 * 12))"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$pictures"
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 12
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
-             awk '{sum += $1} END {print sum}')" -eq 12
+             awk '{sum += $1} END {print sum}')" -eq "$pictures"
     if [[ $# == 6 && $fixture != interlaced ]]; then
         cmp "$stem.nv12" "$capture/$fixture.hardware"
         sha256sum "$capture/$fixture.hardware" >> "$out/manifest.txt"
         printf '%s: 12 MPEG-2 VA pictures matched the vendor in display order\n' "$fixture"
     else
-        python3 -I -B "$tools/check-mpeg2-pixels.py" "$stem.nv12" "$capture/$fixture.software" "$size" \
+        python3 -I -B "$tools/check-mpeg2-pixels.py" "$stem.nv12" "$capture/$fixture.software" "$size" "${pixel_options[@]}" \
             > "$stem.pixels.json"
-        printf '%s at %s: 12 MPEG-2 VA pictures passed the software pixel comparison\n' "$fixture" "$size"
+        printf '%s at %s: 12 MPEG-2 VA pictures passed the software pixel comparison\n' "${fixture%%/*}" "$size"
     fi
     sha256sum "$stem.nv12" "$capture/$fixture.software" "$stem.drm.log" >> "$out/manifest.txt"
 done

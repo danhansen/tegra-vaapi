@@ -125,12 +125,25 @@ int main()
     CHECK(config[0x58] == byte{3} && config[0x5b] == byte{0});
     CHECK(config[0x74] == byte{0} && config[0x8c] == byte{0});
 
-    for (auto structure : {1U, 2U}) {
-        auto unsupported = Mpeg2Input{};
-        flags.picture_structure = structure;
-        CHECK(unsupported.append(VAPictureParameterBufferType, sizeof(picture), serialize(&picture)) ==
-              VA_STATUS_ERROR_INVALID_PARAMETER);
-    }
+    flags.picture_structure = 1;
+    flags.is_first_field = 1;
+    auto first_field = setup();
+    slices[0].slice_vertical_position = 7;
+    auto final_slice = payload;
+    final_slice[4] = byte{8};
+    final_slice.insert(final_slice.begin() + 7, {byte{0}, byte{0}, byte{1}, byte{0xb7}});
+    slices[0].slice_data_size = 10;
+    CHECK(first_field.append(VASliceParameterBufferType, sizeof(slices[0]), serialize(slices.data())) ==
+          VA_STATUS_SUCCESS);
+    CHECK(first_field.append(VASliceDataBufferType, 1, final_slice) == VA_STATUS_SUCCESS);
+    const auto field = first_field.finish(320, 240);
+    CHECK(field.picture.structure == tegra::Mpeg2Structure::top && field.first_field);
+    CHECK(field.stream.bytes.size() == 6 + tegra::mpeg2_eos_bytes);
+
+    auto unsupported = Mpeg2Input{};
+    flags.frame_pred_frame_dct = 1;
+    CHECK(unsupported.append(VAPictureParameterBufferType, sizeof(picture), serialize(&picture)) ==
+          VA_STATUS_ERROR_INVALID_PARAMETER);
     auto missing = Mpeg2Input{};
     flags.picture_structure = 3;
     picture.backward_reference_picture = VA_INVALID_SURFACE;

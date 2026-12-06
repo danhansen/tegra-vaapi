@@ -56,11 +56,13 @@ VAStatus Mpeg2Input::append(VABufferType type, unsigned element_size, const std:
             return result;
         const auto &p = *parameters_;
         const auto &f = p.picture_coding_extension.bits;
+        const bool field = f.picture_structure != 3;
         if (p.picture_coding_type < 1 || p.picture_coding_type > 3 || p.f_code < 0 || p.f_code > 0xffff ||
             !NvdecMpeg2::supports_extent(p.horizontal_size, p.vertical_size) ||
-            f.picture_structure != 3)
+            !f.picture_structure || (field && (f.progressive_frame || f.frame_pred_frame_dct)))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
-        if ((p.picture_coding_type >= 2 && p.forward_reference_picture == VA_INVALID_SURFACE) ||
+        if ((p.picture_coding_type >= 2 && p.forward_reference_picture == VA_INVALID_SURFACE &&
+             !is_second_p_field()) ||
             (p.picture_coding_type == 3 && p.backward_reference_picture == VA_INVALID_SURFACE))
             return VA_STATUS_ERROR_INVALID_SURFACE;
         return VA_STATUS_SUCCESS;
@@ -68,10 +70,11 @@ VAStatus Mpeg2Input::append(VABufferType type, unsigned element_size, const std:
     case VAIQMatrixBufferType:
         return read_record(matrices_, element_size, bytes);
     case VASliceParameterBufferType: {
+        const bool field = parameters_ && parameters_->picture_coding_extension.bits.picture_structure != 3;
         if (!parameters_ || bytes.empty() || element_size != sizeof(VASliceParameterBufferMPEG2) ||
             bytes.size() % element_size ||
-            bytes.size() / element_size > NvdecMpeg2::max_slices(parameters_->horizontal_size, parameters_->vertical_size) -
-                slices_.size() - pending_.size())
+            bytes.size() / element_size > NvdecMpeg2::max_slices(parameters_->horizontal_size, parameters_->vertical_size) /
+                (field ? 2 : 1) - slices_.size() - pending_.size())
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         for (std::size_t offset = 0; offset < bytes.size(); offset += element_size) {
             pending_.emplace_back();
@@ -92,6 +95,8 @@ VAStatus Mpeg2Input::append_slice_data(const std::vector<std::byte> &bytes)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     const auto &p = *parameters_;
     const auto columns = (p.horizontal_size + 15U) / 16;
+    const auto rows = mpeg2_frame_slice_rows(p.vertical_size) /
+        (p.picture_coding_extension.bits.picture_structure == 3 ? 1 : 2);
     const auto limit = NvdecMpeg2::max_payload_bytes(p.horizontal_size, p.vertical_size);
     auto last_position = last_slice_position_;
     std::size_t batch_size = payload_size_, previous_end = 0;
@@ -103,7 +108,7 @@ VAStatus Mpeg2Input::append_slice_data(const std::vector<std::byte> &bytes)
             size > limit - batch_size ||
             slice.macroblock_offset < 38 || slice.macroblock_offset >= std::uint64_t(size) * 8 ||
             slice.slice_horizontal_position >= columns ||
-            slice.slice_vertical_position >= mpeg2_frame_slice_rows(p.vertical_size))
+            slice.slice_vertical_position >= rows)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
 
         const auto *data = bytes.data() + offset;
@@ -139,6 +144,13 @@ std::array<VASurfaceID, 2> Mpeg2Input::references() const
             p.picture_coding_type == 3 ? p.backward_reference_picture : VA_INVALID_SURFACE};
 }
 
+bool Mpeg2Input::is_second_p_field() const
+{
+    const auto &p = parameters_.value();
+    return p.picture_coding_type == 2 && p.picture_coding_extension.bits.picture_structure != 3 &&
+        !p.picture_coding_extension.bits.is_first_field;
+}
+
 Mpeg2DecodeData Mpeg2Input::finish(unsigned width, unsigned height) const
 {
     if (!parameters_ || !matrices_ || slices_.empty() || !pending_.empty())
@@ -156,6 +168,7 @@ Mpeg2DecodeData Mpeg2Input::finish(unsigned width, unsigned height) const
     picture.width = width;
     picture.height = height;
     picture.type = p.picture_coding_type;
+    picture.structure = static_cast<Mpeg2Structure>(f.picture_structure);
     picture.intra_dc_precision = f.intra_dc_precision;
     picture.frame_pred_frame_dct = f.frame_pred_frame_dct;
     picture.concealment_motion_vectors = f.concealment_motion_vectors;
@@ -180,7 +193,13 @@ Mpeg2DecodeData Mpeg2Input::finish(unsigned width, unsigned height) const
     views.reserve(slices_.size());
     for (const auto &slice : slices_)
         views.push_back({slice.data(), slice.size()});
-    return {picture, mpeg2_slice_stream(views), references()};
+    // FFmpeg can leave the sequence-end code attached to the last slice.
+    // The firmware packer supplies its own end records after all slices.
+    constexpr std::array end{std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0xb7}};
+    auto &last = views.back();
+    if (last.size >= 5 + end.size() && std::equal(end.begin(), end.end(), last.data + last.size - end.size()))
+        last.size -= end.size();
+    return {picture, mpeg2_slice_stream(views), references(), 0, bool(f.is_first_field), std::nullopt};
 }
 
 } // namespace tegra::va

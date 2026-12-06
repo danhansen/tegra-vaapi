@@ -133,9 +133,7 @@ live modes. Dry mode requires a blocked gather for progressive and
 interlaced frame pictures. Live mode requires twelve successful VA
 callbacks, NVDEC jobs and VIC readbacks per fixture. Compare progressive
 fixtures with the qualified vendor output and interlaced frame fixtures
-with independent software in display order. The host gate requires
-both top and bottom individual field pictures to be rejected before
-submission until field-pair decode is qualified.
+with independent software in display order.
 Use the optional visible size argument on the additional geometry
 captures. Exercise interlaced frame pictures with both field orders.
 Compare encoded bytes and mapping extents with the vendor trace and
@@ -153,8 +151,13 @@ comparisons. Each 12-frame fixture requires 24 fenced NVDEC jobs and 12
 VIC readbacks in display order. Exercise I/P, P/P and B/B pairs, and
 reject an incomplete pair or a duplicate parity. The direct gate bounds
 peak error at six code values and per-frame mean at 0.075 per plane for
-separate fields. VA acceptance additionally requires paired buffer and
-surface generations, including failure and cleanup between fields.
+separate fields. Run the guarded and live VA gates with
+`tools/check-vaapi-mpeg2 --field-pictures` as the final argument. Each
+fixture must have 24 successful EndPicture callbacks, 24 NVDEC jobs and
+12 VIC readbacks, and match the direct output byte for byte. The host
+worker test covers destination ownership after one field, publication
+after two fields, a failed second submission, parity rejection and
+cleanup on context destruction.
 
 Use `tools/capture-mpeg2-decode --mpeg1` with the capture script's
 required paths for the vendor MPEG-1 fixture. The direct probe uses

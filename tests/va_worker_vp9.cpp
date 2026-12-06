@@ -239,6 +239,100 @@ void check_poisoned_readback()
     CHECK(fake.empty());
 }
 
+Mpeg2DecodeData mpeg2_picture(Mpeg2Structure structure, unsigned type, bool first,
+                             VASurfaceID reference = VA_INVALID_SURFACE)
+{
+    const std::array slice{std::byte{0}, std::byte{0}, std::byte{1}, std::byte{1}, std::byte{0x22}};
+    Mpeg2Picture params;
+    params.width = width;
+    params.height = height;
+    params.structure = structure;
+    params.type = type;
+    params.frame_pred_frame_dct = structure == Mpeg2Structure::frame;
+    params.f_code.fill(15);
+    params.intra.fill(16);
+    params.non_intra.fill(16);
+    return {params, mpeg2_slice_stream({{slice.data(), slice.size()}}),
+            {reference, VA_INVALID_SURFACE}, 0, first, std::nullopt};
+}
+
+void check_mpeg2_field_lifetime()
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        auto context = std::make_shared<Picture>();
+        context->decode = std::make_shared<DecodeSession>(width, height);
+        const auto context_id = display.contexts.insert(context);
+        const auto pair = target(display), abandoned = target(display), failed = target(display);
+        const auto submit = [&](const Target &dest, Mpeg2DecodeData data) {
+            std::lock_guard lock(display.mutex);
+            context->destination = dest.surface;
+            context->destination_id = dest.id;
+            const auto result = display.enqueue_mpeg2(*context, std::move(data));
+            if (result != VA_STATUS_SUCCESS)
+                context->mpeg2_field.reset();
+            context->reset();
+            return result;
+        };
+
+        CHECK(submit(pair, mpeg2_picture(Mpeg2Structure::top, 1, true)) == VA_STATUS_SUCCESS);
+        CHECK(wait(display, pair, 0) == VA_STATUS_ERROR_SURFACE_BUSY);
+        {
+            std::lock_guard lock(display.mutex);
+            VASurfaceStatus status;
+            CHECK(pair.surface->query_status(status) == VA_STATUS_SUCCESS && status == VASurfaceRendering);
+            CHECK(!pair.surface->scheduled && fake.nvdec_submits == 0);
+            Picture other;
+            other.decode = std::make_shared<DecodeSession>(width, height);
+            other.destination = pair.surface;
+            other.destination_id = pair.id;
+            CHECK(display.enqueue_mpeg2(other, mpeg2_picture(Mpeg2Structure::frame, 1, false)) ==
+                  VA_STATUS_ERROR_SURFACE_BUSY);
+            Picture copy;
+            copy.source = pair.surface;
+            copy.destination = abandoned.surface;
+            CHECK(display.enqueue(copy) == VA_STATUS_ERROR_OPERATION_FAILED);
+        }
+
+        fake.hold_wait(2);
+        CHECK(submit(pair, mpeg2_picture(Mpeg2Structure::bottom, 2, false, pair.id)) == VA_STATUS_SUCCESS);
+        fake.await_held_wait();
+        CHECK(wait(display, pair, 0) == VA_STATUS_ERROR_TIMEDOUT);
+        {
+            std::lock_guard lock(display.mutex);
+            CHECK(!pair.surface->resident && fake.nvdec_submits == 2);
+        }
+        fake.release_wait();
+        CHECK(wait(display, pair) == VA_STATUS_SUCCESS);
+        CHECK(pair.surface->tiled && pair.surface->tiled->mpeg2);
+
+        fake.hold_wait(3);
+        CHECK(submit(failed, mpeg2_picture(Mpeg2Structure::top, 1, true)) == VA_STATUS_SUCCESS);
+        CHECK(submit(failed, mpeg2_picture(Mpeg2Structure::bottom, 2, false)) == VA_STATUS_SUCCESS);
+        fake.await_held_wait();
+        fake.outcome = Outcome::macroblock_error;
+        fake.release_wait();
+        CHECK(wait(display, failed) == VA_STATUS_ERROR_DECODING_ERROR);
+        CHECK(!failed.surface->resident && fake.nvdec_submits == 4);
+        fake.outcome = Outcome::success;
+
+        CHECK(submit(abandoned, mpeg2_picture(Mpeg2Structure::bottom, 1, true)) == VA_STATUS_SUCCESS);
+        CHECK(submit(abandoned, mpeg2_picture(Mpeg2Structure::bottom, 2, false)) ==
+              VA_STATUS_ERROR_INVALID_PARAMETER);
+        CHECK(wait(display, abandoned, 0) == VA_STATUS_ERROR_DECODING_ERROR);
+        CHECK(submit(abandoned, mpeg2_picture(Mpeg2Structure::top, 1, true)) == VA_STATUS_SUCCESS);
+        {
+            std::lock_guard lock(display.mutex);
+            CHECK(display.contexts.remove(context_id) == context);
+            context.reset();
+        }
+        CHECK(wait(display, abandoned, 0) == VA_STATUS_ERROR_DECODING_ERROR);
+        CHECK(fake.nvdec_submits == 4);
+    }
+    CHECK(fake.empty());
+}
+
 } // namespace
 
 int main()
@@ -246,4 +340,5 @@ int main()
     check_generations();
     check_failed_dependency();
     check_poisoned_readback();
+    check_mpeg2_field_lifetime();
 }

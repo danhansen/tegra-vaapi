@@ -316,9 +316,19 @@ use one output backing and one session lock. Firmware receives field
 structure, plus the second-field bit on the second job, and writes each
 field into its rows of the woven backing. Validate both fences and status
 reports before publishing the assembled surface or allowing it to become
-an anchor. A second-field failure requires a new intra picture. VA intake
-still requires a pair-aware surface and buffer lifetime, including
-generation checks across the client's two picture submissions.
+an anchor. A second-field failure requires a new intra picture.
+
+VA uses the picture parameters' first-field flag to retain one pending
+field per context. At the first EndPicture, the context takes ownership
+of the copied parameters, slices and reference generations and reserves
+the destination. The destination reports rendering and sync returns
+surface busy until the matching second field is supplied. A competing
+context cannot reuse the surface. The second EndPicture validates parity,
+coding types, destination identity and reference generations, then
+queues both hardware jobs as one surface generation. I/P pairs use the
+destination's first field for the P field. Aborting the pair or destroying
+the context or surface releases the retained data. An abandoned surface
+reports decode error until a new operation replaces it.
 
 ### MPEG-1 direct decode
 
@@ -349,8 +359,9 @@ Retain both surface objects and scheduled generations when accepting
 references. Check the generations again at enqueue and when the
 worker resolves their resident backings. I pictures have no required
 anchor, P pictures require a forward anchor, and B pictures require
-both. Reject individual field pictures, partial slices and separate chroma
-matrices before submitting a job.
+both. Reject incomplete pairs, partial slices and separate chroma matrices
+before submitting a job. Trim a trailing MPEG-2 sequence-end code from the
+last slice before adding the firmware end records.
 
 ## MPEG-4 Part 2 picture submission
 

@@ -24,6 +24,7 @@
 namespace tegra::va {
 
 struct DecodeSession;
+struct PendingMpeg2Field;
 
 enum class PixelJpeg { gray, yuv422h, yuv422v };
 using SurfaceFormat = std::variant<Pixel420, Pixel444, PixelJpeg>;
@@ -76,6 +77,9 @@ struct Surface {
     std::uint64_t write_epoch = 0;
     unsigned pending = 0;
     bool cpu_busy = false;
+    bool mpeg2_field_incomplete = false;
+    std::weak_ptr<PendingMpeg2Field> pending_mpeg2_field;
+    bool awaiting_mpeg2_field() const { return !pending_mpeg2_field.expired(); }
     VAStatus failure = VA_STATUS_SUCCESS;
 
     bool poisoned() const
@@ -86,6 +90,8 @@ struct Surface {
     // Query while the display metadata mutex is held.
     VAStatus completed_status() const
     {
+        if (mpeg2_field_incomplete)
+            return awaiting_mpeg2_field() ? VA_STATUS_ERROR_SURFACE_BUSY : VA_STATUS_ERROR_DECODING_ERROR;
         if (failure != VA_STATUS_SUCCESS)
             return failure;
         return poisoned() ? VA_STATUS_ERROR_OPERATION_FAILED : VA_STATUS_SUCCESS;
@@ -93,7 +99,7 @@ struct Surface {
 
     VAStatus query_status(VASurfaceStatus &status) const
     {
-        if (pending || cpu_busy) {
+        if (pending || cpu_busy || awaiting_mpeg2_field()) {
             status = VASurfaceRendering;
             return VA_STATUS_SUCCESS;
         }
@@ -148,6 +154,12 @@ struct DecodeReference {
     VASurfaceID surface_id = VA_INVALID_SURFACE;
 };
 
+struct PendingMpeg2Field {
+    Mpeg2DecodeData data;
+    std::shared_ptr<Surface> destination;
+    std::vector<DecodeReference> references;
+};
+
 struct Picture {
     VAProfile profile = VAProfileNone;
     unsigned formats = 0;
@@ -164,6 +176,8 @@ struct Picture {
     std::optional<JpegDecodeInput> jpeg;
     std::optional<Vp8Input> vp8;
     std::optional<Mpeg2Input> mpeg2;
+    // Copied parameters survive vaEndPicture and destruction of the first field's VA buffers.
+    std::shared_ptr<PendingMpeg2Field> mpeg2_field;
     std::optional<Mpeg4Input> mpeg4;
     std::shared_ptr<EncodeSession> encode;
     std::optional<H264EncodeInput> h264_encode;

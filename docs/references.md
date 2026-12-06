@@ -1355,3 +1355,23 @@ against software were 4/2 code values for both field orders. The worst
 per-frame mean was below 0.042 for luma and 0.065 for chroma. VA frontend
 pairing and shared surface publication remain separate acceptance work.
 [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+
+### Separately coded MPEG-2 field pictures through VA-API
+
+`mpeg2-field-va-WiVHrKLz/` retains the FFmpeg 9.0.2 traces, guarded
+and live qualification and software comparisons. The top-first and
+bottom-first fixtures each had 24 successful VA EndPicture callbacks,
+24 NVDEC jobs and 12 VIC readbacks. The 24 complete output frames
+matched the direct decoder byte for byte. The peak error against
+software remained four code values for luma and two for chroma.
+Progressive, custom-matrix and frame-interlaced VA gates also passed.
+
+The initial live trace exposed an end-of-sequence case in elementary
+streams: FFmpeg attached the four-byte sequence-end start code to the
+last slice. The VA frontend trims that exact final suffix before the
+firmware packer supplies its own end records. It retains one field per
+context and blocks unrelated surface operations while the pair is open.
+The worker tests verify that neither an abandoned first field nor a
+failed second field can publish a partial surface.
+[FFmpeg MPEG-2 VA frontend](https://www.ffmpeg.org/doxygen/trunk/vaapi__mpeg2_8c_source.html) · [libva MPEG-2 picture parameters](https://intel.github.io/libva/va_8h_source.html)

@@ -13,12 +13,15 @@ struct Mpeg2DecodeData {
     Mpeg2SliceStream stream;
     std::array<VASurfaceID, 2> references;
     std::uint64_t id = 0;
+    bool first_field = false;
+    std::optional<std::pair<Mpeg2Picture, Mpeg2SliceStream>> second_field;
 };
 
 class Mpeg2Input {
 public:
     VAStatus append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes);
     std::array<VASurfaceID, 2> references() const;
+    bool is_second_p_field() const;
     Mpeg2DecodeData finish(unsigned width, unsigned height) const;
 
 private:

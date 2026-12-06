@@ -306,14 +306,19 @@ VAStatus Display::queue(Job job)
 {
     if (stopping_ || jobs_.size() >= 64)
         return VA_STATUS_ERROR_HW_BUSY;
-    if (job.source && !job.source->pending && job.source->completed_status() != VA_STATUS_SUCCESS)
+    if (job.destination && job.destination->awaiting_mpeg2_field())
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    if (job.source && (job.source->mpeg2_field_incomplete ||
+                       (!job.source->pending && job.source->completed_status() != VA_STATUS_SUCCESS)))
         return VA_STATUS_ERROR_OPERATION_FAILED;
     jobs_.push_back(std::move(job));
     auto &queued = jobs_.back();
     if (queued.source)
         ++queued.source->pending;
-    if (queued.destination)
+    if (queued.destination) {
         ++queued.destination->write_epoch;
+        queued.destination->mpeg2_field_incomplete = false;
+    }
     if (queued.decode) {
         for (auto &ref : queued.decode->refs)
             ++ref.surface->pending;
@@ -545,6 +550,12 @@ VAStatus Display::retain_decode_references(Picture &picture)
                     ids.push_back(id);
             }
     } else if (picture.mpeg2 || picture.mpeg4) {
+        // In an I/P pair, the second field predicts from the destination's
+        // first field. Some clients still supply an unrelated forward ID.
+        const auto &first = picture.mpeg2_field;
+        if (picture.mpeg2 && picture.mpeg2->is_second_p_field() && first &&
+            first->destination == picture.destination && first->data.picture.type == 1)
+            return VA_STATUS_SUCCESS;
         const auto refs = picture.mpeg2 ? picture.mpeg2->references() : picture.mpeg4->references();
         for (const auto id : refs)
             if (id != VA_INVALID_SURFACE && std::find(ids.begin(), ids.end(), id) == ids.end())
@@ -636,7 +647,53 @@ VAStatus Display::enqueue_vp8(Picture &picture, Vp8DecodeData data)
 
 VAStatus Display::enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data)
 {
-    return enqueue_referenced(picture, std::move(data));
+    const auto &destination = picture.destination;
+    const auto &first = picture.mpeg2_field;
+    if (surfaces.lookup(picture.destination_id) != destination)
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    if (destination->awaiting_mpeg2_field() && destination->pending_mpeg2_field.lock() != first)
+        return VA_STATUS_ERROR_SURFACE_BUSY;
+    if (data.picture.structure == Mpeg2Structure::frame) {
+        picture.mpeg2_field.reset();
+        return enqueue_referenced(picture, std::move(data));
+    }
+
+    if (data.first_field) {
+        if (destination->cpu_busy)
+            return VA_STATUS_ERROR_SURFACE_BUSY;
+        picture.mpeg2_field = std::make_shared<PendingMpeg2Field>(
+            PendingMpeg2Field{std::move(data), destination, std::move(picture.retained)});
+        destination->scheduled = 0;
+        destination->scheduled_owner.reset();
+        ++destination->write_epoch;
+        destination->mpeg2_field_incomplete = true;
+        destination->pending_mpeg2_field = picture.mpeg2_field;
+        ready_.notify_all();
+        return VA_STATUS_SUCCESS;
+    }
+
+    if (!first || first->destination != destination || first->data.picture.structure == data.picture.structure)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const auto first_type = first->data.picture.type;
+    const bool intra_pair = first_type == 1 && data.picture.type == 2;
+    if (!intra_pair && (first_type != data.picture.type || first->data.references != data.references))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    if (!intra_pair) {
+        if (picture.retained.size() != first->references.size())
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        for (std::size_t index = 0; index < picture.retained.size(); ++index) {
+            const auto &second = picture.retained[index];
+            const auto &previous = first->references[index];
+            if (second.surface != previous.surface || second.identity != previous.identity)
+                return VA_STATUS_ERROR_INVALID_SURFACE;
+        }
+    }
+
+    auto pair = std::move(first->data);
+    pair.second_field.emplace(data.picture, std::move(data.stream));
+    picture.retained = std::move(first->references);
+    picture.mpeg2_field.reset();
+    return enqueue_referenced(picture, std::move(pair));
 }
 
 VAStatus Display::enqueue_mpeg4(Picture &picture, Mpeg4DecodeData data)
@@ -672,9 +729,18 @@ TiledSurface Display::decode(const Decode &job)
         }
         if (!session.mpeg2)
             session.mpeg2 = std::make_unique<NvdecMpeg2>(device);
-        auto output = std::make_shared<Mpeg2Decoded>(mpeg2
-            ? session.mpeg2->decode(mpeg2->picture, mpeg2->stream, anchors[0], anchors[1])
-            : session.mpeg2->decode(mpeg4->picture, mpeg4->vop.data(), mpeg4->vop.size(), anchors[0], anchors[1]));
+        const auto decode_picture = [&] {
+            if (mpeg4)
+                return session.mpeg2->decode(mpeg4->picture, mpeg4->vop.data(), mpeg4->vop.size(),
+                                             anchors[0], anchors[1]);
+            if (mpeg2->second_field) {
+                const auto &[second, stream] = *mpeg2->second_field;
+                return session.mpeg2->decode_fields(mpeg2->picture, mpeg2->stream, second, stream,
+                                                    anchors[0], anchors[1]);
+            }
+            return session.mpeg2->decode(mpeg2->picture, mpeg2->stream, anchors[0], anchors[1]);
+        };
+        auto output = std::make_shared<Mpeg2Decoded>(decode_picture());
         session.failed = false;
         return {nullptr, output->layout, nullptr, nullptr, nullptr, std::move(output)};
     }
@@ -809,7 +875,9 @@ VAStatus Display::wait_coded(Buffer &buffer, std::unique_lock<std::mutex> &lock,
 VAStatus Display::wait(Surface &surface, std::unique_lock<std::mutex> &lock,
                        std::uint64_t timeout_ns)
 {
-    if (!wait_until(ready_, lock, timeout_ns, [&] { return surface.pending == 0 && !surface.cpu_busy; }))
+    if (!wait_until(ready_, lock, timeout_ns, [&] {
+        return surface.awaiting_mpeg2_field() || (surface.pending == 0 && !surface.cpu_busy);
+    }))
         return VA_STATUS_ERROR_TIMEDOUT;
     return surface.completed_status();
 }
