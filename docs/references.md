@@ -1446,9 +1446,18 @@ firmware submissions and a typed reference plan. The NVIDIA MMAPI
 reference exported nonmatching pixels on the JM, Camp and mixed
 clips, and its Toshiba run terminated after 21 captured setups.
 The FFmpeg native software output supplies the pixel oracle.
-The fixtures exercised top-first complementary field pairs;
-bottom-first PAFF still needs a separate fixture.
 [FFmpeg H.264 conformance assets](https://fate-suite.ffmpeg.org/h264-conformance/) · [NVIDIA NVDEC picture ABI](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/video/nvdec_drv.h)
+
+The ITU-T AVCCAPAMA-2 stream `cama1_vtc_c.avc` closes the
+bottom-first field-pair check. Its first 720×480 frame contains a
+bottom I field followed by a top P field. The next three pictures
+are MBAFF. The VA trace on `932e7f5` confirms both field parities
+and five successful EndPicture calls. Five NVDEC jobs and four VIC
+readbacks produced four frames byte-identical to both native FFmpeg
+and the reconstruction delivered in the ITU archive. The kernel log
+records no new media fault. Tests and hashes are retained in
+`paff-bottom-20261206/acceptance/`.
+[ITU-T H.264.1 §6.6.20.14](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.264.1-201410-S%21%21PDF-E&lang=f&type=items#page=32) · [ITU-T conformance archive](https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/cama1_vtc_c.zip)
 
 
 ### H.264 MVC base and dependent views on Xavier

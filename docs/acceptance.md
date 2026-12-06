@@ -220,8 +220,13 @@ conformance streams also exercise output across frame/field transitions.
 Require a blocked dry submission, equal successful VA and NVDEC picture
 counts, one VIC job per output frame, and exact NV12 pixels. The direct
 probe uses the typed plan from `tools/h264-fixture-plan.py --paff`; the
-VA test reads the bitstreams directly. Keep separate qualification rows
-for field parity and any additional reference modes.
+VA test reads the bitstreams directly. Run the same VA tool with the
+ITU-T `cama1_vtc_c.zip` as the fixture argument and `--bottom-first` as
+the final argument to check the complementary bottom/top I/P pair
+followed by MBAFF. Require five NVDEC jobs and four VIC readbacks.
+Compare the planar output with both native FFmpeg and the published
+reconstruction. Keep separate qualification rows for additional
+reference modes.
 
 Use `tools/check-nvdec-h264-mvc` with the validated two-view JM
 fixture. Run `tools/check-vaapi-h264-mvc` with the Stereo High
