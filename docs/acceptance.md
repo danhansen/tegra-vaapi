@@ -441,6 +441,13 @@ one retained DRM file and verifies userspace-visible
 identities. A separate DMA-BUF inventory checks kernel
 backing lifetime.
 
+Repeat on one retained display with the optional trailing
+`HEVC_FIXTURE HEVC_FRAMES` arguments. Use the 24-picture weighted-B
+HEVC Main10 fixture alongside the AVC fixture. A round contains
+one complete session for each codec. Verify each packet digest
+independently, and apply the same boundary and display-teardown
+checks to the mixed run.
+
 ## Decode inventory
 
 | Family | Coverage required |

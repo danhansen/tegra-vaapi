@@ -1,4 +1,4 @@
-// Keep one VA display across repeated, complete AVC transcode sessions.
+// Keep one VA display across repeated AVC and optional HEVC transcode sessions.
 #include <dirent.h>
 #include <errno.h>
 #include <stdint.h>
@@ -51,10 +51,10 @@ static unsigned count_fds(void)
     return count;
 }
 
-static AVCodecContext *open_encoder(const AVFrame *frame)
+static AVCodecContext *open_encoder(const AVFrame *frame, enum AVCodecID id)
 {
-    const AVCodec *codec = avcodec_find_encoder_by_name("h264_vaapi");
-    require(codec != NULL, "FFmpeg lacks h264_vaapi");
+    const AVCodec *codec = avcodec_find_encoder_by_name(id == AV_CODEC_ID_HEVC ? "hevc_vaapi" : "h264_vaapi");
+    require(codec != NULL, "FFmpeg lacks the required VAAPI encoder");
     AVCodecContext *encoder = avcodec_alloc_context3(codec);
     require(encoder != NULL, "Could not allocate the encoder");
     encoder->hw_frames_ctx = av_buffer_ref(frame->hw_frames_ctx);
@@ -62,7 +62,9 @@ static AVCodecContext *open_encoder(const AVFrame *frame)
     encoder->width = frame->width;
     encoder->height = frame->height;
     encoder->pix_fmt = AV_PIX_FMT_VAAPI;
-    encoder->profile = AV_PROFILE_H264_MAIN;
+    const AVHWFramesContext *frames = (const AVHWFramesContext *)frame->hw_frames_ctx->data;
+    encoder->profile = id == AV_CODEC_ID_H264 ? AV_PROFILE_H264_MAIN :
+        frames->sw_format == AV_PIX_FMT_P010 ? AV_PROFILE_HEVC_MAIN_10 : AV_PROFILE_HEVC_MAIN;
     encoder->framerate = (AVRational){24, 1};
     encoder->time_base = (AVRational){1, 24};
     encoder->gop_size = 12;
@@ -75,6 +77,7 @@ static AVCodecContext *open_encoder(const AVFrame *frame)
 }
 
 struct Run {
+    enum AVCodecID codec;
     AVCodecContext *encoder;
     AVFrame *frame;
     AVPacket *output;
@@ -106,7 +109,7 @@ static void receive_decoded(AVCodecContext *decoder, struct Run *run, int flushi
         require(run->frame->format == AV_PIX_FMT_VAAPI && run->frame->hw_frames_ctx,
                 "Decoder returned a software frame");
         if (!run->encoder)
-            run->encoder = open_encoder(run->frame);
+            run->encoder = open_encoder(run->frame, run->codec);
         run->frame->pts = run->frames++;
         check(avcodec_send_frame(run->encoder, run->frame), "submit decoded VA surface to encoder");
         av_frame_unref(run->frame);
@@ -114,18 +117,19 @@ static void receive_decoded(AVCodecContext *decoder, struct Run *run, int flushi
     }
 }
 
-static void transcode(AVBufferRef *device, const char *input, unsigned expected, uint8_t digest[32])
+static void transcode(AVBufferRef *device, const char *input, enum AVCodecID id,
+                      unsigned expected, uint8_t digest[32])
 {
     AVFormatContext *format = NULL;
-    check(avformat_open_input(&format, input, NULL, NULL), "open AVC fixture");
-    check(avformat_find_stream_info(format, NULL), "read AVC fixture information");
+    check(avformat_open_input(&format, input, NULL, NULL), "open fixture");
+    check(avformat_find_stream_info(format, NULL), "read fixture information");
     const int stream = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     check(stream, "find video stream");
     const AVCodecParameters *parameters = format->streams[stream]->codecpar;
-    require(parameters->codec_id == AV_CODEC_ID_H264, "Expected an AVC fixture");
+    require(parameters->codec_id == id, "Unexpected fixture codec");
 
-    const AVCodec *codec = avcodec_find_decoder_by_name("h264");
-    require(codec != NULL, "FFmpeg lacks the native H.264 decoder");
+    const AVCodec *codec = avcodec_find_decoder(parameters->codec_id);
+    require(codec != NULL, "FFmpeg lacks the required native decoder");
     AVCodecContext *decoder = avcodec_alloc_context3(codec);
     require(decoder != NULL, "Could not allocate a decoder");
     check(avcodec_parameters_to_context(decoder, parameters), "copy decoder parameters");
@@ -133,9 +137,10 @@ static void transcode(AVBufferRef *device, const char *input, unsigned expected,
     decoder->thread_count = 1;
     decoder->hw_device_ctx = av_buffer_ref(device);
     require(decoder->hw_device_ctx != NULL, "Could not retain VA device");
-    check(avcodec_open2(decoder, codec, NULL), "open hardware H.264 decoder");
+    check(avcodec_open2(decoder, codec, NULL), "open hardware decoder");
 
-    struct Run run = {.frame = av_frame_alloc(), .output = av_packet_alloc(), .sha = av_sha_alloc()};
+    struct Run run = {.codec = parameters->codec_id, .frame = av_frame_alloc(),
+                      .output = av_packet_alloc(), .sha = av_sha_alloc()};
     AVPacket *packet = av_packet_alloc();
     require(run.frame && run.output && run.sha && packet, "Could not allocate test frame or packet storage");
     check(av_sha_init(run.sha, 256), "initialize SHA-256");
@@ -145,7 +150,7 @@ static void transcode(AVBufferRef *device, const char *input, unsigned expected,
             break;
         check(result, "read AVC fixture packet");
         if (packet->stream_index == stream) {
-            check(avcodec_send_packet(decoder, packet), "submit H.264 packet");
+            check(avcodec_send_packet(decoder, packet), "submit compressed packet");
             receive_decoded(decoder, &run, 0);
         }
         av_packet_unref(packet);
@@ -169,21 +174,25 @@ static void transcode(AVBufferRef *device, const char *input, unsigned expected,
 
 int main(int argc, char **argv)
 {
-    if (argc != 5) {
-        fprintf(stderr, "usage: %s DRM_NODE AVC_FIXTURE EXPECTED_FRAMES ROUNDS\n", argv[0]);
+    if (argc != 5 && argc != 7) {
+        fprintf(stderr, "usage: %s DRM_NODE AVC_FIXTURE FRAMES ROUNDS [HEVC_FIXTURE HEVC_FRAMES]\n", argv[0]);
         return 2;
     }
-    const unsigned expected = strtoul(argv[3], NULL, 10);
+    const unsigned inputs = argc == 7 ? 2 : 1;
+    const char *fixtures[] = {argv[2], argc == 7 ? argv[5] : NULL};
+    const enum AVCodecID codecs[] = {AV_CODEC_ID_H264, AV_CODEC_ID_HEVC};
+    const unsigned expected[] = {strtoul(argv[3], NULL, 10), argc == 7 ? strtoul(argv[6], NULL, 10) : 0};
     const unsigned rounds = strtoul(argv[4], NULL, 10);
-    require(expected && rounds, "Expected frame and round counts must be positive");
+    require(expected[0] && rounds && (inputs == 1 || expected[1]), "Frame and round counts must be positive");
 
     AVBufferRef *device = NULL;
     check(av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VAAPI, argv[1], NULL, 0), "open VA display");
-    uint8_t reference[32], digest[32];
+    uint8_t reference[2][32], digest[2][32];
     unsigned baseline_fds = 0;
     for (unsigned round = 0; round <= rounds; ++round) {
         fprintf(stderr, "tegra-session-begin %u\n", round);
-        transcode(device, argv[2], expected, digest);
+        for (unsigned input = 0; input < inputs; ++input)
+            transcode(device, fixtures[input], codecs[input], expected[input], digest[input]);
         fprintf(stderr, "tegra-session-return %u\n", round);
         // The worker can still be releasing its last completed Job after
         // notifying the VA caller. Count only after an idle interval.
@@ -193,17 +202,19 @@ int main(int argc, char **argv)
         fprintf(stderr, "tegra-session-end %u\n", round);
         // Warm up retained driver workspace before comparing the rounds.
         const unsigned fds = count_fds();
-        if (!round) {
-            memcpy(reference, digest, sizeof(reference));
+        if (!round)
             baseline_fds = fds;
-        } else {
-            require(!memcmp(reference, digest, sizeof(reference)), "Session changed the encoded packet digest");
-            require(fds == baseline_fds, "Open descriptor count changed after session teardown");
+        require(fds == baseline_fds, "Open descriptor count changed after session teardown");
+        for (unsigned input = 0; input < inputs; ++input) {
+            if (!round)
+                memcpy(reference[input], digest[input], sizeof(digest[input]));
+            require(!memcmp(reference[input], digest[input], sizeof(digest[input])),
+                    "Session changed the encoded packet digest");
+            printf("Round %u, %u frames, %u open FDs, SHA-256 ", round, expected[input], fds);
+            for (unsigned i = 0; i < sizeof(digest[input]); ++i)
+                printf("%02x", digest[input][i]);
+            putchar('\n');
         }
-        printf("Round %u, %u frames, %u open FDs, SHA-256 ", round, expected, fds);
-        for (unsigned i = 0; i < sizeof(digest); ++i)
-            printf("%02x", digest[i]);
-        putchar('\n');
     }
     av_buffer_unref(&device);
     return 0;

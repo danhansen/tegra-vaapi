@@ -6869,3 +6869,32 @@ There are no media-engine faults in the journal windows.
 This deployment uses the default VA module and a software VP8
 decoder. Hardware VP8 resize still uses the opt-in driver and a
 VP8-resize-aware FFmpeg frontend.
+
+### AVC and HEVC lifetime replay on the current display worker
+
+`current-driver-retirement-20261207/` checks the `d519530`
+module. The AVC-only run records 24 measured rounds with
+identical packet hashes and a stable open-FD count. Its raw
+trace balances 1,052 NvMap allocations and GEM acquisitions,
+2,952 channel mappings, 54 channels, and 51 syncpoints
+through display exit.
+
+The strict mixed run reuses a single VA display across one
+warmup and 12 measured rounds. Each round completes one
+12-frame AVC session and one 24-frame weighted-B HEVC Main10
+session. It releases both codec contexts and their pools and
+checks the output packet hashes separately. Both hashes and
+the count of 10 open descriptors stay constant after warmup.
+A separate control rejects an AVC fixture supplied as HEVC.
+
+Each measured mixed round balances 116 NvMap allocations and
+GEM acquisitions, 319 mappings, four channels and four
+syncpoints. The same retained object generations are present
+at every idle boundary. No tracked identities remain after
+display teardown. The raw trace accounts for 1,510 NvMap
+allocations and GEM acquisitions, 4,149 mappings, 56 channels
+and 53 syncpoints through final closure. All observed
+successful resource events agree with strace by thread and
+request. The kernel windows show no media faults. These are
+userspace ownership checks. A fresh kernel-wide DMA-BUF
+inventory requires privileged access.
