@@ -6013,3 +6013,12 @@ FFmpeg startup and synthetic input generation. The difference
 shows a throughput cost for the tested CPU-staged geometry on
 this host. These short trials do not isolate the cost or
 establish sustained or concurrent encode throughput.
+
+A separate baseline P010 scale test after this encode qualification
+logged VIC and IOMMU faults. FFmpeg exited successfully and wrote
+eight output frame records. The kernel log is authoritative about
+the hardware error. This happened on the unchanged, previously
+qualified module before the cacheable upload candidate entered VPP
+testing. It leaves the scope of the pitch-linear P010 VIC issue
+open beyond HEVC encoder staging. Media testing stopped at the
+fault. The production Go-VOD health check still passed.
