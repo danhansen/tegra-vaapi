@@ -1474,6 +1474,13 @@ For each encode test use a software decoder to confirm independent playback, fra
   per-process anonymous RSS and deduplicate DMA-BUFs by inode when
   summing the NvMap backing sizes. Repeat the dual 8K gate to verify
   the application's input-thread policy and overall host memory.
+- Run `tools/check-go-vod-vaapi.py --cancel-progressive 3 --kind mp4`
+  on the 8K fixture. Close each HTTP connection after its first
+  complete fragment while the FFmpeg worker is alive. Require the
+  worker to exit through normal request cancellation before trying
+  the same client again. Match each captured prefix to the final
+  complete response and verify the retried worker's engine counts.
+  Sample available host memory before disconnect and after reaping.
 - Verify every required combination with tool output and a results manifest. Any uncovered cases remain in the matrix until exercised or classified with evidence.
 
 Classify each unavailable case by the lowest proven limiting layer. Distinguish silicon or firmware limitations, kernel exposure, VA-API representation, FFmpeg negotiation, incomplete driver translation and missing fixtures. A row that is absent from the driver's advertised capabilities proves only what this driver exposes.

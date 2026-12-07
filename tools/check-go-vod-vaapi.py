@@ -125,7 +125,7 @@ def origin_for(clip, fault=None, release=None, fault_log=None):
     return http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
 
 
-def read_progressive(response, begun, output):
+def read_progressive(response, begun, output, *, first_fragment_only=False):
     data = bytearray()
     boxes = []
     offset = 0
@@ -145,13 +145,19 @@ def read_progressive(response, begun, output):
                 boxes.append({"kind": kind.decode("ascii"), "offset": offset, "bytes": size,
                               "seconds": time.monotonic() - begun})
                 offset += size
+                if first_fragment_only and kind == b"mdat":
+                    del data[offset:]
+                    break
+            if first_fragment_only and boxes and boxes[-1]["kind"] == "mdat":
+                break
     except IncompleteRead as error:
         data.extend(error.partial)
         (output / "progressive.partial.mp4").write_bytes(data)
         (output / "progressive-boxes.json").write_text(json.dumps({"boxes": boxes, "truncated": True}, indent=2))
         raise RuntimeError(f"progressive HTTP body truncated after {len(data)} bytes") from error
     ended = time.monotonic() - begun
-    (output / "progressive-boxes.json").write_text(json.dumps({"boxes": boxes, "eof_seconds": ended}, indent=2))
+    timing = "prefix_seconds" if first_fragment_only else "eof_seconds"
+    (output / "progressive-boxes.json").write_text(json.dumps({"boxes": boxes, timing: ended}, indent=2))
     if offset != len(data):
         raise RuntimeError("progressive stream ends inside an MP4 box")
     try:
@@ -170,8 +176,8 @@ def read_progressive(response, begun, output):
     config = moov[avcc + 4:avcc - 4 + size]
     if len(config) < 7 or config[0] != 1 or config[4] & 3 != 3 or not config[5] & 31:
         raise RuntimeError("progressive MP4 has missing or invalid AVC configuration")
-    print(f"Progressive moov at {first_moov['seconds']:.3f}s, first media at {first_mdat['seconds']:.3f}s, "
-          f"EOF at {ended:.3f}s")
+    print(f"Progressive moov at {first_moov['seconds']:.3f}s, first media at {first_mdat['seconds']:.3f}s"
+          + ("" if first_fragment_only else f", EOF at {ended:.3f}s"))
     return bytes(data)
 
 
@@ -224,14 +230,18 @@ def verify_initial_avc_sample(ffprobe, path, output):
     print("Initial AVC SPS/PPS exactly match the first encoded video sample")
 
 
-def fetch(base, leaf, client, quality, vaapi, out, reject_status=None, attempts=3, timeout=30, transpose=None):
+def rendition_request(base, leaf, client, vaapi, transpose):
     spec = {"client": client, "fileid": 1, "etag": "fixture1", "serviceToken": "fixture",
             "profile": leaf, "config": {"chunkSize": 2, "qf": 22, "vaapi": vaapi,
                                          "useGopSize": True}}
     if transpose:
         spec["config"].update(useTranspose=True, forceSwTranspose=transpose == "software")
-    request = Request(f"{base}/vod", data=json.dumps(spec).encode(),
-                      headers={"Content-Type": "application/json"})
+    return Request(f"{base}/vod", data=json.dumps(spec).encode(),
+                   headers={"Content-Type": "application/json"})
+
+
+def fetch(base, leaf, client, quality, vaapi, out, reject_status=None, attempts=3, timeout=30, transpose=None):
+    request = rendition_request(base, leaf, client, vaapi, transpose)
     for attempt in range(1, attempts + 1):
         started = time.monotonic()
         try:
@@ -288,6 +298,50 @@ def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None, *,
                    check=True)
 
 
+def video_digest(ffmpeg, video, destination):
+    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1",
+                    "-i", video, "-map", "0:v:0", "-an", "-fps_mode", "passthrough",
+                    "-c:v", "rawvideo", "-threads:v", "1", "-f", "framemd5", destination], check=True)
+    return destination.read_bytes()
+
+
+def cancel_progressive(args, base, quality, client, out):
+    out.mkdir()
+    request = rendition_request(base, f"{quality}.mp4", client, True, args.transpose)
+    started = time.monotonic()
+    with urlopen(request, timeout=30) as response:
+        prefix = read_progressive(response, started, out, first_fragment_only=True)
+        workers = []
+        for invocation in args.output.glob("ffmpeg-*.args.json"):
+            argv = effective_worker_args(invocation)
+            if argv[-3:] != ["-f", "mp4", "pipe:1"]:
+                continue
+            pid = invocation.name.split("-", 1)[1].split(".", 1)[0]
+            process = Path("/proc", pid)
+            try:
+                alive = bool((process / "cmdline").read_bytes())
+            except (FileNotFoundError, ProcessLookupError):
+                alive = False
+            if alive:
+                workers.append(process)
+        if len(workers) != 1:
+            raise RuntimeError(f"expected one active progressive worker at cancellation, found {len(workers)}")
+        memory_before = Path("/proc/meminfo").read_text()
+        cancelled = time.monotonic()
+    process, = workers
+    while process.exists():
+        if time.monotonic() - cancelled >= 5:
+            raise RuntimeError(f"progressive worker {process.name} survived client disconnect")
+        time.sleep(0.05)
+    exited = time.monotonic() - cancelled
+    (out / "first-fragment.mp4").write_bytes(prefix)
+    (out / "worker.json").write_text(json.dumps({"pid": int(process.name), "exit_seconds": exited}, indent=2))
+    (out / "before-close.meminfo").write_text(memory_before)
+    (out / "after-exit.meminfo").write_text(Path("/proc/meminfo").read_text())
+    verify_initial_avc_sample(args.ffprobe, out / "first-fragment.mp4", out)
+    print(f"Cancelled progressive worker {process.name} exited in {exited:.3f}s")
+
+
 def fetch_concurrent_progressive(args, base, quality, profile, height, width):
     start = threading.Barrier(2)
 
@@ -328,11 +382,7 @@ def fetch_concurrent_progressive(args, base, quality, profile, height, width):
         check_media(args.ffmpeg, args.ffprobe, mp4, height, 336, profile,
                     hdr10=args.expect_hdr10_tonemap, expected_width=width)
         verify_initial_avc_sample(args.ffprobe, mp4, out)
-        digest = out / "video.framemd5"
-        subprocess.run([args.ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1",
-                        "-i", mp4, "-map", "0:v:0", "-an", "-fps_mode", "passthrough",
-                        "-c:v", "rawvideo", "-threads:v", "1", "-f", "framemd5", digest], check=True)
-        digests.append(digest.read_bytes())
+        digests.append(video_digest(args.ffmpeg, mp4, out / "video.framemd5"))
     if digests[0] != digests[1]:
         raise RuntimeError("simultaneous progressive responses have different video frames or timestamps")
     print("Both simultaneous progressive responses decoded all 336 matching video frames and stereo AAC")
@@ -513,6 +563,8 @@ def main():
     mode.add_argument("--software", action="store_true")
     mode.add_argument("--concurrent-progressive", action="store_true",
                       help="open two simultaneous hardware MP4 renditions in one daemon")
+    mode.add_argument("--cancel-progressive", nargs="?", const=1, default=0, type=int, metavar="COUNT",
+                      help="disconnect after the first complete MP4 fragment COUNT times, then retry on the same client")
     mode.add_argument("--va-fallback", action="store_true",
                       help="verify that VA requests fall back to software when Tegra submissions are denied")
     mode.add_argument("--blocked-va", action="store_true",
@@ -543,10 +595,12 @@ def main():
                         help="skip verbose libva buffers while retaining engine submissions")
     args = parser.parse_args()
     guarded = args.blocked_va or args.va_fallback
+    if args.cancel_progressive < 0:
+        parser.error("cancellation count must be nonnegative")
     if args.transpose and (args.software or guarded or args.origin_fault):
         parser.error("transpose verification requires active VA-API encoding")
-    if args.concurrent_progressive and (args.kind == "hls" or args.expect_software_decode):
-        parser.error("the concurrent gate requires progressive MP4 with hardware decode")
+    if (args.concurrent_progressive or args.cancel_progressive) and (args.kind == "hls" or args.expect_software_decode):
+        parser.error("concurrent and cancellation gates require progressive MP4 with hardware decode")
     if args.expect_software_decode and (args.software or guarded):
         parser.error("software-decode evidence requires live hardware encoding")
     if guarded and (args.delay_progressive_moov or args.progressive_fragment_ms is not None or
@@ -705,7 +759,13 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         errors.append(f"concurrent MP4: {error}")
                 elif args.kind != "hls" and not (args.blocked_va or args.origin_fault):
                     try:
-                        data = fetch(base, f"{quality}.mp4", "1123456789abcdef", quality, vaapi, out,
+                        client = "1123456789abcdef"
+                        cancelled = []
+                        for index in range(args.cancel_progressive):
+                            name = "cancelled" if args.cancel_progressive == 1 else f"cancelled-{index + 1}"
+                            cancelled.append(out / name)
+                            cancel_progressive(args, base, quality, client, cancelled[-1])
+                        data = fetch(base, f"{quality}.mp4", client, quality, vaapi, out,
                                      transpose=args.transpose)
                         mp4 = out / "progressive.mp4"
                         mp4.write_bytes(data)
@@ -713,6 +773,15 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                                     hdr10=args.expect_hdr10_tonemap, expected_width=args.expect_width)
                         if vaapi and not args.va_fallback:
                             verify_initial_avc_sample(args.ffprobe, mp4, out)
+                        if cancelled:
+                            digest = video_digest(args.ffmpeg, mp4, out / "video.framemd5")
+                            frames = [line for line in digest.splitlines() if not line.startswith(b"#")]
+                            for attempt in cancelled:
+                                digest = video_digest(args.ffmpeg, attempt / "first-fragment.mp4",
+                                                      attempt / "video.framemd5")
+                                prefix = [line for line in digest.splitlines() if not line.startswith(b"#")]
+                                if not 0 < len(prefix) < len(frames) or prefix != frames[:len(prefix)]:
+                                    raise RuntimeError("cancelled fragment differs from the retried rendition")
                         completed.append("mp4")
                         print("Progressive MP4 decoded all 336 frames with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:

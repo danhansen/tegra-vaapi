@@ -4729,3 +4729,34 @@ frames. All 30 installed capability checks and the Main12 P012
 readback pass. This addresses the final item from the ownership
 review. Board-level retirement after an unresolved job remains
 a separate acceptance requirement.
+
+### 8K progressive client cancellation and replay
+
+`progressive-cancel-20261207/` captures ordinary HTTP client
+disconnects during valid 8K Main10 to 480p progressive playback.
+The client first receives the AVC initialization and a complete
+media fragment, then closes the connection while the isolated
+FFmpeg worker is alive. The test waits for Go-VOD to reap the
+worker before requesting playback again with the same client ID.
+
+Three consecutive cancelled workers exit in 0.201–0.202 s each.
+Each completes 26 NVENC jobs before cancellation. The 25-picture
+initial fragments match the beginning of the final complete
+response by pixels and timestamps. The final response returns
+all 336 video frames with stereo AAC and matches the previous
+uncancelled dual-stream reference. Its worker records 336 NVDEC,
+672 VIC and 336 NVENC jobs. Available host memory recovers by
+898–910 MiB after each worker exits, and the kernel window has
+no new media errors. These observations cover application
+cancellation and reaping. Direct kernel DMA-BUF accounting for
+unresolved firmware work remains separate.
+
+The combined ARM64 module rebuilt at revision `c2b6490` passes
+31 installed capability checks, twelve exact Main12 P012 frames,
+and all 36 VP8 resize pictures with the patched client. It also
+passes the same-client 8K cancellation and complete retry with
+the final harness.
+
+The run holds verified checksum manifests for older synthetic
+VP9 media and traces archived at
+`bunnybox.lan:Projects/build-scratch/tegra-vaapi-archive-20261207/progressive-cancel/`.
