@@ -54,7 +54,11 @@ GEM creation covers unavailable or failed NvMap allocation or import.
 
 Imported buffers use the same backing reservations and fence
 lifetimes as native GEM buffers. A CPU mapping begins and ends
-DMA-buf CPU access while it holds the reservation. A failed end
+DMA-buf CPU access while it holds the reservation.
+VIC configuration and VA image transfer code check the handoff
+before proceeding or reporting success. An unchecked destructor
+still marks the backing unusable if the handoff fails. Constructing
+a channel relocation range checks that the backing remains usable. A failed end
 poisons the backing so another job cannot submit it. [Linux DMA-buf CPU access](https://docs.kernel.org/driver-api/dma-buf.html) · [NVIDIA NvBufSurface tags](https://docs.nvidia.com/jetson/archives/r35.6.0/ApiReference/group__ds__aaa.html)
 
 For linear NV12, P010 and P012 PRIME2 imports, resolve each plane through

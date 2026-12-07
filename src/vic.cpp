@@ -356,6 +356,7 @@ Vic42::Vic42(std::shared_ptr<const DrmDevice> device)
 {
     auto map = filters_->map_cpu();
     std::fill_n(map.data(), filters_->size(), std::byte{0});
+    map.finish();
     if (syncpoint_.id() >= increment_on_engine_done)
         throw std::invalid_argument("syncpoint ID does not fit the VIC4.2 completion opcode");
 }
@@ -735,6 +736,7 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     {
         auto map = config_->map_cpu();
         std::copy(config.begin(), config.end(), map.data());
+        map.finish();
     }
     Gather gather(40);
     write_method(gather, application_id, 1);

@@ -55,13 +55,15 @@ public:
         ~CpuMap();
 
         std::byte *data() const { return static_cast<std::byte *>(buffer_->mapping_); }
+        void finish();
 
     private:
         friend class GemBuffer;
         explicit CpuMap(std::shared_ptr<GemBuffer> buffer);
+        int end() noexcept;
 
         std::shared_ptr<GemBuffer> buffer_;
-        BackingAccess::Reservation reservation_;
+        std::optional<BackingAccess::Reservation> reservation_;
     };
 
     bool poisoned() const { return access_.poisoned(); }

@@ -1,15 +1,122 @@
 #include "drm.hpp"
+#include "gem.hpp"
 
 #include <cerrno>
+#include <cstdarg>
+#include <cstring>
 #include <cstdlib>
 #include <stdexcept>
 #include <system_error>
 #include <vector>
 
+#include <linux/dma-buf.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
 #define CHECK(expr) do { if (!(expr)) std::abort(); } while (false)
+
+namespace {
+bool fail_end = false;
+unsigned sync_starts = 0, sync_ends = 0;
+}
+
+extern "C" int __wrap_ioctl(int, unsigned long request, ...)
+{
+    CHECK(request == DMA_BUF_IOCTL_SYNC);
+    va_list args;
+    va_start(args, request);
+    const auto *sync = va_arg(args, struct dma_buf_sync *);
+    va_end(args);
+    if (sync->flags & DMA_BUF_SYNC_END) {
+        ++sync_ends;
+        if (fail_end) {
+            errno = EIO;
+            return -1;
+        }
+    } else {
+        ++sync_starts;
+    }
+    return 0;
+}
+
+namespace {
+void check_cpu_handoff()
+{
+    const int fd = memfd_create("tegra-cpu-handoff", MFD_CLOEXEC);
+    CHECK(fd >= 0 && ftruncate(fd, 4096) == 0);
+    unsigned closes = 0;
+    const tegra::Ioctl fake = [&](unsigned long request, void *arg) {
+        switch (request) {
+        case DRM_IOCTL_VERSION:
+            std::memcpy(static_cast<drm_version *>(arg)->name, "tegra", 5);
+            return 0;
+        case DRM_IOCTL_PRIME_FD_TO_HANDLE:
+            static_cast<drm_prime_handle *>(arg)->handle = 9;
+            return 0;
+        case DRM_IOCTL_GEM_CLOSE:
+            CHECK(static_cast<drm_gem_close *>(arg)->handle == 9);
+            ++closes;
+            return 0;
+        case DRM_IOCTL_TEGRA_CHANNEL_OPEN:
+            static_cast<drm_tegra_channel_open *>(arg)->context = 3;
+            return 0;
+        case DRM_IOCTL_TEGRA_CHANNEL_MAP:
+            static_cast<drm_tegra_channel_map *>(arg)->mapping = 4;
+            return 0;
+        case DRM_IOCTL_TEGRA_CHANNEL_UNMAP:
+        case DRM_IOCTL_TEGRA_CHANNEL_CLOSE:
+            return 0;
+        }
+        std::abort();
+    };
+    const auto device = std::make_shared<tegra::DrmDevice>(fd, fake);
+    const auto channel = std::make_shared<tegra::EngineChannel>(device, 0x5d);
+    {
+        const auto buffer = tegra::GemBuffer::import_dma_buf(device, fd);
+        const tegra::ChannelMapping mapping(channel, buffer, DRM_TEGRA_CHANNEL_MAP_READ);
+        auto write = buffer->map_cpu();
+        write.data()[0] = std::byte{1};
+        write.finish();
+        write.finish();
+        CHECK(sync_starts == 1 && sync_ends == 1);
+        CHECK(mapping.range(0, 4096).mapping == 4);
+
+        fail_end = true;
+        try {
+            auto failed = buffer->map_cpu();
+            failed.finish();
+            std::abort();
+        } catch (const std::system_error &error) {
+            CHECK(error.code().value() == EIO);
+        }
+        CHECK(buffer->poisoned() && sync_starts == 2 && sync_ends == 2);
+        try {
+            mapping.range(0, 4096);
+            std::abort();
+        } catch (const std::system_error &error) {
+            CHECK(error.code() == std::errc::state_not_recoverable);
+        }
+    }
+    CHECK(closes == 1);
+    const int fallback_fd = memfd_create("tegra-cpu-handoff-raii", MFD_CLOEXEC);
+    CHECK(fallback_fd >= 0 && ftruncate(fallback_fd, 4096) == 0);
+    {
+        const auto buffer = tegra::GemBuffer::import_dma_buf(device, fallback_fd);
+        {
+            const auto write = buffer->map_cpu();
+            write.data()[0] = std::byte{2};
+        }
+        CHECK(buffer->poisoned() && sync_starts == 3 && sync_ends == 3);
+    }
+    CHECK(closes == 2);
+    close(fallback_fd);
+    close(fd);
+}
+}
 
 int main()
 {
+    check_cpu_handoff();
     std::vector<unsigned long> requests;
     std::int64_t first_deadline = 0;
     unsigned waits = 0;

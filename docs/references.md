@@ -4665,3 +4665,25 @@ capability checks and all 22 host tests pass. The remaining
 review items are preserving backing failure state across
 re-import, checking CPU cache handoff before submission, and
 clearing active VPP state on validation failure.
+
+### Checked DMA-BUF CPU handoff
+
+`checked-cpu-handoff-20261207/` verifies explicit CPU-map
+completion in the VIC configuration path and VA image
+transfers. A failed handoff reaches the caller and marks the
+backing unusable. A shared channel-range check covers poison
+reported by a CPU-map destructor before hardware reuses the
+mapping.
+
+The host fake sync test checks an ordinary begin and end, an
+end that returns EIO, and a separate destructor-only end.
+Explicit completion issues one end and reports its error.
+Both end-failure paths poison the backing, and channel range
+construction rejects a poisoned mapping. All 22 host tests pass.
+
+On Xavier, split-buffer and driver-owned tiled image operations
+match their exact NV12, P010 and P012 reference pixels. The
+small 12-picture Y412 import and export test matches packed
+bytes and preserves the exported DMA-BUF through VA surface
+teardown. The installed module passes all 30 capability checks
+and the 12-picture Main12 readback.

@@ -168,8 +168,9 @@ std::shared_ptr<GemBuffer> Display::make_y412_projection(const Surface &surface)
     const auto pitch = 8 * surface.layout.width;
     auto result = std::make_shared<GemBuffer>(device, std::size_t(pitch) * surface.layout.height,
                                               GemBuffer::Usage::readback);
-    const auto map = result->map_cpu();
+    auto map = result->map_cpu();
     download_y412(surface, map.data(), pitch);
+    map.finish();
     return result;
 }
 
@@ -346,7 +347,7 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
 {
     const auto layout = surface.linear_444();
     if (surface.imported_y412) {
-        const auto map = surface.backing->map_cpu();
+        auto map = surface.backing->map_cpu();
         const auto &external = *surface.imported_y412;
         auto *data = image.buffer->bytes.data();
         for (unsigned row = 0; row < layout.height; ++row) {
@@ -357,6 +358,7 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
             else
                 std::memcpy(image_row, packed, 8 * layout.width);
         }
+        map.finish();
         return surface.backing;
     }
     if (!upload && layout.format == Pixel444::p412) {
@@ -380,12 +382,13 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
         linear = std::make_shared<GemBuffer>(device, layout.size());
     }
 
-    const auto map = linear->map_cpu();
+    auto map = linear->map_cpu();
     auto *data = image.buffer->bytes.data();
     const auto uv_offset = layout.luma_size();
     const auto &va = image.layout;
     if (layout.format == Pixel444::p412) {
         unpack_y412(data, va.pitches[0], map.data(), layout);
+        map.finish();
         return linear;
     }
     for (unsigned row = 0; row < layout.height; ++row) {
@@ -436,6 +439,7 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
             }
         }
     }
+    map.finish();
     return linear;
 }
 
@@ -485,7 +489,7 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
 
 void Display::transfer_linear_image(const Linear420View &view, Buffer &image, unsigned row_bytes, bool upload)
 {
-    const auto y = view.luma->map_cpu();
+    auto y = view.luma->map_cpu();
     std::optional<GemBuffer::CpuMap> uv;
     if (view.chroma)
         uv.emplace(view.chroma->map_cpu());
@@ -504,6 +508,9 @@ void Display::transfer_linear_image(const Linear420View &view, Buffer &image, un
                 std::memcpy(pixel, mapped, row_bytes);
         }
     }
+    if (uv)
+        uv->finish();
+    y.finish();
 }
 
 VAStatus Display::queue(Job job)
@@ -1648,8 +1655,9 @@ void Display::process()
                     if (!tiled)
                         throw std::logic_error("missing native picture for Y412 projection");
                     output = destination.backing;
-                    const auto map = output->map_cpu();
+                    auto map = output->map_cpu();
                     download_tiled_y412(*tiled, destination.linear_444(), map.data() + plane.offset, plane.pitch);
+                    map.finish();
                 }
                 if (project && !published_native && (!output || output != job.destination->backing)) {
                     const auto &destination = *job.destination;

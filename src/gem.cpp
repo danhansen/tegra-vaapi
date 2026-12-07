@@ -355,10 +355,29 @@ GemBuffer::CpuMap::CpuMap(std::shared_ptr<GemBuffer> buffer)
         fail("begin Tegra DMA-buf CPU access");
 }
 
+int GemBuffer::CpuMap::end() noexcept
+{
+    if (!buffer_)
+        return 0;
+    int error = 0;
+    if (buffer_->dma_buf_ >= 0 && sync_cpu(buffer_->dma_buf_, DMA_BUF_SYNC_END) < 0) {
+        error = errno;
+        reservation_->poison();
+    }
+    reservation_.reset();
+    buffer_.reset();
+    return error;
+}
+
+void GemBuffer::CpuMap::finish()
+{
+    if (const int error = end())
+        throw std::system_error(error, std::generic_category(), "end Tegra DMA-buf CPU access");
+}
+
 GemBuffer::CpuMap::~CpuMap()
 {
-    if (buffer_ && buffer_->dma_buf_ >= 0 && sync_cpu(buffer_->dma_buf_, DMA_BUF_SYNC_END) < 0)
-        reservation_.poison();
+    end();
 }
 
 EngineChannel::EngineChannel(std::shared_ptr<const DrmDevice> device, std::uint32_t class_id)
@@ -391,6 +410,10 @@ ChannelMapping::~ChannelMapping()
 
 BufferRange ChannelMapping::range(std::uint64_t offset, std::uint64_t bytes) const
 {
+    // Internal command and status mappings may be reused across jobs.
+    if (buffer_->poisoned())
+        throw std::system_error(std::make_error_code(std::errc::state_not_recoverable),
+                                "use unresolved Tegra channel mapping");
     return {mapping_, buffer_->size(), offset, bytes};
 }
 

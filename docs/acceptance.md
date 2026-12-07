@@ -169,6 +169,11 @@ derives the VA device from the render node's DRM context, forces
 `drm_prime` after the read-only mapping, and requires matching
 frame digests, presentation timestamps, and engine counts.
 
+The host `tegra-transport` test uses a fake DMA-BUF sync ioctl
+to check successful completion and a failed CPU handoff. Require
+the failure to be reported once, poison the backing, and reject
+its channel range. Check the destructor path on a separate buffer.
+
 The host `tegra-nvdec-faults` test checks a successful reference
 followed by an untouched picture status for AVC, HEVC and VP9.
 VP9 also covers an ambiguous submit result, a wait timeout, a
