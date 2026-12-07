@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    printf 'Usage: %s DRIVER_DIR FFMPEG OBSERVER AVC_FIXTURE NEW_OUTPUT_DIR EXPECTED_PACKETS_PER_WORKER\n' "$0"
+    printf 'Run as the regular user. sudo is used only to read the kernel DMA-BUF inventory.\n'
+}
+if [[ ${1-} == --help ]]; then usage; exit 0; fi
+if [[ $# != 6 || $EUID == 0 || ! $6 =~ ^[1-9][0-9]*$ ]]; then usage >&2; exit 2; fi
+
+tools=$(dirname "$(realpath -- "$0")")
+driver=$(realpath -e -- "$1")
+ffmpeg=$(realpath -e -- "$2")
+observer=$(realpath -e -- "$3")
+clip=$(realpath -e -- "$4")
+out=$(realpath -m -- "$5")
+expected=$6
+[[ -r "$driver/tegra_direct_drv_video.so" && -x "$ffmpeg" && -r "$observer" && -r "$clip" ]]
+command -v strace >/dev/null
+if [[ -e "$out" ]]; then
+    printf 'Output directory already exists: %s\n' "$out" >&2
+    exit 2
+fi
+
+# Authenticate before taking the first snapshot so the second read is
+# noninteractive. The workload and all artifact writes run unprivileged.
+sudo -v
+mkdir -m 700 -- "$out"
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$clip" \
+    "$tools/measure-vaapi-transcode-memory" "$tools/check-vaapi-dmabuf-retirement" > "$out/inputs.sha256"
+
+snapshot() {
+    printf 'boot_id %s\n' "$(cat /proc/sys/kernel/random/boot_id)"
+    sudo -n /usr/bin/cat /sys/kernel/debug/dma_buf/bufinfo
+}
+
+cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+test -n "$cursor"
+snapshot > "$out/before.bufinfo"
+head -n 1 "$out/before.bufinfo" > "$out/exports.trace"
+cmd=(strace -qq -f -e signal=none -e trace=ioctl -e raw=ioctl -o "$out/ioctl.trace"
+     env -u TEGRA_DRM_BLOCK_SUBMIT LD_PRELOAD="$observer" TEGRA_DRM_NVMAP_EXPORTS_ONLY=1
+     TEGRA_DRM_TRACE="$out/exports.trace" python3 -I -B "$tools/measure-vaapi-transcode-memory"
+     "$driver" "$ffmpeg" "$clip" "$out/worker" --codec h264 --repeats 2 --record-nvmap-objects)
+printf '%q ' "${cmd[@]}" > "$out/worker.command"
+printf '\n' >> "$out/worker.command"
+
+status=0
+"${cmd[@]}" > "$out/worker.log" 2>&1 || status=$?
+snapshot > "$out/after.bufinfo"
+journalctl -k -b --after-cursor "$cursor" --no-pager > "$out/kernel.log"
+cat "$out/worker.log"
+printf 'Evidence directory: %s\n' "$out"
+if ((status)); then exit "$status"; fi
+if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then
+    printf 'Media fault logged. See %s/kernel.log\n' "$out" >&2
+    exit 2
+fi
+for mode in auto single; do
+    actual=$(grep -c '^[0-9]' "$out/worker/$mode/packets.md5")
+    if [[ $actual != "$expected" ]]; then
+        printf '%s worker produced %s packets, expected %s\n' "$mode" "$actual" "$expected" >&2
+        exit 2
+    fi
+done
+python3 -I -B "$tools/check-vaapi-dmabuf-retirement" --export-trace --ioctl-trace "$out/ioctl.trace" \
+    "$out/exports.trace" "$out/before.bufinfo" "$out/after.bufinfo" | tee "$out/retirement.log"

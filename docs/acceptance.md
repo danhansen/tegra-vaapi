@@ -1827,6 +1827,13 @@ the initial value before treating a success status as a read.
 
 ## Kernel DMA-BUF retirement accounting
 
+For the live AVC replay, `tools/check-live-vaapi-dmabuf-retirement`
+runs the export-time procedure below. Run it as the regular user.
+It authenticates with sudo before the workload and uses that access
+only for the two inventory reads. Supply the expected packet count
+per worker. The 336-picture fixture is replayed twice, so the count
+is 672. This checks buffer retirement after successful worker exit.
+
 On one boot, record the kernel inventory before launching the
 worker, then again after it has exited. Use this snapshot format
 and store the files with the worker evidence on disk.
