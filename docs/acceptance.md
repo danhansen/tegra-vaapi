@@ -20,7 +20,7 @@ families** and all four listed encode families.
 | Direction and family | Build exposure | Representative board evidence and scope |
 |---|---|---|
 | AVC decode | Default | Constrained Baseline, Main and High through 4K. MBAFF, PAFF and MVC have separate tests within their narrower limits. |
-| HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 | Main and Main10 match software through 8K. Main 4:4:4 and Main 4:4:4 10 match through 1080p at a 1088-line coded height. Main12 matches native software at the 1920×1088 coded-size limit, with cropped and uncropped output. |
+| HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 at 8, 10 and 12 bits | Main and Main10 match software through 8K. All three Main 4:4:4 depths match through 1080p at a 1088-line coded height. Main12 matches native software at the 1920×1088 coded-size limit, with cropped and uncropped output. |
 | JPEG decode | Default | NVJPG baseline and mixed-header MJPEG. Grayscale, 4:2:0, both 4:2:2 orientations and 4:4:4 match the software IDCT tolerance through 4096×4096. |
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
@@ -32,7 +32,7 @@ families** and all four listed encode families.
 
 MPEG-1, MPEG-2 and VC-1 have additional evidence outside the six
 decode families in this count. MPEG-2 Main and VC-1 Simple, Main
-and Advanced are available in the default build. The HEVC 4:2:2, HEVC 12-bit 4:4:4, VP9 Profile
+and Advanced are available in the default build. The HEVC 4:2:2, VP9 Profile
 1/3 and AV1 fallback cases have their own records in
 [the profile fallback results](references.md#validation-of-unadvertised-profiles-and-real-playback-fallback).
 
@@ -41,7 +41,7 @@ Use the `tegra-va-capabilities` tool with `--check-bounds` under
 the formats and context bounds through stock libva, creates
 contexts at both reported endpoints, and checks rejection above
 each maximum. Require zero engine submits. The snapshot records
-29 profile/entrypoint pairs by default and 30 when VP8 is enabled. Both builds expose ten encode pairs
+30 profile/entrypoint pairs by default and 31 when VP8 is enabled. Both builds expose ten encode pairs
 and one VPP pair.
 
 The family witnesses establish functional coverage at the cited
@@ -848,6 +848,26 @@ module to verify the default and custom matrices in the
 other advertised profiles.
 [FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
 
+## HEVC Main 4:4:4 12
+
+Generate the minimum and maximum fixtures with
+`tools/generate-hevc-44412-fixtures`. Copy the archived
+`profile-fallback/fixtures/hevc-yuv444p12le.mkv` to Annex B with
+FFmpeg's `hevc_mp4toannexb` bitstream filter as
+`main44412-profile.bit`. Add `PERSIST_RPARAM_A_RExt_Sony_3.bit`
+from FATE. Run `tools/check-vaapi-hevc-sps-reference-sets --main44412`.
+Require all 38 frames to match native software in Y412 and
+display order, with one NVDEC job per frame. The images exercise
+136×104 coded geometry, inter pictures, Rice adaptation, and
+1920×1080 visible pictures cropped from 1920×1088.
+[FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
+
+Verify the decode-only `VAProfileHEVCMain444_12` entry and its
+Y412 attribute with `tools/check-installed-va-driver`. Confirm
+that a stock FFmpeg Y412 `hwupload,hwdownload` round trip
+preserves every packed byte. VideoProc and PRIME export are
+outside the current Y412 path.
+
 ## Encode inventory
 
 | Family | Coverage required |
@@ -1163,7 +1183,7 @@ For each encode test use a software decoder to confirm independent playback, fra
   `CMAKE_INSTALL_LIBDIR` at configure time. Test default and
   libvpx RTC builds with `tools/check-installed-va-driver` on the
   installed directories. Require only the libva initialization
-  symbol, 29 capability pairs, no hardware submits during the
+  symbol, 30 capability pairs, no hardware submits during the
   bounds check and 12 exact Main12 P012 pictures. The installed
   RTC module must also pass CBR and VBR in the stock FFmpeg
   process with its shared libvpx loaded.

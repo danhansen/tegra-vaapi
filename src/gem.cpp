@@ -178,7 +178,7 @@ GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, 
     if (size_ == 0)
         throw std::invalid_argument("empty GEM buffer");
     const auto &ioctl = device_->ioctl();
-    // Readback copies are CPU reads after a fenced VIC write. NvMap's
+    // Readback copies are CPU reads after a fenced engine write. NvMap's
     // DMA-buf synchronization brackets the cacheable CPU access.
     if (usage == Usage::readback && device_->allow_nvmap_ &&
         import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_, nvmap_cacheable))

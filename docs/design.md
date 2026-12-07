@@ -921,14 +921,14 @@ slice data.
 
 ## HEVC decode minimum extent
 
-The VA decode minimum is a 136×104 coded picture for all five
+The VA decode minimum is a 136×104 coded picture for all six
 HEVC profiles. The same limits apply when querying attributes,
 creating contexts and validating coded picture parameters.
 Surface storage can describe smaller visible dimensions where the
 HEVC conformance window crops a supported coded surface. The
 existing tiled pitch and 64-aligned scratch calculations cover
 the lower bound. The boundary comes from Xavier vendor tests and
-independent decode of all five advertised profiles.
+independent decode of all six advertised profiles.
 
 ## HEVC decode scaling lists
 
@@ -1370,11 +1370,22 @@ resolves the exact artifact directory.
 
 ### VA-API HEVC Main 4:4:4 decode
 
-The VA frontend exposes Main 4:4:4 and Main 4:4:4 10 on NVDEC.
+The VA frontend exposes Main 4:4:4 at 8, 10 and 12 bits on
+NVDEC.
 The worker retains native NV24 and P410 GEM backing and uses
 VIC for linear readback. VA exposes 444P for eight-bit surfaces
 and Y410 for ten-bit surfaces. Download converts the layout
 without spatial chroma resampling or reducing sample depth.
+
+For 12-bit 4:4:4, prefer cacheable NvMap DMA-BUF reconstruction
+backing. Image download maps the fenced surface and reads the
+XBAR sectors into the caller's packed Y412 image. The luma and
+interleaved chroma preserve their high 12 bits. This path avoids
+an intermediate linear surface. The driver can also transfer
+Y412 to and from driver-owned linear surfaces. It advertises
+decode and image transfer for 12-bit 4:4:4 while VIC processing
+and PRIME sharing remain separate.
+[FFmpeg Y412 mapping](https://github.com/FFmpeg/FFmpeg/blob/master/libavutil/hwcontext_vaapi.c)
 
 The short-term reference path parses unpredicted inline sets
 directly. For SPS-selected or predicted inline sets, the

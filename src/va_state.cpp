@@ -37,6 +37,51 @@ void jpeg_to_semiplanar(const NvjpgDecoded &jpeg, const std::shared_ptr<GemBuffe
         }
 }
 
+// XBAR sector layout for the native, fenced NVDEC 4:4:4 surface.
+std::size_t xbar_row_offset(unsigned y, unsigned pitch, unsigned block_height)
+{
+    const auto rows = 8U << block_height;
+    return std::size_t(y / rows) * pitch * rows + (y % rows / 8) * 512 +
+           (y % 8 / 4) * 128 + (y % 4) * 16;
+}
+
+unsigned xbar_column_offset(unsigned byte, unsigned block_height)
+{
+    return (byte / 64) * (512U << block_height) + (byte % 64 / 32) * 256 +
+           (byte % 32 / 16) * 64 + byte % 16;
+}
+
+void pack_y412(std::byte *destination, const std::byte *y, const std::byte *uv)
+{
+    std::memcpy(destination, uv, 2);
+    std::memcpy(destination + 2, y, 2);
+    std::memcpy(destination + 4, uv + 2, 2);
+    destination[6] = std::byte{0xf0};
+    destination[7] = std::byte{0xff};
+}
+
+void download_tiled_y412(const TiledSurface &tiled, const Linear444 &visible, Image &image)
+{
+    if (!tiled.video_444)
+        throw std::invalid_argument("missing native HEVC 4:4:4 surface");
+    const auto &native = *tiled.video_444;
+    if (native.format != Pixel444::p412 || visible.width > native.width ||
+        visible.height > native.height ||
+        tiled.pixels->size() < native.uv_offset + native.chroma_size())
+        throw std::invalid_argument("invalid native HEVC 12-bit readback extent");
+    const auto source = tiled.pixels->map_cpu();
+    auto *data = image.buffer->bytes.data();
+    for (unsigned row = 0; row < visible.height; ++row) {
+        const auto *y = source.data() + xbar_row_offset(row, native.stride, native.block_height);
+        const auto *uv = source.data() + native.uv_offset +
+                         xbar_row_offset(row, native.chroma_stride, native.block_height);
+        auto *out = data + row * image.layout.pitches[0];
+        for (unsigned x = 0; x < visible.width; ++x)
+            pack_y412(out + 8 * x, y + xbar_column_offset(2 * x, native.block_height),
+                      uv + xbar_column_offset(4 * x, native.block_height));
+    }
+}
+
 bool engine_available(const std::shared_ptr<DrmDevice> &device, unsigned engine)
 {
     try {
@@ -243,6 +288,10 @@ std::shared_ptr<GemBuffer> Display::pad_444_source(const Surface &source, Linear
 std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &image, bool upload)
 {
     const auto layout = surface.linear_444();
+    if (!upload && layout.format == Pixel444::p412 && surface.tiled) {
+        download_tiled_y412(*surface.tiled, layout, image);
+        return {};
+    }
     std::unique_lock readback(readback_mutex_, std::defer_lock);
     auto linear = surface.backing;
     if (upload) {
@@ -282,6 +331,17 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
                 } else {
                     u[x] = uv[2 * x];
                     v[x] = uv[2 * x + 1];
+                }
+            }
+        } else if (layout.format == Pixel444::p412) {
+            for (unsigned x = 0; x < layout.width; ++x) {
+                auto *pixel = packed + 8 * x;
+                if (upload) {
+                    std::memcpy(y + 2 * x, pixel + 2, 2);
+                    std::memcpy(uv + 4 * x, pixel, 2);
+                    std::memcpy(uv + 4 * x + 2, pixel + 4, 2);
+                } else {
+                    pack_y412(pixel, y + 2 * x, uv + 4 * x);
                 }
             }
         } else {
@@ -844,9 +904,10 @@ VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
 VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
 {
     const auto profile = picture.profile;
-    const auto depth = profile == VAProfileHEVCMain12 ? 12U :
+    const auto depth = (profile == VAProfileHEVCMain12 || profile == VAProfileHEVCMain444_12) ? 12U :
                        (profile == VAProfileHEVCMain10 || profile == VAProfileHEVCMain444_10) ? 10U : 8U;
-    const bool full_chroma = profile == VAProfileHEVCMain444 || profile == VAProfileHEVCMain444_10;
+    const bool full_chroma = profile == VAProfileHEVCMain444 || profile == VAProfileHEVCMain444_10 ||
+                             profile == VAProfileHEVCMain444_12;
     if (data.sequence.depth != depth || data.sequence.chroma_format != (full_chroma ? 3U : 1U) ||
         data.sequence.width != picture.decode->width || data.sequence.height != picture.decode->height)
         return VA_STATUS_ERROR_INVALID_PARAMETER;

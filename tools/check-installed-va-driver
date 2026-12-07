@@ -35,7 +35,15 @@ env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
     "$capabilities" "$node" --check-bounds > "$out/bounds.tsv" 2> "$out/bounds.log"
 grep -Fq "Trying to open $module" "$out/bounds.log"
 if grep -q 'submit.begin' "$out/bounds.drm"; then exit 1; fi
-test "$(grep -c 'VAProfile.*VAEntrypoint' "$out/bounds.tsv")" -eq 29
+test "$(grep -c 'VAProfile.*VAEntrypoint' "$out/bounds.tsv")" -eq 30
+awk -F '\t' '
+    $2 == "VAProfileHEVCMain444_12" {
+        if ($3 != "VAEntrypointVLD" || $4 != 136 || $5 != 104 ||
+            $6 != 1920 || $7 != 1088 || $8 != "0x4000" || $12 != "Y412") exit 1
+        found++
+    }
+    END { if (found != 1) exit 1 }
+' "$out/bounds.tsv"
 rate_mask=0x10
 if [[ ${7:-} == --rtc ]]; then rate_mask=0x16; fi
 test "$(awk -F '\t' '$2=="VAProfileVP9Profile0" && $3=="VAEntrypointEncSlice" {print $9}' "$out/bounds.tsv")" = "$rate_mask"
@@ -62,4 +70,4 @@ test "$("$tools/count-engine-submits" 0x5d "$out/decode.drm")" -eq 12
 "${base[@]}" -hwaccel none -c:v hevc -i "$fixture" -pix_fmt p012le \
     "${output[@]}" "$out/software.frames" > "$out/software.log" 2>&1
 cmp "$out/decode.frames" "$out/software.frames"
-printf '%s: one public libva symbol, 29 capability pairs, VP9 rate mask %s, and 12 exact P012 frames\n' "$module" "$rate_mask"
+printf '%s: one public libva symbol, 30 capability pairs, VP9 rate mask %s, and 12 exact P012 frames\n' "$module" "$rate_mask"

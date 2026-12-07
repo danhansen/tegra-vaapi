@@ -139,7 +139,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endif()
 endif()
 
-option(TEGRA_EXPERIMENTAL_P012 "Expose 12-bit 4:2:0 decoding" ON)
+option(TEGRA_EXPERIMENTAL_P012 "Expose 12-bit HEVC and VP9 decoding" ON)
 option(TEGRA_EXPERIMENTAL_MPEG4 "Expose the MPEG-4 Part 2 VA decode profiles" ON)
 option(TEGRA_EXPERIMENTAL_MPEG2 "Expose the MPEG-2 Main VA decode profile" ON)
 option(TEGRA_EXPERIMENTAL_VP8 "Expose the experimental VP8 VA profile" OFF)

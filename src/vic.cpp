@@ -302,7 +302,8 @@ unsigned sample_bytes(Pixel444 format)
 {
     switch (format) {
     case Pixel444::nv24: return 1;
-    case Pixel444::p410: return 2;
+    case Pixel444::p410:
+    case Pixel444::p412: return 2;
     }
     throw std::invalid_argument("invalid VIC 4:4:4 pixel format");
 }
@@ -567,6 +568,8 @@ void Vic42::blit_tiled_420(std::shared_ptr<GemBuffer> source, std::shared_ptr<Ge
 
 static unsigned vic_444_format(Pixel444 format)
 {
+    if (format == Pixel444::p412)
+        throw std::invalid_argument("12-bit 4:4:4 VIC format has not been qualified");
     return format == Pixel444::nv24 ? 62 : 76;
 }
 

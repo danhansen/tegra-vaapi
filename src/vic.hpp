@@ -52,7 +52,7 @@ struct BlockLinear420 {
     std::size_t chroma_size(bool separate = false) const;
 };
 
-enum class Pixel444 { nv24, p410 };
+enum class Pixel444 { nv24, p410, p412 };
 
 unsigned sample_bytes(Pixel444 format);
 

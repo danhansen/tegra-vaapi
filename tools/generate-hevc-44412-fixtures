@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    printf 'usage: %s FFMPEG_WITH_X265 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+out=$(realpath -m -- "$2")
+mkdir -m 700 "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+"$ffmpeg" -version > "$out/encoder.version"
+for row in 'small 136x104 8' 'boundary 1920x1080 16'; do
+    read -r name size min_cu <<< "$row"
+    "$ffmpeg" -nostdin -hide_banner -v warning -xerror -f lavfi \
+        -i "testsrc2=size=$size:rate=24,format=yuv444p12le" -an -frames:v 12 \
+        -c:v libx265 -pix_fmt yuv444p12le -profile:v main444-12 -preset medium \
+        -x265-params "pools=2:frame-threads=1:ctu=64:min-cu-size=$min_cu:wpp=0:ref=2:open-gop=0:keyint=12:min-keyint=12:scenecut=0:bframes=2:b-adapt=0:b-pyramid=0:repeat-headers=1" \
+        -f hevc "$out/main44412-$name.bit" > "$out/main44412-$name.encode.log" 2>&1
+done
+(cd "$out" && sha256sum ./*.bit > SHA256SUMS)

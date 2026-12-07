@@ -76,7 +76,7 @@ if [[ $# == 7 ]]; then
     # The minimal HEVC build provides framemd5. Both invocations for a
     # given fixture use the same binary and output muxer.
     hash_format=framemd5
-    for row in 'hevc Rext yuv422p' 'hevc Rext yuv422p10le' 'hevc Rext yuv422p12le' 'hevc Rext yuv444p12le' \
+    for row in 'hevc Rext yuv422p' 'hevc Rext yuv422p10le' 'hevc Rext yuv422p12le' \
         'vp9 1 yuv422p' 'vp9 1 yuv444p' 'vp9 3 yuv422p10le' 'vp9 3 yuv444p10le' \
         'vp9 3 yuv422p12le' 'vp9 3 yuv444p12le'; do
         read -r codec profile pixel_format <<< "$row"

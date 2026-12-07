@@ -18,12 +18,12 @@ PROFILES = {
         19: 0x0100,               # VP9 Profile 0 with P010 input.
         1: 0, 2: 0, 3: 0,        # MPEG-2 Main and MPEG-4 Part 2.
         14: 0, 21: 0, 23: 0,      # VP8, VP9 Profile 2, HEVC Main12.
-        24: 0, 25: 0, 28: 0,      # HEVC Main 422 10/12 and Main 444 12.
+        24: 0, 25: 0, 28: 0,      # HEVC Main 422 10/12.
         32: 0,                    # AV1 Profile 0.
     },
     "unsupported": {
         20: 0, 22: 0,              # VP9 Profile 1 and 3.
-        24: 0, 25: 0, 28: 0,       # HEVC Main 422 10/12 and Main 444 12.
+        24: 0, 25: 0,              # HEVC Main 422 10/12.
         32: 0,                     # AV1 Profile 0.
     },
 }
@@ -150,7 +150,7 @@ def configure(driver, device, enabled, codec, p012):
               if any(mask & bit for mask in formats.values()))
     active = "enabled with " + "/".join(labels)
     if codec == "unsupported":
-        print("VA rejects VP9 Profile 1/3, HEVC Main 422 10/12 and Main 444 12, and AV1 Profile 0")
+        print("VA rejects VP9 Profile 1/3, HEVC Main 422 10/12, and AV1 Profile 0")
     else:
         print(f"VA {codec.upper()} decode profiles {active if enabled else 'disabled'}")
 

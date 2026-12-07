@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--deblocking|--small|--scaling|--rext]\n' "$0" >&2
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--deblocking|--small|--scaling|--rext|--main44412]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -32,6 +32,10 @@ case ${6:-} in
         ;;
     --rext)
         cases=('QMATRIX_A_RExt_Sony_1 20 yuv444p 1280x720')
+        ;;
+    --main44412)
+        cases=('main44412-profile 12 xv36le 320x240' 'main44412-small 12 xv36le 136x104'
+               'PERSIST_RPARAM_A_RExt_Sony_3 2 xv36le 400x384' 'main44412-boundary 12 xv36le 1920x1080')
         ;;
     *) printf 'unknown test group: %s\n' "$6" >&2; exit 2 ;;
 esac
@@ -64,7 +68,9 @@ for test_case in "${cases[@]}"; do
     if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then exit 1; fi
     if (( status != 0 )); then tail -35 "$stem.va.log" >&2; exit "$status"; fi
     test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq "$frames"
-    test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq "$frames"
+    vic_frames=$frames
+    if [[ $format == xv36le ]]; then vic_frames=0; fi
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq "$vic_frames"
     if [[ -n $extent ]]; then grep -Fxq "#dimensions 0: $extent" "$stem.va.frames"; fi
     cmp "$stem.software.frames" "$stem.va.frames"
     printf '%s: all %s hardware frames match native software in display order\n' "$fixture" "$frames"

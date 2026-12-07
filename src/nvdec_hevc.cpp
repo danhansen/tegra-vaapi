@@ -52,8 +52,9 @@ struct Buffer {
     ChannelMapping mapping;
 
     Buffer(const std::shared_ptr<const DrmDevice> &device,
-           const std::shared_ptr<EngineChannel> &channel, unsigned bytes, unsigned flags)
-        : pixels(std::make_shared<GemBuffer>(device, bytes)), mapping(channel, pixels, flags) {}
+           const std::shared_ptr<EngineChannel> &channel, unsigned bytes, unsigned flags,
+           GemBuffer::Usage usage = GemBuffer::Usage::general)
+        : pixels(std::make_shared<GemBuffer>(device, bytes, usage)), mapping(channel, pixels, flags) {}
 
     BufferRange all() const { return mapping.range(0, pixels->size()); }
 };
@@ -82,7 +83,7 @@ void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice
 {
     const bool uhd = p.chroma_format == 1 && p.depth <= 10;
     if (!NvdecHevc::valid_extent(p.width, p.height, uhd) || (p.depth != 8 && p.depth != 10 && p.depth != 12) ||
-        (p.chroma_format != 1 && (p.chroma_format != 3 || p.depth == 12)) ||
+        (p.chroma_format != 1 && p.chroma_format != 3) ||
         p.min_cb < 3 || (p.max_cb != 5 && p.max_cb != 6) || p.min_cb > p.max_cb ||
         p.width % (1U << p.min_cb) || p.height % (1U << p.min_cb) || p.min_tb < 2 || p.max_tb > 5 ||
         p.min_tb > p.max_tb || p.min_tb > p.min_cb ||
@@ -189,11 +190,11 @@ std::optional<BlockLinear444> hevc_full_chroma_layout(unsigned chroma, unsigned 
 {
     if (chroma == 1)
         return std::nullopt;
-    if (chroma != 3 || depth == 12)
+    if (chroma != 3)
         throw std::invalid_argument("unsupported Xavier HEVC chroma layout");
     return BlockLinear444{luma.width, luma.height, luma.stride, 2 * luma.stride,
                           luma.block_height, luma.uv_offset,
-                          depth == 8 ? Pixel444::nv24 : Pixel444::p410};
+                          depth == 8 ? Pixel444::nv24 : depth == 10 ? Pixel444::p410 : Pixel444::p412};
 }
 
 }  // namespace
@@ -216,8 +217,8 @@ struct NvdecHevc::Output {
     std::array<std::unique_ptr<ChannelMapping>, picture_slots> references;
 
     Output(const std::shared_ptr<const DrmDevice> &device,
-           const std::shared_ptr<EngineChannel> &channel, unsigned size)
-        : buffer(device, channel, size, rw) {}
+           const std::shared_ptr<EngineChannel> &channel, unsigned size, GemBuffer::Usage usage)
+        : buffer(device, channel, size, rw, usage) {}
 };
 
 bool NvdecHevc::valid_extent(unsigned width, unsigned height, bool uhd)
@@ -335,7 +336,9 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     }
     const auto chroma_bytes = layout_444_ ? layout_444_->chroma_size() : layout_.chroma_size();
     const auto allocation = layout_.uv_offset + align(chroma_bytes, 128 * 1024);
-    auto output = std::make_unique<Output>(device_, channel_, allocation);
+    const bool cpu_readback = layout_444_ && layout_444_->format == Pixel444::p412;
+    const auto usage = cpu_readback ? GemBuffer::Usage::readback : GemBuffer::Usage::general;
+    auto output = std::make_unique<Output>(device_, channel_, allocation, usage);
     std::vector<BackingAccess::Reservation> reference_uses;
     reference_uses.reserve(picture.references.size());
     for (const auto slot : plan.reference_slots()) {

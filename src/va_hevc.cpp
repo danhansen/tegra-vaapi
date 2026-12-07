@@ -206,7 +206,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     if (p.CurrPic.picture_id != destination || p.CurrPic.flags & unsupported_reference ||
         (p.bit_depth_luma_minus8 != 0 && p.bit_depth_luma_minus8 != 2 && p.bit_depth_luma_minus8 != 4) ||
         p.bit_depth_chroma_minus8 != p.bit_depth_luma_minus8 ||
-        (f.chroma_format_idc != 1 && (!full_chroma || p.bit_depth_luma_minus8 == 4)) ||
+        (f.chroma_format_idc != 1 && !full_chroma) ||
         f.separate_colour_plane_flag ||
         f.constrained_intra_pred_flag || f.transquant_bypass_enabled_flag ||
         h.output_flag_present_flag ||

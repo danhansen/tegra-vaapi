@@ -4081,6 +4081,27 @@ per picture at native precision. The 12-bit fixture exercises
 the low two bits in each plane.
 
 This establishes native hardware reconstruction for a 12-bit
-4:4:4 IDR. Main still exposes software fallback for the profile.
-The VA surface format, readback, inter-picture and boundary
-tests remain open.
+4:4:4 IDR. The later [Y412 gate](#va-api-hevc-main-444-12-through-y412)
+qualifies the VA surface format, readback and inter-picture decode.
+
+
+### VA-API HEVC Main 4:4:4 12 through Y412
+
+`hevc-main44412-va-20261207/` records the staged module,
+native software comparisons and capability audit. All 38
+hardware-decoded frames match Y412/XV36 software output and
+presentation order. These cover I/P/B at 320×240 and at the
+136×104 coded minimum, the two official PERSIST_RPARAM_A
+pictures, and a 1920×1080 crop from 1920×1088 coding. Each
+picture records one NVDEC submit and no VIC job. An independent
+Y412 upload/download round trip preserves every packed byte.
+[FFmpeg Y412 mapping](https://github.com/FFmpeg/FFmpeg/blob/master/libavutil/hwcontext_vaapi.c)
+
+The 1080p fixture took 18.66 seconds for 12 frames with the
+initial uncached mappings and 1.04 seconds with cacheable
+reconstruction. The NvMap trace confirms 12 successful
+cacheable IOVMM allocations. The final module passes all
+30 capability pairs, the 149-frame scaling-list regression,
+the 12-frame Main12 readback, and all 22 host tests. The
+profile exposes VLD only. Video processing and export of
+Y412 surfaces remain outside this acceptance.
