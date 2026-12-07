@@ -1761,6 +1761,10 @@ with fixed and cropped geometries. Check fence completion and new
 kernel logs as part of each lane. The host-only
 `tegra-hevc-staging` test checks visible bytes, both padding
 directions, and independent plane offsets before hardware testing.
+The fake DRM worker test additionally queues Main10 encodes with
+and without bottom padding. It checks that the padded case goes
+straight to block-linear conversion with the extended pixels and
+that the right-only case first uses a linear VIC copy.
 Bottom-padded P010 staging also requires a device readback check
 for the extended luma and interleaved chroma samples. Record
 throughput for the CPU staging path.

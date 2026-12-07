@@ -257,6 +257,111 @@ void check_imported_output(bool timeout)
     CHECK(fake.empty());
 }
 
+void check_hevc_main10_staging(unsigned visible_height)
+{
+    constexpr unsigned visible_width = 854;
+    constexpr Nv12Layout coded_layout{864, 480, 1792};
+    constexpr unsigned vic_output_luma = 0x720, vic_input_luma = 0x1200, vic_input_chroma = 0x1204;
+    constexpr std::array<std::byte, 2> last_luma{std::byte{0x40}, std::byte{0x81}};
+    constexpr std::array<std::byte, 4> last_uv{
+        std::byte{0x80}, std::byte{0x23}, std::byte{0xc0}, std::byte{0xab},
+    };
+    const bool bottom_padding = visible_height < coded_layout.height;
+    const Nv12Layout source_layout{visible_width, visible_height, coded_layout.stride};
+
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        const auto source = target(display);
+        const auto reconstructed = target(display);
+        source.surface->layout = source_layout;
+        source.surface->format = Pixel420::p010;
+        source.surface->backing = display.allocate(source_layout);
+        reconstructed.surface->layout = coded_layout;
+        reconstructed.surface->format = Pixel420::p010;
+        {
+            auto map = source.surface->backing->map_cpu();
+            auto *last_y_row = map.data() + (visible_height - 1) * source_layout.stride;
+            auto *last_uv_row = map.data() + source_layout.uv_offset() +
+                               (visible_height / 2 - 1) * source_layout.stride;
+            std::copy(last_luma.begin(), last_luma.end(), last_y_row + 2 * visible_width - last_luma.size());
+            std::copy(last_uv.begin(), last_uv.end(), last_uv_row + 2 * visible_width - last_uv.size());
+            map.finish();
+        }
+
+        auto context = std::make_shared<Picture>();
+        context->profile = VAProfileHEVCMain10;
+        context->encode = std::make_shared<EncodeSession>(coded_layout.width, coded_layout.height);
+        context->destination = source.surface;
+        auto buffer = std::make_shared<Buffer>();
+        buffer->type = VAEncCodedBufferType;
+        buffer->owner = context;
+        buffer->bytes.resize(1024);
+        auto &input = context->hevc_encode.emplace();
+        auto &seq = input.sequence.emplace();
+        seq.general_profile_idc = 2;
+        seq.general_level_idc = 90;
+        seq.pic_width_in_luma_samples = coded_layout.width;
+        seq.pic_height_in_luma_samples = coded_layout.height;
+        seq.intra_period = seq.intra_idr_period = 8;
+        seq.ip_period = 1;
+        seq.seq_fields.bits.chroma_format_idc = 1;
+        seq.seq_fields.bits.bit_depth_luma_minus8 = seq.seq_fields.bits.bit_depth_chroma_minus8 = 2;
+        seq.seq_fields.bits.amp_enabled_flag = seq.seq_fields.bits.sample_adaptive_offset_enabled_flag = 1;
+        seq.log2_diff_max_min_luma_coding_block_size = 2;
+        seq.log2_diff_max_min_transform_block_size = 3;
+        seq.max_transform_hierarchy_depth_intra = seq.max_transform_hierarchy_depth_inter = 3;
+
+        auto &pic = input.picture.emplace();
+        pic.decoded_curr_pic.picture_id = reconstructed.id;
+        pic.coded_buf = display.buffers.insert(buffer);
+        pic.pic_init_qp = 25;
+        pic.nal_unit_type = 19;
+        pic.pic_fields.bits.coding_type = 1;
+        pic.pic_fields.bits.idr_pic_flag = pic.pic_fields.bits.reference_pic_flag = 1;
+        pic.pic_fields.bits.transform_skip_enabled_flag = 1;
+        for (auto &reference : pic.reference_frames)
+            reference.picture_id = VA_INVALID_SURFACE;
+        auto &slice = input.slice.emplace();
+        slice.slice_type = 2;
+        slice.num_ctu_in_slice = (coded_layout.width / 32) * (coded_layout.height / 32);
+        slice.slice_fields.bits.last_slice_of_pic_flag = 1;
+        slice.slice_fields.bits.slice_sao_luma_flag = slice.slice_fields.bits.slice_sao_chroma_flag = 1;
+
+        fake.hold_wait(1);
+        {
+            std::lock_guard lock(display.mutex);
+            CHECK(display.enqueue_hevc_encode(*context) == VA_STATUS_SUCCESS);
+        }
+        fake.await_held_wait();
+        CHECK(fake.vic_submits == 1);
+        CHECK(fake.binding(vic_output_luma).flags ==
+              (bottom_padding ? DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT : 0));
+        if (bottom_padding) {
+            CHECK(fake.binding(vic_input_chroma).offset == coded_layout.uv_offset());
+            const auto luma = fake.read_binding(vic_input_luma, coded_layout.luma_size());
+            const auto chroma = fake.read_binding(vic_input_chroma, coded_layout.luma_size() / 2);
+            const auto check_row_end = [](const auto &plane, const auto &sample, unsigned width,
+                                          std::size_t row_offset) {
+                const auto end = plane.begin() + row_offset + 2 * width;
+                CHECK(std::equal(sample.begin(), sample.end(), end - sample.size()));
+            };
+            check_row_end(luma, last_luma, visible_width, (visible_height - 1) * coded_layout.stride);
+            check_row_end(chroma, last_uv, visible_width, (visible_height / 2 - 1) * coded_layout.stride);
+            check_row_end(luma, last_luma, coded_layout.width, (coded_layout.height - 1) * coded_layout.stride);
+            check_row_end(chroma, last_uv, coded_layout.width, (coded_layout.height / 2 - 1) * coded_layout.stride);
+        }
+        fake.release_wait();
+
+        std::unique_lock lock(display.mutex);
+        CHECK(display.wait_coded(*buffer, lock, wait_ns) == VA_STATUS_SUCCESS);
+        CHECK(buffer->segment.size > 0);
+        CHECK(fake.vic_submits == (bottom_padding ? 1U : 2U));
+        CHECK(fake.submits == fake.vic_submits + 1);
+    }
+    CHECK(fake.empty());
+}
+
 #ifdef TEGRA_EXPERIMENTAL_HEVC_B
 void check_hevc_past_anchor_readback()
 {
@@ -574,6 +679,8 @@ int main()
     check_context_replacement();
     check_failed_dependency();
     check_poisoned_readback();
+    check_hevc_main10_staging(478);
+    check_hevc_main10_staging(480);
 #ifdef TEGRA_EXPERIMENTAL_HEVC_B
     check_hevc_past_anchor_readback();
 #endif
