@@ -6045,3 +6045,36 @@ This accounts for a substantial part of the observed CPU staging
 cost. The benchmark measures immediate CPU upload followed by CPU
 copy. VPP validation and end-to-end performance for the cacheable
 upload branch remain open.
+
+### Separate visible and backing heights for high-depth VIC planes
+
+The baseline P010 scaling fault establishes a second affected
+operation on a linear source. The available kernel log gives no
+plane identity. The NVIDIA surface API describes pitch-linear
+allocation with a height rounded to four rows. The posted FFmpeg
+Tegra backend likewise rounds backing height separately from
+visible geometry. These references support a padded backing
+experiment. They leave the cause of the recorded VIC fault open.
+[NVIDIA surface alignment](https://developer.nvidia.com/docs/drive/drive-os/7.2.5/public/drive-os-linux-sdk-api-ref-ea/group__nvrm__surface__api__fusa.html) · [FFmpeg Tegra surface allocation](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328555.html)
+
+The candidate allocates four-row groups independently for the
+luma and interleaved chroma planes of driver-owned linear P010
+and P012 surfaces. It programs the storage rows and byte offsets
+in the VIC plane descriptors. VA image transfers, export dimensions,
+and VPP scaling and crop rectangles still use the visible extent.
+PRIME2 exports report the padded chroma offset. PRIME2 imports
+use the explicit caller-provided layout and do not infer padded
+plane rows from a gap between planes. Native block-linear
+surfaces continue to describe their own tiled backing.
+
+The fake DRM test verifies the padded sizes and chroma offsets
+through the display worker, plus independent visible and
+storage dimensions for an untransposed P010 scale and a
+transposed P012 destination. The candidate requires on-device
+validation of output samples and the kernel log, including
+export, re-import, and readback. The board was still on the
+boot that recorded the baseline scaling fault. No live VIC
+submissions were made for this candidate.
+
+`vic-plane-rows-final-20261207/` records all 26 native tests passing
+and the checksums of both ARM64 candidate builds.

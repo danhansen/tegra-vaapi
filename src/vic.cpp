@@ -144,7 +144,8 @@ Vic42Config vic42_fill_config(ArgbLayout layout, VicRect rect, std::uint32_t arg
 std::size_t Nv12Layout::size() const
 {
     if (!width || !height || width > stride || height > extent_limit ||
-        stride > extent_limit || stride % 256 != 0 || width % 2 || height % 2)
+        stride > extent_limit || stride % 256 != 0 || width % 2 || height % 2 ||
+        plane_rows() < height || plane_rows() > extent_limit || plane_rows() % 2)
         throw std::invalid_argument("invalid pitch-linear VIC NV12 layout");
     if ((luma_offset | chroma_offset) % 256 || luma_offset > UINT32_MAX || chroma_offset > UINT32_MAX ||
         (chroma_offset && chroma_offset < luma_offset + luma_size()) ||
@@ -254,11 +255,11 @@ static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
     const auto output_format = source_format != Pixel420::nv12 && destination_format == Pixel420::nv12
         ? nv21 | (transform ? centered_chroma : 0) : format(destination_format);
     write_le(config, 0x20, surface_geometry(output_format, width, height));
-    write_le(config, 0x28, output_planes(destination.stride, destination.height,
+    write_le(config, 0x28, output_planes(destination.stride, destination.plane_rows(),
                                          destination.stride / 2, transform));
     write_le(config, 0xd0, surface_geometry(format(source_format) | (2U << 19), source.width, source.height));
-    write_le(config, 0xd8, plane_geometry(source.stride, source.height,
-             source.stride / 2, source.height / 2));
+    write_le(config, 0xd8, plane_geometry(source.stride, source.plane_rows(),
+             source.stride / 2, source.plane_rows() / 2));
     if (transform.color) {
         const bool high_depth = source_format != Pixel420::nv12;
         write_color_matrix(config, *transform.color, high_depth ? 1023 : 4 * 255,
@@ -413,7 +414,7 @@ Vic42::Planes Vic42::linear_planes(const Linear420View &view, Pixel420 format)
     if (layout.width > view.chroma_pitch / sample || view.chroma_pitch % 256 ||
         view.chroma_pitch > extent_limit || offset % 256)
         throw std::invalid_argument("invalid separate linear VIC chroma layout");
-    return {view.luma, layout.luma_size(), std::size_t(view.chroma_pitch) * (layout.height / 2),
+    return {view.luma, layout.luma_size(), std::size_t(view.chroma_pitch) * (layout.plane_rows() / 2),
             offset, 0, view.chroma, layout.luma_offset};
 }
 
@@ -427,12 +428,12 @@ void Vic42::blit_linear_420(Linear420View source, Linear420View destination,
                                     source_region, std::nullopt, transform);
     if (source.chroma) {
         const unsigned sample = source_format == Pixel420::nv12 ? 1 : 2;
-        write_le(config, 0xd8, plane_geometry(source.layout.stride / sample, source.layout.height,
-                 source.chroma_pitch / (2 * sample), source.layout.height / 2));
+        write_le(config, 0xd8, plane_geometry(source.layout.stride / sample, source.layout.plane_rows(),
+                 source.chroma_pitch / (2 * sample), source.layout.plane_rows() / 2));
     }
     if (destination.chroma) {
         const unsigned sample = destination_format == Pixel420::nv12 ? 1 : 2;
-        write_le(config, 0x28, output_planes(destination.layout.stride / sample, destination.layout.height,
+        write_le(config, 0x28, output_planes(destination.layout.stride / sample, destination.layout.plane_rows(),
                                              destination.chroma_pitch / (2 * sample), transform));
     }
     submit(config, dst, src);
@@ -544,7 +545,7 @@ void Vic42::blit_tiled_420(std::shared_ptr<GemBuffer> source, std::shared_ptr<Ge
         source_layout.format, destination_format, source_region, std::nullopt, transform);
     if (destination.chroma) {
         const unsigned sample = destination_format == Pixel420::nv12 ? 1 : 2;
-        write_le(config, 0x28, output_planes(destination_layout.stride / sample, destination_layout.height,
+        write_le(config, 0x28, output_planes(destination_layout.stride / sample, destination_layout.plane_rows(),
                                              destination.chroma_pitch / (2 * sample), transform));
     }
     const unsigned format = source_layout.vu_order ? nv21 : vic_format(source_layout.format);
@@ -599,7 +600,7 @@ static Vic42Config config_444_to_420(Linear444 source, const Linear420View &dest
     const auto siting = transform || source.format == Pixel444::p412 ? vertical_centered_chroma : 0;
     const auto output_format = format == Pixel420::nv12 ? nv21 : vic_format(format);
     write_le(config, 0x20, surface_geometry(output_format | siting, width, height));
-    write_le(config, 0x28, output_planes(target.stride / target_bytes, target.height,
+    write_le(config, 0x28, output_planes(target.stride / target_bytes, target.plane_rows(),
                                          chroma_pitch / (2 * target_bytes), transform));
     write_le(config, 0xd0, surface_geometry(vic_444_format(source.format) | input_flags | siting,
                                             source.width, source.height));

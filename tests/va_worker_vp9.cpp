@@ -258,6 +258,61 @@ void check_imported_output(bool timeout)
     CHECK(fake.empty());
 }
 
+void check_vic_plane_storage(Pixel420 format, bool transpose)
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        const auto source = target(display), output = target(display);
+        source.surface->format = output.surface->format = format;
+        source.surface->layout = {322, 242, 768};
+        output.surface->layout = {160, 122, 512};
+        source.surface->layout.align_plane_rows();
+        output.surface->layout.align_plane_rows();
+        source.surface->backing = display.allocate(source.surface->layout);
+        const auto &in = source.surface->layout;
+        const auto &out = output.surface->layout;
+        CHECK(in.size() == 768U * (248 + 124));
+        CHECK(out.size() == 512U * (128 + 64));
+
+        fake.hold_wait(1);
+        {
+            std::lock_guard lock(display.mutex);
+            Picture copy;
+            copy.source = source.surface;
+            copy.destination = output.surface;
+            copy.transform.transpose = transpose;
+            CHECK(display.enqueue(copy) == VA_STATUS_SUCCESS);
+        }
+        fake.await_held_wait();
+        CHECK(fake.binding(0x1204).offset == 768U * 248);
+        CHECK(fake.binding(0x724).offset == 512U * 128);
+        const auto config = fake.read_binding(0x708, vic42_config_size);
+        const auto field = [&](unsigned offset, unsigned shift) {
+            std::uint64_t word = 0;
+            for (unsigned i = 0; i < 8; ++i)
+                word |= std::uint64_t(std::to_integer<unsigned>(config.at(offset + i))) << (8 * i);
+            return (word >> shift) & 0x3fff;
+        };
+        // Visible geometry controls scaling. Plane geometry describes
+        // separately backed rows available to the engine.
+        CHECK(field(0xd0, 46) == 241);
+        CHECK(field(0xd8, 14) == 247 && field(0xd8, 46) == 123);
+        if (transpose) {
+            CHECK(field(0x20, 32) == 121 && field(0x20, 46) == 159);
+            CHECK(field(0x28, 0) == 127 && field(0x28, 14) == 255);
+            CHECK(field(0x28, 32) == 63 && field(0x28, 46) == 127);
+        } else {
+            CHECK(field(0x20, 32) == 159 && field(0x20, 46) == 121);
+            CHECK(field(0x28, 14) == 127 && field(0x28, 46) == 63);
+        }
+        fake.release_wait();
+        CHECK(wait(display, output) == VA_STATUS_SUCCESS);
+        CHECK(fake.submits == 1 && fake.vic_submits == 1);
+    }
+    CHECK(fake.empty());
+}
+
 void check_hevc_main10_staging(unsigned visible_height)
 {
     constexpr unsigned visible_width = 854;
@@ -812,6 +867,8 @@ int main()
     check_context_replacement();
     check_failed_dependency();
     check_poisoned_readback();
+    check_vic_plane_storage(Pixel420::p010, false);
+    check_vic_plane_storage(Pixel420::p012, true);
     check_hevc_main10_staging(478);
     check_hevc_main10_staging(480);
     check_hevc_packed_cqp(false);

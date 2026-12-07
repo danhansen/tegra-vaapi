@@ -12,7 +12,7 @@ struct CodedBufferOverflow {};
 
 P010Layout p010_layout(Nv12Layout layout)
 {
-    return {layout.width, layout.height, layout.stride, layout.luma_offset, layout.chroma_offset};
+    return {layout.width, layout.height, layout.stride, layout.luma_offset, layout.chroma_offset, layout.storage_rows};
 }
 
 void copy_jpeg_plane(const std::shared_ptr<GemBuffer> &plane, unsigned pitch, unsigned width, unsigned height,

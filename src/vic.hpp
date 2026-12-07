@@ -16,7 +16,14 @@ struct ArgbLayout {
 struct Nv12Layout {
     std::uint32_t width, height, stride;
     std::size_t luma_offset = 0, chroma_offset = 0;
-    std::size_t luma_size() const { return std::size_t(stride) * height; }
+    std::uint32_t storage_rows = 0; // Zero uses the visible height.
+    std::uint32_t plane_rows() const { return storage_rows ? storage_rows : height; }
+    void align_plane_rows()
+    {
+        // Four-row groups in both planes, including half-height chroma.
+        storage_rows = (height + 7) & ~7U;
+    }
+    std::size_t luma_size() const { return std::size_t(stride) * plane_rows(); }
     std::size_t uv_offset() const { return chroma_offset ? chroma_offset : luma_offset + luma_size(); }
     std::size_t size() const;
 };
@@ -24,7 +31,8 @@ struct Nv12Layout {
 struct P010Layout {
     std::uint32_t width, height, stride; // Stride in bytes.
     std::size_t luma_offset = 0, chroma_offset = 0;
-    Nv12Layout storage() const { return {width, height, stride, luma_offset, chroma_offset}; }
+    std::uint32_t storage_rows = 0;
+    Nv12Layout storage() const { return {width, height, stride, luma_offset, chroma_offset, storage_rows}; }
     std::size_t size() const;
 };
 

@@ -20,7 +20,7 @@ void copy_hevc_420_edges(const std::byte *input, std::size_t input_length, Nv12L
 {
     const auto plane_size = [high_depth](Nv12Layout layout) {
         return high_depth ? P010Layout{layout.width, layout.height, layout.stride,
-                                       layout.luma_offset, layout.chroma_offset}.size()
+                                       layout.luma_offset, layout.chroma_offset, layout.storage_rows}.size()
                           : layout.size();
     };
     if (visible.width > coded.width || visible.height > coded.height ||

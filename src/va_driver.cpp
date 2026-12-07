@@ -832,7 +832,9 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
 
     return protect([&] {
         auto &state = display(ctx);
-        const Nv12Layout layout{width, height, (width * sample_bytes(pixels) + 255) & ~255U};
+        Nv12Layout layout{width, height, (width * sample_bytes(pixels) + 255) & ~255U};
+        if (!import && (pixels == SurfaceFormat{Pixel420::p010} || pixels == SurfaceFormat{Pixel420::p012}))
+            layout.align_plane_rows();
         unsigned created = 0;
         try {
             for (; created < count; ++created) {
