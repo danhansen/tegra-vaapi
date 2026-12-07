@@ -1575,6 +1575,15 @@ For each encode test use a software decoder to confirm independent playback, fra
   that the recorded FFmpeg arguments use VA decode, `scale_vaapi` and
   `h264_vaapi`, and that its trace contains NVDEC, VIC and NVENC jobs.
   Keep the optional encoder-output hint disabled for this gate.
+  Repeat inside the pinned image with read-only mounts for the driver,
+  Go-VOD build, fixtures, and test runner. Expose `/dev/dri/renderD128`
+  and `/dev/nvmap` to rootless Podman and use an isolated network with
+  the fixture origin on loopback. Mount a disk-backed output directory.
+  Run `check-go-vod-vaapi.py --require-hardware-workers --drm-trace-only`
+  for both output formats, then repeat with
+  `--kind mp4 --concurrent-progressive`. Require the two progressive
+  workers to submit overlapping engine jobs and their decoded
+  frame digests and timestamps to match.
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
 - For HDR10, generate the Main10 fixtures with `tools/generate-hevc-hdr-fixtures` and build the unmodified FFmpeg sources with `tools/build-go-vod-test-ffmpeg CROSS_WORKSPACE ZIMG_SOURCE`. Run `tools/check-vaapi-hdr-transcode` for all four decode/encode combinations. Require NVDEC and NVENC submissions on their selected axes, CPU tone mapping with P010 readback, independent BT.709 playback, and matching decoded sample digests between the VA and software input decoders for each output encoder.
 - Run `tools/check-vaapi-color` on NV12. Exercise both range directions,

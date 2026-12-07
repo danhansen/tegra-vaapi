@@ -511,7 +511,7 @@ def verify_progressive_overlap(output):
     print(f"Progressive hardware submissions overlapped for {end - start:.2f}s")
 
 
-def rendition_engine_counts(output):
+def rendition_engine_counts(output, required_workers=()):
     counter = Path(__file__).with_name("count-engine-submits")
     totals = {"hls": [0, 0, 0], "mp4": [0, 0, 0]}
     for args_path in sorted(output.glob("ffmpeg-*.args.json")):
@@ -520,17 +520,26 @@ def rendition_engine_counts(output):
             continue
         kind = argv[argv.index("-f") + 1]
         trace = args_path.with_name(args_path.name.replace(".args.json", ".drm.log"))
-        if kind not in totals or not trace.exists():
+        if kind not in totals:
             continue
-        for index, engine in enumerate(("0xf0", "0x5d", "0x21")):
-            result = subprocess.run([counter, engine, trace], check=True, capture_output=True, text=True)
-            totals[kind][index] += int(result.stdout)
+        if not trace.exists():
+            if kind in required_workers:
+                raise RuntimeError(f"{kind} worker {args_path.name} has no engine trace")
+            continue
+        counts = [
+            int(subprocess.check_output([counter, engine, trace]))
+            for engine in ("0xf0", "0x5d", "0x21")
+        ]
+        if kind in required_workers and not all(counts):
+            raise RuntimeError(f"{kind} worker {args_path.name}: NVDEC/VIC/NVENC counts {counts}")
+        for index, count in enumerate(counts):
+            totals[kind][index] += count
     (output / "engine-counts.json").write_text(json.dumps(totals))
     return totals
 
 
-def verify_engine_traces(output, software, expected, software_decode=False):
-    totals = rendition_engine_counts(output)
+def verify_engine_traces(output, software, expected, software_decode=False, require_each=False):
+    totals = rendition_engine_counts(output, required_workers=expected if require_each else ())
     for kind in expected:
         if software and any(totals[kind]):
             raise RuntimeError(f"{kind}: software control submitted hardware jobs")
@@ -797,6 +806,8 @@ def main():
                         help="request explicit rotation and verify the corresponding FFmpeg filter during VA encoding")
     parser.add_argument("--drm-trace-only", action="store_true",
                         help="skip verbose libva buffers while retaining engine submissions")
+    parser.add_argument("--require-hardware-workers", action="store_true",
+                        help="require decode, scaling and encode submissions from every rendition worker")
     parser.add_argument("--encoder-vpp-output", action="store_true",
                         help="request encoder usage on AVC VAAPI scale outputs using the patched client")
     args = parser.parse_args()
@@ -810,6 +821,9 @@ def main():
         parser.error("--interrupt-hls-origin requires --kind hls")
     if args.recover_origin and not args.origin_fault:
         parser.error("--recover-origin requires --origin-fault")
+    if args.require_hardware_workers and (args.software or guarded or origin_test or
+                                          args.expect_software_decode or args.cancel_progressive):
+        parser.error("--require-hardware-workers requires every rendition to use hardware")
     if args.cancel_progressive < 0:
         parser.error("cancellation count must be nonnegative")
     if args.transpose and (args.software or guarded or origin_test):
@@ -1079,7 +1093,8 @@ os.execv(ffmpeg, [ffmpeg, *argv])
             if address in command:
                 errors.append(f"fixture FFmpeg process {pid} survived daemon teardown")
     else:
-        verify_engine_traces(out, args.software or args.va_fallback, completed, args.expect_software_decode)
+        verify_engine_traces(out, args.software or args.va_fallback, completed, args.expect_software_decode,
+                             require_each=args.require_hardware_workers)
         if args.transpose and not errors:
             verify_transpose(out, args.transpose, completed)
     if errors:
