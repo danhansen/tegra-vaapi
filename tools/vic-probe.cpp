@@ -20,7 +20,10 @@
 #include <string>
 #include <string_view>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <system_error>
+#include <utility>
 #include <unistd.h>
 
 namespace {
@@ -29,8 +32,9 @@ struct File {
     explicit File(int descriptor) : fd(descriptor) {}
     File(const File &) = delete;
     File &operator=(const File &) = delete;
-    ~File() { close(fd); }
-    const int fd;
+    ~File() { reset(); }
+    void reset() { if (fd >= 0) close(std::exchange(fd, -1)); }
+    int fd;
 };
 
 void check_ioctl(int status, const char *operation)
@@ -224,6 +228,25 @@ bool syncpoint_pending(const tegra::Ioctl &ioctl, const drm_tegra_submit_syncpt 
     return false;
 }
 
+int submit_with_syncpoint_wait(const tegra::Ioctl &ioctl, drm_tegra_channel_submit &original,
+                               const drm_tegra_submit_syncpt &dependency)
+{
+    if (original.num_cmds != 1)
+        throw std::runtime_error("VIC syncpoint test needs one ordinary consumer gather");
+    auto submit = original;
+    std::array<drm_tegra_submit_cmd, 2> commands{};
+    commands[0].type = DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT;
+    commands[0].wait_syncpt.id = dependency.id;
+    commands[0].wait_syncpt.value = dependency.value;
+    commands[1] = *reinterpret_cast<const drm_tegra_submit_cmd *>(original.cmds_ptr);
+    submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(commands.data());
+    submit.num_cmds = commands.size();
+    const auto result = ioctl(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit);
+    if (result == 0)
+        original.syncpt = submit.syncpt;
+    return result;
+}
+
 void check_solid_argb(const std::shared_ptr<tegra::GemBuffer> &buffer, tegra::ArgbLayout layout,
                       const std::array<std::byte, 4> &color)
 {
@@ -257,24 +280,13 @@ bool try_syncpoint_wait(int fd)
         if (request != DRM_IOCTL_TEGRA_CHANNEL_SUBMIT)
             return system(request, value);
         auto &original = *static_cast<drm_tegra_channel_submit *>(value);
-        if (original.num_cmds != 1)
-            throw std::runtime_error("VIC syncpoint test needs one ordinary consumer gather");
         consumer_ready.set_value();
         if (dependency.wait_for(2s) != std::future_status::ready)
             throw std::runtime_error("VIC syncpoint test producer did not submit in time");
         const auto wait = dependency.get();
         consumed_dependency = wait;
-        auto submit = original;
-        std::array<drm_tegra_submit_cmd, 2> commands{};
-        commands[0].type = DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT;
-        commands[0].wait_syncpt.id = wait.id;
-        commands[0].wait_syncpt.value = wait.value;
-        commands[1] = *reinterpret_cast<const drm_tegra_submit_cmd *>(original.cmds_ptr);
-        submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(commands.data());
-        submit.num_cmds = commands.size();
-        const auto result = system(request, &submit);
+        const auto result = submit_with_syncpoint_wait(system, original, wait);
         if (result == 0) {
-            original.syncpt = submit.syncpt;
             try {
                 pending_after_submit = syncpoint_pending(system, wait);
             } catch (...) {
@@ -322,8 +334,189 @@ void check_syncpoint_wait(const char *node)
     }
     throw std::runtime_error("producer finished before every post-submit syncpoint poll");
 }
+// Each process has its own DRM file and GEM registry. The producer grants
+// access to one owned DMA-BUF and sends the threshold of its accepted job.
+constexpr tegra::Nv12Layout syncpoint_copy_layout{1920, 1080, 2048};
+
+void send_threshold(int fd, const drm_tegra_submit_syncpt &threshold)
+{
+    const auto sent = send(fd, &threshold, sizeof(threshold), MSG_NOSIGNAL);
+    if (sent != sizeof(threshold))
+        throw std::runtime_error("could not send VIC syncpoint probe message");
+}
+
+drm_tegra_submit_syncpt receive_threshold(int fd)
+{
+    pollfd readable{fd, POLLIN, 0};
+    if (poll(&readable, 1, 2000) != 1 || !(readable.revents & POLLIN))
+        throw std::runtime_error("VIC syncpoint probe message timeout");
+    drm_tegra_submit_syncpt value{};
+    if (recv(fd, &value, sizeof(value), MSG_TRUNC) != sizeof(value))
+        throw std::runtime_error("incomplete VIC syncpoint probe message");
+    return value;
+}
+
+void verify_syncpoint_copy_pixels(const std::shared_ptr<tegra::GemBuffer> &buffer, bool initialize)
+{
+    const auto layout = syncpoint_copy_layout;
+    auto map = buffer->map_cpu(initialize ? tegra::GemBuffer::CpuAccess::write : tegra::GemBuffer::CpuAccess::read);
+    if (initialize)
+        std::fill_n(map.data(), layout.size(), std::byte{0});
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        auto *base = map.data() + (plane ? layout.uv_offset() : 0);
+        for (unsigned row = 0; row < (layout.height >> plane); ++row)
+            for (unsigned col = 0; col < layout.width; ++col) {
+                const auto value = static_cast<std::byte>(32 + (7 * row + 11 * col + 63 * plane) % 160);
+                auto &pixel = base[row * layout.stride + col];
+                if (initialize)
+                    pixel = value;
+                else if (pixel != value)
+                    throw std::runtime_error("shared NV12 copy differs from producer input");
+            }
+    }
+    map.finish();
+}
+
+std::shared_ptr<tegra::GemBuffer> syncpoint_copy_buffer(
+    const std::shared_ptr<tegra::DrmDevice> &allocator, const std::shared_ptr<tegra::DrmDevice> &device)
+{
+    const auto backing = std::make_shared<tegra::GemBuffer>(allocator, syncpoint_copy_layout.size());
+    const File dma_buf(backing->export_dma_buf());
+    return tegra::GemBuffer::import_dma_buf(device, dma_buf.fd, syncpoint_copy_layout.size());
+}
+
+bool consume_syncpoint_copy(const char *node, int shared_fd, int socket)
+{
+    const File render(open(node, O_RDWR | O_CLOEXEC));
+    check_ioctl(render.fd, "open consumer render node");
+    const auto system = tegra::system_ioctl(render.fd);
+    drm_tegra_submit_syncpt dependency{};
+    bool pending_after_submit = false;
+    std::exception_ptr poll_error;
+    const auto device = std::make_shared<tegra::DrmDevice>(render.fd, [&](unsigned long request, void *value) {
+        if (request != DRM_IOCTL_TEGRA_CHANNEL_SUBMIT)
+            return system(request, value);
+        send_threshold(socket, {});
+        dependency = receive_threshold(socket);
+        if (!dependency.increments)
+            throw std::runtime_error("missing accepted VIC producer submission");
+        auto &submit = *static_cast<drm_tegra_channel_submit *>(value);
+        const auto result = submit_with_syncpoint_wait(system, submit, dependency);
+        if (result == 0) {
+            try {
+                pending_after_submit = syncpoint_pending(system, dependency);
+            } catch (...) {
+                poll_error = std::current_exception();
+            }
+        }
+        return result;
+    });
+    const auto allocator = std::make_shared<tegra::DrmDevice>(node);
+    auto source = tegra::GemBuffer::import_dma_buf(device, shared_fd, syncpoint_copy_layout.size());
+    auto destination = syncpoint_copy_buffer(allocator, device);
+    tegra::Vic42 vic(device);
+    vic.blit_nv12(source, syncpoint_copy_layout, destination, syncpoint_copy_layout);
+    if (poll_error)
+        std::rethrow_exception(poll_error);
+    if (syncpoint_pending(system, dependency))
+        throw std::runtime_error("shared NV12 copy finished before the producer syncpoint");
+    verify_syncpoint_copy_pixels(destination, false);
+    return pending_after_submit;
+}
+
+bool try_syncpoint_copy(const char *node)
+{
+    const auto layout = syncpoint_copy_layout;
+    const auto allocator = std::make_shared<tegra::DrmDevice>(node);
+    auto shared = std::make_shared<tegra::GemBuffer>(allocator, layout.size());
+    {
+        auto blank = shared->map_cpu(tegra::GemBuffer::CpuAccess::write);
+        std::fill_n(blank.data(), layout.size(), std::byte{0xa7});
+        blank.finish();
+    }
+    const File shared_fd(shared->export_dma_buf());
+    int sockets[2];
+    check_ioctl(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets), "create VIC probe socket");
+    File parent_socket(sockets[0]), child_socket(sockets[1]);
+    const pid_t child = fork();
+    check_ioctl(child, "fork VIC syncpoint consumer");
+    if (!child) {
+        parent_socket.reset();
+        try {
+            _exit(consume_syncpoint_copy(node, shared_fd.fd, child_socket.fd) ? 0 : 2);
+        } catch (const std::exception &error) {
+            std::fprintf(stderr, "VIC syncpoint consumer: %s\n", error.what());
+            _exit(1);
+        }
+    }
+
+    child_socket.reset();
+    std::exception_ptr producer_error;
+    const File render(open(node, O_RDWR | O_CLOEXEC));
+    tegra::Ioctl system;
+    std::shared_ptr<tegra::DrmDevice> device;
+    std::shared_ptr<tegra::GemBuffer> source, destination;
+    std::unique_ptr<tegra::Vic42> vic;
+    try {
+        check_ioctl(render.fd, "open producer render node");
+        system = tegra::system_ioctl(render.fd);
+        device = std::make_shared<tegra::DrmDevice>(render.fd, [&](unsigned long request, void *value) {
+            const auto result = system(request, value);
+            if (request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT && result == 0) {
+                try {
+                    send_threshold(parent_socket.fd, static_cast<drm_tegra_channel_submit *>(value)->syncpt);
+                } catch (...) {
+                    // Finish the producer's normal wait even if IPC failed.
+                    producer_error = std::current_exception();
+                }
+            }
+            return result;
+        });
+        source = syncpoint_copy_buffer(allocator, device);
+        destination = tegra::GemBuffer::import_dma_buf(device, shared_fd.fd, layout.size());
+        verify_syncpoint_copy_pixels(source, true);
+        vic = std::make_unique<tegra::Vic42>(device);
+        receive_threshold(parent_socket.fd);
+        vic->blit_nv12(source, layout, destination, layout);
+    } catch (...) {
+        producer_error = std::current_exception();
+    }
+    if (producer_error)
+        shutdown(parent_socket.fd, SHUT_RDWR);
+
+    // Keep the producer syncpoint and all backing objects alive until the
+    // successful consumer wait. A failed submit is terminal for this test.
+    int status = 0;
+    pid_t reaped;
+    do {
+        reaped = waitpid(child, &status, 0);
+    } while (reaped < 0 && errno == EINTR);
+    check_ioctl(reaped, "reap VIC syncpoint consumer");
+    if (producer_error)
+        std::rethrow_exception(producer_error);
+    if (!WIFEXITED(status) || (WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != 2))
+        throw std::runtime_error("VIC syncpoint consumer failed");
+    verify_syncpoint_copy_pixels(destination, false);
+    return WEXITSTATUS(status) == 0;
+}
+
+void check_syncpoint_copy(const char *node)
+{
+    for (unsigned attempt = 1; attempt <= 8; ++attempt) {
+        if (try_syncpoint_copy(node)) {
+            std::printf("VIC consumer queued before the shared NV12 producer completed on attempt %u. "
+                        "Both readbacks matched every visible byte.\n", attempt);
+            return;
+        }
+    }
+    throw std::runtime_error("shared NV12 copies matched, but the producer finished before every consumer poll");
+}
 #else
 void check_syncpoint_wait(const char *)
+{
+    throw std::runtime_error("VIC syncpoint probe requires the DRM Tegra absolute-wait command");
+}
+void check_syncpoint_copy(const char *)
 {
     throw std::runtime_error("VIC syncpoint probe requires the DRM Tegra absolute-wait command");
 }
@@ -597,9 +790,10 @@ int main(int argc, char **argv)
     const bool pending = last == "--pending-sync-file";
     const bool sync_file = pending || last == "--sync-file";
     const bool syncpoint = last == "--syncpoint-wait";
-    const bool has_mode = sync_file || syncpoint;
+    const bool syncpoint_copy = last == "--syncpoint-copy";
+    const bool has_mode = sync_file || syncpoint || syncpoint_copy;
     if (argc > (has_mode ? 3 : 2)) {
-        std::fprintf(stderr, "usage: %s [DRM_NODE] [--sync-file|--pending-sync-file|--syncpoint-wait]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s [DRM_NODE] [--sync-file|--pending-sync-file|--syncpoint-wait|--syncpoint-copy]\n", argv[0]);
         return 2;
     }
     std::ifstream soc_id("/sys/devices/soc0/soc_id");
@@ -613,6 +807,10 @@ int main(int argc, char **argv)
         const char *node = explicit_node ? argv[1] : "/dev/dri/renderD128";
         if (sync_file) {
             check_sync_file(node, pending);
+            return 0;
+        }
+        if (syncpoint_copy) {
+            check_syncpoint_copy(node);
             return 0;
         }
         if (syncpoint) {

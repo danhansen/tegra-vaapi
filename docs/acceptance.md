@@ -101,6 +101,20 @@ overhead can hide the pending observation. This probe
 establishes enqueue behavior. Verify ordering with dependent
 pixels in a separate shared-buffer gate.
 
+For the shared-buffer gate, run
+`timeout -k 2 20 tegra-vic-probe DRM_RENDER_NODE --syncpoint-copy`.
+The processes use separate DRM opens and import the same NV12
+DMA-BUF. The producer replaces a sentinel with a deterministic
+1920×1080 pattern. Require the consumer command to carry the
+producer's returned absolute threshold and queue while that
+threshold is pending. Both the intermediate surface and the
+consumer's own destination must match every visible Y and UV
+byte after retirement. Record the command list separately if
+tracing prevents a pending observation. An ambiguous submit or
+wait ends the run. Successful process exit after the verified
+wait qualifies this gate; process exit after failure provides
+no evidence of hardware retirement.
+
 ### Choosing a synchronization and scheduling path
 
 Use the same kernel for both comparison arms. Compare the

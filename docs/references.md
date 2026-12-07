@@ -6421,3 +6421,30 @@ faults. The fills use distinct buffers, so the result
 establishes early enqueue on two channels. Production
 handoff still requires genuine dependent pixel verification,
 codec status propagation, and lifetime checks under load.
+
+### Shared NV12 handoff with a direct Host1x wait
+
+`vic-shared-syncpoint-20261207/` records two VIC copies on
+separate DRM opens and one shared PRIME DMA-BUF on the
+installed Xavier kernel. The producer copied a deterministic
+1920×1080 NV12 pattern into a sentinel-filled intermediate.
+The consumer copied from that intermediate to its own GEM
+through an absolute wait on the producer's returned
+syncpoint threshold. The parent kept its channel and
+allocation alive while both jobs completed.
+
+In six untraced invocations the consumer submit returned
+with that threshold still pending, on the first attempt.
+The consumer checked the producer threshold again at
+retirement. The intermediate and the consumer destination
+matched all 3,110,400 visible bytes per surface in every run.
+The traced run verified all eight copy pairs and recorded the
+wait as the consumer's first command. By the time the traced
+polls ran, the producer had completed. The disjoint-fill
+probe also passed after the shared command helper was
+introduced. The kernel logs recorded no media faults.
+
+This is a VIC-to-VIC data handoff. It does not isolate the
+absolute wait from VIC channel scheduling or establish
+cross-engine throughput or resource retirement after an
+unresolved submission.
