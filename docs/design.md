@@ -877,12 +877,13 @@ The staging allocation is reused across images whose extents fit it.
 
 ## HEVC decode geometry through 8K
 
-Main and Main10 accept a coded extent through 7680×4352.
-The 4:4:4 paths accept through 3840×2176 coded at each depth.
-The separate Main12 4:2:0 path accepts through 1920×1088.
+The Main, Main10 and Main12 4:2:0 paths accept a coded extent through
+7680×4352. The 4:4:4 paths accept through 3840×2176 coded at each depth.
+HEVC slice data and the assembled access unit share a software limit of
+16 MiB less the 4 KiB NVDEC read padding. The stream buffer grows on demand.
 The 4:4:4 reconstruction uses a full-height UV plane with
 twice the luma byte pitch and the UHD filter scratch layout.
-NV12 and P010 VA surfaces and image readbacks accept the larger
+NV12, P010 and P012 VA surfaces and image readbacks accept the larger
 extent. VA VPP processing is limited to 4096×4096.
 VIC can scale, rotate or mirror NV24 or P410 and convert it to
 NV12 in one job. The decoder-backed path reads the tiled 4:4:4

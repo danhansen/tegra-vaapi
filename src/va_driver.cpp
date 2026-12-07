@@ -109,7 +109,7 @@ bool valid_size(unsigned width, unsigned height, unsigned max_width = max_extent
 
 bool valid_storage_size(unsigned width, unsigned height, SurfaceFormat format)
 {
-    if (format == SurfaceFormat{Pixel420::nv12} || format == SurfaceFormat{Pixel420::p010})
+    if (std::holds_alternative<Pixel420>(format))
         return valid_size(width, height, NvdecHevc::max_width, NvdecHevc::max_coded_height);
     return valid_size(width, height);
 }
@@ -208,7 +208,7 @@ bool hevc_444_profile(VAProfile profile)
 NvdecHevc::Extent hevc_decode_maximum(VAProfile profile)
 {
     const bool full_chroma = hevc_444_profile(profile) || profile == VAProfileHEVCMain444_12;
-    return NvdecHevc::maximum_extent(full_chroma ? 3 : 1, profile == VAProfileHEVCMain12 ? 12 : 8);
+    return NvdecHevc::maximum_extent(full_chroma ? 3 : 1);
 }
 
 bool hevc_uhd_profile(VAProfile profile)
@@ -1090,7 +1090,9 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
         if (!picture)
             return VA_STATUS_ERROR_INVALID_CONTEXT;
         std::uint64_t max_bytes = 4ULL * 1024 * 1024;
-        if (picture->encode && type == VAEncCodedBufferType) {
+        if (picture->decode && hevc_decode_profile(picture->profile) && type == VASliceDataBufferType)
+            max_bytes = hevc_max_access_unit_bytes;
+        else if (picture->encode && type == VAEncCodedBufferType) {
             auto width = picture->encode->coded_width, height = picture->encode->coded_height;
             if (picture->profile == VAProfileVP9Profile0) {
                 width = (width + 63) & ~63U;

@@ -20,7 +20,7 @@ families** and all four listed encode families.
 | Direction and family | Build exposure | Representative board evidence and scope |
 |---|---|---|
 | AVC decode | Default | Constrained Baseline, Main and High through 4K. MBAFF, PAFF and MVC have separate tests within their narrower limits. |
-| HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 at 8, 10 and 12 bits | Main and Main10 match software through 8K. All three Main 4:4:4 depths match at 3840×2176 coded, including UHD crops. Main12 matches native software at the 1920×1088 coded-size limit, with cropped and uncropped output. |
+| HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 at 8, 10 and 12 bits | Main, Main10 and Main12 4:2:0 match software through 8K, including cropped and uncropped Main12 P012 output. All three Main 4:4:4 depths match at 3840×2176 coded, including UHD crops. |
 | JPEG decode | Default | NVJPG baseline and mixed-header MJPEG. Grayscale, 4:2:0, both 4:2:2 orientations and 4:4:4 match the software IDCT tolerance through 4096×4096. |
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
@@ -646,7 +646,7 @@ that sample bits below P010 precision survive and that the four
 padding bits remain zero. Repeat the existing 8-bit and 10-bit
 fixtures as a functional regression.
 
-Generate the Main12 endpoint fixtures with
+Generate the Main12 1080p regression fixtures with
 `tools/generate-hevc-uhd-fixtures FFMPEG DIRECTORY --main12`. Run
 `tools/check-vaapi-hevc-main12-boundary` for 1920×1080 coded and
 visible, 1920×1088 coded and visible, and 1920×1088 coded with a
@@ -656,6 +656,18 @@ native software, 12 successful VA pictures, 12 NVDEC and 12 VIC
 jobs, both sample bits below P010 precision on every plane in
 every frame, and zero padding bits. The independently guarded
 context check covers rejection above the advertised coded bounds.
+
+Generate the 4K and 8K Main12 fixtures with
+`tools/generate-hevc-uhd-fixtures FFMPEG DIRECTORY --main12-8k`.
+Run `tools/check-vaapi-hevc-main12-8k` at 3840×2160 and 7680×4352
+coded, including the latter with a conformance crop to 7680×4320.
+The guarded pass verifies 12-bit 4:2:0 setup, pitch and both plane
+mappings for each reference slot before allowing live work.
+Each live fixture requires six NVDEC and six VIC jobs and exact P012
+frame hashes and timestamps against software. The first software
+frame must exercise both bits below P010 precision on every plane.
+The installed-driver gate verifies the Main12 profile extent and
+rejection at dimensions above the reported bounds.
 
 Use `tools/check-vaapi-decode-fallback DRIVER_DIR FFMPEG FFPROBE OBSERVER OUTPUT`
 to test unadvertised profiles without submitting engine work. The basic gate generates MPEG-1 and AV1 fixtures, verifies the loaded
@@ -709,6 +721,8 @@ Run `tools/check-vaapi-hevc-8k-transitions` to compare 18 pictures
 per bit depth in display order across a 4K to 8K to 4K cycle.
 Require three VA contexts and one NVDEC job and VIC readback
 per output picture.
+Pass the Main12 fixture directory in both fixture arguments and add
+`--main12` to repeat the cycle with native P012 readback.
 
 For the cacheable staging gate, run the same 8K hash-only decode
 with the previous and candidate drivers. Enable `TEGRA_DRM_NVMAP`

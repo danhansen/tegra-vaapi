@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'usage: %s DRIVER_DIR NATIVE_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+fixtures=$(realpath -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$fixtures"/*.mkv > "$out/manifest.sha256"
+
+base=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1)
+for row in '3840x2160-12 3840 2160 2160' '7680x4352-12 7680 4352 4352' '7680x4352-12-crop4320 7680 4352 4320'; do
+    read -r fixture width coded_height height <<< "$row"
+    input="$fixtures/$fixture.mkv"
+    stem="$out/$fixture"
+    hardware=("${base[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi
+              -c:v hevc -i "$input" -vf hwdownload,format=p012le)
+    if timeout -k 2 30 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 TEGRA_DRM_BUFFERS=1 \
+        "${hardware[@]}" -frames:v 1 -f null - > "$stem.guard.log" 2>&1; then
+        printf '%s unexpectedly completed with submit blocked\n' "$fixture" >&2
+        exit 1
+    fi
+    grep -q 'submit.return .*blocked=1' "$stem.guard.drm"
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm")" -eq 0
+    python3 -I -B - "$stem.guard.drm" "$width" "$coded_height" <<'PY'
+from collections import Counter
+from pathlib import Path
+import re
+import struct
+import sys
+
+trace, width, height = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+lines = Path(trace).read_text().splitlines()
+setup, = (line for line in lines if " config.before " in line and "method=0x404 " in line)
+data = bytes.fromhex(setup.split(" data ", 1)[1])
+assert struct.unpack_from("<HH", data, 0x58) == (width, height)
+assert struct.unpack_from("<H", data, 0x5c)[0] & 0xfff == 0xcc1
+assert struct.unpack_from("<II", data, 0x44) == (width, width)
+relocs = [line for line in lines if " reloc " in line and "flags=0x1 " in line]
+mapping, = {re.search(r"mapping=(\d+)", line)[1] for line in relocs}
+allocation = next(line for line in lines if f" mapping={mapping} " in line and "backing_bytes=" in line)
+mapped_bytes = int(re.search(r"backing_bytes=(\d+)", allocation)[1])
+pitch = 2 * width
+chroma = (pitch * ((height + 127) & ~127) + 131071) & ~131071
+assert Counter(int(re.search(r"offset=(\d+)", line)[1]) for line in relocs) == {0: 17, chroma: 17}
+assert mapped_bytes >= chroma + pitch * ((height // 2 + 127) & ~127)
+PY
+
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    status=0
+    timeout -k 2 90 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" \
+        "${hardware[@]}" "${output[@]}" -f framemd5 "$stem.va.frames" \
+        > "$stem.va.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        exit 1
+    fi
+    if (( status != 0 )); then tail -35 "$stem.va.log" >&2; exit "$status"; fi
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 6
+    test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 6
+    "${base[@]}" -hwaccel none -c:v hevc -i "$input" -pix_fmt p012le "${output[@]}" \
+        -f framemd5 "$stem.software.frames" > "$stem.software.log" 2>&1
+    test "$(grep -c '^[0-9]' "$stem.software.frames")" -eq 6
+    grep -Fxq "#dimensions 0: ${width}x$height" "$stem.va.frames"
+    cmp "$stem.software.frames" "$stem.va.frames"
+
+    # The software oracle must exercise both extra bits on each plane.
+    # Matching hardware frame hashes prove they were preserved.
+    "${base[@]}" -hwaccel none -c:v hevc -i "$input" -pix_fmt p012le "${output[@]}" \
+        -frames:v 1 -f rawvideo - 2> "$stem.precision.log" |
+        python3 -I -B -c '
+import sys
+width, height = map(int, sys.argv[1:])
+data = sys.stdin.buffer.read()
+luma = 2 * width * height
+assert len(data) == 3 * width * height
+for name, plane in zip(("Y", "Cb", "Cr"), (data[:luma:2], data[luma::4], data[luma+2::4])):
+    values = set(plane)
+    assert not any(v & 15 for v in values)
+    assert any(v & 16 for v in values) and any(v & 32 for v in values), name
+' "$width" "$height"
+    printf '%s: six exact hardware P012 frames at %sx%s\n' "$fixture" "$width" "$height"
+done

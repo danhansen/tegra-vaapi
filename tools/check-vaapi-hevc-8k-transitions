@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 7 ]]; then
-    printf 'usage: %s DRIVER HEVC_FFMPEG_WITH_SHOWINFO MUXER_FFMPEG OBSERVER 4K_FIXTURES 8K_FIXTURES NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 7 && ( $# != 8 || $8 != --main12 ) ]]; then
+    printf 'usage: %s DRIVER HEVC_FFMPEG_WITH_SHOWINFO MUXER_FFMPEG OBSERVER 4K_FIXTURES 8K_FIXTURES NEW_DISK_OUTPUT_DIR [--main12]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -20,12 +20,17 @@ sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$muxer" "$observer" > "
 native=("$ffmpeg" -nostdin -hide_banner -nostats -v verbose -xerror -threads 1 -r 30)
 output=(-an -fps_mode passthrough -noautoscale -c:v wrapped_avframe -f null -)
 
-for depth in 8 10; do
-    format=nv12
-    if [[ $depth == 10 ]]; then format=p010le; fi
+depths=(8 10)
+if [[ ${8:-} == --main12 ]]; then depths=(12); fi
+for depth in "${depths[@]}"; do
     stem="$out/$depth"
     small="$low/3840x2160-$depth.mkv"
     large="$high/7680x4320-$depth.mkv"
+    case $depth in
+        8) format=nv12 ;;
+        10) format=p010le ;;
+        12) format=p012le; large="$high/7680x4352-12-crop4320.mkv" ;;
+    esac
     sha256sum "$small" "$large" >> "$out/manifest.txt"
     "$muxer" -nostdin -v error -i "$small" -an -frames:v 6 -c:v copy -bsf:v hevc_mp4toannexb -f hevc "$stem.low.hevc"
     "$muxer" -nostdin -v error -i "$large" -an -frames:v 6 -c:v copy -bsf:v hevc_mp4toannexb -f hevc "$stem.high.hevc"

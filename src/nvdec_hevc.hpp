@@ -74,12 +74,10 @@ public:
     struct Extent {
         unsigned width, height;
     };
-    static constexpr Extent maximum_extent(unsigned chroma_format, unsigned depth)
+    static constexpr Extent maximum_extent(unsigned chroma_format)
     {
         if (chroma_format == 3)
             return {3840, 2176};
-        if (depth == 12)
-            return {1920, 1088};
         return {max_width, max_coded_height};
     }
     static bool valid_extent(unsigned width, unsigned height, Extent maximum);

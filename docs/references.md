@@ -4208,3 +4208,29 @@ decode pairs. Its guarded bounds test rejects larger contexts.
 All 30 capability pairs, the Main12 4:2:0 readback and all
 22 host tests pass. The live test windows record no new
 media faults.
+
+### HEVC Main12 4:2:0 decode through 8K
+
+The Xavier NX datasheet lists Main12 4:2:0 at 4320p and gives
+full-chroma Main 4:4:4 12 a separate 2160p limit.
+[Xavier NX hardware datasheet, decoder table](https://openzeka.com/en/wp-content/uploads/2025/02/Jetson-Xavier-NX-Series-Data-Sheet_DS10184001v1.8.pdf#page=16)
+
+`hevc-main12-8k-20261207/qualified/` records six exact P012
+pictures each at 3840×2160, 7680×4352 and the 7680×4320
+conformance crop. Each clip passes a guarded setup check and
+then completes six NVDEC and six VIC jobs. The two 8K guards
+program a 2,866,931-byte first access unit, above the previous
+software limit. The new host limit is 16 MiB less one padding
+page. The test establishes the measured stream size and does
+not measure the firmware's maximum accepted access unit.
+
+`transitions/` records 18 matching I/P/B pictures across three
+VA contexts in a single 4K to 8K to 4K stream. The 8K runs
+record one failed 141,529,088-byte DRM allocation for NVDEC
+filter scratch per process. The page-backed NvMap fallback
+allowed those runs to finish with exact output. The test
+windows contain no new media engine faults.
+
+`installed/` records all 30 advertised profile and entrypoint
+pairs, Main12 bounds and 12 exact 1080p P012 pictures. All 22
+host tests pass for the staged driver.

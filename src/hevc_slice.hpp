@@ -44,7 +44,8 @@ struct HevcSlice {
     std::vector<HevcLongRef> long_term{};
 };
 
-constexpr std::size_t hevc_max_access_unit_bytes = 1572864 - 4096;
+// Bound per-picture bitstream storage, leaving one page for NVDEC read padding.
+constexpr std::size_t hevc_max_access_unit_bytes = 16 * 1024 * 1024 - 4096;
 
 struct HevcTileGrid {
     std::vector<unsigned> widths, heights; // In CTBs, including the final tile.

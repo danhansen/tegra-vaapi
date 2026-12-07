@@ -81,7 +81,7 @@ void address(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0
 
 void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice &slice)
 {
-    if (!NvdecHevc::valid_extent(p.width, p.height, NvdecHevc::maximum_extent(p.chroma_format, p.depth)) || (p.depth != 8 && p.depth != 10 && p.depth != 12) ||
+    if (!NvdecHevc::valid_extent(p.width, p.height, NvdecHevc::maximum_extent(p.chroma_format)) || (p.depth != 8 && p.depth != 10 && p.depth != 12) ||
         (p.chroma_format != 1 && p.chroma_format != 3) ||
         p.min_cb < 3 || (p.max_cb != 5 && p.max_cb != 6) || p.min_cb > p.max_cb ||
         p.width % (1U << p.min_cb) || p.height % (1U << p.min_cb) || p.min_tb < 2 || p.max_tb > 5 ||
@@ -177,7 +177,7 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
 
 BlockLinear420 hevc_layout(unsigned depth, unsigned width, unsigned height, unsigned chroma_format)
 {
-    if ((depth != 8 && depth != 10 && depth != 12) || !NvdecHevc::valid_extent(width, height, NvdecHevc::maximum_extent(chroma_format, depth)))
+    if ((depth != 8 && depth != 10 && depth != 12) || !NvdecHevc::valid_extent(width, height, NvdecHevc::maximum_extent(chroma_format)))
         throw std::invalid_argument("invalid Xavier HEVC dimensions or bit depth");
     const auto format = depth == 8 ? Pixel420::nv12 : depth == 10 ? Pixel420::p010 : Pixel420::p012;
     const unsigned pitch = align(width * (depth == 8 ? 1 : 2), 64);

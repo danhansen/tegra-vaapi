@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 2 && $# != 4 && ( $# != 3 || ( ${3-} != --8k && ${3-} != --main12 ) ) ]]; then
-    printf 'usage: %s FFMPEG NEW_DISK_OUTPUT_DIR [--8k | --main12 | KVAZAAR_8 KVAZAAR_10]\n' "$0" >&2
+if [[ $# != 2 && $# != 4 && ( $# != 3 || ( ${3-} != --8k && ${3-} != --main12 && ${3-} != --main12-8k ) ) ]]; then
+    printf 'usage: %s FFMPEG NEW_DISK_OUTPUT_DIR [--8k | --main12 | --main12-8k | KVAZAAR_8 KVAZAAR_10]\n' "$0" >&2
     exit 2
 fi
 ffmpeg=$(realpath -- "$1")
@@ -24,6 +24,11 @@ elif [[ ${3-} == --main12 ]]; then
     sizes=(1920x1080 1920x1088)
     boundary_sizes=()
     depths=(12)
+elif [[ ${3-} == --main12-8k ]]; then
+    sizes=(3840x2160 7680x4352)
+    boundary_sizes=()
+    depths=(12)
+    frames=6
 fi
 for size in "${sizes[@]}"; do
     for depth in "${depths[@]}"; do
@@ -61,6 +66,9 @@ done
 if [[ ${3-} == --main12 ]]; then
     "$ffmpeg" -nostdin -v error -xerror -i "$out/1920x1088-12.mkv" -an -c:v copy \
         -bsf:v hevc_metadata=crop_bottom=8 "$out/1920x1088-12-crop1080.mkv"
+elif [[ ${3-} == --main12-8k ]]; then
+    "$ffmpeg" -nostdin -v error -xerror -i "$out/7680x4352-12.mkv" -an -c:v copy \
+        -bsf:v hevc_metadata=crop_bottom=32 "$out/7680x4352-12-crop4320.mkv"
 fi
 if [[ $# == 4 ]]; then
     encoders=("$3" "$4")
