@@ -1689,6 +1689,17 @@ stock FFmpeg and compare the emitted mastering-display and
 content-light metadata to the input. Require unchanged VCL
 and native software frame digests against the earlier driver.
 
+
+Use `tools/check-vaapi-hevc-cu16` with the vendor fast-preset
+captures at 320×240 and 854×480. Require native Main and
+Main10 I/P VBR outputs with a 16×16 minimum CU, enabled
+deblocking, and CU QP delta depth zero. Match the paired
+firmware coding and tuning words against the vendor.
+Compare coded-plane reconstruction with the native decoder,
+including padded rows and columns at 854×480. Reject a
+mode change on a P picture. Verify that the next IDR can
+switch mode while earlier reconstructions remain readable.
+
 For packed-header compatibility investigations, build
 `tools/va-hevc-packed-capture.c` as a shared library with the
 libva headers. Use a single-stream FFmpeg Main or Main10

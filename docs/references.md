@@ -5725,3 +5725,30 @@ All 24 native CTest cases pass. A separate release build also
 passes the prefix parser checks. The explicit VUI and ordinary
 and fragmented MP4 board gates pass with the new module. Encoder-provided packed
 VPS/SPS/PPS remains open.
+
+### 16×16 minimum HEVC CU and deblocking through VA-API
+
+`hevc-va-cu16-20261207/verified/` qualifies 4:2:0 Main and Main10
+I/P VBR at 320×240 and 854×480. The separate 854×480 vendor
+fast-preset captures confirm the same coding and tuning words
+as the smaller references. Each driver case uses those words
+and emits a 16×16 minimum CU with a 32×32 maximum CU.
+The PPS enables deblocking at zero offsets and retains CU QP
+deltas at depth zero. All 16 decoded pictures match hardware
+reconstructions over the coded planes, including the padding
+at 854×480.
+
+The additional Main10 run rejects the inter-picture mode
+change before hardware submission. It then switches at the
+next IDR to the original 8×8 minimum CU configuration. All
+four reconstructed pictures remain readable after context
+teardown and match software. Disabling deblocking only in a
+software control for the 854×480 Main10 run changes 850
+samples in the first IDR and changes samples in all four
+pictures. The control keeps the coded slices and SAO syntax.
+
+All 24 native CTest cases pass. Stock HEVC MP4 frame records
+and the mixed-encode packets reproduce the previous results.
+This qualifies the paired vendor mode. Independent filter
+programming and stock packed VPS/SPS/PPS still require
+matching the rest of the client's coding syntax.

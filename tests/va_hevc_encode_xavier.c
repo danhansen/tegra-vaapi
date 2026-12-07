@@ -31,6 +31,7 @@ struct geometry {
     unsigned depth, full_chroma;
     enum vui_mode vui;
     enum prefix_mode prefix;
+    unsigned cu16;
 };
 
 static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VASurfaceID recon,
@@ -41,7 +42,8 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
         .general_profile_idc = g.full_chroma ? 4 : g.depth == 10 ? 2 : 1, .general_level_idc = level, .general_tier_flag = tier,
         .intra_period = frames, .intra_idr_period = frames, .ip_period = 1,
         .pic_width_in_luma_samples = g.coded_width, .pic_height_in_luma_samples = g.coded_height,
-        .log2_diff_max_min_luma_coding_block_size = 2,
+        .log2_min_luma_coding_block_size_minus3 = g.cu16,
+        .log2_diff_max_min_luma_coding_block_size = g.cu16 ? 1 : 2,
         .log2_diff_max_min_transform_block_size = 3,
         .max_transform_hierarchy_depth_inter = 3,
         .max_transform_hierarchy_depth_intra = 3,
@@ -73,6 +75,7 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
     picture.pic_fields.bits.reference_pic_flag = 1;
     picture.pic_fields.bits.coding_type = frame ? 2 : 1;
     picture.pic_fields.bits.transform_skip_enabled_flag = 1;
+    picture.pic_fields.bits.cu_qp_delta_enabled_flag = g.cu16;
     picture.pic_fields.bits.pps_loop_filter_across_slices_enabled_flag = 1;
     for (unsigned i = 0; i < 15; ++i)
         picture.reference_frames[i].picture_id = VA_INVALID_SURFACE;
@@ -83,6 +86,7 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
     slice.slice_fields.bits.last_slice_of_pic_flag = 1;
     slice.slice_fields.bits.slice_sao_luma_flag = 1;
     slice.slice_fields.bits.slice_sao_chroma_flag = 1;
+    slice.slice_fields.bits.slice_loop_filter_across_slices_enabled_flag = g.cu16;
     for (unsigned i = 0; i < 15; ++i) {
         slice.ref_pic_list0[i].picture_id = VA_INVALID_SURFACE;
         slice.ref_pic_list1[i].picture_id = VA_INVALID_SURFACE;
@@ -109,13 +113,17 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
         } rc = {VAEncMiscParameterTypeRateControl, {
             .bits_per_second = frame ? 350000 : 250000, .target_percentage = 100,
         }};
+        if (g.cu16) {
+            rc.value.bits_per_second = 750000;
+            rc.value.target_percentage = 66;
+        }
         rc.value.rc_flags.bits.reset = frame == 3;
         struct {
             VAEncMiscParameterType type;
             VAEncMiscParameterHRD value;
         } hrd = {VAEncMiscParameterTypeHRD, {
-            .buffer_size = frame ? 700000 : 500000,
-            .initial_buffer_fullness = frame ? 70000 : 50000,
+            .buffer_size = g.cu16 ? 1500000 : frame ? 700000 : 500000,
+            .initial_buffer_fullness = g.cu16 ? 150000 : frame ? 70000 : 50000,
         }};
         VA(vaCreateBuffer(va, context, VAEncMiscParameterBufferType, sizeof(rc), 1, &rc, &params[count++]));
         VA(vaCreateBuffer(va, context, VAEncMiscParameterBufferType, sizeof(hrd), 1, &hrd, &params[count++]));
@@ -305,7 +313,9 @@ int main(int argc, char **argv)
     const int vui_zero_sar = argc == 6 && !strcmp(argv[5], "--vui-zero-sar");
     const int packed_legacy = argc == 6 && !strcmp(argv[5], "--packed-legacy-sei");
     const int packed = packed_legacy || (argc == 6 && !strcmp(argv[5], "--packed-prefix"));
-    const int update = vui_rate || (argc == 6 && !strcmp(argv[5], "--rate-reset"));
+    const int cu16_switch = argc == 6 && !strcmp(argv[5], "--cu16-switch");
+    const int cu16 = cu16_switch || ((argc == 6 || argc == 8) && !strcmp(argv[5], "--cu16"));
+    const int update = cu16 || vui_rate || (argc == 6 && !strcmp(argv[5], "--rate-reset"));
     const int vui = vui_rate || vui_zero_sar || (argc == 6 && !strcmp(argv[5], "--vui"));
     const int fractional = argc == 6 && !strcmp(argv[5], "--fractional");
     const int split = argc == 6 && !strcmp(argv[5], "--prime-split");
@@ -315,15 +325,16 @@ int main(int argc, char **argv)
     const int split_target = argc == 6 && !strcmp(argv[5], "--prime-split-target");
     const int tiled_target = argc == 6 && !strcmp(argv[5], "--prime-tiled-target");
     const int prime_target = split_target || tiled_target || (argc == 6 && !strcmp(argv[5], "--prime-target"));
-    CHECK(argc == 5 || argc == 7 || fractional || update || prime || prime_recon || prime_target || vui || packed);
+    CHECK(argc == 5 || argc == 7 || fractional || update || prime || prime_recon || prime_target || vui || packed || cu16);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
     CHECK((depth == 8 || depth == 10) && (!(prime || prime_recon || prime_target) || !full));
     CHECK(!vui_zero_sar || depth == 10);
-    const unsigned width = argc == 7 ? atoi(argv[5]) : 320;
-    const unsigned height = argc == 7 ? atoi(argv[6]) : 240;
+    CHECK(!cu16 || !full);
+    const unsigned width = argc == 7 ? atoi(argv[5]) : argc == 8 ? atoi(argv[6]) : 320;
+    const unsigned height = argc == 7 ? atoi(argv[6]) : argc == 8 ? atoi(argv[7]) : 240;
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
-    const struct geometry g = {width, height, coded_width, coded_height, depth, full, vui_none, prefix_none};
+    const struct geometry g = {width, height, coded_width, coded_height, depth, full, vui_none, prefix_none, cu16};
     const unsigned sample = depth == 10 ? 2 : 1;
     const unsigned rate = fractional ? (1001U << 16) | 30000U : 24U;
     const unsigned rt = full ? (depth == 10 ? VA_RT_FORMAT_YUV444_10 : VA_RT_FORMAT_YUV444)
@@ -338,7 +349,7 @@ int main(int argc, char **argv)
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
     VAConfigAttrib config[] = {
-        {.type = VAConfigAttribRateControl, .value = update ? VA_RC_CBR : VA_RC_CQP},
+        {.type = VAConfigAttribRateControl, .value = cu16 ? VA_RC_VBR : update ? VA_RC_CBR : VA_RC_CQP},
         {.type = VAConfigAttribEncPackedHeaders, .value = VA_ENC_PACKED_HEADER_MISC},
     };
     VAConfigID cfg;
@@ -438,7 +449,7 @@ int main(int argc, char **argv)
         VA(vaUnmapBuffer(va, input.buf));
         VA(vaPutImage(va, source, input.image_id, 0, 0, width, height, 0, 0, width, height));
         struct geometry active = g;
-        const unsigned poc = vui ? frame % 2 : frame;
+        const unsigned poc = vui || cu16_switch ? frame % 2 : frame;
         const VASurfaceID reference = poc ? recon[frame - 1] : VA_INVALID_SURFACE;
         if (vui) {
             active.vui = frame < 2 ? (vui_zero_sar ? vui_unspecified : vui_extended) : vui_table;
@@ -450,6 +461,15 @@ int main(int argc, char **argv)
                 CHECK(vaSyncBuffer(va, coded[frame], 0) == VA_STATUS_ERROR_INVALID_BUFFER);
                 active.vui = vui_inherit;
             }
+        }
+        if (cu16_switch && frame >= 2)
+            active.cu16 = 0;
+        if (cu16 && frame == 1) {
+            struct geometry changed = g;
+            changed.cu16 = 0;
+            CHECK(submit(va, ctx, source, recon[frame], reference, coded[frame], poc, changed, 120, 0, rate, update) ==
+                  VA_STATUS_ERROR_INVALID_PARAMETER);
+            CHECK(vaSyncBuffer(va, coded[frame], 0) == VA_STATUS_ERROR_INVALID_BUFFER);
         }
         if (packed && frame == 1) {
             struct geometry changed = g;
@@ -487,10 +507,15 @@ int main(int argc, char **argv)
         if (full) {
             write_444(raw, mapped, &output, g);
         } else {
-            CHECK(output.pitches[0] == width * sample && output.pitches[1] == width * sample);
-            CHECK(output.offsets[1] == width * coded_height * sample);
-            const unsigned bytes = width * coded_height * sample * 3 / 2;
-            CHECK(fwrite(mapped, 1, bytes, raw) == bytes);
+            const unsigned row_bytes = coded_width * sample;
+            const unsigned char *data = mapped;
+            CHECK(output.num_planes == 2);
+            for (unsigned plane = 0; plane < 2; ++plane) {
+                CHECK(output.pitches[plane] >= row_bytes);
+                for (unsigned row = 0; row < (coded_height >> plane); ++row)
+                    CHECK(fwrite(data + output.offsets[plane] + row * output.pitches[plane],
+                                 1, row_bytes, raw) == row_bytes);
+            }
         }
         VA(vaUnmapBuffer(va, output.buf));
     }

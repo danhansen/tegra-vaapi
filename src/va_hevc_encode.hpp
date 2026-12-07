@@ -15,6 +15,7 @@ struct HevcEncodeParameters {
     std::optional<NvencHevcOrder> order{};
     std::optional<NvencHevcVui> vui{};
     HevcPackedPrefix prefix{};
+    NvencHevcCoding coding = NvencHevcCoding::cu8;
 };
 
 struct HevcEncodeInput {

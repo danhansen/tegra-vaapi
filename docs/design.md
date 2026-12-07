@@ -211,6 +211,17 @@ validated bytes. The encoder assembles AUD, native VPS/SPS/PPS
 when present, prefix SEI, and then the firmware's VCL NAL.
 [libva HEVC packed-header types](https://intel.github.io/libva/va__enc__hevc_8h_source.html)
 
+
+For 4:2:0 HEVC I/P VBR, the VA client may request a 16×16
+minimum CU and a 32×32 maximum CU with deblocking enabled,
+zero filter offsets, and CU QP deltas at depth zero. This
+selects the paired coding and filter settings captured from the
+vendor fast preset. The encoder emits matching SPS and PPS.
+The mode is fixed for a prediction chain, and an IDR can
+create a new encoder after a mode change. Existing queued jobs
+and retained reconstructions keep their own geometry and
+backing allocations.
+
 The HEVC encoder generates parameter sets for its own programmed
 syntax and emits them at the random-access picture. Packed sequence
 negotiation would require exact coded geometry and matching

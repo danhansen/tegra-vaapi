@@ -11,16 +11,17 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("trace_headers", type=Path)
     parser.add_argument("software_control", type=Path)
+    parser.add_argument("--pictures", type=int, default=8)
     args = parser.parse_args()
     tools = Path(__file__).parent
     syntax = runpy.run_path(tools / "make-hevc-sps-long-term-fixture.py")
     escaping = runpy.run_path(tools / "signal-hevc-444-fixture.py")
     _, pictures, slices = syntax["trace_sections"](args.trace_headers.read_text())
-    if len(slices) != 8 or not all(
+    if args.pictures < 1 or len(slices) != args.pictures or not all(
         fields.get("slice_sao_luma_flag", (0, "", 0))[2] or fields.get("slice_sao_chroma_flag", (0, "", 0))[2]
         for fields in slices
     ):
-        raise ValueError("expected eight slices with SAO retaining the loop-filter-across-slices syntax")
+        raise ValueError("expected the requested slices with SAO retaining the loop-filter-across-slices syntax")
     offsets = set()
     for fields in pictures:
         flag, encoding, disabled = fields["pps_deblocking_filter_disabled_flag"]

@@ -111,6 +111,13 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     if (!prefix.permits_picture_type(b ? 2U : idr ? 0U : 1U))
         throw std::invalid_argument("packed HEVC AUD disagrees with the picture type");
     const bool reordered = seq.ip_period > 1;
+    const bool cu16 = seq.log2_min_luma_coding_block_size_minus3 == 1;
+    if (cu16 && (full || reordered || s.slice_fields.bits.slice_deblocking_filter_disabled_flag ||
+                 !s.slice_fields.bits.slice_loop_filter_across_slices_enabled_flag ||
+                 !p.pic_fields.bits.pps_loop_filter_across_slices_enabled_flag ||
+                 !p.pic_fields.bits.cu_qp_delta_enabled_flag || p.diff_cu_qp_delta_depth ||
+                 s.slice_beta_offset_div2 || s.slice_tc_offset_div2))
+        throw std::invalid_argument("unsupported deblocking or picture tools for 16x16 minimum HEVC CU");
     const auto poc = p.decoded_curr_pic.pic_order_cnt;
     const int qp = static_cast<int>(p.pic_init_qp) + s.slice_qp_delta;
     const auto blocks = [](unsigned size) { return (size + 31) / 32; };
@@ -124,7 +131,8 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
         fields.bit_depth_luma_minus8 != depth || fields.bit_depth_chroma_minus8 != depth ||
         !fields.amp_enabled_flag || !fields.sample_adaptive_offset_enabled_flag ||
         fields.scaling_list_enabled_flag || fields.pcm_enabled_flag || fields.sps_temporal_mvp_enabled_flag ||
-        seq.log2_min_luma_coding_block_size_minus3 || seq.log2_diff_max_min_luma_coding_block_size != 2 ||
+        seq.log2_min_luma_coding_block_size_minus3 > 1 ||
+        seq.log2_diff_max_min_luma_coding_block_size != (cu16 ? 1U : 2U) ||
         seq.log2_min_transform_block_size_minus2 || seq.log2_diff_max_min_transform_block_size != 3 ||
         seq.max_transform_hierarchy_depth_inter != 3 || seq.max_transform_hierarchy_depth_intra != 3 ||
         !seq.intra_period || seq.intra_period > 256 || seq.intra_idr_period != seq.intra_period ||
@@ -169,6 +177,7 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     HevcEncodeParameters result{width, height, seq.general_level_idc, unsigned(qp), unsigned(poc)};
     result.vui = hevc_encode_vui(seq);
     result.prefix = prefix;
+    result.coding = cu16 ? NvencHevcCoding::cu16 : NvencHevcCoding::cu8;
     if (reordered)
         result.order = NvencHevcOrder{result.poc, seq.ip_period};
     return result;
