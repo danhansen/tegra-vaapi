@@ -5327,3 +5327,35 @@ remains an opt-in profile for the patched-client deployment.
 Four older byte-identical P010 diagnostic outputs were hard-linked
 after checksum verification, preserving their original paths and
 making room for the playback evidence.
+
+### VC-1 profile, field, and range checks on the hardened release
+
+`vc1-profiles-hardened-20261207/` exercises the installed
+default module from the clean `9bc1602` release builds with the
+pinned native FFmpeg VC-1 VA client. All 1,120 displayed pictures
+match their qualified software, NVIDIA OMX, or analytical
+references. The separate gates verify hardware job counts and
+guarded submission. The kernel windows contain no media faults.
+
+| Gate | Verified display pictures |
+|---|---:|
+| WMV3 Simple across three quality fixtures | 563 |
+| VC-1 Advanced progressive | 135 |
+| VC-1 Advanced interlaced and mixed frame/field | 43 |
+| WMV3 Main I/P and I/P/B | 49 |
+| Advanced luma, chroma and combined range maps | 118 |
+| Advanced and Main BI, including mixed field pairs | 130 |
+| WMV3 Main inactive, active and analytical range reduction | 82 |
+
+The Simple and interlaced cases use the new streaming checksum
+mode, which checks the full NV12 extent along with the digest.
+The Advanced progressive case also reruns the original raw
+output mode. Main SMM0005 again matches NVIDIA OMX on all
+24 pictures. Its seven previously documented B-picture
+differences from software are unchanged. The Simple samples
+still exercise syntax above the published Simple ML extent,
+as described in the earlier qualification.
+
+Large hardware traces were compressed and byte-verified.
+Raw results matching earlier artifacts were hard-linked
+after comparison so both evidence paths remain available.

@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+checksums=0
+if [[ ${1-} == --checksums ]]; then
+    checksums=1
+    shift
+fi
 if [[ $# != 5 ]] && [[ $# != 6 || ( $6 != --interlaced && $6 != --simple ) ]]; then
-    printf 'usage: %s DRIVER_DIR NATIVE_VC1_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR [--interlaced|--simple]\n' "$0" >&2
+    printf 'usage: %s [--checksums] DRIVER_DIR NATIVE_VC1_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR [--interlaced|--simple]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -25,17 +30,17 @@ codec=vc1
 extension=vc1
 demux=(-f vc1)
 profile=Advanced
-fixtures_to_check=('SA00040 15 15' 'SA00050 30 30' 'SA10091 30 30' 'SA20021 60 60')
+fixtures_to_check=('SA00040 15 15 176 144' 'SA00050 30 30 320 240' 'SA10091 30 30 720 480' 'SA20021 60 60 704 480')
 case ${6-} in
     --interlaced)
-        fixtures_to_check=('SA10143 30 60' 'ilaced_twomv 13 19')
+        fixtures_to_check=('SA10143 30 60 720 480' 'ilaced_twomv 13 19 1920 1080')
         ;;
     --simple)
         codec=wmv3
         extension=mkv
         demux=()
         profile=Simple
-        fixtures_to_check=('sb-spl-q60 178 178' 'sb-spl-q80 192 192' 'sb-spl-q94 193 193')
+        fixtures_to_check=('sb-spl-q60 178 178 640 480' 'sb-spl-q80 192 192 640 480' 'sb-spl-q94 193 193 640 480')
         ;;
 esac
 read -r guard_fixture _ <<< "${fixtures_to_check[0]}"
@@ -50,21 +55,51 @@ fi
 grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
 test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
 
+decode_output() {
+    local output=$1 log=$2
+    shift 2
+    if ((checksums)); then
+        "$@" - 2> "$log" | python3 -I -B -c '
+import hashlib
+import sys
+
+digest = hashlib.sha256()
+size = 0
+while block := sys.stdin.buffer.read(1024 * 1024):
+    digest.update(block)
+    size += len(block)
+print(digest.hexdigest(), size)
+' > "$output"
+    else
+        "$@" "$output" > "$log" 2>&1
+    fi
+}
+
 for row in "${fixtures_to_check[@]}"; do
-    read -r name frames pictures <<< "$row"
+    read -r name frames pictures width height <<< "$row"
     stem="$out/$name"
     input="$fixtures/$name.$extension"
-    "${native[@]}" "${demux[@]}" -c:v "$codec" -i "$input" -an -pix_fmt nv12 -fps_mode passthrough \
-        -c:v rawvideo -threads:v 1 -f rawvideo "$stem.software.nv12" > "$stem.software.log" 2>&1
+    suffix=nv12
+    if ((checksums)); then suffix=sha256-bytes; fi
+    software="$stem.software.$suffix"
+    accelerated="$stem.$suffix"
+    decode_output "$software" "$stem.software.log" "${native[@]}" "${demux[@]}" -c:v "$codec" \
+        -i "$input" -an -pix_fmt nv12 -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo
     grep -Fq "$codec (native)" "$stem.software.log"
-    timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" \
-        "${decode[@]}" -i "$input" -an -vf hwdownload,format=nv12 -fps_mode passthrough \
-        -c:v rawvideo -threads:v 1 -f rawvideo "$stem.nv12" > "$stem.log" 2>&1
+    decode_output "$accelerated" "$stem.log" timeout -k 2 35 env LD_PRELOAD="$observer" \
+        TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" "${decode[@]}" -i "$input" \
+        -an -vf hwdownload,format=nv12 -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo
     test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$pictures"
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$frames"
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
              awk '{sum += $1} END {print sum}')" -eq "$pictures"
-    cmp "$stem.nv12" "$stem.software.nv12"
-    sha256sum "$input" "$stem.software.nv12" "$stem.nv12" "$stem.drm.log" >> "$out/manifest.txt"
+    cmp "$accelerated" "$software"
+    if ((checksums)); then
+        read -r _ bytes < "$accelerated"
+    else
+        bytes=$(stat -c %s -- "$accelerated")
+    fi
+    test "$bytes" -eq "$((frames * width * height * 3 / 2))"
+    sha256sum "$input" "$software" "$accelerated" "$stem.drm.log" >> "$out/manifest.txt"
     printf '%s: %s VC-1 %s pictures matched native software\n' "$name" "$frames" "$profile"
 done

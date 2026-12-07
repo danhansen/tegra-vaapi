@@ -332,7 +332,10 @@ Use `tools/check-vaapi-vc1 --simple` for the three archived
 Require a blocked gather, exact native software output and one
 successful VA picture, NVDEC job and VIC readback per remuxed
 packet. Keep the coded sequence dimensions and report the
-original samples' level conformance separately.
+original samples' level conformance separately. Put
+`--checksums` before the paths to compare streamed SHA-256
+digests and require the full NV12 byte extent without saving
+duplicate raw videos.
 
 Run `tools/check-vaapi-vc1` with `--interlaced` on FATE's
 SA10143.vc1 and ilaced_twomv.vc1. Require 60 successful NVDEC
