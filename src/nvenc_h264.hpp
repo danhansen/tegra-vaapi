@@ -54,6 +54,7 @@ public:
     // Keep frame_num and doubled type-0 POC within their qualified 8-bit fields.
     static constexpr unsigned max_ip_frames = 128;
     static bool valid_extent(unsigned width, unsigned height);
+    static bool can_retile_nv12(const BlockLinear420 &source, const BlockLinear420 &visible);
     static BlockLinear420 input_layout(unsigned width = 320, unsigned height = 240);
     static BlockLinear444 lossless_layout(unsigned width, unsigned height);
     static std::size_t reconstruction_size(const BlockLinear420 &layout);

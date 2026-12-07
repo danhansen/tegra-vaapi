@@ -148,9 +148,11 @@ Then compare the installed candidate with the staged control
 through ordinary VA decode and encode at aligned progressive
 extents, including 240p, 720p and 4K. Require matching coded
 packet digests, one VIC job per frame, and unchanged NVDEC
-and NVENC job counts. Repeat with a cropped coded extent
-and require the existing two-pass path and matching output.
-A failed or ambiguous retile uses the ordinary terminal
+and NVENC job counts. Repeat with right-only and bottom-only
+cropped AVC at 854×480 and 1920×1080. Require one VIC job per
+frame and matching encoded output. Use 3834×2150 as the
+cropped UHD control and require two VIC jobs and matching
+output. A failed or ambiguous retile uses the ordinary terminal
 error path. Do not retry the job through staging.
 
 ### Choosing a synchronization and scheduling path

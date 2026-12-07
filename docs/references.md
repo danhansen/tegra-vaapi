@@ -6576,3 +6576,18 @@ retile, equivalent to 100.3 and 114.6 frames per second
 over the complete process. Every encoded packet digest
 matched. This measures same-size AVC on the tested board
 and leaves scaled transcode performance as a separate case.
+
+### Single-pass retile for cropped 480p and 1080p AVC
+
+`h264-cropped-retile-20261207/` compares the revised staged
+driver to `a8b269a` with the same libva and FFmpeg API fixture.
+The 854×480 and 1920×1080 decode surfaces have right and
+bottom macroblock padding respectively. VIC crops the
+visible rectangle while converting directly into the
+encoder's tiled workspace. Both fixtures use one VIC job
+per frame and match their prior encoded packet digests.
+The separate 3834×2150 cropped UHD control keeps two VIC
+jobs per frame because the encoder requires explicit coded
+padding. It also matches the prior encoded digest. NVDEC
+and NVENC job counts match in all cases, the kernel logs
+record no media faults, and all 26 host tests pass.

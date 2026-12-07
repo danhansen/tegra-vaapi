@@ -194,12 +194,15 @@ reference surfaces they use. The H.264 decoder's slot lookup
 is weak and does not own pixel storage.
 
 An admitted encode job retains its source VA surface. For
-same-size progressive AVC with matching visible and coded
-dimensions, VIC converts the decoded tiling directly into
-the encoder workspace in one job. NVDEC and NVENC use
-different GOB heights and chroma offsets. Where the source
-is already linear, or the decoded extent or format differs,
-the encoder uses its existing linear preparation path.
+same-size progressive AVC, VIC can convert the decoded
+tiling directly into the encoder workspace in one job.
+NVDEC and NVENC use different GOB heights and chroma
+offsets. The one-pass copy supports the top-left visible
+rectangle inside a macroblock-padded decode allocation.
+Cropped UHD modes that need explicit coded-area padding
+still prepare that padding through the linear route.
+Already-linear and incompatible sources use the existing
+preparation paths.
 If the caller runs VA VideoProc scaling, the scaled surface
 is the encoder's source. NVENC
 maps the encoder input for reading, writes its own

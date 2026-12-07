@@ -449,6 +449,20 @@ bool NvencH264::valid_extent(unsigned width, unsigned height)
            height >= min_height && height <= max_height && (width | height) % 2 == 0;
 }
 
+static bool needs_coded_upload_padding(const BlockLinear420 &layout)
+{
+    return (layout.width > NvencH264::narrow_max_width || layout.height > NvencH264::narrow_max_height) &&
+           ((layout.width | layout.height) % 16 != 0);
+}
+
+bool NvencH264::can_retile_nv12(const BlockLinear420 &source, const BlockLinear420 &visible)
+{
+    return !needs_coded_upload_padding(visible) &&
+           source.format == Pixel420::nv12 && !source.vu_order &&
+           source.width >= visible.width && source.width <= align(visible.width, 16) &&
+           source.height >= visible.height && source.height <= align(visible.height, 16);
+}
+
 BlockLinear420 NvencH264::input_layout(unsigned width, unsigned height)
 {
     if (!valid_extent(width, height))
@@ -514,17 +528,14 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto *full = std::get_if<Linear444>(&source_layout);
     const auto *subsampled = std::get_if<Nv12Layout>(&source_layout);
     const auto *tiled_nv12 = std::get_if<BlockLinear420>(&source_layout);
-    const bool cropped_uhd = (layout.width > narrow_max_width || layout.height > narrow_max_height) &&
-                             ((layout.width | layout.height) % 16 != 0);
+    const bool cropped_uhd = needs_coded_upload_padding(layout);
     if (!source || headers.lossless_444() != bool(layout_444_) || bool(full) != bool(layout_444_) ||
         (full && (full->width != layout_444_->width || full->height != layout_444_->height ||
                   full->format != Pixel444::nv24 || !headers.transform8x8 || parameters.qp)) ||
         (subsampled && (subsampled->width < layout.width || subsampled->height < layout.height ||
                         subsampled->width > 16 * width_mb(layout) || subsampled->height > 16 * height_mb(layout) ||
                         !parameters.qp || parameters.qp > 51)) ||
-        (tiled_nv12 && (cropped_uhd || !parameters.qp || parameters.qp > 51 ||
-                       tiled_nv12->format != Pixel420::nv12 || tiled_nv12->vu_order ||
-                       tiled_nv12->width != layout.width || tiled_nv12->height != layout.height)) ||
+        (tiled_nv12 && (!can_retile_nv12(*tiled_nv12, layout) || !parameters.qp || parameters.qp > 51)) ||
         headers.width != layout.width || headers.height != layout.height ||
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
         throw std::invalid_argument("picture is outside the qualified H.264 encode configuration");

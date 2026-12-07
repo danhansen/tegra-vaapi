@@ -1671,9 +1671,10 @@ void Display::process()
                         reconstructed.pixels = std::make_shared<GemBuffer>(
                             device, NvencH264::reconstruction_size(layout));
                         if (!source.backing && source.tiled && source.tiled->h264_progressive &&
-                            source.layout.width == layout.width && source.layout.height == layout.height &&
-                            source.tiled->layout.width == layout.width &&
-                            source.tiled->layout.height == layout.height) {
+                            source.layout.width >= layout.width && source.layout.height >= layout.height &&
+                            source.layout.width <= reconstructed.layout.width &&
+                            source.layout.height <= reconstructed.layout.height &&
+                            NvencH264::can_retile_nv12(source.tiled->layout, layout)) {
                             pixels = source.tiled->pixels;
                             input_layout = source.tiled->layout;
                         } else {
