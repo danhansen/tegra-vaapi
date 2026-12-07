@@ -258,7 +258,7 @@ void check_imported_output(bool timeout)
     CHECK(fake.empty());
 }
 
-void check_vic_plane_storage(Pixel420 format, bool transpose)
+void check_vic_plane_storage(Pixel420 format, bool transpose, bool imported = false)
 {
     FakeDrm fake;
     {
@@ -267,13 +267,27 @@ void check_vic_plane_storage(Pixel420 format, bool transpose)
         source.surface->format = output.surface->format = format;
         source.surface->layout = {322, 242, 768};
         output.surface->layout = {160, 122, 512};
-        source.surface->layout.align_plane_rows();
-        output.surface->layout.align_plane_rows();
-        source.surface->backing = display.allocate(source.surface->layout);
+        if (!imported) {
+            source.surface->layout.align_plane_rows();
+            output.surface->layout.align_plane_rows();
+            CHECK(source.surface->layout.size() == 768U * (248 + 124));
+            CHECK(output.surface->layout.size() == 512U * (128 + 64));
+        }
         const auto &in = source.surface->layout;
         const auto &out = output.surface->layout;
-        CHECK(in.size() == 768U * (248 + 124));
-        CHECK(out.size() == 512U * (128 + 64));
+        source.surface->backing = display.allocate(in);
+        constexpr std::byte preserved{0xa5}, y_sample{0x60}, uv_sample{0x80};
+        if (imported) {
+            source.surface->sharing = output.surface->sharing = Surface::Sharing::imported;
+            output.surface->backing = std::make_shared<GemBuffer>(display.device, out.size() + 4096);
+            auto source_map = source.surface->backing->map_cpu();
+            source_map.data()[0] = y_sample;
+            source_map.data()[in.uv_offset()] = uv_sample;
+            source_map.finish();
+            auto target_map = output.surface->backing->map_cpu();
+            std::fill_n(target_map.data(), output.surface->backing->size(), preserved);
+            target_map.finish();
+        }
 
         fake.hold_wait(1);
         {
@@ -306,9 +320,90 @@ void check_vic_plane_storage(Pixel420 format, bool transpose)
             CHECK(field(0x20, 32) == 159 && field(0x20, 46) == 121);
             CHECK(field(0x28, 14) == 127 && field(0x28, 46) == 63);
         }
+        if (imported) {
+            CHECK(fake.read_binding(0x1200, 1).front() == y_sample);
+            CHECK(fake.read_binding(0x1204, 1).front() == uv_sample);
+            fake.write_binding_byte(0x720, 0, y_sample);
+            fake.write_binding_byte(0x724, 0, uv_sample);
+            fake.write_binding_byte(0x724, out.stride * (out.height / 2), uv_sample);
+        }
         fake.release_wait();
         CHECK(wait(display, output) == VA_STATUS_SUCCESS);
         CHECK(fake.submits == 1 && fake.vic_submits == 1);
+        if (imported) {
+            auto output_map = output.surface->backing->map_cpu();
+            CHECK(output_map.data()[0] == y_sample);
+            CHECK(output_map.data()[out.uv_offset()] == uv_sample);
+            CHECK(output_map.data()[out.width * 2] == preserved);
+            CHECK(output_map.data()[out.size()] == preserved);
+            output_map.finish();
+        }
+    }
+    CHECK(fake.empty());
+}
+
+void check_imported_vpp_alias()
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        const auto source = target(display), output = target(display);
+        source.surface->layout = output.surface->layout = {318, 242, 768};
+        source.surface->format = output.surface->format = Pixel420::p010;
+        source.surface->sharing = output.surface->sharing = Surface::Sharing::imported;
+        source.surface->backing = output.surface->backing = display.allocate(source.surface->layout);
+        {
+            std::lock_guard lock(display.mutex);
+            Picture copy;
+            copy.source = source.surface;
+            copy.destination = output.surface;
+            CHECK(display.enqueue(copy) == VA_STATUS_SUCCESS);
+        }
+        CHECK(wait(display, output) == VA_STATUS_ERROR_OPERATION_FAILED);
+        CHECK(fake.submits == 0);
+    }
+    CHECK(fake.empty());
+}
+
+void check_imported_vpp_timeout()
+{
+    constexpr std::byte sentinel{0xa5};
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        const auto source = target(display), output = target(display);
+        for (const auto &surface : {source.surface, output.surface}) {
+            surface->layout = {318, 242, 768};
+            surface->format = Pixel420::p012;
+            surface->sharing = Surface::Sharing::imported;
+            surface->backing = std::make_shared<GemBuffer>(display.device, 512 + 768 * 242);
+            auto chroma = std::make_shared<GemBuffer>(display.device, 768 + 1024 * 121);
+            surface->split = Surface::SplitPlanes{{318, 242, 768, 256, 512}, 1024, chroma};
+            for (const auto &buffer : {surface->backing, chroma}) {
+                auto map = buffer->map_cpu();
+                std::fill_n(map.data(), buffer->size(), sentinel);
+                map.finish();
+            }
+        }
+        fake.outcome = Outcome::timeout;
+        {
+            std::lock_guard lock(display.mutex);
+            Picture copy;
+            copy.source = source.surface;
+            copy.destination = output.surface;
+            CHECK(display.enqueue(copy) == VA_STATUS_SUCCESS);
+        }
+        CHECK(wait(display, output) == VA_STATUS_ERROR_OPERATION_FAILED);
+        CHECK(fake.submits == 1 && fake.vic_submits == 1);
+        for (const auto &surface : {source.surface, output.surface}) {
+            for (const auto &buffer : {surface->backing, surface->split->chroma}) {
+                CHECK(!buffer->poisoned());
+                auto map = buffer->map_cpu();
+                CHECK(std::all_of(map.data(), map.data() + buffer->size(),
+                                  [](std::byte byte) { return byte == sentinel; }));
+                map.finish();
+            }
+        }
     }
     CHECK(fake.empty());
 }
@@ -869,6 +964,9 @@ int main()
     check_poisoned_readback();
     check_vic_plane_storage(Pixel420::p010, false);
     check_vic_plane_storage(Pixel420::p012, true);
+    check_vic_plane_storage(Pixel420::p010, false, true);
+    check_imported_vpp_alias();
+    check_imported_vpp_timeout();
     check_hevc_main10_staging(478);
     check_hevc_main10_staging(480);
     check_hevc_packed_cqp(false);

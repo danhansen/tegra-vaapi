@@ -6092,3 +6092,20 @@ depths. All four guarded runs record zero media submissions.
 This verifies the public plane offsets and CPU lifetime. Live
 VIC behavior of newly allocated and re-imported surfaces
 remains open.
+
+`vic-prime-staging-20261207/` extends the VPP candidate to
+imported pitch-linear P010 and P012 images that need padded
+backing. PRIME2 object size can include other allocations.
+The worker stages into driver-owned storage and copies only
+visible bytes per row. The original input and output backings
+are checked for aliases before substitution. Copyback starts only
+after a successful VIC fence. [libva PRIME2 descriptor](https://github.com/intel/libva/blob/master/va/va_drmcommon.h#L130-L140)
+
+The fake worker verifies single-object P010 scaling with a
+preserved row gap and object tail. It rejects a shared original
+backing before submit. A simulated VIC timeout with split P012
+surfaces and distinct pitches and offsets leaves all four
+caller buffers byte-identical and usable for CPU access. All
+26 native tests and both ARM64 builds pass. The staged VPP
+changes still need a fresh-boot hardware check. Codec input
+gathering and reconstruction projection have separate paths.

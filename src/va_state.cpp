@@ -15,6 +15,54 @@ P010Layout p010_layout(Nv12Layout layout)
     return {layout.width, layout.height, layout.stride, layout.luma_offset, layout.chroma_offset, layout.storage_rows};
 }
 
+bool needs_vic_linear_staging(const Surface &surface)
+{
+    return surface.sharing == Surface::Sharing::imported && !surface.native_layout &&
+        (surface.format == SurfaceFormat{Pixel420::p010} || surface.format == SurfaceFormat{Pixel420::p012}) &&
+        surface.layout.height % 8;
+}
+
+bool aliases_linear_storage(const Linear420View &source, const Linear420View &target)
+{
+    const auto aliases = [&](const std::shared_ptr<GemBuffer> &plane) {
+        return plane && (plane == target.luma || plane == target.chroma);
+    };
+    return aliases(source.luma) || aliases(source.chroma);
+}
+
+// Work on logical rows only. A PRIME object can contain other data in
+// addition to the two image planes described by the caller.
+void copy_visible_high_depth(const Linear420View &source, const Linear420View &destination)
+{
+    auto source_y = source.luma->map_cpu();
+    auto target_y = destination.luma->map_cpu();
+    std::optional<GemBuffer::CpuMap> source_uv, target_uv;
+    if (source.chroma)
+        source_uv.emplace(source.chroma->map_cpu());
+    if (destination.chroma)
+        target_uv.emplace(destination.chroma->map_cpu());
+    const auto &layout = source.layout;
+    const auto &target = destination.layout;
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        const bool separate_source = plane && source_uv;
+        const bool separate_target = plane && target_uv;
+        const auto *from = separate_source ? source_uv->data() + layout.chroma_offset
+            : source_y.data() + (plane ? layout.uv_offset() : layout.luma_offset);
+        auto *to = separate_target ? target_uv->data() + target.chroma_offset
+            : target_y.data() + (plane ? target.uv_offset() : target.luma_offset);
+        const auto from_pitch = separate_source ? source.chroma_pitch : layout.stride;
+        const auto to_pitch = separate_target ? destination.chroma_pitch : target.stride;
+        for (unsigned row = 0; row < (layout.height >> plane); ++row)
+            std::memcpy(to + row * to_pitch, from + row * from_pitch, 2 * layout.width);
+    }
+    if (target_uv)
+        target_uv->finish();
+    target_y.finish();
+    if (source_uv)
+        source_uv->finish();
+    source_y.finish();
+}
+
 void copy_jpeg_plane(const std::shared_ptr<GemBuffer> &plane, unsigned pitch, unsigned width, unsigned height,
                      std::byte *dst, unsigned dst_pitch)
 {
@@ -1625,7 +1673,19 @@ void Display::process()
                     const auto &source = *job.source;
                     const auto region = job.source_region.value_or(
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
-                    const auto target_view = job.destination->linear_view(output);
+                    const auto destination_view = job.destination->linear_view(output);
+                    const bool stage_source = needs_vic_linear_staging(source);
+                    const bool stage_destination = needs_vic_linear_staging(*job.destination);
+                    if ((stage_source || stage_destination) &&
+                        aliases_linear_storage(source.linear_view(source.backing), destination_view))
+                        throw std::invalid_argument("VIC input and output alias the same buffer");
+                    auto target_view = destination_view;
+                    if (stage_destination) {
+                        const auto &visible = job.destination->layout;
+                        Nv12Layout layout{visible.width, visible.height, visible.stride};
+                        layout.align_plane_rows();
+                        target_view = {layout, std::make_shared<GemBuffer>(device, layout.size(), GemBuffer::Usage::readback)};
+                    }
                     const auto target_format = std::get<Pixel420>(job.destination->format);
                     if (source.full_chroma()) {
                         if (source.tiled && source.tiled->video_444 && !source.imported_y412)
@@ -1639,13 +1699,24 @@ void Display::process()
                                             target_format, region, job.transform);
                     } else if (source.backing || source.native_layout) {
                         const auto linear = source.backing ? source.backing : allocate(source.layout);
-                        vic_.blit_linear_420(source.linear_view(linear), target_view,
-                                             std::get<Pixel420>(source.format), target_format, region, job.transform);
+                        auto source_view = source.linear_view(linear);
+                        if (stage_source) {
+                            const auto &visible = source.layout;
+                            Nv12Layout layout{visible.width, visible.height, visible.stride};
+                            layout.align_plane_rows();
+                            Linear420View staging{layout, allocate(layout)};
+                            copy_visible_high_depth(source_view, staging);
+                            source_view = std::move(staging);
+                        }
+                        vic_.blit_linear_420(source_view, target_view, std::get<Pixel420>(source.format),
+                                             target_format, region, job.transform);
                     } else if (source.tiled) {
                         detile(*source.tiled, target_view, target_format, region, job.transform);
                     } else {
                         throw std::invalid_argument("uninitialized VPP source");
                     }
+                    if (stage_destination)
+                        copy_visible_high_depth(target_view, destination_view);
                 }
                 // A reconstruction is only publishable with its complete coded packet.
                 if (job.encode && packet.size() > job.encode->coded->bytes.size())
