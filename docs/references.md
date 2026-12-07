@@ -5985,3 +5985,31 @@ independently. No media faults appear in the kernel logs.
 Removing the HLS requests leaves the measured 4K-input throughput
 gap. This control compares the deployed pipeline choices, including
 their different scaling and progressive fragment sizes.
+
+### Revised cropped Main10 hardware qualification
+
+`hevc-cqp-packed-live-20261207/reviewed-live-20261207/` records
+the reviewed packed CQP and default ARM64 modules after reboot.
+Stock FFmpeg encoded both 854×480 and 854×478 Main10 directly
+to Matroska. Both files independently decode to eight pictures
+at 24 fps with the expected visible dimensions. Both IDRs in
+each file match the demuxed CodecPrivate VPS/SPS/PPS byte for
+byte. The slices use 12-bit POC and effective QP24. The cropped
+run retains the two AUDs from its packed IDR headers.
+
+Each encode submits eight NVENC jobs. The height-aligned case
+submits 16 VIC jobs for linear copy and tiling. The bottom-padded
+case submits eight VIC jobs for tiling after CPU staging. A
+separate SDK run on the default module encodes four cropped
+Main10 pictures and reads all coded 864×480 P010 reconstruction
+rows. Its 4,976,640 bytes match software decode byte for byte,
+including the reconstructed border outside the display crop.
+That run uses four NVENC, four VIC upload and four VIC readback
+jobs. None of the runs logged a media-controller fault.
+
+Two 96-picture untraced passes per geometry measure 134 and
+230 fps at 854×480 versus 52 and 62 fps at 854×478, including
+FFmpeg startup and synthetic input generation. The difference
+shows a throughput cost for the tested CPU-staged geometry on
+this host. These short trials do not isolate the cost or
+establish sustained or concurrent encode throughput.
