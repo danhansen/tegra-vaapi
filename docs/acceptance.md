@@ -1630,16 +1630,18 @@ and store the files with the worker evidence on disk.
 
 ```bash
 snapshot_dmabufs() {
-    printf 'boot_id %s\n' "$(cat /proc/sys/kernel/random/boot_id)"
-    sudo cat /sys/kernel/debug/dma_buf/bufinfo
+    local boot_id
+    boot_id=$(cat /proc/sys/kernel/random/boot_id) &&
+        printf 'boot_id %s\n' "$boot_id" &&
+        sudo cat /sys/kernel/debug/dma_buf/bufinfo
 }
 
-snapshot_dmabufs > "$evidence/before.bufinfo"
-tools/measure-vaapi-transcode-memory "$driver" "$ffmpeg" "$clip" "$evidence/worker" \
-    --record-nvmap-objects
-snapshot_dmabufs > "$evidence/after.bufinfo"
-tools/check-vaapi-dmabuf-retirement \
-    "$evidence/worker/single/nvmap-objects.json" "$evidence/before.bufinfo" "$evidence/after.bufinfo"
+snapshot_dmabufs > "$evidence/before.bufinfo" &&
+    tools/measure-vaapi-transcode-memory "$driver" "$ffmpeg" "$clip" "$evidence/worker" \
+        --record-nvmap-objects &&
+    snapshot_dmabufs > "$evidence/after.bufinfo" &&
+    tools/check-vaapi-dmabuf-retirement \
+        "$evidence/worker/single/nvmap-objects.json" "$evidence/before.bufinfo" "$evidence/after.bufinfo"
 ```
 
 The checker returns zero when every sampled DMA-BUF is absent
@@ -1656,19 +1658,27 @@ mapping and handle traces for native GEM allocations.
 For export-time coverage, build the CMake `tegra-drm-observe`
 target and start the same worker with the observer in
 `TEGRA_DRM_NVMAP_EXPORTS_ONLY` mode. Initialize its append-only trace
-with the boot ID and compare it with the same two kernel inventories.
+with the boot ID and record a fresh pair of kernel inventories.
 
 ```bash
-printf 'boot_id %s\n' "$(cat /proc/sys/kernel/random/boot_id)" > "$evidence/exports.trace"
-env LD_PRELOAD="$observer" TEGRA_DRM_NVMAP_EXPORTS_ONLY=1 \
-    TEGRA_DRM_TRACE="$evidence/exports.trace" \
-    tools/measure-vaapi-transcode-memory "$driver" "$ffmpeg" "$clip" "$evidence/traced-worker"
-tools/check-vaapi-dmabuf-retirement --export-trace \
-    "$evidence/exports.trace" "$evidence/before.bufinfo" "$evidence/after.bufinfo"
+snapshot_dmabufs > "$evidence/exports-before.bufinfo" &&
+    head -n 1 "$evidence/exports-before.bufinfo" > "$evidence/exports.trace" &&
+    strace -qq -f -e signal=none -e trace=ioctl -e raw=ioctl -o "$evidence/ioctl.trace" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_NVMAP_EXPORTS_ONLY=1 \
+        TEGRA_DRM_TRACE="$evidence/exports.trace" \
+        tools/measure-vaapi-transcode-memory "$driver" "$ffmpeg" "$clip" "$evidence/traced-worker" &&
+    snapshot_dmabufs > "$evidence/exports-after.bufinfo" &&
+    tools/check-vaapi-dmabuf-retirement --export-trace --ioctl-trace "$evidence/ioctl.trace" \
+        "$evidence/exports.trace" "$evidence/exports-before.bufinfo" "$evidence/exports-after.bufinfo"
 ```
 
-Match the successful export count against an independent ioctl trace.
-Record any missing identity as incomplete evidence.
+The checker requires the successful export calls from both traces
+to match per thread, in order, by device descriptor and syscall
+return value.
+A missing export identity or a discrepancy between the traces
+makes the result incomplete. Preserve the successful traced workload
+status along with both logs. Agreement on the records in two logs
+cannot establish that a truncated workload finished.
 
 ## Standalone fault reproducers for hardening
 

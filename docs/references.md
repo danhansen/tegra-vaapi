@@ -4989,6 +4989,20 @@ The live test window has no media faults. The observed IDs
 are available for matching against a privileged kernel
 snapshot. Retirement after unresolved work is still open.
 
+
+`dmabuf-retirement-crosscheck-20261207/` replays the archived
+trace against the revised checker. All 2,748 successful export
+calls agree by thread and descriptor. With synthetic kernel
+inventories the checker distinguishes zero retained objects from
+one retained short-lived export. Removing an observer event,
+changing its descriptor, ending an ioctl trace mid-export, or
+using an export with unreadable identity fails the evidence check.
+A complete split/resumed export is accepted. The documented
+command also stops when the traced workload fails. This validates
+the checker using saved traces and synthetic inventories. Live
+kernel retirement after unresolved work still requires a kernel
+snapshot.
+
 ### Same-client recovery after a failed origin response
 
 `hardened-origin-recovery-20261207/` tests Go-VOD at
