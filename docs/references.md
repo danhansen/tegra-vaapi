@@ -5452,3 +5452,33 @@ at 3840×2160, 7680×4352, and cropped 7680×4320. The full 23-test
 host suite passed under ASan/UBSan and TSan, followed by 100 worker
 test iterations under each sanitizer. An independent Astra 6.2
 medium review prompted the joint cycle and effective-order check.
+
+### Concurrent transcode comparison after the HEVC update
+
+`committed-hevc-concurrent-20261207/` repeats the two 720p AVC
+fixtures at combined-driver revision `bce2f91`, using the same
+854×480 H.264 Main settings and NV MPI image as the prior comparison.
+For each backend both isolated streams, the ordinary and traced
+pairs, and three more untraced pairs passed. All 4,032 decoded
+pictures per backend match its isolated frame digests and
+timestamps. The isolated digests also match the earlier runs.
+The timed sweeps ran sequentially on the live host.
+
+| Backend | Ordinary pair, aggregate fps | First output | Three repeat pairs, aggregate fps |
+|---|---:|---:|---:|
+| VA-API | 240.5 | 0.12 s each | 251.6–274.6 |
+| NV MPI | 159.0 | 1.34–1.35 s | 164.4–189.8 |
+
+The NV MPI times include starting both rootless containers.
+After first output in the ordinary pair, the individual streams
+ran at 125.4 and 125.8 fps on VA-API and 118.9 and 116.1 fps on
+NV MPI. The traced pair verifies overlapping engine work for both.
+Each VA worker submitted 336 NVDEC, 672 VIC and 336 NVENC jobs.
+Each NV MPI worker submitted 336 NVDEC and 679 observed VIC jobs.
+Its raw NVENC count includes auxiliary submissions.
+
+The kernel logs show no media faults. The lowest sampled free CMA
+was 10,980 KiB. The running kernel exposes no DMA-BUF sysfs
+inventory, and the debugfs inventory requires privileged access.
+This run verifies normal transcodes and does not establish kernel
+retirement after unresolved work.
