@@ -1737,6 +1737,19 @@ Require a nonzero exit with the expected capture diagnostic
 and a complete Annex B VPS/SPS/PPS record. Inspect those
 sets separately from the driver's emitted parameter sets.
 
+For the CQP header-translation proof, set
+`TEGRA_HEVC_PACKED_CAPTURE_CU16=1` during the guarded
+stock FFmpeg capture. Use 854×480 Main and Main10 CQP sources
+whose coded geometry and decode tools match the captured client
+headers. Build the `tegra-hevc-cqp-slice` target and run
+`tools/check-hevc-cqp-client-headers`, supplying the recorded
+source frame rate. Trace the actual source, client and rewritten
+bytes. Require an exact match of the escaped CABAC payloads at
+the parsed alignment boundaries, unchanged effective QP and POC,
+and the native decoded frame hashes and timestamps after
+Matroska remux. A captured header with different coding tools or
+dimensions must fail before the translation.
+
 Use `tools/capture-nvenc-hevc-presets` with the saved 320×240
 NVENC reference inputs to capture vendor VBR output. Keep the
 input, target, GOP and picture types fixed while comparing

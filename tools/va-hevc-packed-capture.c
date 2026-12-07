@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <va/va.h>
+#include <va/va_enc_hevc.h>
 
 static _Thread_local VAEncPackedHeaderParameterBuffer pending;
 
@@ -27,10 +28,19 @@ VAStatus vaGetConfigAttributes(VADisplay display, VAProfile profile, VAEntrypoin
 {
     __typeof__(&vaGetConfigAttributes) real = dlsym(RTLD_NEXT, "vaGetConfigAttributes");
     VAStatus result = real(display, profile, entrypoint, attributes, count);
-    if (result == VA_STATUS_SUCCESS && packed_probe(profile, entrypoint))
-        for (int i = 0; i < count; ++i)
-            if (attributes[i].type == VAConfigAttribEncPackedHeaders)
+    if (result == VA_STATUS_SUCCESS && packed_probe(profile, entrypoint)) {
+        const int cu16 = getenv("TEGRA_HEVC_PACKED_CAPTURE_CU16") != NULL;
+        for (int i = 0; i < count; ++i) {
+            if (attributes[i].type == VAConfigAttribEncPackedHeaders) {
                 attributes[i].value = VA_ENC_PACKED_HEADER_SEQUENCE;
+            } else if (cu16 && attributes[i].type == VAConfigAttribEncHEVCBlockSizes &&
+                       attributes[i].value != VA_ATTRIB_NOT_SUPPORTED) {
+                VAConfigAttribValEncHEVCBlockSizes sizes = { .value = attributes[i].value };
+                sizes.bits.log2_min_luma_coding_block_size_minus3 = 1;
+                attributes[i].value = sizes.value;
+            }
+        }
+    }
     return result;
 }
 

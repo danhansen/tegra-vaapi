@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s TRACE_FFMPEG NATIVE_FFMPEG SLICE_REWRITER SOURCE CLIENT_HEADERS SOURCE_FPS NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+native=$(realpath -- "$2")
+rewriter=$(realpath -- "$3")
+source=$(realpath -- "$4")
+client=$(realpath -- "$5")
+fps=$6
+out=$(realpath -m -- "$7")
+tools=$(dirname "$(realpath -- "$0")")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+sha256sum "$ffmpeg" "$native" "$rewriter" "$source" "$client" "$0" \
+    "$tools/rewrite-hevc-cqp-for-client.py" > "$out/inputs.sha256"
+printf '%s\n' "$fps" > "$out/source-fps.txt"
+python3 -I -B "$tools/rewrite-hevc-cqp-for-client.py" --rewriter "$rewriter" --ffmpeg "$ffmpeg" \
+    "$source" "$client" "$out/translated.hevc"
+"$ffmpeg" -nostdin -v error -xerror -fflags +genpts -f hevc -framerate "$fps" \
+    -i "$out/translated.hevc" -c:v copy -f matroska "$out/translated.mkv"
+
+"$native" -nostdin -v error -xerror -err_detect explode -threads 1 -framerate "$fps" -f hevc -c:v hevc \
+    -i "$source" -fps_mode passthrough -threads:v 1 -f framemd5 "$out/source.frames"
+"$native" -nostdin -v error -xerror -err_detect explode -threads 1 -c:v hevc \
+    -i "$out/translated.mkv" -fps_mode passthrough -threads:v 1 -f framemd5 "$out/matroska.frames"
+cmp <(grep '^#tb ' "$out/source.frames") <(grep '^#tb ' "$out/matroska.frames")
+cmp <(sed '/^#/d' "$out/source.frames") <(sed '/^#/d' "$out/matroska.frames")
+printf '%s frames match after Matroska remux at %s fps\n' "$(grep -c '^0,' "$out/matroska.frames")" "$fps"

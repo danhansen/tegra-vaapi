@@ -5812,3 +5812,33 @@ and both direct sizes preserve the source exactly.
 The 24 native tests pass and the no-delta CQP and
 stock MP4 gates pass again with the lossless build.
 [NVIDIA Xavier-era lossless control](https://docs.nvidia.com/jetson/archives/r35.1/ApiReference/group__V4L2Enc.html)
+
+### Stock HEVC CQP header translation and offline Matroska
+
+`hevc-cqp-client-headers-20261207/` captures actual
+Main and Main10 CQP VPS/SPS/PPS from FFmpeg 9.0.2 under the
+submit guard. The diagnostic query supplies the supported
+16×16 minimum CU. The capture records zero kernel submit
+attempts. Both packed header sets describe the same
+864×480 coded geometry and active decode tools as the
+854×480 driver and vendor I/P fixtures. The client uses
+12-bit POC, inline references and an initial QP of 24.
+The native stream uses 8-bit POC, one SPS reference and
+an initial QP of 26.
+[Stock FFmpeg capability mapping](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vaapi_encode_h265.c#L823-L877)
+
+The C++ translator rewrites those slice-header fields and
+retains 105,304 escaped CABAC bytes across the four clips.
+The gate independently parses the new alignment boundary
+to compare each complete suffix. The remuxed Matroska files
+match all 16 decoded frames and their timestamps at 24 fps.
+The vendor elementary streams omit timing and infer 25 fps
+without an explicit input rate. The final comparison assigns
+the recorded 24 fps cadence. The client headers also add
+square-pixel SAR and different presentation metadata.
+The earlier capture with incompatible geometry is rejected.
+
+This proof uses software remux after translation. Live VA
+packed VPS/SPS/PPS negotiation still needs a driver-side
+parameter-set validator and integration of the translator.
+The 24 native CTest cases pass.

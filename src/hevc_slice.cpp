@@ -1,4 +1,5 @@
 #include "hevc_slice.hpp"
+#include "rbsp.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,9 +11,9 @@
 namespace tegra {
 namespace {
 
-class Rbsp {
+class RbspReader {
 public:
-    Rbsp(const std::byte *begin, const std::byte *end) : next_(begin), end_(end) {}
+    RbspReader(const std::byte *begin, const std::byte *end) : next_(begin), end_(end) {}
 
     unsigned read(unsigned count)
     {
@@ -40,6 +41,18 @@ public:
 
     unsigned position() const { return position_; }
     bool has_more_bytes() const { return next_ != end_; }
+
+    const std::byte *slice_payload()
+    {
+        if (!read(1))
+            throw std::invalid_argument("missing HEVC slice alignment bit");
+        while (position() % 8)
+            if (read(1))
+                throw std::invalid_argument("invalid HEVC slice alignment padding");
+        if (!has_more_bytes())
+            throw std::invalid_argument("missing HEVC slice payload");
+        return next_;
+    }
 
 private:
     void next_byte()
@@ -76,7 +89,7 @@ unsigned bit_width(unsigned value)
 
 // Only progressive 4:2:0 and 4:4:4 without separate colour planes reach
 // this parser.
-void parse_lists(Rbsp &bits, HevcSlice &slice, const HevcListSyntax &syntax)
+void parse_lists(RbspReader &bits, HevcSlice &slice, const HevcListSyntax &syntax)
 {
     if (syntax.temporal_mvp)
         bits.read(1); // slice_temporal_mvp_enabled_flag
@@ -162,7 +175,7 @@ std::vector<HevcLongRef> order_sps_long_refs(
     return ordered;
 }
 
-void parse_long_refs(Rbsp &bits, const HevcRpsSyntax &rps, unsigned poc_bits, HevcSlice &slice)
+void parse_long_refs(RbspReader &bits, const HevcRpsSyntax &rps, unsigned poc_bits, HevcSlice &slice)
 {
     const auto sps_count = *rps.long_term_sps_count;
     if (sps_count > 32 || rps.long_term_dpb.size() > 15)
@@ -236,7 +249,7 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const HevcRp
     const bool cra = nal == 21;
     if ((header & 1) || (!idr && !cra && nal > 9))
         throw std::invalid_argument("unsupported HEVC slice NAL type");
-    Rbsp bits(begin + 6, end);
+    RbspReader bits(begin + 6, end);
     const bool first_segment = bits.read(1);
     if (idr || cra)
         bits.read(1); // no_output_of_prior_pics_flag
@@ -353,6 +366,72 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const HevcRpsS
         throw std::invalid_argument("invalid HEVC slice extent");
     return parse_slice(annex_b.data(), annex_b.data() + annex_b.size(), rps,
                        extra_header_bits, 1, 8, false, nullptr, nullptr);
+}
+
+std::vector<std::byte> translate_hevc_cqp_slice(const std::vector<std::byte> &annex_b,
+                                                unsigned client_poc_bits, int client_initial_qp)
+{
+    if (annex_b.size() < 7 || client_poc_bits < 8 || client_poc_bits > 16 ||
+        client_initial_qp < 0 || client_initial_qp > 51)
+        throw std::invalid_argument("invalid HEVC CQP slice or client parameters");
+    const auto *begin = annex_b.data();
+    const auto *end = begin + annex_b.size();
+    const auto *nal = begin + (std::equal(start.begin(), start.end(), begin) ? 4 : 3);
+    if ((nal == begin + 3 && !std::equal(another_nal.begin(), another_nal.end(), begin)) ||
+        nal[1] != std::byte{1} || std::search(nal + 2, end, another_nal.begin(), another_nal.end()) != end)
+        throw std::invalid_argument("expected one base-layer HEVC Annex B slice");
+    const unsigned header = std::to_integer<unsigned>(nal[0]);
+    const bool idr = header == (19U << 1);
+    if (!idr && header != (1U << 1))
+        throw std::invalid_argument("expected a native CQP IDR or P slice");
+
+    RbspReader in(nal + 2, end);
+    Rbsp out;
+    if (!in.read(1))
+        throw std::invalid_argument("expected the first slice of the picture");
+    out.bit(true);
+    if (idr)
+        out.bit(in.read(1)); // no_output_of_prior_pics_flag
+    in.ue(0);
+    out.ue(0);
+    const unsigned type = in.ue(2);
+    if (type != (idr ? 2U : 1U))
+        throw std::invalid_argument("native CQP slice type contradicts its NAL");
+    out.ue(type);
+    if (!idr) {
+        out.bits(in.read(8), client_poc_bits);
+        if (!in.read(1))
+            throw std::invalid_argument("native CQP P slice did not select its SPS reference");
+        out.bit(false); // Inline RPS with one used POC -1.
+        out.ue(1);
+        out.ue(0);
+        out.ue(0);
+        out.bit(true);
+    }
+
+    out.bits(in.read(2), 2); // Luma and chroma SAO flags.
+    if (!idr) {
+        if (in.read(1))
+            throw std::invalid_argument("native CQP P slice overrides its single default reference");
+        out.bit(false);
+        out.ue(in.ue(4)); // five_minus_max_num_merge_cand
+    }
+    const unsigned encoded_delta = in.ue(52);
+    const int source_delta = encoded_delta & 1 ? int((encoded_delta + 1) / 2) : -int(encoded_delta / 2);
+    const int source_qp = 26 + source_delta;
+    if (source_qp > 51)
+        throw std::invalid_argument("native CQP slice QP exceeds 51");
+    out.se(source_qp - client_initial_qp);
+    out.bit(in.read(1)); // slice_loop_filter_across_slices_enabled_flag
+    const auto *payload = in.slice_payload();
+
+    // The alignment byte is nonzero, so emulation-prevention state restarts
+    // before the CABAC payload in both the source and the rewritten slice.
+    std::vector<std::byte> rewritten;
+    rewritten.reserve(annex_b.size() + 16);
+    out.finish(rewritten, {header, 1});
+    rewritten.insert(rewritten.end(), payload, end);
+    return rewritten;
 }
 
 std::vector<unsigned> HevcTileGrid::scan_order(unsigned columns, unsigned rows) const

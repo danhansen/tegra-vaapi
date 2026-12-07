@@ -254,6 +254,14 @@ semantics agree, slice-header translation can address representation
 differences such as POC width and how the same reference set is
 signalled. MP4 muxers that infer their configuration from the first
 packet can use the native output, including delayed fragmented MP4.
+
+For compatible no-delta CQP I/P parameter sets, the slice-only
+translator copies the original SAO and loop-filter flags, widens
+the POC field, writes the same POC −1 reference inline, and
+rebases the QP delta to the client PPS. It creates a new nonzero
+byte-alignment byte, then appends the original escaped CABAC
+suffix. The diagnostic gate checks the active parameter tools
+and contiguous nonwrapping POCs before using this translator.
 [FFmpeg HEVC header construction](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/hw_base_encode_h265.c)
 
 ### HEVC reconstruction ownership

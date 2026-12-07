@@ -50,6 +50,11 @@ struct HevcSlice {
 // Bound per-picture bitstream storage, leaving one page for NVDEC read padding.
 constexpr std::size_t hevc_max_access_unit_bytes = 16 * 1024 * 1024 - 4096;
 
+// Translate one native no-delta CQP slice for compatible client parameter
+// sets with an inline one-predecessor RPS. Preserve the escaped CABAC bytes.
+std::vector<std::byte> translate_hevc_cqp_slice(const std::vector<std::byte> &annex_b,
+                                                unsigned client_poc_bits, int client_initial_qp);
+
 struct HevcTileGrid {
     std::vector<unsigned> widths, heights; // In CTBs, including the final tile.
     std::vector<unsigned> scan_order(unsigned columns, unsigned rows) const;
