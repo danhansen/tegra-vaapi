@@ -6548,3 +6548,31 @@ checks normal teardown while the engine is active and the
 lifetime of the retained export. It does not establish
 retirement after timeout or identify underlying allocations
 still present after the final FD closes.
+
+### One-pass VIC retile for aligned AVC transcodes
+
+`h264-vic-retile-20261207/final/` compares both routes using
+12 decoded 1280×720 AVC Baseline frames. The fused pass reads
+the NVDEC block-linear layout and writes the NVENC block-linear
+layout with one VIC job. Its complete allocation, including
+normal 16/128 padding, matched the staged detile-and-tile
+control byte for byte. An independent detile matched all
+visible samples in the decoded reference.
+
+`h264-vic-retile-20261207/integrated/` compares the candidate
+and the existing `3152315` staged driver through stock libva
+and the FFmpeg API. Packet digests match at progressive
+320×240, 1280×720 and 3840×2160. The same-size aligned
+cases use one VIC job per frame with the candidate, down
+from two. The 1920×1080 fixture has a cropped coded extent
+and uses two VIC jobs on both drivers. NVDEC and NVENC
+submission counts match in all four comparisons. All 26
+host tests passed and the live logs show no media faults.
+
+Four alternated untraced 720p pairs ran from process launch
+through two complete 336-frame sessions and teardown. The
+median was 6.702 s with staging and 5.863 s with the fused
+retile, equivalent to 100.3 and 114.6 frames per second
+over the complete process. Every encoded packet digest
+matched. This measures same-size AVC on the tested board
+and leaves scaled transcode performance as a separate case.

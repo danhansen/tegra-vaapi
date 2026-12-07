@@ -1,5 +1,6 @@
 #include "h264-mvc-fixture.hpp"
 #include "nvdec_h264.hpp"
+#include "nvenc_h264.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -82,9 +83,59 @@ tegra::H264Picture next_picture(std::istream &metadata, tegra::H264Controls para
     return picture;
 }
 
+class RetileCheck {
+public:
+    explicit RetileCheck(const std::shared_ptr<tegra::DrmDevice> &device)
+        : layout_(tegra::NvencH264::input_layout(fixture_layout.width, fixture_layout.height)),
+          reference_(allocate(device)), retiled_(allocate(device)),
+          readback_(std::make_shared<tegra::GemBuffer>(device, fixture_layout.size(), tegra::GemBuffer::Usage::cpu_read)) {}
+
+    void compare(tegra::Vic42 &vic, const tegra::NvdecH264Result &decoded,
+                 const std::shared_ptr<tegra::GemBuffer> &linear)
+    {
+        const auto clear = [&](const std::shared_ptr<tegra::GemBuffer> &buffer) {
+            auto pixels = buffer->map_cpu(tegra::GemBuffer::CpuAccess::write);
+            std::fill_n(pixels.data(), layout_.uv_offset, std::byte{16});
+            std::fill_n(pixels.data() + layout_.uv_offset, buffer->size() - layout_.uv_offset, std::byte{128});
+            pixels.finish();
+        };
+        clear(reference_);
+        clear(retiled_);
+        const tegra::VicRect visible{0, 0, fixture_layout.width - 1, fixture_layout.height - 1};
+        vic.tile_420(linear, fixture_layout, reference_, layout_, visible);
+        vic.retile_nv12(decoded.pixels, decoded.layout, retiled_, layout_, visible);
+        auto expected = reference_->map_cpu(tegra::GemBuffer::CpuAccess::read);
+        auto actual = retiled_->map_cpu(tegra::GemBuffer::CpuAccess::read);
+        const auto mismatch = std::mismatch(expected.data(), expected.data() + reference_->size(), actual.data());
+        if (mismatch.first != expected.data() + reference_->size())
+            throw std::runtime_error("fused VIC output differs from staged NVENC input at byte " +
+                                     std::to_string(mismatch.first - expected.data()));
+        actual.finish();
+        expected.finish();
+
+        vic.detile_420(retiled_, layout_, readback_, fixture_layout);
+        auto original = linear->map_cpu(tegra::GemBuffer::CpuAccess::read);
+        auto check = readback_->map_cpu(tegra::GemBuffer::CpuAccess::read);
+        if (!std::equal(original.data(), original.data() + fixture_layout.size(), check.data()))
+            throw std::runtime_error("fused VIC readback differs from decoded NV12");
+        check.finish();
+        original.finish();
+    }
+
+private:
+    std::shared_ptr<tegra::GemBuffer> allocate(const std::shared_ptr<tegra::DrmDevice> &device) const
+    {
+        return std::make_shared<tegra::GemBuffer>(device, tegra::NvencH264::reconstruction_size(layout_),
+                                                  tegra::GemBuffer::Usage::cpu_read);
+    }
+
+    const tegra::BlockLinear420 layout_;
+    const std::shared_ptr<tegra::GemBuffer> reference_, retiled_, readback_;
+};
+
 std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice> &device,
                                          const std::vector<tegra::H264SliceStream> &streams,
-                                         tegra::H264Controls controls, std::istream *metadata, unsigned max_references, bool early_vic)
+                                         tegra::H264Controls controls, std::istream *metadata, unsigned max_references, bool early_vic, bool check_retile)
 {
     tegra::NvdecH264 decoder(device, max_references, fixture_layout.width, fixture_layout.height);
     tegra::Vic42 vic(device);
@@ -92,6 +143,9 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
     std::map<int, std::shared_ptr<tegra::GemBuffer>> surfaces;
     std::map<int, std::vector<unsigned char>> presentation;
     unsigned pending_count = 0;
+    std::optional<RetileCheck> retile;
+    if (check_retile)
+        retile.emplace(device);
     for (unsigned index = 0; index < streams.size(); ++index) {
         tegra::H264Picture picture;
         picture.controls = controls;
@@ -145,7 +199,11 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
                 throw std::runtime_error("duplicate fixture output picture order");
             map.finish();
         }
+        if (retile)
+            retile->compare(vic, decoded, linear);
     }
+    if (retile)
+        std::printf("Fused and staged VIC inputs matched the NVENC tiled allocation for %zu pictures\n", streams.size());
     if (early_vic)
         std::printf("VIC enqueued while NVDEC remained pending for %u/%zu pictures\n",
                     pending_count, streams.size());
@@ -316,10 +374,12 @@ int main(int argc, char **argv)
         }
         auto device = std::make_shared<tegra::DrmDevice>(argc == 7 ? argv[6] : "/dev/dri/renderD128");
         const char *early_vic = std::getenv("TEGRA_H264_EARLY_VIC");
+        const char *retile = std::getenv("TEGRA_H264_CHECK_RETILE");
         const auto actual = decode_fixture(device, streams, parameters,
                                            metadata.is_open() ? &metadata : nullptr,
                                            metadata.is_open() ? (std::string_view(argv[1]) == "baseline" ? 3 : 4) : 0,
-                                           early_vic && std::string_view(early_vic) == "1");
+                                           early_vic && std::string_view(early_vic) == "1",
+                                           retile && std::string_view(retile) == "1");
         std::ofstream output(argv[4], std::ios::binary);
         output.write(reinterpret_cast<const char *>(actual.data()), expected.size());
         output.close();

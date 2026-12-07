@@ -49,6 +49,7 @@ struct TiledSurface {
     std::shared_ptr<GemBuffer> vp9_encode_chroma{};
     std::shared_ptr<const NvjpgDecoded> jpeg{};
     bool h264_field_pair = false;
+    bool h264_progressive = false;
     std::optional<unsigned> h264_view{};
 
     bool poisoned() const

@@ -38,7 +38,7 @@ struct NvencH264Result {
     unsigned intra_macroblocks, inter_macroblocks, average_qp;
 };
 
-using NvencH264Source = std::variant<Nv12Layout, Linear444>;
+using NvencH264Source = std::variant<Nv12Layout, Linear444, BlockLinear420>;
 
 class NvencH264 {
 public:

@@ -193,11 +193,15 @@ then owns the decoded backing. Later decoder jobs retain any
 reference surfaces they use. The H.264 decoder's slot lookup
 is weak and does not own pixel storage.
 
-An admitted encode job retains its source VA surface. For the
-common NV12 H.264 path, VIC detiles a tiled source into a
-linear buffer when necessary and tiles the encoder's input
-into its separate workspace. If the caller runs VA VideoProc
-scaling, the scaled surface is the encoder's source. NVENC
+An admitted encode job retains its source VA surface. For
+same-size progressive AVC with matching visible and coded
+dimensions, VIC converts the decoded tiling directly into
+the encoder workspace in one job. NVDEC and NVENC use
+different GOB heights and chroma offsets. Where the source
+is already linear, or the decoded extent or format differs,
+the encoder uses its existing linear preparation path.
+If the caller runs VA VideoProc scaling, the scaled surface
+is the encoder's source. NVENC
 maps the encoder input for reading, writes its own
 reconstruction and coded output, and validates its status.
 The original decoded GEM can stay alive through the VA job

@@ -1419,6 +1419,7 @@ TiledSurface Display::decode(const Decode &job)
             : session.decoder->decode(data.stream, picture);
         TiledSurface tiled{std::move(output.pixels), output.layout};
         tiled.h264_field_pair = data.second_field.has_value();
+        tiled.h264_progressive = picture.controls.frame_mbs_only && !picture.mvc;
         if (picture.mvc)
             tiled.h264_view = picture.mvc->view_id;
         return tiled;
@@ -1650,7 +1651,7 @@ void Display::process()
                     // Clients receive the complete coded reconstruction. The
                     // crop is signalled in the encoded SPS.
                     const auto &source = *job.source;
-                    std::shared_ptr<GemBuffer> linear;
+                    std::shared_ptr<GemBuffer> pixels;
                     NvencH264Source input_layout;
                     TiledSurface reconstructed{};
                     if (headers.lossless_444()) {
@@ -1660,7 +1661,7 @@ void Display::process()
                         reconstructed.video_444 = native;
                         reconstructed.pixels = std::make_shared<GemBuffer>(
                             device, NvencH264::reconstruction_size(native));
-                        linear = pad_444_source(source, coded, encoded.session->encode_upload);
+                        pixels = pad_444_source(source, coded, encoded.session->encode_upload);
                         input_layout = coded;
                     } else {
                         const auto layout = NvencH264::input_layout(headers.width, headers.height);
@@ -1669,14 +1670,22 @@ void Display::process()
                         reconstructed.layout.height = encoded.session->coded_height;
                         reconstructed.pixels = std::make_shared<GemBuffer>(
                             device, NvencH264::reconstruction_size(layout));
-                        linear = linear_pixels(source);
-                        input_layout = source.layout;
+                        if (!source.backing && source.tiled && source.tiled->h264_progressive &&
+                            source.layout.width == layout.width && source.layout.height == layout.height &&
+                            source.tiled->layout.width == layout.width &&
+                            source.tiled->layout.height == layout.height) {
+                            pixels = source.tiled->pixels;
+                            input_layout = source.tiled->layout;
+                        } else {
+                            pixels = linear_pixels(source);
+                            input_layout = source.layout;
+                        }
                     }
                     auto output = encoded.past_anchor
-                        ? encoder->encode_b(vic_, linear, input_layout, parameters, reconstructed.pixels)
+                        ? encoder->encode_b(vic_, pixels, input_layout, parameters, reconstructed.pixels)
                         : encoded.reference
-                            ? encoder->encode_p(vic_, linear, input_layout, parameters, reconstructed.pixels)
-                            : encoder->encode_idr(vic_, linear, input_layout, parameters, reconstructed.pixels);
+                            ? encoder->encode_p(vic_, pixels, input_layout, parameters, reconstructed.pixels)
+                            : encoder->encode_idr(vic_, pixels, input_layout, parameters, reconstructed.pixels);
                     packet = std::move(output.packet);
                     average_qp = output.average_qp;
                     tiled = std::move(reconstructed);

@@ -140,6 +140,19 @@ This checks asynchronous ID teardown and ordinary draining.
 Watchdog failures and backing reclamation remain separate
 gates.
 
+For same-size AVC retile, run the AVC Baseline direct
+fixture with `TEGRA_H264_CHECK_RETILE=1`. Compare one-pass
+VIC output against the full staged NVENC allocation with
+normal padding and independently detile both visible planes.
+Then compare the installed candidate with the staged control
+through ordinary VA decode and encode at aligned progressive
+extents, including 240p, 720p and 4K. Require matching coded
+packet digests, one VIC job per frame, and unchanged NVDEC
+and NVENC job counts. Repeat with a cropped coded extent
+and require the existing two-pass path and matching output.
+A failed or ambiguous retile uses the ordinary terminal
+error path. Do not retry the job through staging.
+
 ### Choosing a synchronization and scheduling path
 
 Use the same kernel for both comparison arms. Compare the

@@ -513,12 +513,18 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto &headers = parameters.headers;
     const auto *full = std::get_if<Linear444>(&source_layout);
     const auto *subsampled = std::get_if<Nv12Layout>(&source_layout);
+    const auto *tiled_nv12 = std::get_if<BlockLinear420>(&source_layout);
+    const bool cropped_uhd = (layout.width > narrow_max_width || layout.height > narrow_max_height) &&
+                             ((layout.width | layout.height) % 16 != 0);
     if (!source || headers.lossless_444() != bool(layout_444_) || bool(full) != bool(layout_444_) ||
         (full && (full->width != layout_444_->width || full->height != layout_444_->height ||
                   full->format != Pixel444::nv24 || !headers.transform8x8 || parameters.qp)) ||
         (subsampled && (subsampled->width < layout.width || subsampled->height < layout.height ||
                         subsampled->width > 16 * width_mb(layout) || subsampled->height > 16 * height_mb(layout) ||
                         !parameters.qp || parameters.qp > 51)) ||
+        (tiled_nv12 && (cropped_uhd || !parameters.qp || parameters.qp > 51 ||
+                       tiled_nv12->format != Pixel420::nv12 || tiled_nv12->vu_order ||
+                       tiled_nv12->width != layout.width || tiled_nv12->height != layout.height)) ||
         headers.width != layout.width || headers.height != layout.height ||
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
         throw std::invalid_argument("picture is outside the qualified H.264 encode configuration");
@@ -633,10 +639,11 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     }
     if (memory.tiled->poisoned())
         throw std::logic_error("NVENC upload backing has an unresolved operation");
-    const bool cropped_uhd = (layout.width > narrow_max_width || layout.height > narrow_max_height) &&
-                             ((layout.width | layout.height) % 16 != 0);
     if (full)
         vic.tile_444(std::move(source), *full, memory.tiled, *layout_444_);
+    else if (tiled_nv12)
+        vic.retile_nv12(std::move(source), *tiled_nv12, memory.tiled, layout,
+                        VicRect{0, 0, layout.width - 1, layout.height - 1});
     else if (cropped_uhd)
         memory.tile_cropped_uhd(vic, device_, source, *subsampled, layout);
     else

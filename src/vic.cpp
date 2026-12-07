@@ -490,6 +490,38 @@ void Vic42::tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
            linear_planes(std::move(source), source_layout));
 }
 
+void Vic42::retile_nv12(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
+                         std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
+                         VicRect source_region)
+{
+    if (source_layout.format != Pixel420::nv12 || destination_layout.format != Pixel420::nv12 ||
+        source_layout.vu_order || destination_layout.vu_order ||
+        destination_layout.uv_stride() != destination_layout.stride)
+        throw std::invalid_argument("VIC retile requires tiled NV12 and a shared output pitch");
+
+    if (source_region.right - source_region.left + 1 != destination_layout.width ||
+        source_region.bottom - source_region.top + 1 != destination_layout.height)
+        throw std::invalid_argument("VIC NV12 retile requires a one-to-one copy");
+
+    const auto input_luma = source_layout.luma_size();
+    const auto input_chroma = source_layout.chroma_size();
+    const auto output_luma = destination_layout.luma_size();
+    const auto output_chroma = destination_layout.chroma_size();
+    auto config = linear_420_config({source_layout.width, source_layout.height, source_layout.stride},
+        {destination_layout.width, destination_layout.height, destination_layout.stride},
+        Pixel420::nv12, Pixel420::nv12, source_region);
+    write_le(config, 0x20, surface_geometry(nv12 | centered_chroma | block_linear |
+             (destination_layout.block_height << 15), destination_layout.width, destination_layout.height));
+    write_le(config, 0xd0, surface_geometry(nv12 | centered_chroma | block_linear |
+             (source_layout.block_height << 15) | (1U << 19), source_layout.width, source_layout.height));
+    write_le(config, 0xd8, plane_geometry(source_layout.stride, source_layout.height,
+             source_layout.uv_stride() / 2, source_layout.height / 2));
+    submit(config, {std::move(destination), output_luma, output_chroma, destination_layout.uv_offset,
+                    DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT},
+           {std::move(source), input_luma, input_chroma, source_layout.uv_offset,
+                    DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT});
+}
+
 void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                        std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
                        std::optional<VicRect> source_region, const VicInputDependency *dependency)
