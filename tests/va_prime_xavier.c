@@ -101,7 +101,9 @@ static void test_linear_padding(VADisplay va, unsigned format, unsigned depth, i
     VA(vaCreateImage(va, &image_format, w, h, &image));
     CHECK(image.width == w && image.height == h && image.num_planes == 2);
     void *data;
+    CHECK(vaDestroyBuffer(va, image.buf) == VA_STATUS_ERROR_INVALID_BUFFER);
     VA(vaMapBuffer(va, image.buf, &data));
+    CHECK(vaDestroyImage(va, image.image_id) == VA_STATUS_ERROR_SURFACE_BUSY);
     for (unsigned plane = 0; plane < 2; ++plane)
         pixels_rect((unsigned char *)data + image.offsets[plane], image.pitches[plane], plane, depth, w, h, 1);
     VA(vaUnmapBuffer(va, image.buf));
@@ -190,6 +192,8 @@ static void test_linear_padding(VADisplay va, unsigned format, unsigned depth, i
         puts("VIC re-import to split PRIME2 preserved visible pixels and caller padding.");
     }
     VA(vaDestroyImage(va, image.image_id));
+    CHECK(vaMapBuffer(va, image.buf, &data) == VA_STATUS_ERROR_INVALID_BUFFER);
+    CHECK(vaDestroyImage(va, image.image_id) == VA_STATUS_ERROR_INVALID_IMAGE);
     VA(vaDestroySurfaces(va, &imported, 1));
     VA(vaTerminate(va));
     printf("%s visible %ux%u, backing %u rows, exact PRIME2 and VA image samples.\n",

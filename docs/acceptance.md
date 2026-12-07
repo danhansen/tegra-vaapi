@@ -83,6 +83,15 @@ Keep the exported descriptors open after dropping the original
 wrappers, reimport them, and check every visible NV12 byte after
 one VIC copy. Retain the PRIME and DMA-BUF synchronization trace.
 
+Run `tests/va_prime_xavier.c` with `--linear-padding` at 10 and
+12 bits under the submission guard to check image ownership.
+Direct buffer destruction must fail while its image is live.
+Image destruction must report busy during a map. After unmap,
+pixel transfers must succeed. Destroying the image must retire
+both IDs, so a later map and a second image destroy must fail.
+Repeat with `--linear-padding-vpp` to confirm one live VIC job
+and exact visible pixels and padding.
+
 For the linear VA PRIME2 gate, build `tests/va_prime_xavier.c`
 against libva and libva-drm. Run it at 8 and 10 bits under
 the submit guard and then live. Require one VIC copy between

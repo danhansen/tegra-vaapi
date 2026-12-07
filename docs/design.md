@@ -44,6 +44,17 @@ For direct PRIME export, keep the existing projection for
 incompatible modifiers and verify the consumer's synchronization
 before changing export timing. [Mesa derived images](https://github.com/chaotic-cx/mesa-mirror/blob/main/src/gallium/frontends/va/image.c#L252) · [FFmpeg mapping probe](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavutil/hwcontext_vaapi.c#L627) · [libva PRIME export contract](https://github.com/intel/libva/blob/master/va/va.h#L3962)
 
+Direct image mapping requires a layout that stays eligible
+across surface reuse. FFmpeg caches the result from one probe
+per frames pool. A driver-owned surface may acquire tiled codec
+storage later. A future first implementation should qualify
+homogeneous, single-object linear imports with known consumers.
+Its lifetime tests must cover mapping reservations, aliasing
+through separate imports, transfers to other surfaces, mapped
+teardown, and invalidation of tiled codec state on CPU writes.
+FFmpeg's ordinary read mapping uses the staged path even
+when derivation is available. [FFmpeg mapping implementation](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavutil/hwcontext_vaapi.c#L801-L850) · [libva image ownership and derivation](https://github.com/intel/libva/blob/master/va/va.h#L4638-L4667)
+
 ## VA object model and lifetimes
 
 | Object | Owns | Strong references during use | When to release |

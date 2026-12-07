@@ -6309,3 +6309,27 @@ showed eight and sixteen VIC jobs, respectively, and eight NVENC jobs
 per run. The imported split P010 and P012 cases matched all visible
 bytes and preserved caller padding, with one VIC job each. The
 kernel journals show no media fault during these checks.
+
+### Current cache policy soak and image-buffer lifetime
+
+`directional-sync-soak-20261207/` records revision `cb66bba`.
+Two concurrent FFmpeg sessions ran a pair of 336-frame
+720p AVC clips through NVDEC, 480p VIC scaling and NVENC
+AVC Main CBR. The 12 soak pairs delivered all 8,064 frames
+and matched the standalone checksums. The traced control
+recorded 336 NVDEC, 672 VIC and 336 NVENC jobs for each
+overlapping session. Aggregate throughput across the untraced
+soak pairs ranged from 238.8 to 255.9 fps, with a median of
+245.4 fps. Free CMA reached 11,224 KiB and no media fault
+was logged. `directional-sync-sanitizers-20261207/` records
+all 26 host tests and 100 further worker repetitions passing
+under each of ASan/UBSan and TSan on the same revision.
+
+`image-buffer-ownership-20261207/` records a libva lifetime
+regression. The old module lets a client remove an image's
+buffer while the image is still live. The fixed module
+rejects that call, retains normal map and transfer behavior,
+and invalidates both IDs when the image is destroyed. P010
+and P012 pass with submissions blocked. Both cases also
+pass with one live VIC job, preserving visible bytes and
+caller padding.

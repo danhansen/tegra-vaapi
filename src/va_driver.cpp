@@ -1260,7 +1260,8 @@ VAStatus destroy_buffer(VADriverContextP ctx, VABufferID id)
     auto &state = display(ctx);
     std::lock_guard lock(state.mutex);
     const auto buffer = state.buffers.lookup(id);
-    if (!buffer)
+    // Image buffer IDs are released together with their VAImage.
+    if (!buffer || buffer->type == VAImageBufferType)
         return VA_STATUS_ERROR_INVALID_BUFFER;
     if (buffer->maps || buffer->copying)
         return VA_STATUS_ERROR_SURFACE_BUSY;
