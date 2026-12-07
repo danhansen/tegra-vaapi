@@ -102,6 +102,31 @@ void check_h264()
     CHECK(fake.empty());
 }
 
+void check_partial_acquisition(unsigned long request, unsigned occurrence)
+{
+    FakeDrm fake;
+    const auto device = fake.device();
+    fake.fail_acquisition(request, occurrence);
+    try {
+        tegra::NvdecH264 decoder(device, 2, 320, 240);
+        std::abort();
+    } catch (const std::system_error &error) {
+        CHECK(error.code() == std::errc::not_enough_memory);
+    }
+    CHECK(fake.empty() && fake.submits == 0);
+
+    {
+        const std::array bytes{std::byte{0x65}, std::byte{0x80}};
+        tegra::H264Slices slices(64, 2);
+        slices.append(tegra::SlicePiece::complete, bytes.data(), bytes.size(), 0, bytes.size());
+        tegra::NvdecH264 decoder(device, 2, 320, 240);
+        const auto frame = decoder.decode(slices.finish(), {});
+        CHECK(frame.macroblocks == 300 && !frame.pixels->poisoned());
+        CHECK(fake.nvdec_submits == 1);
+    }
+    CHECK(fake.empty());
+}
+
 void check_h264_mvc()
 {
     const auto slice = [](std::initializer_list<unsigned> header) {
@@ -194,6 +219,8 @@ int main()
     check_vp9(Outcome::macroblock_error);
     check_vp9(Outcome::statistics_only);
     check_h264();
+    check_partial_acquisition(DRM_IOCTL_TEGRA_SYNCPOINT_ALLOCATE, 1);
+    check_partial_acquisition(DRM_IOCTL_TEGRA_CHANNEL_MAP, 3);
     check_h264_mvc();
     check_hevc(Outcome::macroblock_error);
     check_hevc(Outcome::no_status);

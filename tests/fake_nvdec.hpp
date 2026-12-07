@@ -105,6 +105,15 @@ public:
         return mappings_.empty() && buffers_.empty() && channels_.empty() && syncpoints_.empty();
     }
 
+    void fail_acquisition(unsigned long request, unsigned occurrence)
+    {
+        CHECK((request == DRM_IOCTL_TEGRA_SYNCPOINT_ALLOCATE || request == DRM_IOCTL_TEGRA_CHANNEL_MAP) &&
+              occurrence > 0);
+        std::lock_guard lock(mutex_);
+        failed_request_ = request;
+        failure_countdown_ = occurrence;
+    }
+
     void hold_wait(unsigned submission)
     {
         std::lock_guard lock(mutex_);
@@ -148,6 +157,11 @@ private:
     int ioctl(unsigned long request, void *data)
     {
         std::unique_lock lock(mutex_);
+        if (request == failed_request_ && --failure_countdown_ == 0) {
+            failed_request_ = 0;
+            errno = ENOMEM;
+            return -1;
+        }
         switch (request) {
         case DRM_IOCTL_VERSION:
             std::memcpy(static_cast<drm_version *>(data)->name, "tegra", sizeof("tegra"));
@@ -396,6 +410,8 @@ private:
     std::condition_variable condition_;
     unsigned held_ = 0;
     bool paused_ = false;
+    unsigned long failed_request_ = 0;
+    unsigned failure_countdown_ = 0;
     std::uint32_t next_handle_ = 0, next_mapping_ = 0, next_channel_ = 0, next_syncpoint_ = 6;
     std::map<std::uint32_t, Memory> buffers_;
     std::map<std::uint32_t, Mapping> mappings_;
