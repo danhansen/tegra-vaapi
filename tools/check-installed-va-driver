@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || $7 != --rtc ) ]]; then
-    printf 'usage: %s INSTALLED_DRIVER_DIR VA_CAPABILITIES FFMPEG OBSERVER MAIN12_FIXTURE NEW_DISK_OUTPUT_DIR [--rtc]\n' "$0" >&2
+if [[ $# -lt 6 || $# -gt 8 ]]; then
+    printf 'usage: %s INSTALLED_DRIVER_DIR VA_CAPABILITIES FFMPEG OBSERVER MAIN12_FIXTURE NEW_DISK_OUTPUT_DIR [--rtc] [--vp8]\n' "$0" >&2
     exit 2
 fi
+rate_mask=0x10
+vp8=0
+for option in "${@:7}"; do
+    case "$option" in
+        --rtc) rate_mask=0x16 ;;
+        --vp8) vp8=1 ;;
+        *) printf 'unknown option: %s\n' "$option" >&2; exit 2 ;;
+    esac
+done
+profiles=$((30 + vp8))
 driver=$(realpath -- "$1")
 module="$driver/tegra_direct_drv_video.so"
 capabilities=$(realpath -- "$2")
@@ -35,8 +45,8 @@ env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
     "$capabilities" "$node" --check-bounds > "$out/bounds.tsv" 2> "$out/bounds.log"
 grep -Fq "Trying to open $module" "$out/bounds.log"
 if grep -q 'submit.begin' "$out/bounds.drm"; then exit 1; fi
-test "$(grep -c 'VAProfile.*VAEntrypoint' "$out/bounds.tsv")" -eq 30
-awk -F '\t' '
+test "$(grep -c 'VAProfile.*VAEntrypoint' "$out/bounds.tsv")" -eq "$profiles"
+awk -F '\t' -v expect_vp8="$vp8" '
     $2 ~ /^VAProfileHEVCMain444(_10|_12)?$/ && $3 == "VAEntrypointVLD" {
         if ($4 != 136 || $5 != 104 || $6 != 3840 || $7 != 2176) exit 1
         if ($2 == "VAProfileHEVCMain444_12" && ($8 != "0x4000" || $12 != "Y412")) exit 1
@@ -64,10 +74,16 @@ awk -F '\t' '
             $6 != 3840 || $7 != 2160 || $8 != "0x4" || $9 != "0x10" || $12 != "444P") exit 1
         avc444++
     }
-    END { if (found != 3 || main12 != 1 || vp9 != 2 || encode444 != 2 || avc444 != 1) exit 1 }
+    $2 == "VAProfileVP8Version0_3" {
+        if ($3 != "VAEntrypointVLD" || $4 != 48 || $5 != 16 ||
+            $6 != 4096 || $7 != 4096 || $8 != "0x1" || $12 != "NV12") exit 1
+        vp8++
+    }
+    END {
+        if (found != 3 || main12 != 1 || vp9 != 2 || encode444 != 2 ||
+            avc444 != 1 || vp8 + 0 != expect_vp8) exit 1
+    }
 ' "$out/bounds.tsv"
-rate_mask=0x10
-if [[ ${7:-} == --rtc ]]; then rate_mask=0x16; fi
 test "$(awk -F '\t' '$2=="VAProfileVP9Profile0" && $3=="VAEntrypointEncSlice" {print $9}' "$out/bounds.tsv")" = "$rate_mask"
 
 base=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
@@ -92,4 +108,5 @@ test "$("$tools/count-engine-submits" 0x5d "$out/decode.drm")" -eq 12
 "${base[@]}" -hwaccel none -c:v hevc -i "$fixture" -pix_fmt p012le \
     "${output[@]}" "$out/software.frames" > "$out/software.log" 2>&1
 cmp "$out/decode.frames" "$out/software.frames"
-printf '%s: one public libva symbol, 30 capability pairs, VP9 rate mask %s, and 12 exact P012 frames\n' "$module" "$rate_mask"
+printf '%s: one public libva symbol, %s capability pairs, VP9 rate mask %s, and 12 exact P012 frames\n' \
+    "$module" "$profiles" "$rate_mask"

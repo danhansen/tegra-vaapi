@@ -4584,3 +4584,31 @@ decode threads reached 1,046 MiB and recorded 349 MiB of gross
 swap-outs. These device-wide measurements include concurrent
 services and different starting memory states. The per-process
 measurement isolates the reduced video and anonymous working sets.
+
+### Combined VP8 and VP9 RTC ARM64 module
+
+`combined-codec-build-20261207/` stages one ARM64 module built from
+driver revision `cbaadc0` with `TEGRA_EXPERIMENTAL_VP8=ON` and
+`TEGRA_VPX_SOURCE_DIR` pointing to the pinned libvpx v1.17.0 source.
+The installed checks report 31 capability pairs, one public driver
+symbol, a VP9 rate mask of 0x16, and twelve exact Main12 readbacks.
+The standard build control reports 30 pairs and rate mask 0x10.
+
+The paired FFmpeg 9.0.2 client with the VP8 resize patch matches all
+36 software frames and timestamps through both dimension changes.
+Go-VOD returns 336 video frames with stereo AAC, with 336 NVDEC,
+672 VIC and 336 NVENC jobs. The software input decode control
+has zero NVDEC jobs and matches all decoded output hashes and
+timestamps. Both requests serve a valid initial AVC configuration.
+
+Stock FFmpeg passes 4K30 VP9 CBR and VBR on that same staged module.
+Each stream yields 240 software-decoded pictures. CBR averages
+12.61 Mbit/s against 12 Mbit/s and VBR averages 5.30 Mbit/s against
+6 Mbit/s. Stream and firmware quantizers and filter values agree.
+The recorded media engine windows have no faults.
+
+The run directory also holds checksum manifests for older synthetic
+playback media and RTC traces archived at
+`bunnybox.lan:Projects/build-scratch/tegra-vaapi-archive-20261207/combined-codec/`.
+The corresponding remote checksum checks succeeded before local
+duplicates were removed.

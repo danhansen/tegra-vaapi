@@ -1285,6 +1285,13 @@ For each encode test use a software decoder to confirm independent playback, fra
   The installed RTC module must pass CBR and VBR in the stock
   FFmpeg process with its shared libvpx loaded. Verify the
   separate prebuilt-archive configuration as a build control.
+- For the combined RTC and VP8 build, use `--rtc --vp8` in the
+  installed-driver gate and require 31 capability pairs. Run the
+  patched FFmpeg VP8 resize test and the Go-VOD progressive fixture
+  on the staged module, then run the same Go-VOD fixture with the
+  default module and software input decode. Compare all 336 frames
+  across the two renditions. Run the 4K VP9 CBR and VBR gate with
+  the same combined module.
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
 - For HDR10, generate the Main10 fixtures with `tools/generate-hevc-hdr-fixtures` and build the unmodified FFmpeg sources with `tools/build-go-vod-test-ffmpeg CROSS_WORKSPACE ZIMG_SOURCE`. Run `tools/check-vaapi-hdr-transcode` for all four decode/encode combinations. Require NVDEC and NVENC submissions on their selected axes, CPU tone mapping with P010 readback, independent BT.709 playback, and matching decoded sample digests between the VA and software input decoders for each output encoder.
 - Run `tools/check-vaapi-color` on NV12. Exercise both range directions,

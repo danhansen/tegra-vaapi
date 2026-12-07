@@ -68,6 +68,13 @@ install includes the module and the libvpx license and patent notice.
 For existing matching PIC archives, set `TEGRA_VPX_BUILD_DIR` as well.
 A build without libvpx exposes VP9 CQP only.
 
+For the paired VP8 and VP9 configuration, also set
+`-DTEGRA_EXPERIMENTAL_VP8=ON`. Apply the
+[VP8 resize patch](tools/patches/ffmpeg-vp8-resize.patch) to the
+FFmpeg 9.0.2 source before building the client that loads this
+module. The installed-driver check accepts `--rtc --vp8` for this
+configuration and verifies all 31 capability pairs.
+
 Run `tools/check-h264-direct BUILD/tegra-nvdec-idr FIXTURE_DIR VENDOR_TRACE_DIR NEW_DISK_OUTPUT_DIR`
 for the direct H.264 decode comparison. Use the pinned native software
 decoder as the oracle, including for reordered frames.
