@@ -4054,3 +4054,33 @@ readback. All 149 scaling-list regression frames and 22
 host tests pass. The live test windows record no media
 faults. NVIDIA's capture provides the setup reference, and
 native FFmpeg provides the full-chroma pixel reference.
+
+
+### Direct Main 4:4:4 12 reconstruction on Xavier
+
+`hevc-main44412-20261207/` retains the two vendor attempts, the
+independent probe and the native planar reference images.
+On the existing 320×240 Main 4:4:4 12 stream, both the pinned
+R36 MMAPI path and NVIDIA's GStreamer decoder return zero frames
+without submitting a decode job. GStreamer accepts the HEVC input
+caps and reports an unsupported pixel format at capture setup.
+Native FFmpeg decodes all 12 pictures.
+[Xavier NX hardware datasheet, table 2-7](https://openzeka.com/en/wp-content/uploads/2025/02/Jetson-Xavier-NX-Series-Data-Sheet_DS10184001v1.8.pdf#page=16)
+
+The isolated `xavier-main44412-probe` branch at `3934e1f`
+bypasses the vendor capture setup and writes the fenced NVDEC
+surface. Generate the paired 320×256 IDRs with
+`tools/generate-hevc-raw444-fixtures` and run
+`tools/check-nvdec-hevc-raw444` with the branch's
+`tegra-nvdec-hevc-idr` executable. Guarded setup captures verify
+the coded depth, both pitches and all 17 luma/chroma bindings.
+The live 10-bit control and 12-bit candidate each submit exactly
+one NVDEC job, with no VIC operations or kernel media faults.
+Independent XBAR detiling matches all 245,760 visible samples
+per picture at native precision. The 12-bit fixture exercises
+the low two bits in each plane.
+
+This establishes native hardware reconstruction for a 12-bit
+4:4:4 IDR. Main still exposes software fallback for the profile.
+The VA surface format, readback, inter-picture and boundary
+tests remain open.
