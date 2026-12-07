@@ -5842,3 +5842,28 @@ This proof uses software remux after translation. Live VA
 packed VPS/SPS/PPS negotiation still needs a driver-side
 parameter-set validator and integration of the translator.
 The 24 native CTest cases pass.
+
+### Direct packed HEVC CQP to Matroska
+
+`hevc-cqp-packed-live-20261207/` records the opt-in build with the
+stock FFmpeg client. The submit guard admitted the Main and Main10
+VA parameter buffers and blocked hardware submission in both runs.
+The direct Main 320×240 hardware run completed eight NVENC jobs
+with no new kernel messages. The Matroska output decoded to eight
+320×240 pictures at 24 Hz. Its headers report 12-bit POC fields, an
+initial QP of 24, and zero slice QP deltas.
+
+The cropped Main10 hardware run produced one packet and then
+reported an encoding error at synchronization. The first VIC job's
+pitch and chroma offsets match the linear P010 padding copy. The
+kernel reported an IOMMU context fault and VIC errors after that
+job began and before the first NVENC job began. This identifies the
+first failing stage. The exact faulting memory access remains
+undetermined. Hardware runs stopped at that point.
+
+The revised staging path uses the CPU for the visible copy and
+edge extension when P010 needs bottom padding, then follows the
+existing block-linear conversion. `staging-final.log` records 25
+passing native tests and hashes for both ARM64 builds. Hardware
+qualification of the revised staging path and direct packed
+Main10 is pending. Live tests used an isolated staged module.

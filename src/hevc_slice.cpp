@@ -1,4 +1,5 @@
 #include "hevc_slice.hpp"
+#include "hevc_packed_prefix.hpp"
 #include "rbsp.hpp"
 
 #include <algorithm>
@@ -37,6 +38,27 @@ public:
         if (value > maximum)
             throw std::invalid_argument("unsupported HEVC slice syntax value");
         return value;
+    }
+
+    int se(unsigned maximum)
+    {
+        const unsigned value = ue(maximum);
+        return value & 1 ? int((value + 1) / 2) : -int(value / 2);
+    }
+
+    void expect(unsigned count, unsigned expected)
+    {
+        if (read(count) != expected)
+            throw std::invalid_argument("unsupported HEVC packed parameter-set syntax");
+    }
+
+    void end()
+    {
+        expect(1, 1);
+        while (position() % 8)
+            expect(1, 0);
+        if (has_more_bytes())
+            throw std::invalid_argument("unexpected bytes after HEVC parameter-set trailing bits");
     }
 
     unsigned position() const { return position_; }
@@ -358,6 +380,161 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const HevcRp
     return slice;
 }
 
+struct HevcProfileLevel {
+    unsigned profile, level;
+};
+
+HevcProfileLevel read_profile_level(RbspReader &bits)
+{
+    bits.expect(3, 0); // General profile space and Main tier.
+    const auto profile = bits.read(5);
+    if (profile != 1 && profile != 2)
+        throw std::invalid_argument("expected packed HEVC Main or Main10");
+    bits.read(32); // Profile compatibility flags.
+    bits.read(16);
+    bits.read(32); // Source and profile constraint flags.
+    return {profile, bits.read(8)};
+}
+
+void read_cqp_dpb(RbspReader &bits)
+{
+    bits.read(1); // With one sublayer, ordering is always present for layer 0.
+    if (bits.ue(1) != 1)
+        throw std::invalid_argument("packed HEVC CQP requires two decoded picture slots");
+    bits.ue(0); // No reordered pictures.
+    bits.ue(65535); // Maximum latency increase.
+}
+
+HevcProfileLevel read_cqp_vps(RbspReader &bits)
+{
+    bits.expect(16, 0x0c01); // VPS 0, internal/available base layer, one layer, nesting.
+    bits.expect(16, 0xffff);
+    const auto profile = read_profile_level(bits);
+    read_cqp_dpb(bits);
+    bits.expect(6, 0);
+    bits.ue(0); // vps_num_layer_sets_minus1
+    if (bits.read(1)) {
+        const auto tick = bits.read(32);
+        const auto scale = bits.read(32);
+        if (!tick || !scale)
+            throw std::invalid_argument("invalid packed HEVC VPS timing");
+        if (bits.read(1))
+            bits.ue(65535);
+        bits.ue(0); // No VPS HRD parameters.
+    }
+    bits.expect(1, 0); // No VPS extension.
+    bits.end();
+    return profile;
+}
+
+void read_cqp_vui(RbspReader &bits)
+{
+    if (bits.read(1)) {
+        const auto aspect = bits.read(8);
+        if (aspect == 255)
+            bits.read(32);
+        else if (aspect > 16)
+            throw std::invalid_argument("reserved packed HEVC aspect ratio");
+    }
+    if (bits.read(1))
+        bits.read(1); // Overscan.
+    if (bits.read(1)) {
+        bits.read(4); // Video format and range.
+        if (bits.read(1))
+            bits.read(24); // Colour description.
+    }
+    if (bits.read(1)) {
+        bits.ue(5); // Chroma sample locations.
+        bits.ue(5);
+    }
+    bits.read(1); // Neutral chroma.
+    bits.expect(3, 0); // Progressive, no frame-field info or default display window.
+    if (bits.read(1)) {
+        const auto tick = bits.read(32);
+        const auto scale = bits.read(32);
+        if (!tick || !scale)
+            throw std::invalid_argument("invalid packed HEVC VUI timing");
+        if (bits.read(1))
+            bits.ue(65535);
+        bits.expect(1, 0); // No VUI HRD.
+    }
+    if (bits.read(1)) {
+        bits.read(3);
+        bits.ue(4095); // Min spatial segmentation.
+        bits.ue(16);   // Max bytes per picture denominator.
+        bits.ue(16);   // Max bits per minimum CU denominator.
+        bits.ue(16);
+        bits.ue(16);   // Horizontal and vertical motion-vector lengths.
+    }
+}
+
+void read_cqp_sps(RbspReader &bits, HevcProfileLevel vps, HevcCqpClientHeaders &sets)
+{
+    bits.expect(8, 1); // VPS 0 and one temporal sublayer with nesting.
+    const auto profile = read_profile_level(bits);
+    if (profile.profile != vps.profile || profile.level != vps.level)
+        throw std::invalid_argument("packed HEVC VPS and SPS profile-level disagree");
+    sets.level = profile.level;
+    bits.ue(0); // SPS 0.
+    if (bits.ue(3) != 1)
+        throw std::invalid_argument("packed HEVC encoder requires 4:2:0");
+    sets.width = bits.ue(4096);
+    sets.height = bits.ue(2176);
+    if (!sets.width || !sets.height || sets.width % 32 || sets.height % 32)
+        throw std::invalid_argument("packed HEVC SPS must describe the full CTU grid");
+    sets.visible_width = sets.width;
+    sets.visible_height = sets.height;
+    if (bits.read(1)) {
+        bits.ue(0); // Left.
+        sets.visible_width -= 2 * bits.ue((sets.width - 1) / 2);
+        bits.ue(0); // Top.
+        sets.visible_height -= 2 * bits.ue((sets.height - 1) / 2);
+    }
+    sets.depth = 8 + bits.ue(2);
+    if (bits.ue(2) != sets.depth - 8 || sets.depth != (profile.profile == 2 ? 10U : 8U))
+        throw std::invalid_argument("packed HEVC profile and bit depth disagree");
+    sets.poc_bits = 4 + bits.ue(12);
+    if (sets.poc_bits < 8)
+        throw std::invalid_argument("packed HEVC POC is shorter than the native POC");
+    read_cqp_dpb(bits);
+    if (bits.ue(3) != 1 || bits.ue(3) != 1 ||
+        bits.ue(3) != 0 || bits.ue(3) != 3 || bits.ue(3) != 3 || bits.ue(3) != 3)
+        throw std::invalid_argument("packed HEVC CU or transform sizes differ from the encoder");
+    bits.expect(4, 6); // AMP and SAO enabled, scaling list and PCM disabled.
+    bits.ue(0); // No SPS short-term RPS.
+    bits.expect(3, 0); // No long-term refs, temporal MVP or strong intra smoothing.
+    if (bits.read(1))
+        read_cqp_vui(bits);
+    bits.expect(1, 0); // No SPS extension.
+    bits.end();
+}
+
+int read_cqp_pps(RbspReader &bits)
+{
+    bits.ue(0);
+    bits.ue(0); // PPS and SPS IDs.
+    bits.expect(7, 0); // Independent slices, inferred output flag, no sign hiding or CABAC init.
+    bits.ue(0);
+    bits.ue(0); // One default L0/L1 reference.
+    const int initial_qp = 26 + bits.se(52);
+    if (initial_qp > 51)
+        throw std::invalid_argument("packed HEVC initial QP exceeds 51");
+    bits.expect(3, 2); // Transform skip; no constrained intra or CU QP deltas.
+    bits.ue(0);
+    bits.ue(0); // Zero signed chroma QP offsets.
+    bits.expect(7, 1); // Loop filter across slices, all other tools off.
+    if (bits.read(1)) {
+        bits.expect(2, 0); // Deblocking enabled without slice override.
+        bits.ue(0);
+        bits.ue(0); // Zero beta/tc offsets.
+    }
+    bits.expect(2, 0); // No scaling list or list modification.
+    bits.ue(0); // Parallel merge level.
+    bits.expect(2, 0); // No slice-header or PPS extension.
+    bits.end();
+    return initial_qp;
+}
+
 }  // namespace
 
 HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const HevcRpsSyntax &rps, unsigned extra_header_bits)
@@ -368,14 +545,60 @@ HevcSlice parse_hevc_slice(const std::vector<std::byte> &annex_b, const HevcRpsS
                        extra_header_bits, 1, 8, false, nullptr, nullptr);
 }
 
-std::vector<std::byte> translate_hevc_cqp_slice(const std::vector<std::byte> &annex_b,
-                                                unsigned client_poc_bits, int client_initial_qp)
+HevcCqpClientHeaders parse_hevc_cqp_client_headers(const std::vector<std::byte> &annex_b,
+                                                   HevcPackedPrefix *prefix)
 {
-    if (annex_b.size() < 7 || client_poc_bits < 8 || client_poc_bits > 16 ||
+    if (annex_b.size() > 8192)
+        throw std::invalid_argument("packed HEVC sequence exceeds limit");
+    auto marker = std::search(annex_b.begin(), annex_b.end(), another_nal.begin(), another_nal.end());
+    if (!std::all_of(annex_b.begin(), marker, [](std::byte value) { return value == std::byte{0}; }))
+        throw std::invalid_argument("packed HEVC sequence lacks Annex B start code");
+    auto sequence_begin = annex_b.begin();
+    HevcPackedPrefix aud;
+    if (annex_b.end() - marker > 5 && marker[3] == std::byte{70}) {
+        if (!prefix)
+            throw std::invalid_argument("packed HEVC sequence AUD has no picture");
+        marker = std::search(marker + another_nal.size(), annex_b.end(), another_nal.begin(), another_nal.end());
+        sequence_begin = marker;
+        if (sequence_begin != annex_b.end() && sequence_begin[-1] == std::byte{0})
+            --sequence_begin;
+        aud = HevcPackedPrefix::parse(std::vector<std::byte>(annex_b.begin(), sequence_begin), true);
+    }
+    HevcProfileLevel vps{};
+    HevcCqpClientHeaders sets;
+    for (unsigned kind = 32; kind <= 34; ++kind) {
+        if (marker == annex_b.end())
+            throw std::invalid_argument("missing packed HEVC VPS/SPS/PPS");
+        const auto nal = marker + another_nal.size();
+        marker = std::search(nal, annex_b.end(), another_nal.begin(), another_nal.end());
+        auto end = marker;
+        while (end != nal && end[-1] == std::byte{0})
+            --end;
+        if (end - nal < 3 || nal[0] != static_cast<std::byte>(kind << 1) || nal[1] != std::byte{1})
+            throw std::invalid_argument("expected one base-layer packed HEVC VPS/SPS/PPS in order");
+        RbspReader bits(&nal[2], &end[-1] + 1);
+        if (kind == 32)
+            vps = read_cqp_vps(bits);
+        else if (kind == 33)
+            read_cqp_sps(bits, vps, sets);
+        else
+            sets.initial_qp = read_cqp_pps(bits);
+    }
+    if (marker != annex_b.end())
+        throw std::invalid_argument("extra NAL in packed HEVC sequence");
+    sets.annex_b.assign(sequence_begin, annex_b.end());
+    if (prefix)
+        prefix->append(std::move(aud));
+    return sets;
+}
+
+void append_translated_hevc_cqp_slice(std::vector<std::byte> &output, const std::byte *begin, std::size_t size,
+                                      unsigned client_poc_bits, int client_initial_qp)
+{
+    if (size < 7 || client_poc_bits < 8 || client_poc_bits > 16 ||
         client_initial_qp < 0 || client_initial_qp > 51)
         throw std::invalid_argument("invalid HEVC CQP slice or client parameters");
-    const auto *begin = annex_b.data();
-    const auto *end = begin + annex_b.size();
+    const auto *end = begin + size;
     const auto *nal = begin + (std::equal(start.begin(), start.end(), begin) ? 4 : 3);
     if ((nal == begin + 3 && !std::equal(another_nal.begin(), another_nal.end(), begin)) ||
         nal[1] != std::byte{1} || std::search(nal + 2, end, another_nal.begin(), another_nal.end()) != end)
@@ -427,11 +650,9 @@ std::vector<std::byte> translate_hevc_cqp_slice(const std::vector<std::byte> &an
 
     // The alignment byte is nonzero, so emulation-prevention state restarts
     // before the CABAC payload in both the source and the rewritten slice.
-    std::vector<std::byte> rewritten;
-    rewritten.reserve(annex_b.size() + 16);
-    out.finish(rewritten, {header, 1});
-    rewritten.insert(rewritten.end(), payload, end);
-    return rewritten;
+    output.reserve(output.size() + size + 16);
+    out.finish(output, {header, 1});
+    output.insert(output.end(), payload, end);
 }
 
 std::vector<unsigned> HevcTileGrid::scan_order(unsigned columns, unsigned rows) const

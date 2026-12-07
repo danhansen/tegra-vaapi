@@ -245,7 +245,7 @@ Switching bypass mode requires an IDR.
 
 The HEVC encoder generates parameter sets for its own programmed
 syntax and emits them at the random-access picture. Packed sequence
-negotiation would require exact coded geometry and matching
+negotiation requires exact coded geometry and matching
 entropy and reconstruction tools. In particular, the CU QP delta
 enable and depth determine when CABAC reads delta symbols, and
 the deblocking flags affect reference samples. Differences in those
@@ -262,6 +262,24 @@ rebases the QP delta to the client PPS. It creates a new nonzero
 byte-alignment byte, then appends the original escaped CABAC
 suffix. The diagnostic gate checks the active parameter tools
 and contiguous nonwrapping POCs before using this translator.
+
+The optional `TEGRA_EXPERIMENTAL_HEVC_PACKED_CQP` build mode
+advertises packed sequence and raw headers for Main and Main10
+with one L0 reference and CQP I/P encoding. It is off by default.
+The VA frontend parses the client's VPS, SPS and PPS and checks
+their coding tools, visible and coded dimensions, depth, level,
+and initial QP against the active encode configuration before
+queuing. It retains the accepted parameter sets in an immutable
+snapshot shared with the queued picture. A changed snapshot
+requires an IDR. The encoder emits the original packed parameter
+sets on the IDR and translates each completed slice before
+publishing its access unit and reconstruction.
+
+For P010 pictures requiring bottom padding, the encoder copies
+and extends both planes directly in the linear staging surface.
+The copy repeats a complete Cb/Cr pair at the right edge and
+the last row of each plane at the bottom. CPU access ends before
+the existing block-linear conversion consumes the staging surface.
 [FFmpeg HEVC header construction](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/hw_base_encode_h265.c)
 
 ### HEVC reconstruction ownership

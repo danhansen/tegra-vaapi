@@ -717,6 +717,17 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
         parameters.reset_rate = input.rate_control && input.rate_control->rc_flags.bits.reset;
     }
     const auto align32 = [](unsigned extent) { return (extent + 31) & ~31U; };
+    if (picture.packed_headers & VA_ENC_PACKED_HEADER_SEQUENCE) {
+        const auto &headers = input.client_headers ? input.client_headers : picture.hevc_client_headers;
+        if (!headers || parameters.coding != NvencHevcCoding::cu16_cqp || source.full_chroma() ||
+            headers->level != parameters.level || headers->depth != (source.hevc_format() == NvencHevcFormat{Pixel420::p010} ? 10U : 8U) ||
+            headers->width != align32(parameters.width) || headers->height != align32(parameters.height) ||
+            headers->visible_width != parameters.width || headers->visible_height != parameters.height ||
+            headers->initial_qp != input.picture->pic_init_qp ||
+            (parameters.poc && (!picture.hevc_client_headers || headers->annex_b != picture.hevc_client_headers->annex_b)))
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        parameters.client_headers = headers;
+    }
     if (!reconstructed || reconstructed == picture.destination || reconstructed->format != source.format ||
         reconstructed->layout.width < source.layout.width || reconstructed->layout.height < source.layout.height ||
         reconstructed->layout.width > align32(source.layout.width) ||
@@ -753,6 +764,7 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     if (result == VA_STATUS_SUCCESS) {
         picture.hevc_encode_sequence = sequence;
         picture.hevc_encode_coding = parameters.coding;
+        picture.hevc_client_headers = parameters.client_headers;
         picture.encode_rate = rate;
         picture.encode_hrd = hrd;
         if (input.frame_rate)
@@ -1551,9 +1563,10 @@ void Display::process()
                     auto picture = encoded.past_anchor
                         ? encoder.encode_b(vic_, linear, params.qp, *params.order, params.rate, params.reset_rate, params.prefix)
                         : encoded.reference
-                            ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate, params.order, params.prefix)
+                            ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate, params.order,
+                                               params.prefix, params.client_headers.get())
                             : encoder.encode_idr(vic_, linear, params.qp, params.rate, params.reset_rate,
-                                                 params.frame_rate, params.order, params.vui, params.prefix);
+                                                 params.frame_rate, params.order, params.vui, params.prefix, params.client_headers.get());
                     packet = std::move(picture.packet);
                     average_qp = picture.average_qp;
                     if (!encoded.past_anchor) {

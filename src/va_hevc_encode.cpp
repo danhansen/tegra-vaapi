@@ -50,13 +50,17 @@ VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::ve
     case VAEncPictureParameterBufferType: return copy_record(picture, size, bytes);
     case VAEncSliceParameterBufferType: return copy_record(slice, size, bytes);
     case VAEncPackedHeaderParameterBufferType: {
-        if (!(packed_modes & (VA_ENC_PACKED_HEADER_MISC | VA_ENC_PACKED_HEADER_RAW_DATA)))
+        if (!packed_modes)
             return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
         if (copy_record(packed_parameter, size, bytes) != VA_STATUS_SUCCESS)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         const auto &meta = *packed_parameter;
         const bool legacy = meta.type == legacy_hevc_sei && (packed_modes & VA_ENC_PACKED_HEADER_MISC);
-        if ((meta.type != VAEncPackedHeaderRawData && !legacy) || meta.has_emulation_bytes > 1 ||
+        const bool raw = meta.type == VAEncPackedHeaderRawData &&
+            (packed_modes & (VA_ENC_PACKED_HEADER_MISC | VA_ENC_PACKED_HEADER_RAW_DATA));
+        const bool sequence = meta.type == VAEncPackedHeaderSequence && (packed_modes & VA_ENC_PACKED_HEADER_SEQUENCE);
+        if ((!raw && !legacy && !sequence) || (sequence && meta.has_emulation_bytes != 1) ||
+            meta.has_emulation_bytes > 1 ||
             !meta.bit_length || meta.bit_length % 8 || meta.bit_length / 8 > hevc_max_packed_prefix_bytes)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         return VA_STATUS_SUCCESS;
@@ -64,6 +68,13 @@ VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::ve
     case VAEncPackedHeaderDataBufferType: {
         if (!packed_parameter || size != bytes.size() || bytes.size() != packed_parameter->bit_length / 8)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
+        if (packed_parameter->type == VAEncPackedHeaderSequence) {
+            if (client_headers)
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            client_headers = std::make_shared<HevcCqpClientHeaders>(parse_hevc_cqp_client_headers(bytes, &prefix));
+            packed_parameter.reset();
+            return VA_STATUS_SUCCESS;
+        }
         auto incoming = HevcPackedPrefix::parse(bytes, packed_parameter->has_emulation_bytes);
         if (packed_parameter->type == legacy_hevc_sei && !incoming.aud().empty())
             return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -117,7 +128,7 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     if (lossless && (!fixed_rps || !full || (depth && depth != 2)))
         throw std::invalid_argument("HEVC lossless requires no-delta 4:4:4 CQP");
     if (cu16 && ((full && !fixed_rps) || reordered || s.slice_fields.bits.slice_deblocking_filter_disabled_flag ||
-                 !s.slice_fields.bits.slice_loop_filter_across_slices_enabled_flag ||
+                 (!fixed_rps && !s.slice_fields.bits.slice_loop_filter_across_slices_enabled_flag) ||
                  !p.pic_fields.bits.pps_loop_filter_across_slices_enabled_flag ||
                  (!fixed_rps && p.diff_cu_qp_delta_depth) ||
                  (fixed_rps && (p.num_ref_idx_l0_default_active_minus1 || p.num_ref_idx_l1_default_active_minus1)) ||

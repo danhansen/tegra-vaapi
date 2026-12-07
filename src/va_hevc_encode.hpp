@@ -19,6 +19,7 @@ struct HevcEncodeParameters {
     HevcPackedPrefix prefix{};
     NvencHevcCoding coding = NvencHevcCoding::cu8;
     unsigned intra_period = 0;
+    std::shared_ptr<const HevcCqpClientHeaders> client_headers;
 };
 
 struct HevcEncodeInput {
@@ -31,6 +32,7 @@ struct HevcEncodeInput {
 
     std::optional<VAEncPackedHeaderParameterBuffer> packed_parameter;
     HevcPackedPrefix prefix;
+    std::shared_ptr<const HevcCqpClientHeaders> client_headers;
 
     VAStatus append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes, unsigned packed_modes);
     HevcEncodeParameters finish(const VAEncSequenceParameterBufferHEVC &seq, NvencHevcFormat format,

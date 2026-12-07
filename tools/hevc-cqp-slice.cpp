@@ -28,7 +28,8 @@ int main(int argc, char **argv)
             slice.insert(slice.end(), chunk.begin(), chunk.begin() + count);
         if (std::ferror(stdin))
             return 1;
-        const auto output = tegra::translate_hevc_cqp_slice(slice, poc_bits, initial_qp);
+        std::vector<std::byte> output;
+        tegra::append_translated_hevc_cqp_slice(output, slice.data(), slice.size(), poc_bits, initial_qp);
         return std::fwrite(output.data(), 1, output.size(), stdout) == output.size() ? 0 : 1;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());

@@ -237,6 +237,7 @@ struct Picture {
     std::optional<VAEncSequenceParameterBufferVP9> vp9_encode_sequence;
     std::optional<VAEncSequenceParameterBufferHEVC> hevc_encode_sequence;
     NvencHevcCoding hevc_encode_coding = NvencHevcCoding::cu8;
+    std::shared_ptr<const HevcCqpClientHeaders> hevc_client_headers;
     std::optional<VAEncSequenceParameterBufferH264> encode_sequence;
     H264PackedHeaders encode_headers;
     std::vector<std::byte> encode_header_bytes;

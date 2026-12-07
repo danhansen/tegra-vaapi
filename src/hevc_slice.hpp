@@ -50,10 +50,22 @@ struct HevcSlice {
 // Bound per-picture bitstream storage, leaving one page for NVDEC read padding.
 constexpr std::size_t hevc_max_access_unit_bytes = 16 * 1024 * 1024 - 4096;
 
+// Validated single-layer Main or Main10 parameter sets for the no-delta CQP path.
+struct HevcCqpClientHeaders {
+    std::vector<std::byte> annex_b;
+    unsigned width = 0, height = 0, visible_width = 0, visible_height = 0;
+    unsigned depth = 0, level = 0, poc_bits = 0;
+    int initial_qp = 0;
+};
+
+class HevcPackedPrefix;
+HevcCqpClientHeaders parse_hevc_cqp_client_headers(const std::vector<std::byte> &annex_b,
+                                                   HevcPackedPrefix *prefix = nullptr);
+
 // Translate one native no-delta CQP slice for compatible client parameter
 // sets with an inline one-predecessor RPS. Preserve the escaped CABAC bytes.
-std::vector<std::byte> translate_hevc_cqp_slice(const std::vector<std::byte> &annex_b,
-                                                unsigned client_poc_bits, int client_initial_qp);
+void append_translated_hevc_cqp_slice(std::vector<std::byte> &output, const std::byte *begin, std::size_t size,
+                                      unsigned client_poc_bits, int client_initial_qp);
 
 struct HevcTileGrid {
     std::vector<unsigned> widths, heights; // In CTBs, including the final tile.

@@ -1750,6 +1750,18 @@ and the native decoded frame hashes and timestamps after
 Matroska remux. A captured header with different coding tools or
 dimensions must fail before the translation.
 
+For live packed CQP qualification, build with
+`-DTEGRA_EXPERIMENTAL_HEVC_PACKED_CQP=ON`. Exercise stock FFmpeg
+Main and Main10 with I/P GOPs under the submit guard first. Require
+the client parameter buffers to reach the submit boundary and
+zero accepted submits. For hardware qualification use an isolated
+board. Verify Matroska codec private data, matching in-band headers,
+effective QP, picture order, and native-decoder output through EOF
+with fixed and cropped geometries. Check fence completion and new
+kernel logs as part of each lane. Bottom-padded P010 staging also
+requires a readback check for the extended luma and interleaved
+chroma samples. Record throughput for the CPU staging path.
+
 Use `tools/capture-nvenc-hevc-presets` with the saved 320×240
 NVENC reference inputs to capture vendor VBR output. Keep the
 input, target, GOP and picture types fixed while comparing

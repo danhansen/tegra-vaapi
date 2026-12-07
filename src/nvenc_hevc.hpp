@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hevc_packed_prefix.hpp"
+#include "hevc_slice.hpp"
 #include "nvenc_rate_control.hpp"
 #include "vic.hpp"
 
@@ -101,11 +102,12 @@ public:
     NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
                                unsigned frame_rate = 0, std::optional<NvencHevcOrder> order = std::nullopt,
-                               std::optional<NvencHevcVui> vui = std::nullopt, const HevcPackedPrefix &prefix = {});
+                               std::optional<NvencHevcVui> vui = std::nullopt, const HevcPackedPrefix &prefix = {},
+                               const HevcCqpClientHeaders *client = nullptr);
     NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
                                std::optional<NvencHevcOrder> order = std::nullopt,
-                               const HevcPackedPrefix &prefix = {});
+                               const HevcPackedPrefix &prefix = {}, const HevcCqpClientHeaders *client = nullptr);
     NvencHevcResult encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp, NvencHevcOrder order,
                              const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
                              const HevcPackedPrefix &prefix = {});
@@ -119,7 +121,8 @@ private:
     NvencHevcResult encode(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp, PictureType type,
                            const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
                            std::optional<NvencHevcOrder> order,
-                           std::optional<NvencHevcVui> vui, const HevcPackedPrefix &prefix);
+                           std::optional<NvencHevcVui> vui, const HevcPackedPrefix &prefix,
+                           const HevcCqpClientHeaders *client);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;

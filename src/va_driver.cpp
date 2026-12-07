@@ -329,6 +329,16 @@ constexpr std::array config_types{VAConfigAttribRTFormat, VAConfigAttribDecSlice
                                   VAConfigAttribEncPackedHeaders, VAConfigAttribEncMaxSlices,
                                   VAConfigAttribEncHEVCFeatures, VAConfigAttribEncHEVCBlockSizes, VAConfigAttribEncJPEG};
 
+bool packed_hevc_cqp_profile(VAProfile profile)
+{
+#ifdef TEGRA_EXPERIMENTAL_HEVC_PACKED_CQP
+    return profile == VAProfileHEVCMain || profile == VAProfileHEVCMain10;
+#else
+    (void)profile;
+    return false;
+#endif
+}
+
 unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttribType type)
 {
     if (type == VAConfigAttribRTFormat) {
@@ -381,6 +391,7 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
                 VAConfigAttribValEncHEVCBlockSizes blocks{};
                 blocks.bits.log2_max_coding_tree_block_size_minus3 = 2;
                 blocks.bits.log2_min_coding_tree_block_size_minus3 = 2;
+                blocks.bits.log2_min_luma_coding_block_size_minus3 = packed_hevc_cqp_profile(profile) ? 1 : 0;
                 blocks.bits.log2_max_luma_transform_block_size_minus2 = 3;
                 blocks.bits.max_max_transform_hierarchy_depth_inter = 3;
                 blocks.bits.min_max_transform_hierarchy_depth_inter = 3;
@@ -391,10 +402,14 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
         }
         switch (type) {
         case VAConfigAttribRateControl:
+            if (packed_hevc_cqp_profile(profile))
+                return VA_RC_CQP;
             return h264_profile(profile) || hevc_profile(profile) ||
                    (profile == VAProfileVP9Profile0 && Vp9RateControl::available())
                 ? VA_RC_CQP | VA_RC_CBR | VA_RC_VBR : VA_RC_CQP;
         case VAConfigAttribEncMaxRefFrames:
+            if (packed_hevc_cqp_profile(profile))
+                return 1;
 #ifdef TEGRA_EXPERIMENTAL_HEVC_B
             if (hevc_profile(profile))
                 return 1 | (1U << 16);
@@ -406,7 +421,8 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
             return 1;
         case VAConfigAttribEncPackedHeaders:
             if (hevc_profile(profile))
-                return VA_ENC_PACKED_HEADER_MISC | VA_ENC_PACKED_HEADER_RAW_DATA;
+                return VA_ENC_PACKED_HEADER_MISC | VA_ENC_PACKED_HEADER_RAW_DATA |
+                    (packed_hevc_cqp_profile(profile) ? VA_ENC_PACKED_HEADER_SEQUENCE : 0);
             if (h264_profile(profile))
                 return VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_PICTURE |
                        VA_ENC_PACKED_HEADER_MISC | VA_ENC_PACKED_HEADER_RAW_DATA;
@@ -605,7 +621,12 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
         Pixel420::nv12, Pixel420::p010, Pixel420::p012, Pixel444::nv24, Pixel444::p410, Pixel444::p412,
         PixelJpeg::gray, PixelJpeg::yuv422h, PixelJpeg::yuv422v};
     const auto allowed = [&](SurfaceFormat pixels) { return config->formats & rt_format(pixels); };
-    const unsigned required = std::size(available) + prime_layouts +
+#if VA_CHECK_VERSION(1, 21, 0)
+    const bool aligned_hevc = encode && packed_hevc_cqp_profile(config->profile);
+#else
+    constexpr bool aligned_hevc = false;
+#endif
+    const unsigned required = std::size(available) + prime_layouts + aligned_hevc +
         std::count_if(candidates.begin(), candidates.end(), allowed);
     const bool short_list = attrs && *count < required;
     *count = required;
@@ -620,8 +641,12 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
             VASurfaceAttrib modifier{VASurfaceAttribDRMFormatModifiers, VA_SURFACE_ATTRIB_SETTABLE, {}};
             modifier.value.type = VAGenericValueTypePointer;
             modifier.value.value.p = nullptr;
-            *attrs = modifier;
+            *attrs++ = modifier;
         }
+#if VA_CHECK_VERSION(1, 21, 0)
+        if (aligned_hevc)
+            *attrs = attribute(VASurfaceAttribAlignmentSize, get, 0x55); // log2(32) for both dimensions.
+#endif
     }
     return VA_STATUS_SUCCESS;
 }
