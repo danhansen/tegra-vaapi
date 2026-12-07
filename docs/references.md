@@ -5612,3 +5612,41 @@ payload or reconstruction. The packed capability remains open
 until the hardware mode and parameter sets agree.
 [FFmpeg VA packed sequence path](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vaapi_encode_h265.c#L132-L153)
 · [FFmpeg HEVC SPS/PPS defaults](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/hw_base_encode_h265.c)
+
+### Vendor HEVC preset comparison for packed-header work
+
+`hevc-vendor-header-modes-20261207/` compares four NVIDIA
+presets at one VBR target for Main and Main10. Each 320×240,
+24 fps run has eight completed NVENC jobs and eight valid
+software-decoded pictures. The selected firmware and NAL
+fields match within a preset across the two bit depths except
+for the depth field itself. Kernel windows show no media errors.
+
+| Preset | Minimum CU | PPS deblocking | CU QP delta depth | Setup word at 0x6c |
+|---|---:|---|---:|---|
+| Ultrafast | 16 | Enabled | 0 | `0x04c00000` |
+| Fast | 16 | Enabled | 0 | `0x05d00300` |
+| Medium | 8 | Disabled | 0 | `0x05d00300` |
+| Slow | 8 | Disabled | 0 | `0x05d00300` |
+
+Fast and medium use the same setup word at `0x6c` and
+disagree on the emitted deblocking flag. Bit 7 at `0x64`,
+bit 8 at `0x404`, and eight other setup words change in
+every picture at both depths. The preset comparison therefore
+leaves the independent reconstruction control unresolved.
+These captures verify emitted syntax and software playback.
+Matching hardware reconstruction would require a fenced
+readback of the vendor reference surfaces. All presets retain
+CU QP deltas at depth zero, which differs from the captured
+stock FFmpeg PPS with CU QP deltas disabled.
+
+The configuration-only probe negotiates the vendor H265
+FourCC and NV12M, then exercises Linux loop-filter, offset,
+profile, bitrate, QP and brightness control reads. The generic
+HEVC FourCC was rejected during setup in the first attempt.
+For the accepted setup, legacy reads return EINVAL and
+extended reads return success without changing the sentinel
+in any of the seven queries. No jobs are submitted. This
+measures those read entry points in the pinned vendor wrapper.
+Vendor-private and write-only controls remain unverified.
+[NVIDIA Xavier-era encoder control reference](https://docs.nvidia.com/jetson/archives/r35.5.0/ApiReference/group__V4L2Enc.html)

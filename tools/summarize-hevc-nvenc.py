@@ -91,10 +91,16 @@ def analyze(path, frames):
             "pictures": pictures}
 
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--frames", type=int, default=8, help="expected submissions per capture")
-parser.add_argument("captures", type=Path, nargs="+")
-args = parser.parse_args()
-if args.frames < 1:
-    parser.error("--frames must be positive")
-print(json.dumps({str(path): analyze(path, args.frames) for path in args.captures}, indent=2))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--frames", type=int, default=8, help="expected submissions per capture")
+    parser.add_argument("captures", type=Path, nargs="+")
+    args = parser.parse_args()
+    if args.frames < 1:
+        parser.error("--frames must be positive")
+    print(json.dumps({str(path): analyze(path, args.frames) for path in args.captures}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

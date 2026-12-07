@@ -1677,6 +1677,23 @@ Require a nonzero exit with the expected capture diagnostic
 and a complete Annex B VPS/SPS/PPS record. Inspect those
 sets separately from the driver's emitted parameter sets.
 
+Use `tools/capture-nvenc-hevc-presets` with the saved 320×240
+NVENC reference inputs to capture vendor VBR output. Keep the
+input, target, GOP and picture types fixed while comparing
+ultrafast, fast, medium and slow for Main and Main10. Require
+eight complete firmware submissions and eight native-decoded
+pictures per run. Use `tools/summarize-hevc-presets.py` to
+compare the emitted PPS and setup words for all eight pairs.
+Treat a preset comparison as correlation across its changes.
+
+The configuration-only `tools/query-mmapi-hevc-controls.c`
+probe can be built with `cc -O2 -o PROBE SOURCE -ldl` and
+run against the pinned vendor library in the Jetson image.
+It opens the encoder and selects the H265 and NV12M plane
+formats before reading controls. Require zero submit attempts.
+For extended reads, check that the wrapper actually replaces
+the initial value before treating a success status as a read.
+
 ## Kernel DMA-BUF retirement accounting
 
 On one boot, record the kernel inventory before launching the
