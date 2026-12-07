@@ -5129,3 +5129,50 @@ in the run manifest. Older completed synthetic media and DRM
 traces were archived after checksum verification at
 `bunnybox.lan:Projects/build-scratch/tegra-vaapi-archive-20261207/hls-lookahead-space/`
 to make room for the two 8K runs.
+
+### Atomic playlist publication on VA-API HLS
+
+`hls-atomic-playlist-20261207/` records Go-VOD branch
+`danhansen/hls-atomic-playlist` through commit `abdb7d0` on
+the hardened `c2b6490` driver. The pinned FFmpeg HLS muxer
+replaces file-protocol media playlists by atomic rename. Its
+ordinary snapshots list closed media files, while its trailer
+writes an end marker alongside the terminal segment even on
+error. Go-VOD immediately publishes ordinary segments from a
+private, bounded playlist and confirms the terminal segment
+using FFmpeg's exit status.
+
+The watcher scans the bounded manifest, catches up across missed
+snapshots using the files numbered by this worker, and rereads
+after reaping the child. It verifies that named init and media
+files are regular and nonempty before publishing. Unit tests
+cover atomic replacement, delayed observation, cancellation, a
+missing terminal file, and a terminal snapshot visible only after
+the final read. The Go tests and race checks pass. An Astra 6.2
+medium review identified the need to reread after exit, bound
+manifest processing, exercise production cancellation, and verify
+the terminal path before staging it. The candidate addresses
+those findings.
+
+The final interruption run serves the two complete segments,
+rejects the shortened third segment with empty HTTP 408, and
+reaps the failed worker before restoring the origin. The original
+client recovers the failed segment, seeks backwards and receives
+the final segment at clean EOF on the hardware path. The earlier
+served segment is byte-identical to its recovered copy.
+
+| 8K HLS request | Original | One-segment lookahead | Atomic playlist |
+|---|---:|---:|---:|
+| First request, segment 3 | 5.975 s | 8.923 s | 6.048 s |
+| Backward to segment 0 | 3.200 s | 5.828 s | 3.416 s |
+| Forward to segment 5 | 5.502 s | 7.753 s | 5.717 s |
+| Backward to segment 1 | 5.531 s | 8.282 s | 5.970 s |
+| Last segment at EOF | 5.280 s | 5.256 s | 5.647 s |
+
+Each timing column is one sequential sweep on the live host. All
+five qualified 854×480 segment MP4 files match the earlier builds
+byte for byte and decode to 48 frames with stereo AAC. The atomic
+run records 506 NVDEC, 973 VIC and 481 NVENC jobs. The kernel logs
+have no new entries. Byte-identical segment copies are hard-linked
+in the evidence directory, and replaced local candidate binaries
+are retained with checksums on bunnybox.
