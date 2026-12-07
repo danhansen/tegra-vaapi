@@ -6770,3 +6770,35 @@ within 0.051 seconds as sampled by the test. All 24 delivered
 packets and decoded frames per cancellation match the full
 retry. The kernel logs show no media-engine faults during
 these cases.
+
+### 8K playback in the published Go-VOD image
+
+The stock Jellyfin FFmpeg runs in
+`go-vod-upstream-package-20261207/container-8k-*` use the
+336-frame 7680×4320 Main10 source and a 480p AVC rendition.
+With Go-VOD `abdb7d0`, two cold progressive requests use one
+input decoder thread each. First media arrives at 4.632 s and
+4.652 s. Both responses finish by 21.185 s with matching frames
+and timestamps and stereo AAC. Hardware submissions overlap for
+18.54 s, with 336 NVDEC, 672 VIC and 336 NVENC jobs per stream.
+Available host memory is 3,524 MiB at start and reaches
+2,115 MiB, with 99.5 MiB of gross swap-outs during the sample.
+The kernel journal records no media-engine faults.
+
+The first HLS late seek returns HTTP 408 at 11.903 s, including
+frame probing, and succeeds 0.479 s into the retry. The worker
+continues to make hardware progress through the request timeout.
+Go-VOD's `danhansen/hls-large-source-wait` branch records commit
+`74382ad`, which doubles the media-segment HTTP wait only when
+VA-API is requested for an input above 4096 pixels on either
+axis. Direct mode, init waits and the stalled-worker watchdog
+keep their existing limits. A fake-clock unit test in `09e2a7d`
+delivers a segment after the ordinary deadline, with the Go
+race checks passing.
+
+The candidate sweep serves all five HLS segments on the first
+attempt, with the late seek at 7.947 s. Each segment is byte-identical
+to the baseline response. This board run remains within the old
+wait budget, so it demonstrates compatible output and the unit
+test verifies delayed publication. The longer server deadline
+does not change the independent hls.js fragment deadline.

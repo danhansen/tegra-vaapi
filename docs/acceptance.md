@@ -1592,6 +1592,11 @@ For each encode test use a software decoder to confirm independent playback, fra
   and `--interrupt-hls-origin` separately. Keep the image, fixture and
   VA driver fixed when comparing Go-VOD revisions. Verify the
   no-fault retries and check the kernel log for media-engine errors.
+  Repeat the HLS seek sweep and the two simultaneous progressive
+  requests with the 8K Main10 fixture. Check for one input decoder
+  thread per hardware worker, first-attempt HLS status and latency,
+  host available memory, and swap activity. Report HTTP client or
+  browser deadlines separately from the daemon's wait budget.
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
 - For HDR10, generate the Main10 fixtures with `tools/generate-hevc-hdr-fixtures` and build the unmodified FFmpeg sources with `tools/build-go-vod-test-ffmpeg CROSS_WORKSPACE ZIMG_SOURCE`. Run `tools/check-vaapi-hdr-transcode` for all four decode/encode combinations. Require NVDEC and NVENC submissions on their selected axes, CPU tone mapping with P010 readback, independent BT.709 playback, and matching decoded sample digests between the VA and software input decoders for each output encoder.
 - Run `tools/check-vaapi-color` on NV12. Exercise both range directions,
