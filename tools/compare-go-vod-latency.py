@@ -98,7 +98,10 @@ def trial(args, base, output, index):
     output.mkdir()
     started = time.monotonic()
     def request(leaf, client):
-        return vod["fetch"](base, leaf, client, QUALITY, True, output, attempts=1, timeout=45)
+        # The HLS worker continues after an HTTP 408. Retry the same
+        # client and count all waiting time, just as the player does.
+        attempts = 3 if leaf.endswith(".m4s") else 1
+        return vod["fetch"](base, leaf, client, QUALITY, True, output, attempts=attempts, timeout=65)
 
     client = f"{2 * index:016x}"
     master = request("index.m3u8", client)
@@ -109,6 +112,7 @@ def trial(args, base, output, index):
     media = request(segment, client)
     init = request(f"{QUALITY}-init.m4s", client)
     hls_complete = time.monotonic() - started
+    timeouts = (output / "requests.log").read_text().count(" status=408 ")
     hls = output / "hls-first.mp4"
     hls.write_bytes(init + media)
     vod["check_media"](args.ffmpeg, args.ffprobe, hls, 480, 48, expected_width=854)
@@ -118,7 +122,7 @@ def trial(args, base, output, index):
     vod["check_media"](args.ffmpeg, args.ffprobe, progressive, 480, 336, expected_width=854)
     timings = json.loads((output / "progressive-boxes.json").read_text())
     first, pictures = verify_progressive_prefix(args.ffmpeg, progressive, timings)
-    return {"hls_init_and_first_segment_seconds": hls_complete,
+    return {"hls_init_and_first_segment_seconds": hls_complete, "hls_http_408s": timeouts,
             "mp4_first_fragment_seconds": first, "mp4_first_fragment_pictures": pictures,
             "mp4_eof_seconds": timings["eof_seconds"],
             "mp4_request_to_eof_fps": 336 / timings["eof_seconds"]}
@@ -140,7 +144,7 @@ def verify_progressive_prefix(ffmpeg, path, timings):
     return first["seconds"], pictures
 
 
-def verify_workers(log, backend, trials):
+def verify_workers(log, backend, trials, input_codec):
     expected = {f"{2 * index + offset:016x}-{QUALITY}:": muxer
                 for index in range(trials) for offset, muxer in enumerate(("hls", "mp4"))}
     completed = set()
@@ -156,10 +160,11 @@ def verify_workers(log, backend, trials):
         muxer = output[output.index("-f") + 1]
         decoder_flag = "-hwaccel" if backend == "vaapi" else "-c:v"
         decoder = argv[argv.index(decoder_flag) + 1]
+        expected_decoder = "vaapi" if backend == "vaapi" else f"{input_codec}_nvmpi"
         scale = "scale_vaapi=" if backend == "vaapi" else "scale="
         stages = output[output.index("-vf") + 1].split(",")
         if (argv.index(decoder_flag) >= input_index or encoder != f"h264_{backend}" or
-                decoder != ("vaapi" if backend == "vaapi" else "h264_nvmpi") or muxer != expected[client] or
+                decoder != expected_decoder or muxer != expected[client] or
                 not any(stage.startswith(scale) for stage in stages)):
             raise RuntimeError(f"{backend} used unexpected decoder, encoder or muxer for {client}")
         completed.add(client)
@@ -176,6 +181,14 @@ def main():
     args = parser.parse_args()
     if args.trials < 1:
         parser.error("--trials must be positive")
+    video, = json.loads(subprocess.check_output(
+        [args.ffprobe, "-v", "error", "-select_streams", "v:0", "-count_packets",
+         "-show_entries", "stream=codec_name,profile,width,height,pix_fmt,color_range,color_transfer,"
+         "color_primaries,color_space,avg_frame_rate,nb_read_packets", "-of", "json", args.clip],
+    ))["streams"]
+    input_codec = video["codec_name"]
+    if input_codec not in ("h264", "hevc") or video.get("avg_frame_rate") != "24/1" or video.get("nb_read_packets") != "336":
+        parser.error("expected a 336-picture H.264 or HEVC fixture at 24 fps")
     expected = subprocess.check_output(
         [*run_container("none"), "--entrypoint", "/usr/bin/sha256sum",
          args.image, "/usr/local/bin/go-vod"], text=True,
@@ -184,6 +197,7 @@ def main():
         if hashlib.file_digest(binary, "sha256").hexdigest() != expected:
             parser.error("host Go-VOD binary differs from the one in the nvmpi image")
     args.output.mkdir(mode=0o700)
+    (args.output / "source.json").write_text(json.dumps(video, indent=2) + "\n")
     (args.output / "tmp").mkdir(mode=0o700)
     os.environ["TMPDIR"] = str(args.output / "tmp")
     files = [Path(__file__), TOOLS / "check-go-vod-vaapi.py", TOOLS / "check-vaapi-concurrent-transcode.py",
@@ -216,7 +230,7 @@ def main():
                 (output / "kernel.log").write_text(kernel)
                 if bench["MEDIA_FAULT"].search(kernel):
                     raise RuntimeError(f"media engine fault logged during {backend}")
-            verify_workers((output / "govod.log").read_text(errors="replace"), backend, args.trials)
+            verify_workers((output / "govod.log").read_text(errors="replace"), backend, args.trials, input_codec)
     finally:
         origin.shutdown()
         origin.server_close()

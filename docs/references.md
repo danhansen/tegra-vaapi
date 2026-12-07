@@ -5945,3 +5945,27 @@ sizes. No media faults appear in either kernel log.
 records the revised packed-CQP module on the rebooted Xavier.
 The Main and Main10 cases each reach the first job with one
 blocked attempt and zero successful kernel submissions.
+
+`govod-http-hevc-4k-reviewed-20261207/` repeats the loopback test
+with a synthetic 3840×2160 HEVC Main10 fixture. It has 336 pictures
+at 24 fps, limited-range BT.709 matrix signaling and stereo AAC.
+The target remains 854×480 H.264. The source recipe, FFmpeg version,
+media hash and stream metadata are in the companion fixture record.
+
+| Metric | VA-API trial 1 / 2 | nvmpi trial 1 / 2 |
+|---|---:|---:|
+| HLS playlists, init and first segment | 1.15 / 1.02 s | 15.11 / 13.32 s |
+| First complete progressive fragment | 2.33 / 2.55 s | 8.35 / 8.41 s |
+| Pictures decoded from that fragment | 120 / 120 | 50 / 50 |
+| Progressive EOF | 5.35 / 5.68 s | 45.70 / 52.08 s |
+| Progressive pictures per request-to-EOF second | 62.8 / 59.2 | 7.4 / 6.5 |
+
+Each nvmpi HLS trial returned one HTTP 408, then completed on
+retry with the original client. The startup figures include the
+whole wait. Both configurations decoded every tested response.
+The recorded VA-API workers use `scale_vaapi` to output NV12.
+The nvmpi workers request P010 from the hardware decoder and
+use software conversion and scaling before hardware H.264 encoding.
+The progressive request follows HLS and may overlap work on
+that earlier request. The measurements compare the full Go-VOD
+pipelines. No media faults appear in the kernel logs.
