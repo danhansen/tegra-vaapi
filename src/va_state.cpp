@@ -280,17 +280,20 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
         staging = allocate(coded);
     const VicRect content{0, 0, visible.width - 1, visible.height - 1};
     const bool high_depth = source.format == SurfaceFormat{Pixel420::p010};
-    if (high_depth)
-        vic_.blit_p010(linear, p010_layout(visible), staging, p010_layout(coded), content, content);
-    else
-        vic_.blit_nv12(linear, visible, staging, coded, content, content);
-    if (visible.width == coded.width && visible.height == coded.height)
-        return staging;
+    // VIC4.2 faulted while copying a P010 input into a taller linear
+    // encode staging surface. Copy and extend those rows together on the CPU.
+    const bool copy_visible = high_depth && visible.height < coded.height;
+    if (!copy_visible) {
+        if (high_depth)
+            vic_.blit_p010(linear, p010_layout(visible), staging, p010_layout(coded), content, content);
+        else
+            vic_.blit_nv12(linear, visible, staging, coded, content, content);
+        if (visible.width == coded.width && visible.height == coded.height)
+            return staging;
+    }
 
-    // VIC copies the visible pixels without scaling. Only read the samples
-    // needed to extend the right and bottom edges from the source mapping.
-    const auto input = linear->map_cpu();
-    const auto output = staging->map_cpu();
+    auto input = linear->map_cpu();
+    auto output = staging->map_cpu();
     const unsigned sample = high_depth ? 2 : 1;
     const unsigned visible_bytes = visible.width * sample;
     const unsigned coded_bytes = coded.width * sample;
@@ -298,17 +301,20 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
         const auto src_height = visible.height >> plane;
         const auto dst_height = coded.height >> plane;
         const auto unit = sample << plane;
-        const unsigned first_row = visible_bytes == coded_bytes ? src_height : 0;
+        const auto input_offset = plane ? visible.uv_offset() : visible.luma_offset;
+        const auto output_offset = plane ? coded.uv_offset() : coded.luma_offset;
+        const unsigned first_row = !copy_visible && visible_bytes == coded_bytes ? src_height : 0;
         for (unsigned y = first_row; y < dst_height; ++y) {
-            const auto offset = plane ? visible.uv_offset() : visible.luma_offset;
-            const auto *from = input.data() + offset + std::min(y, src_height - 1) * visible.stride;
-            auto *to = output.data() + (plane * coded.height + y) * coded.stride;
-            if (y >= src_height)
+            const auto *from = input.data() + input_offset + std::min(y, src_height - 1) * visible.stride;
+            auto *to = output.data() + output_offset + y * coded.stride;
+            if (copy_visible || y >= src_height)
                 std::memcpy(to, from, visible_bytes);
             for (unsigned x = visible_bytes; x < coded_bytes; x += unit)
                 std::memcpy(to + x, from + visible_bytes - unit, unit);
         }
     }
+    output.finish();
+    input.finish();
     return staging;
 }
 
