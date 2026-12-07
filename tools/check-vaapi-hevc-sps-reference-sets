@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--deblocking|--small|--scaling|--rext|--main44412]\n' "$0" >&2
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--deblocking|--small|--scaling|--rext|--main44412|--uhd444]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -37,6 +37,11 @@ case ${6:-} in
         cases=('main44412-profile 12 xv36le 320x240' 'main44412-small 12 xv36le 136x104'
                'PERSIST_RPARAM_A_RExt_Sony_3 2 xv36le 400x384' 'main44412-boundary 12 xv36le 1920x1080')
         ;;
+    --uhd444)
+        cases=('main444-8-2160 8 yuv444p 3840x2160' 'main444-8-2176 8 yuv444p 3840x2176'
+               'main444-10-2160 8 xv30le 3840x2160' 'main444-10-2176 8 xv30le 3840x2176'
+               'main444-12-2160 8 xv36le 3840x2160' 'main444-12-2176 8 xv36le 3840x2176')
+        ;;
     *) printf 'unknown test group: %s\n' "$6" >&2; exit 2 ;;
 esac
 tools=$(dirname "$(realpath -- "$0")")
@@ -56,6 +61,41 @@ for test_case in "${cases[@]}"; do
     "${common[@]}" -err_detect crccheck+explode -hwaccel none -f hevc -c:v hevc \
         -i "$input" -pix_fmt "$format" "${output[@]}" "$stem.software.frames" > "$stem.software.log" 2>&1
     test "$(grep -c '^[0-9]' "$stem.software.frames")" -eq "$frames"
+
+    if [[ ${6:-} == --uhd444 ]]; then
+        if timeout -k 2 30 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+            env LD_PRELOAD="$observer" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+            TEGRA_DRM_TRACE="$stem.guard.drm" "${common[@]}" -hwaccel vaapi -hwaccel_device "$node" \
+            -hwaccel_output_format vaapi -f hevc -c:v hevc -i "$input" -an -frames:v 1 \
+            -vf "hwdownload,format=$format" -c:v rawvideo -threads:v 1 -f null - \
+            > "$stem.guard.log" 2>&1; then exit 1; fi
+        grep -q 'submit.return .*blocked=1' "$stem.guard.drm"
+        test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm")" -eq 0
+        python3 -I -B - "$stem.guard.drm" "$fixture" <<'PY444'
+from collections import Counter
+from pathlib import Path
+import re
+import struct
+import sys
+
+lines = Path(sys.argv[1]).read_text().splitlines()
+depth = int(sys.argv[2].split("-")[1])
+setup, = (line for line in lines if " config.before " in line and "method=0x404 " in line)
+data = bytes.fromhex(setup.split(" data ", 1)[1])
+width, height, flags = struct.unpack_from("<HHI", data, 0x58)
+assert (width, height) == (3840, 2176)
+assert flags & 0xfff == 3 | (depth << 4) | (depth << 8)
+assert struct.unpack_from("<II", data, 0x44) == (3840, 7680)
+relocs = [line for line in lines if " reloc " in line and "flags=0x1 " in line]
+mapping, = {re.search(r"mapping=(\d+)", line)[1] for line in relocs}
+allocation = next(line for line in lines if f" mapping={mapping} " in line and "backing_bytes=" in line)
+size = int(re.search(r"backing_bytes=(\d+)", allocation)[1])
+pitch = width * (1 if depth == 8 else 2)
+chroma = (pitch * height + 131071) & ~131071
+assert Counter(int(re.search(r"offset=(\d+)", line)[1]) for line in relocs) == {0: 17, chroma: 17}
+assert size >= chroma + 2 * pitch * height
+PY444
+    fi
 
     cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
     test -n "$cursor"

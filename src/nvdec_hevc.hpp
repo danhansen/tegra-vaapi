@@ -71,8 +71,18 @@ public:
               unsigned width = 1280, unsigned height = 720, unsigned chroma_format = 1);
     static constexpr unsigned min_width = 136, max_width = 7680;
     static constexpr unsigned min_height = 104, max_coded_height = 4352;
-    static constexpr unsigned narrow_max_width = 1920, narrow_max_height = 1088;
-    static bool valid_extent(unsigned width, unsigned height, bool uhd);
+    struct Extent {
+        unsigned width, height;
+    };
+    static constexpr Extent maximum_extent(unsigned chroma_format, unsigned depth)
+    {
+        if (chroma_format == 3)
+            return {3840, 2176};
+        if (depth == 12)
+            return {1920, 1088};
+        return {max_width, max_coded_height};
+    }
+    static bool valid_extent(unsigned width, unsigned height, Extent maximum);
     ~NvdecHevc();
     bool requires_reset() const;
 

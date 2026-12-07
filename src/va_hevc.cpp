@@ -131,8 +131,8 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
     const auto &f = p.pic_fields.bits;
     if (bool(f.scaling_list_enabled_flag) != iq_matrix.has_value())
         throw std::invalid_argument("HEVC picture does not match its scaling-list buffer");
-    const bool uhd = f.chroma_format_idc == 1 && p.bit_depth_luma_minus8 <= 2;
-    if (!NvdecHevc::valid_extent(p.pic_width_in_luma_samples, p.pic_height_in_luma_samples, uhd))
+    const auto maximum = NvdecHevc::maximum_extent(f.chroma_format_idc, 8U + p.bit_depth_luma_minus8);
+    if (!NvdecHevc::valid_extent(p.pic_width_in_luma_samples, p.pic_height_in_luma_samples, maximum))
         throw std::invalid_argument("unsupported VA HEVC coded extent");
     const auto &h = p.slice_parsing_fields.bits;
     const bool full_chroma = f.chroma_format_idc == 3;

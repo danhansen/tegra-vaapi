@@ -4189,3 +4189,22 @@ checks with identical per-engine job counts. Hardware
 submissions overlap for 5.71 seconds. All decoded frame hashes
 and timestamps match the single-client response. The recorded
 kernel windows contain no new media faults.
+
+
+### HEVC 4:4:4 4K decode and readback
+
+`hevc-uhd-444-20261207/` records all three full-chroma
+profiles at 3840×2176 coded. Guarded jobs program 3840 luma
+and 7680 chroma samples per row and bind all 17 pairs of
+planes within their allocated object. All 48 live pictures
+match software in display order, including I/P/B pictures and
+the 2160-line crop at each depth. Native P412 and uploaded
+Y412 sources give identical results when VIC scales the cropped
+4K fixture to 1920×1080 P012.
+[Xavier NX hardware datasheet, decoder table](https://openzeka.com/en/wp-content/uploads/2025/02/Jetson-Xavier-NX-Series-Data-Sheet_DS10184001v1.8.pdf#page=16)
+
+The staged module exposes 3840×2176 for all three 4:4:4
+decode pairs. Its guarded bounds test rejects larger contexts.
+All 30 capability pairs, the Main12 4:2:0 readback and all
+22 host tests pass. The live test windows record no new
+media faults.

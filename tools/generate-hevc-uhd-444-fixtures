@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    printf 'usage: %s FFMPEG_WITH_X265 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+out=$(realpath -m -- "$2")
+mkdir -m 700 "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+"$ffmpeg" -version > "$out/encoder.version"
+
+for depth in 8 10 12; do
+    format=yuv444p
+    if [[ $depth != 8 ]]; then format=yuv444p${depth}le; fi
+    for height in 2160 2176; do
+        stem="$out/main444-$depth-$height"
+        "$ffmpeg" -nostdin -hide_banner -v warning -xerror -f lavfi \
+            -i "testsrc2=size=3840x$height:rate=24,format=$format" -an -frames:v 8 \
+            -c:v libx265 -profile:v "main444-$depth" -preset ultrafast \
+            -x265-params 'pools=4:frame-threads=2:ctu=64:min-cu-size=32:wpp=0:weightp=0:weightb=0:ref=2:open-gop=0:keyint=8:min-keyint=8:scenecut=0:bframes=2:b-adapt=0:b-pyramid=0:repeat-headers=1' \
+            -f hevc "$stem.bit" > "$stem.encode.log" 2>&1
+        "$ffmpeg" -nostdin -hide_banner -v info -xerror -f hevc -i "$stem.bit" \
+            -c copy -bsf:v trace_headers -f null - > "$stem.headers" 2>&1
+        grep -Eq 'pic_height_in_luma_samples +[01]+ = 2176$' "$stem.headers"
+        grep -Eq 'slice_type +[01]+ = 0$' "$stem.headers"
+        grep -Eq 'slice_type +[01]+ = 1$' "$stem.headers"
+    done
+done
+(cd "$out" && sha256sum ./*.bit > SHA256SUMS)

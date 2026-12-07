@@ -20,7 +20,7 @@ families** and all four listed encode families.
 | Direction and family | Build exposure | Representative board evidence and scope |
 |---|---|---|
 | AVC decode | Default | Constrained Baseline, Main and High through 4K. MBAFF, PAFF and MVC have separate tests within their narrower limits. |
-| HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 at 8, 10 and 12 bits | Main and Main10 match software through 8K. All three Main 4:4:4 depths match through 1080p at a 1088-line coded height. Main12 matches native software at the 1920×1088 coded-size limit, with cropped and uncropped output. |
+| HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 at 8, 10 and 12 bits | Main and Main10 match software through 8K. All three Main 4:4:4 depths match at 3840×2176 coded, including UHD crops. Main12 matches native software at the 1920×1088 coded-size limit, with cropped and uncropped output. |
 | JPEG decode | Default | NVJPG baseline and mixed-header MJPEG. Grayscale, 4:2:0, both 4:2:2 orientations and 4:4:4 match the software IDCT tolerance through 4096×4096. |
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
@@ -850,7 +850,7 @@ other advertised profiles.
 
 ## HEVC Main 4:4:4 12
 
-Generate the minimum and maximum fixtures with
+Generate the minimum and 1080p fixtures with
 `tools/generate-hevc-44412-fixtures`. Copy the archived
 `profile-fallback/fixtures/hevc-yuv444p12le.mkv` to Annex B with
 FFmpeg's `hevc_mp4toannexb` bitstream filter as
@@ -901,6 +901,18 @@ with all three media engines. Repeat for `--kind mp4
 --concurrent-progressive` and require overlapping hardware
 submissions, identical frame hashes, and unchanged initial AVC
 configuration.
+
+## HEVC 4:4:4 through 4K
+
+Generate the six 4K fixtures with `tools/generate-hevc-uhd-444-fixtures`.
+Run `tools/check-vaapi-hevc-sps-reference-sets --uhd444` and
+`tools/check-installed-va-driver` on the staged module. The
+guard verifies all 17 luma and chroma bindings at the coded
+extent. Require exact NVDEC output for eight I/P/B pictures
+in each combination of 8-, 10- and 12-bit depth and 2160- or
+2176-line visible height. Verify a 3840×2176 coded context
+limit for each 4:4:4 decode profile and a P412 VIC conversion
+of the cropped 4K fixture to 1080p P012.
 
 ## Encode inventory
 
