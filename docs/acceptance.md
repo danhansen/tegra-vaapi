@@ -344,6 +344,20 @@ expected post-submit records marked unavailable. Use the inherited
 `tools/block-tegra-submits.py` guard when generating fresh dry-run traces.
 Leave `TEGRA_DRM_VP9_SEGMENTS` unset for this fixed keyframe comparison.
 
+For same-process session retirement, build
+`tests/vaapi_session_churn.c` against FFmpeg 9.0.2 with
+libavformat, libavcodec, libavutil and VA-API. Use the
+12-picture AVC Baseline fixture and one retained VA display.
+Recreate both codec contexts and their frame pools for each
+round. Require native hardware decode frames, 12 matching
+encoded packets by SHA-256, and a stable open-FD count after
+warmup. Under `strace -f -s 128 -e trace=ioctl,write -e raw=ioctl`,
+run `tools/check-vaapi-session-retirement TRACE ROUNDS` to
+balance successful resource ioctls per session and across
+display teardown. A measured session ends after its idle
+interval. Net ioctl counts complement the separate kernel
+DMA-BUF inventory and do not establish backing identity.
+
 ## Decode inventory
 
 | Family | Coverage required |

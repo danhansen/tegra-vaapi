@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Check balanced successful resource ioctls between live transcode session markers."""
+
+import argparse
+from collections import Counter
+from pathlib import Path
+import re
+
+
+IOCTL = re.compile(r"^(\d+)\s+ioctl\((?:0x[\da-f]+|\d+), (0x[\da-f]+), ", re.I)
+RESUMED = re.compile(r"^(\d+)\s+<\.\.\. ioctl resumed>")
+RESULT = re.compile(r"\s+= (0x[\da-f]+|-?\d+)(?:\s|$)", re.I)
+MARKER = re.compile(r'write\(2, "tegra-session-(begin|return|end) (\d+)\\n"')
+RESOURCES = (
+    ("NvMap", (0xC0084E00,), 0x4E04),
+    ("GEM", (0xC00C642E, 0xC0106440), 0x40086409),
+    ("mappings", (0xC0106452,), 0xC0086453),
+    ("channels", (0xC0186450,), 0xC0086451),
+    ("syncpoints", (0xC0086460,), 0xC0086461),
+)
+TRACKED = {request for _, opened, closed in RESOURCES for request in (*opened, closed)}
+
+
+def trace_sessions(path):
+    sessions = []
+    pending = {}
+    session = None
+    after_return = None
+    total = Counter()
+    with path.open() as trace:
+        for line in trace:
+            if marker := MARKER.search(line):
+                kind, number = marker[1], int(marker[2])
+                if kind != "return" and pending:
+                    raise ValueError(f"session {number}: in-flight resource ioctl at idle boundary")
+                if kind == "begin" and session is None and number == len(sessions):
+                    session = Counter()
+                elif kind == "return" and session is not None and after_return is None and number == len(sessions):
+                    after_return = Counter()
+                elif kind == "end" and session is not None and after_return is not None and number == len(sessions):
+                    sessions.append((session, after_return))
+                    session = after_return = None
+                else:
+                    raise ValueError(f"unexpected session marker: {kind} {number}")
+                continue
+            if call := IOCTL.match(line):
+                thread, request = int(call[1]), int(call[2], 16)
+                if request not in TRACKED:
+                    continue
+                if line.rstrip().endswith("<unfinished ...>"):
+                    if thread in pending:
+                        raise ValueError(f"thread {thread}: overlapping resource ioctls")
+                    pending[thread] = request
+                    continue
+            elif (call := RESUMED.match(line)) and int(call[1]) in pending:
+                request = pending.pop(int(call[1]))
+            else:
+                continue
+            result = RESULT.search(line)
+            if not result:
+                raise ValueError(f"unrecognized resource ioctl result: {line.strip()}")
+            if int(result[1], 0) == 0:
+                total[request] += 1
+                if session is not None:
+                    session[request] += 1
+                if after_return is not None:
+                    after_return[request] += 1
+    if session is not None or pending:
+        raise ValueError("trace ended before sessions or resource ioctls closed")
+    return sessions, total
+
+
+def verify(label, counts):
+    values = []
+    for name, opened, closed in RESOURCES:
+        acquired, released = sum(counts[op] for op in opened), counts[closed]
+        if acquired != released or not acquired:
+            raise ValueError(f"{label}: {name} acquired {acquired}, released {released}")
+        values.append(f"{name} {acquired}/{released}")
+    print(f"{label} " + ", ".join(values))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path)
+    parser.add_argument("rounds", type=int, help="number of measured rounds after warmup")
+    args = parser.parse_args()
+    try:
+        sessions, total = trace_sessions(args.trace)
+        if args.rounds < 1 or len(sessions) != args.rounds + 1:
+            raise ValueError(f"expected warmup and {args.rounds} measured sessions")
+        for index, (counts, _) in enumerate(sessions[1:], start=1):
+            verify(f"session {index}", counts)
+        late_releases = sum(counts[closed] for _, counts in sessions[1:] for _, _, closed in RESOURCES)
+        print(f"release completions after API return in measured sessions: {late_releases}")
+        verify("process total", total)
+    except (OSError, ValueError) as error:
+        parser.exit(2, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

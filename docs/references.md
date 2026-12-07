@@ -6475,3 +6475,32 @@ and fixture overhead. The experiment leaves the VA worker's
 default scheduling unchanged. It does not qualify frame
 pipelining, sustained multi-stream throughput or delayed
 resource retirement after errors.
+
+### Repeated VA decode and encode teardown in one process
+
+`vaapi-session-churn-20261207/idle/` records one warmup and
+12 measured rounds on the staged `3152315` module. One
+libavutil VA device stays live throughout. Each round
+creates both codec contexts and their VA pools, sends a
+12-picture AVC Baseline fixture from hardware decode
+directly to the VA encoder, flushes both codecs, and releases
+their contexts. The 12 encoded packets had the same digest
+every round. The open-FD sample count stayed at nine,
+including the descriptor for enumeration.
+
+Each measured round balanced 54 NvMap allocations and
+frees, 54 GEM handle acquisitions and closes, 142 channel
+maps and unmaps, two engine channels, and two syncpoints.
+The complete process trace, including VA display shutdown,
+balanced 704 NvMap handles, 704 GEM handles, 1,848 channel
+mappings, 30 channels, and 27 syncpoints. No media fault
+was logged. An offline checker control that removed one
+successful unmap reported the expected imbalance.
+
+An earlier trace recorded a channel and syncpoint release
+after the API-return marker. The final test leaves a 100 ms
+idle interval before its boundary marker and accounts for
+any completions in that interval. Its net ioctl counts
+qualify ordinary fixed-workload teardown in a live process.
+Backing-object identity and cleanup after unresolved work
+require separate evidence.
