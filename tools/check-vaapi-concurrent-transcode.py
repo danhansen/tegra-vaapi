@@ -28,11 +28,11 @@ def memory():
 
 
 def read_kernel(cursor):
-    return subprocess.check_output(["journalctl", "-k", "-b", "--no-pager", "--after-cursor", cursor], text=True)
+    return subprocess.check_output(["journalctl", "-k", "-b", "--no-pager", "--after-cursor", cursor], text=True, timeout=5)
 
 
 def cursor():
-    log = subprocess.check_output(["journalctl", "-k", "-b", "-n1", "--show-cursor", "--no-pager"], text=True)
+    log = subprocess.check_output(["journalctl", "-k", "-b", "-n1", "--show-cursor", "--no-pager"], text=True, timeout=5)
     return next(line.removeprefix("-- cursor: ") for line in log.splitlines() if line.startswith("-- cursor: "))
 
 

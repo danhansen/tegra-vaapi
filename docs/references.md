@@ -6173,3 +6173,22 @@ a median 45.4 fps for padded-only and 226.7 fps for padded
 plus cacheable upload. Both use the same 854×478 synthetic
 P010 input and stock Main10 CQP I/P path. The test includes
 process startup and audio-free encode to the null muxer.
+
+### Concurrent cropped P010 scaling and Main10 encoding
+
+`cropped-p010-concurrency-final-20261207/` uses the combined
+packed CQP driver from `63bb230`. Separate FFmpeg processes
+encode 854×478 Main10 and scale 854×478 P010 to 320×180 P010.
+The standalone controls, traced pair and six further pairs
+all produce matching decoded frame hashes and timestamps at
+24 Hz. The paired runs account for 336 matching pictures per
+worker. The gate checks the actual Main10 profile and ten-bit
+pixel format, plus the expected byte size of each output frame.
+
+In the traced pair, 24 encode-worker NVENC and 48 scale-worker
+VIC submissions fall within a 218 ms common interval.
+The repeated runs confirm overlapping process lifetimes.
+No media faults are logged. The lowest sampled free CMA is
+11,944 KiB and available memory stays above 4,164,404 KiB.
+This is a bounded concurrent playback and encoding check.
+Kernel-backed DMA-BUF retirement remains a separate gate.

@@ -1578,6 +1578,13 @@ For each encode test use a software decoder to confirm independent playback, fra
   fragment, its picture count, and full-progressive completion.
   Keep the selected decoder, filter, and encoder arguments for
   every timed client. Note protocol order and shared file caches.
+- Use `tools/check-vaapi-cropped-p010-concurrency.py` with the
+  packed Main10 CQP build. Compare cropped P010 scaling and
+  Main10 output against standalone controls. Require matching
+  decoded hashes, dimensions, bit depth and timestamps. In a
+  traced pair, check that non-fence NVENC and VIC submissions
+  from the respective workers interleave. Repeat without trace
+  and inspect each run's kernel log.
 - Use `tools/check-vaapi-concurrent-transcode.py` for two distinct
   336-frame 720p AVC clips. Compare isolated and concurrent 480p
   H.264 Main CBR outputs at the same target bitrate. Confirm exact
