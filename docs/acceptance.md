@@ -57,9 +57,10 @@ limit cases and the integrated, concurrency and failure tests.
 The installed 3a2b0e4 Runtime stages have fresh hardware
 qualification. Matched WAIT_SYNCPT and synchronous sweeps
 cover mixed readers, one to eight streams and CPU contention.
-The remaining board checks include retirement while DMA is
-unresolved, independent progress while a GPU dependency stays
-pending, and the isolated incident comparisons listed below. The normal-exit DMA-BUF inventory,
+The gated VIC probe also measures progress with a dependency
+held pending. The remaining board checks include physical
+buffer retirement while DMA is unresolved and the isolated
+incident comparisons listed below. The normal-exit DMA-BUF inventory,
 synthetic allocation failure, and completed-fence error tests
 cover distinct conditions. Dependent-view MV-HEVC coverage
 still depends on a verified firmware interface.
@@ -112,6 +113,18 @@ references. Trace the command list separately, as its
 overhead can hide the pending observation. This probe
 establishes enqueue behavior. Verify ordering with dependent
 pixels in a separate shared-buffer gate.
+
+For scheduling with a deliberately pending dependency, use
+`tegra-vic-probe DRM_NODE --syncpoint-independent`. Verify
+the CPU release on an unused private syncpoint before queuing
+work. Require the real producer threshold on the dependent
+VIC job and report independent submission and completion
+separately. The guardian releases on request or at its
+150 ms deadline. Check exact output after both VIC fences
+retire. Repeat with `tegra-vic-probe --syncpoint-independent-jpeg
+DRM_NODE INPUT.jpg REFERENCE.yuv` to check independent progress
+on NVJPG. Require an NVJPG completion and a subsequent
+zero-timeout poll showing the dependency still pending.
 
 For the shared-buffer gate, run
 `timeout -k 2 20 tegra-vic-probe DRM_RENDER_NODE --syncpoint-copy`.

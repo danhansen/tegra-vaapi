@@ -7026,3 +7026,31 @@ reader demonstrates independent delivery under backpressure.
 Progress with a deliberately pending GPU dependency and
 kernel-backed retention during unresolved DMA remain
 separate checks.
+
+### Independent engine progress with a pending VIC wait
+
+`vic-pending-independent-20261207/` records a private
+CPU-releasable Host1x syncpoint on the Xavier kernel.
+The probe first observes a private threshold change from
+pending to signaled. A separate guardian then owns the
+release of the next threshold, opening the test gate on
+request or at its configured 150 ms deadline. The VIC
+producer waits on the gate and the dependent VIC job uses
+the threshold returned by the accepted producer submit.
+The raw ioctl and observer traces match both waits and
+both CPU increments.
+
+In three untraced repeats, an independent third VIC
+channel accepts its fill while the gate remains pending.
+The fill completion is observed after the guardian releases
+the gate at its deadline. The observed times for that
+independent fill are approximately 150–165 ms. All three
+VIC outputs match their solid-color references.
+
+In three other repeats, NVJPG submits and completes an
+independent JPEG decode while the same VIC dependency stays
+pending. The decode takes approximately 4–8 ms without
+tracing. The guardian releases explicitly afterward, and
+both VIC fills and the decoded JPEG match their references.
+The separate traced runs preserve the same ordering. The
+kernel journal contains no media-engine faults.

@@ -1,4 +1,5 @@
 #include "vic.hpp"
+#include "nvjpg_decode.hpp"
 
 #include <algorithm>
 #include <array>
@@ -21,6 +22,7 @@
 #include <string_view>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <system_error>
 #include <utility>
@@ -334,6 +336,253 @@ void check_syncpoint_wait(const char *node)
     }
     throw std::runtime_error("producer finished before every post-submit syncpoint poll");
 }
+#if defined(DRM_IOCTL_TEGRA_SYNCPT_READ) && defined(DRM_IOCTL_TEGRA_SYNCPT_INCR)
+class GateRelease {
+public:
+    GateRelease(int render, std::uint32_t id)
+    {
+        int descriptors[2];
+        check_ioctl(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, descriptors),
+                    "create VIC gate release socket");
+        File peer{descriptors[0]};
+        control_.fd = descriptors[1];
+        child_ = fork();
+        check_ioctl(child_, "fork VIC gate guardian");
+        if (child_ == 0) {
+            close(control_.fd);
+            run_guardian(peer.fd, render, id);
+        }
+        peer.reset();
+        pollfd ready{control_.fd, POLLIN, 0};
+        char ack = 0;
+        if (poll(&ready, 1, 1000) != 1 || recv(control_.fd, &ack, 1, 0) != 1 || ack != armed_byte) {
+            reap();
+            throw std::runtime_error("VIC gate guardian did not arm");
+        }
+    }
+
+    GateRelease(const GateRelease &) = delete;
+    GateRelease &operator=(const GateRelease &) = delete;
+
+    ~GateRelease()
+    {
+        if (child_ > 0)
+            reap();
+    }
+
+    bool release()
+    {
+        const int status = reap();
+        if (!WIFEXITED(status) || (WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != 2))
+            throw std::runtime_error("VIC gate guardian could not release the syncpoint");
+        return WEXITSTATUS(status) == 2;
+    }
+
+private:
+    static constexpr char armed_byte = 1;
+
+    [[noreturn]] static void run_guardian(int control, int render, std::uint32_t id)
+    {
+        // Be ready before the parent submits. A separate session keeps a
+        // terminal interrupt in the parent from stranding the private wait.
+        timespec at{};
+        const char armed = armed_byte;
+        bool expired = false;
+        if (setsid() >= 0 && clock_gettime(CLOCK_MONOTONIC, &at) == 0 &&
+            send(control, &armed, 1, MSG_NOSIGNAL) == 1) {
+            constexpr std::int64_t ns_per_second = 1000000000;
+            const auto deadline = at.tv_sec * ns_per_second + at.tv_nsec + 150000000;
+            pollfd descriptor{control, POLLIN, 0};
+            for (;;) {
+                if (clock_gettime(CLOCK_MONOTONIC, &at) < 0)
+                    break;
+                const auto remaining = deadline - (at.tv_sec * ns_per_second + at.tv_nsec);
+                if (remaining <= 0) {
+                    expired = true;
+                    break;
+                }
+                const int ready = poll(&descriptor, 1, static_cast<int>((remaining + 999999) / 1000000));
+                if (ready < 0 && errno == EINTR)
+                    continue;
+                expired = ready == 0;
+                break;
+            }
+        }
+        drm_tegra_syncpt_incr increment{id, 0};
+        long result;
+        do {
+            result = syscall(SYS_ioctl, render, DRM_IOCTL_TEGRA_SYNCPT_INCR, &increment);
+        } while (result < 0 && errno == EINTR);
+        _exit(result < 0 ? 1 : expired ? 2 : 0);
+    }
+
+    int reap()
+    {
+        control_.reset();
+        int status = -1;
+        while (waitpid(child_, &status, 0) < 0 && errno == EINTR) {}
+        child_ = -1;
+        return status;
+    }
+
+    File control_{-1};
+    pid_t child_ = -1;
+};
+
+std::vector<std::byte> read_probe_bytes(const char *path)
+{
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto size = file.tellg();
+    if (!file || size <= 0 || size > (1 << 20))
+        throw std::runtime_error(std::string("invalid VIC probe fixture: ") + path);
+    std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+    if (!file.seekg(0).read(reinterpret_cast<char *>(bytes.data()), size))
+        throw std::runtime_error(std::string("could not read VIC probe fixture: ") + path);
+    return bytes;
+}
+
+void check_jpeg_probe(const tegra::NvjpgDecoded &decoded, const std::vector<std::byte> &reference)
+{
+    const auto &layout = decoded.layout;
+    if (reference.size() != layout.width * layout.height + 2 * layout.chroma_width * layout.chroma_height)
+        throw std::runtime_error("invalid independent NVJPG reference size");
+    auto expected = reference.begin();
+    const auto compare = [&](const std::shared_ptr<tegra::GemBuffer> &plane,
+                             unsigned width, unsigned height, unsigned pitch) {
+        if (!width)
+            return;
+        auto pixels = plane->map_cpu(tegra::GemBuffer::CpuAccess::read);
+        for (unsigned y = 0; y < height; ++y) {
+            const auto row = pixels.data() + y * pitch;
+            if (!std::equal(row, row + width, expected))
+                throw std::runtime_error("independent NVJPG output pixel mismatch");
+            expected += width;
+        }
+        pixels.finish();
+    };
+    compare(decoded.y, layout.width, layout.height, layout.y_pitch);
+    compare(decoded.u, layout.chroma_width, layout.chroma_height, layout.uv_pitch);
+    compare(decoded.v, layout.chroma_width, layout.chroma_height, layout.uv_pitch);
+}
+
+void check_syncpoint_independent(const char *node, const char *jpeg, const char *reference_path)
+{
+    using namespace std::chrono_literals;
+    const File render{open(node, O_RDWR | O_CLOEXEC)};
+    check_ioctl(render.fd, "open render node for independent VIC test");
+    const auto system = tegra::system_ioctl(render.fd);
+    tegra::Syncpoint gate(system);
+    drm_tegra_syncpt_read current{gate.id(), 0};
+    check_ioctl(system(DRM_IOCTL_TEGRA_SYNCPT_READ, &current), "read private VIC gate syncpoint");
+    drm_tegra_submit_syncpt gate_wait{};
+    gate_wait.id = gate.id();
+    gate_wait.value = current.value + 1U;
+    if (!syncpoint_pending(system, gate_wait))
+        throw std::runtime_error("private VIC gate did not start pending");
+    drm_tegra_syncpt_incr increment{gate.id(), 0};
+    check_ioctl(system(DRM_IOCTL_TEGRA_SYNCPT_INCR, &increment), "test CPU release of private VIC gate");
+    if (syncpoint_pending(system, gate_wait))
+        throw std::runtime_error("CPU increment did not release the private VIC gate");
+    ++gate_wait.value;
+    if (!syncpoint_pending(system, gate_wait))
+        throw std::runtime_error("private VIC gate cannot hold the next threshold");
+
+    std::promise<drm_tegra_submit_syncpt> producer_submission, consumer_submission;
+    auto producer = producer_submission.get_future();
+    auto consumer = consumer_submission.get_future();
+    auto producer_device = std::make_shared<tegra::DrmDevice>(render.fd, [&](unsigned long request, void *data) {
+        if (request != DRM_IOCTL_TEGRA_CHANNEL_SUBMIT)
+            return system(request, data);
+        auto &submission = *static_cast<drm_tegra_channel_submit *>(data);
+        const int result = submit_with_syncpoint_wait(system, submission, gate_wait);
+        if (result == 0)
+            producer_submission.set_value(submission.syncpt);
+        return result;
+    });
+    auto consumer_device = std::make_shared<tegra::DrmDevice>(render.fd, [&](unsigned long request, void *data) {
+        if (request != DRM_IOCTL_TEGRA_CHANNEL_SUBMIT)
+            return system(request, data);
+        if (producer.wait_for(2s) != std::future_status::ready)
+            throw std::runtime_error("gated producer did not submit");
+        auto &submission = *static_cast<drm_tegra_channel_submit *>(data);
+        const int result = submit_with_syncpoint_wait(system, submission, producer.get());
+        if (result == 0)
+            consumer_submission.set_value(submission.syncpt);
+        return result;
+    });
+    bool independent_submit_while_pending = false;
+    std::exception_ptr observation_error;
+    auto independent_device = std::make_shared<tegra::DrmDevice>(render.fd, [&](unsigned long request, void *data) {
+        const int result = system(request, data);
+        if (request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT && result == 0) {
+            try {
+                independent_submit_while_pending = syncpoint_pending(system, gate_wait);
+            } catch (...) {
+                observation_error = std::current_exception();
+            }
+        }
+        return result;
+    });
+
+    constexpr tegra::ArgbLayout layout{64, 32, 256};
+    constexpr tegra::VicRect rect{0, 0, 63, 31};
+    auto red = std::make_shared<tegra::GemBuffer>(producer_device, layout.size());
+    auto green = std::make_shared<tegra::GemBuffer>(consumer_device, layout.size());
+    tegra::Vic42 first(producer_device), second(consumer_device);
+    std::optional<tegra::Vic42> independent;
+    std::shared_ptr<tegra::GemBuffer> blue;
+    std::vector<std::byte> jpeg_packet, reference;
+    std::optional<tegra::JpegDecodeImage> jpeg_image;
+    std::optional<tegra::NvjpgDecoded> jpeg_decoded;
+    if (jpeg) {
+        jpeg_packet = read_probe_bytes(jpeg);
+        jpeg_image = tegra::parse_baseline_jpeg(jpeg_packet);
+        reference = read_probe_bytes(reference_path);
+    } else {
+        independent.emplace(independent_device);
+        blue = std::make_shared<tegra::GemBuffer>(independent_device, layout.size());
+    }
+    // On error, the guardian releases before the futures join their workers.
+    std::future<void> first_done, second_done;
+    GateRelease guardian(render.fd, gate.id());
+    first_done = std::async(std::launch::async, [&] { first.fill(red, layout, rect, 0xffff0000); });
+    second_done = std::async(std::launch::async, [&] { second.fill(green, layout, rect, 0xff00ff00); });
+    if (consumer.wait_for(2s) != std::future_status::ready)
+        throw std::runtime_error("dependent VIC job did not submit");
+    const auto dependent = consumer.get();
+    if (!syncpoint_pending(system, gate_wait) || !syncpoint_pending(system, dependent))
+        throw std::runtime_error("gate released before the dependent VIC job could be observed pending");
+
+    const auto independent_begin = std::chrono::steady_clock::now();
+    if (jpeg_image)
+        jpeg_decoded = tegra::NvjpgDecoder(independent_device).decode(jpeg_packet, *jpeg_image);
+    else
+        independent->fill(blue, layout, rect, 0xff0000ff);
+    const auto elapsed = std::chrono::steady_clock::now() - independent_begin;
+    const bool independent_done_while_pending =
+        syncpoint_pending(system, gate_wait) && syncpoint_pending(system, dependent);
+    const bool expired = guardian.release();
+    first_done.get();
+    second_done.get();
+    if (observation_error)
+        std::rethrow_exception(observation_error);
+    if (syncpoint_pending(system, gate_wait) || syncpoint_pending(system, dependent))
+        throw std::runtime_error("VIC gates did not retire");
+    check_solid_argb(red, layout, {std::byte{0}, std::byte{0}, std::byte{0xff}, std::byte{0xff}});
+    check_solid_argb(green, layout, {std::byte{0}, std::byte{0xff}, std::byte{0}, std::byte{0xff}});
+    if (jpeg_decoded)
+        check_jpeg_probe(*jpeg_decoded, reference);
+    else
+        check_solid_argb(blue, layout, {std::byte{0xff}, std::byte{0}, std::byte{0}, std::byte{0xff}});
+    std::printf("Independent %s submit while gate pending: %s; completion while pending: %s; "
+                "elapsed %.3f ms; gate release: %s. All three outputs matched.\n",
+                jpeg ? "NVJPG" : "VIC", independent_submit_while_pending ? "yes" : "no",
+                independent_done_while_pending ? "yes" : "no",
+                std::chrono::duration<double, std::milli>(elapsed).count(),
+                expired ? "deadline" : "explicit");
+}
+#endif
+
 // Each process has its own DRM file and GEM registry. The producer grants
 // access to one owned DMA-BUF and sends the threshold of its accepted job.
 constexpr tegra::Nv12Layout syncpoint_copy_layout{1920, 1080, 2048};
@@ -791,9 +1040,12 @@ int main(int argc, char **argv)
     const bool sync_file = pending || last == "--sync-file";
     const bool syncpoint = last == "--syncpoint-wait";
     const bool syncpoint_copy = last == "--syncpoint-copy";
-    const bool has_mode = sync_file || syncpoint || syncpoint_copy;
-    if (argc > (has_mode ? 3 : 2)) {
-        std::fprintf(stderr, "usage: %s [DRM_NODE] [--sync-file|--pending-sync-file|--syncpoint-wait|--syncpoint-copy]\n", argv[0]);
+    const bool independent = last == "--syncpoint-independent";
+    const bool independent_jpeg = argc > 1 && std::string_view(argv[1]) == "--syncpoint-independent-jpeg";
+    const bool has_mode = sync_file || syncpoint || syncpoint_copy || independent;
+    if (independent_jpeg ? argc != 5 : argc > (has_mode ? 3 : 2)) {
+        std::fprintf(stderr, "usage: %s [DRM_NODE] [--sync-file|--pending-sync-file|--syncpoint-wait|--syncpoint-copy|--syncpoint-independent]\n"
+                             "       %s --syncpoint-independent-jpeg DRM_NODE INPUT.jpg REFERENCE.yuv\n", argv[0], argv[0]);
         return 2;
     }
     std::ifstream soc_id("/sys/devices/soc0/soc_id");
@@ -808,6 +1060,16 @@ int main(int argc, char **argv)
         if (sync_file) {
             check_sync_file(node, pending);
             return 0;
+        }
+        if (independent || independent_jpeg) {
+#if defined(DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT) && defined(DRM_IOCTL_TEGRA_SYNCPT_READ) && defined(DRM_IOCTL_TEGRA_SYNCPT_INCR)
+            check_syncpoint_independent(independent_jpeg ? argv[2] : node,
+                                        independent_jpeg ? argv[3] : nullptr,
+                                        independent_jpeg ? argv[4] : nullptr);
+            return 0;
+#else
+            throw std::runtime_error("VIC independent probe requires absolute waits and CPU syncpoint increments");
+#endif
         }
         if (syncpoint_copy) {
             check_syncpoint_copy(node);
