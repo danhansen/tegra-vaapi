@@ -1433,6 +1433,12 @@ For each encode test use a software decoder to confirm independent playback, fra
   per worker. Repeat on the 8K Main10 fixture with Go-VOD applying its
   progressive fragment bound directly. Record first-media times and
   host memory and swap samples during the requests.
+  Use `tools/measure-vaapi-transcode-memory` with the same input and
+  VA module to compare automatic and single-threaded input decode.
+  Require identical encoded packet digests and timestamps. Record
+  per-process anonymous RSS and deduplicate DMA-BUFs by inode when
+  summing the NvMap backing sizes. Repeat the dual 8K gate to verify
+  the application's input-thread policy and overall host memory.
 - Verify every required combination with tool output and a results manifest. Any uncovered cases remain in the matrix until exercised or classified with evidence.
 
 Classify each unavailable case by the lowest proven limiting layer. Distinguish silicon or firmware limitations, kernel exposure, VA-API representation, FFmpeg negotiation, incomplete driver translation and missing fixtures. A row that is absent from the driver's advertised capabilities proves only what this driver exposes.

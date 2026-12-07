@@ -4550,3 +4550,37 @@ The same binary passes the 720p-source regression. All five
 480p HLS seeks return 48 frames each with stereo AAC. Progressive
 MP4 returns all 336 frames with first media at 1.152 s. The worker
 arguments confirm the cap is applied to progressive MP4.
+
+### FFmpeg working set for an 8K transcode
+
+`va-working-set-8k-20261207/measure/` compares the same 336-frame
+8K Main10 to 480p AVC transcode with automatic versus one input
+decoder thread. The samples read anonymous RSS from the FFmpeg
+process and deduplicate its NvMap DMA-BUFs by inode. The two
+columns are reported separately.
+
+| Input decode | Peak live NvMap backing | Peak anonymous RSS | Full-size surfaces at the NvMap peak |
+| --- | ---: | ---: | ---: |
+| Automatic threads | 1,329.3 MiB | 515.3 MiB | 12 |
+| One thread | 851.1 MiB | 148.6 MiB | 7 |
+
+The difference in NvMap is five 100,270,080-byte surfaces. The
+filter and motion workspaces are the same size in both results.
+All 336 encoded packet hashes and timestamps match.
+
+Go-VOD commit `c31ecbd` on
+`danhansen/progressive-fragment-duration` sets the input decoder
+thread count to one for VA-API sources with an axis above 4096
+pixels. Both cold 8K workers apply the limit before the input
+argument. All Go package tests pass. The board run produces
+the same decoded frames and timestamps as the preceding dual
+test, with first media at 4.899 s and 4.879 s. Hardware work
+overlaps for 23.57 s across both complete 336-frame renditions
+and stereo AAC tracks.
+
+Minimum available host memory is 1,907 MiB and gross swap-outs
+are 15.9 MiB for this run. The preceding run with automatic
+decode threads reached 1,046 MiB and recorded 349 MiB of gross
+swap-outs. These device-wide measurements include concurrent
+services and different starting memory states. The per-process
+measurement isolates the reduced video and anonymous working sets.
