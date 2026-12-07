@@ -4885,3 +4885,21 @@ still needs kernel accounting. The installed NvMap source
 derives the IOVMM heap's free-space query from the global
 available-memory estimate and free CMA pages, so the query
 cannot identify retained objects.
+
+### Allocator failure and fallback cleanup
+
+`gem-allocation-regression-20261207/` records the host tests
+for the production allocation sequence using memory-backed fake
+descriptors. Each failed NvMap stage reaches native GEM after
+closing its allocator and any exported descriptor. Any imported
+GEM handle closes before fallback if the DMA-BUF mmap fails.
+The successful allocation paths also balance handle acquisitions
+and closes. The cacheable readback allocation retries with
+write-combined backing after an injected failure.
+
+Three separate native GEM failures cover creation, mmap offset
+lookup, and mmap itself. ENOSPC, EIO, and EINVAL reach the caller,
+respectively. Both mmap failures release the already created GEM
+handle. The regression uses fake transport and does not query or
+submit to an engine. All 23 host tests and 100 additional worker
+repetitions pass under ASan/UBSan and separately under TSan.
