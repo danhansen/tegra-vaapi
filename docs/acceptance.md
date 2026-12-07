@@ -1755,8 +1755,12 @@ For live packed CQP qualification, build with
 `-DTEGRA_EXPERIMENTAL_HEVC_PACKED_CQP=ON`. Exercise stock FFmpeg
 Main and Main10 with I/P GOPs under the submit guard first. Require
 the client parameter buffers to reach the submit boundary and
-zero accepted submits. For hardware qualification use an isolated
-board. Verify Matroska CodecPrivate against every in-band IDR
+zero accepted submits. The fake DRM worker also queues valid
+Main and Main10 IDR and P pictures with captured native VCL payloads.
+Check missing headers, mismatched depth and visible size, mid-GOP
+replacement rejection, and distinct header snapshots surviving
+context teardown before the queued work runs.
+For hardware qualification use an isolated board. Verify Matroska CodecPrivate against every in-band IDR
 using `tools/check-hevc-mp4-config.py --matroska-ffprobe FFPROBE
 --frames COUNT MEDIA [ANNEX_B_REFERENCE]`. Pass the independently
 captured client parameter sets when available. Check effective QP,

@@ -1,4 +1,5 @@
 #include "fake_nvdec.hpp"
+#include "hevc_cqp_fixtures.hpp"
 #include "va_state.hpp"
 #include "vp9_header.hpp"
 
@@ -362,6 +363,138 @@ void check_hevc_main10_staging(unsigned visible_height)
     CHECK(fake.empty());
 }
 
+void check_hevc_packed_cqp(bool high_depth)
+{
+    using namespace tegra::test::hevc_cqp;
+    const auto headers = high_depth ? bytes(main10) : bytes(main_headers);
+    const auto wrong_depth = high_depth ? bytes(main_headers) : bytes(main10);
+    auto changed_headers = headers;
+    changed_headers.insert(changed_headers.begin(), std::byte{0});
+    auto idr = high_depth ? bytes(main10_idr) : bytes(main_idr);
+    auto predicted = high_depth ? bytes(main10_p) : bytes(main_p);
+    FakeDrm fake;
+    fake.set_hevc_slices(idr, predicted);
+
+    // The captured native PPS is based at QP26. Stock FFmpeg uses QP24,
+    // 12-bit POC, and the same POC -1 reference written inline.
+    idr.at(7) = std::byte{0xe0};
+    predicted.at(7) = std::byte{0x00};
+    predicted.at(8) = std::byte{0x97};
+    predicted.at(9) = std::byte{0xde};
+
+    {
+        Display display(fake.device());
+        constexpr unsigned coded_width = 864, coded_height = 480;
+        const unsigned pitch = high_depth ? 1792 : 1024;
+        const auto source = target(display), first = target(display), next = target(display), refresh = target(display);
+        for (const auto &surface : {source.surface, first.surface, next.surface, refresh.surface}) {
+            surface->format = high_depth ? Pixel420::p010 : Pixel420::nv12;
+            surface->layout = {coded_width, coded_height, pitch};
+        }
+        source.surface->layout.width = 854;
+        source.surface->backing = display.allocate(source.surface->layout);
+        auto context = std::make_shared<Picture>();
+        context->profile = high_depth ? VAProfileHEVCMain10 : VAProfileHEVCMain;
+        context->encode = std::make_shared<EncodeSession>(coded_width, coded_height);
+        context->packed_headers = VA_ENC_PACKED_HEADER_SEQUENCE;
+        context->destination = source.surface;
+
+        const auto submit = [&](const Target &destination, unsigned poc,
+                                const std::vector<std::byte> *sequence_headers, VAStatus expected) {
+            auto coded = std::make_shared<Buffer>();
+            coded->type = VAEncCodedBufferType;
+            coded->owner = context;
+            coded->bytes.resize(1024);
+            auto &input = context->hevc_encode.emplace();
+            if (!poc) {
+                auto &seq = input.sequence.emplace();
+                seq.general_profile_idc = high_depth ? 2 : 1;
+                seq.general_level_idc = 90;
+                seq.pic_width_in_luma_samples = coded_width;
+                seq.pic_height_in_luma_samples = coded_height;
+                seq.intra_period = seq.intra_idr_period = 4;
+                seq.ip_period = 1;
+                seq.seq_fields.bits.chroma_format_idc = 1;
+                seq.seq_fields.bits.bit_depth_luma_minus8 = seq.seq_fields.bits.bit_depth_chroma_minus8 = high_depth ? 2 : 0;
+                seq.seq_fields.bits.amp_enabled_flag = seq.seq_fields.bits.sample_adaptive_offset_enabled_flag = 1;
+                seq.log2_min_luma_coding_block_size_minus3 = 1;
+                seq.log2_diff_max_min_luma_coding_block_size = 1;
+                seq.log2_diff_max_min_transform_block_size = 3;
+                seq.max_transform_hierarchy_depth_intra = seq.max_transform_hierarchy_depth_inter = 3;
+            }
+            if (sequence_headers) {
+                VAEncPackedHeaderParameterBuffer params{};
+                params.type = VAEncPackedHeaderSequence;
+                params.bit_length = sequence_headers->size() * 8;
+                params.has_emulation_bytes = 1;
+                std::vector<std::byte> record(sizeof(params));
+                std::memcpy(record.data(), &params, record.size());
+                CHECK(input.append(VAEncPackedHeaderParameterBufferType, record.size(), record,
+                                   context->packed_headers) == VA_STATUS_SUCCESS);
+                CHECK(input.append(VAEncPackedHeaderDataBufferType, sequence_headers->size(), *sequence_headers,
+                                   context->packed_headers) == VA_STATUS_SUCCESS);
+            }
+
+            auto &pic = input.picture.emplace();
+            pic.decoded_curr_pic = {destination.id, static_cast<int>(poc), 0, {}};
+            pic.coded_buf = display.buffers.insert(coded);
+            pic.pic_init_qp = 24;
+            pic.nal_unit_type = poc ? 1 : 19;
+            pic.pic_fields.bits.coding_type = poc ? 2 : 1;
+            pic.pic_fields.bits.idr_pic_flag = !poc;
+            pic.pic_fields.bits.reference_pic_flag = pic.pic_fields.bits.transform_skip_enabled_flag = 1;
+            pic.pic_fields.bits.pps_loop_filter_across_slices_enabled_flag = 1;
+            auto &slice = input.slice.emplace();
+            slice.slice_type = poc ? 1 : 2;
+            slice.num_ctu_in_slice = coded_width / 32 * (coded_height / 32);
+            slice.slice_fields.bits.last_slice_of_pic_flag = 1;
+            slice.slice_fields.bits.slice_sao_luma_flag = slice.slice_fields.bits.slice_sao_chroma_flag = 1;
+            for (unsigned slot = 0; slot < 15; ++slot)
+                pic.reference_frames[slot].picture_id = slice.ref_pic_list0[slot].picture_id =
+                    slice.ref_pic_list1[slot].picture_id = VA_INVALID_SURFACE;
+            if (poc)
+                pic.reference_frames[0] = slice.ref_pic_list0[0] = {first.id, 0, 0, {}};
+
+            CHECK(display.enqueue_hevc_encode(*context) == expected);
+            context->hevc_encode.reset();
+            return coded;
+        };
+        const auto verify = [](const Buffer &coded, const std::vector<std::byte> &expected) {
+            const auto *data = static_cast<const std::byte *>(coded.segment.buf);
+            CHECK(coded.segment.size == expected.size());
+            CHECK(std::equal(expected.begin(), expected.end(), data));
+        };
+
+        std::unique_lock lock(display.mutex);
+        submit(first, 0, nullptr, VA_STATUS_ERROR_INVALID_PARAMETER);
+        submit(first, 0, &wrong_depth, VA_STATUS_ERROR_INVALID_PARAMETER);
+        source.surface->layout.width = 852;
+        submit(first, 0, &headers, VA_STATUS_ERROR_INVALID_PARAMETER);
+        source.surface->layout.width = 854;
+        CHECK(fake.submits == 0);
+
+        auto first_coded = submit(first, 0, &headers, VA_STATUS_SUCCESS);
+        submit(next, 1, &changed_headers, VA_STATUS_ERROR_INVALID_PARAMETER);
+        auto next_coded = submit(next, 1, nullptr, VA_STATUS_SUCCESS);
+        // Replace the context's cached headers before the worker can read
+        // either earlier picture. Each queued IDR owns its own snapshot.
+        auto refreshed_coded = submit(refresh, 0, &changed_headers, VA_STATUS_SUCCESS);
+        context.reset();
+        CHECK(display.wait_coded(*first_coded, lock, wait_ns) == VA_STATUS_SUCCESS);
+        CHECK(display.wait_coded(*next_coded, lock, wait_ns) == VA_STATUS_SUCCESS);
+        CHECK(display.wait_coded(*refreshed_coded, lock, wait_ns) == VA_STATUS_SUCCESS);
+
+        auto first_packet = headers;
+        first_packet.insert(first_packet.end(), idr.begin(), idr.end());
+        changed_headers.insert(changed_headers.end(), idr.begin(), idr.end());
+        verify(*first_coded, first_packet);
+        verify(*next_coded, predicted);
+        verify(*refreshed_coded, changed_headers);
+        CHECK(fake.submits == fake.vic_submits + 3);
+    }
+    CHECK(fake.empty());
+}
+
 #ifdef TEGRA_EXPERIMENTAL_HEVC_B
 void check_hevc_past_anchor_readback()
 {
@@ -681,6 +814,8 @@ int main()
     check_poisoned_readback();
     check_hevc_main10_staging(478);
     check_hevc_main10_staging(480);
+    check_hevc_packed_cqp(false);
+    check_hevc_packed_cqp(true);
 #ifdef TEGRA_EXPERIMENTAL_HEVC_B
     check_hevc_past_anchor_readback();
 #endif

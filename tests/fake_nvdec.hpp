@@ -38,6 +38,13 @@ public:
         });
     }
 
+    void set_hevc_slices(std::vector<std::byte> idr, std::vector<std::byte> predicted)
+    {
+        std::lock_guard lock(mutex_);
+        hevc_idr_ = std::move(idr);
+        hevc_predicted_ = std::move(predicted);
+    }
+
     struct Binding {
         std::uint32_t method, mapping, flags, shift, permissions;
         std::uint64_t offset;
@@ -352,16 +359,20 @@ private:
         CHECK(pread(fd_, &type, 1, checked_offset(setup, 0x1a8, 1)) == 1);
         CHECK(pread(fd_, &ctbs, sizeof(ctbs), checked_offset(setup, 0x17c, sizeof(ctbs))) == sizeof(ctbs));
         type &= 3;
-        const std::array<std::uint32_t, 16> report{
-            index, 2, 56, 0, 0x10000U | type, 25 << 16, 0, 0, 0, 0, ctbs
-        };
         const std::array<unsigned char, 7> payload{
             0, 0, 0, 1, static_cast<unsigned char>(type == 3 ? 38 : type == 1 ? 0 : 2), 1, 0x80
         };
+        const auto &captured = type == 3 ? hevc_idr_ : hevc_predicted_;
+        const bool use_capture = type != 1 && !captured.empty();
+        const void *data = use_capture ? static_cast<const void *>(captured.data()) : payload.data();
+        const auto bytes = use_capture ? captured.size() : payload.size();
+        const std::array<std::uint32_t, 16> report{
+            index, 2, static_cast<std::uint32_t>(bytes * 8), 0, 0x10000U | type, 25 << 16, 0, 0, 0, 0, ctbs
+        };
         const auto status = checked_offset(binding_locked(0x718), 0, sizeof(report));
-        const auto output = checked_offset(binding_locked(0x71c), 0, payload.size());
+        const auto output = checked_offset(binding_locked(0x71c), 0, bytes);
         CHECK(pwrite(fd_, report.data(), sizeof(report), status) == sizeof(report));
-        CHECK(pwrite(fd_, payload.data(), payload.size(), output) == sizeof(payload));
+        CHECK(pwrite(fd_, data, bytes, output) == static_cast<ssize_t>(bytes));
     }
 
     struct Submission {
@@ -392,6 +403,7 @@ private:
     std::map<std::uint32_t, Submission> syncpoints_;
     std::vector<std::uint32_t> submitted_words_;
     std::vector<Binding> submitted_bindings_;
+    std::vector<std::byte> hevc_idr_, hevc_predicted_;
 };
 
 class BitWriter {
