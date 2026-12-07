@@ -33,6 +33,7 @@ struct geometry {
     enum prefix_mode prefix;
     unsigned cu16, cu16_cqp, cqp_transition, intra_period;
     unsigned lossless, lossless_qp_offset;
+    unsigned vui_restriction;
 };
 
 static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VASurfaceID recon,
@@ -59,6 +60,13 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
         sequence.vui_fields.bits.aspect_ratio_info_present_flag = 1;
         sequence.vui_fields.bits.neutral_chroma_indication_flag = g.vui == vui_unspecified;
         sequence.aspect_ratio_idc = g.vui == vui_table ? 14 : 255;
+        if (g.vui_restriction) {
+            sequence.vui_fields.bits.bitstream_restriction_flag = 1;
+            sequence.vui_fields.bits.motion_vectors_over_pic_boundaries_flag = 1;
+            sequence.vui_fields.bits.restricted_ref_pic_lists_flag = 1;
+            sequence.vui_fields.bits.log2_max_mv_length_horizontal = g.vui_restriction == 1 ? 15 : 14;
+            sequence.vui_fields.bits.log2_max_mv_length_vertical = 15;
+        }
         if (g.vui != vui_table) {
             sequence.sar_width = g.vui == vui_bad_sar ? 65536 : g.vui == vui_unspecified ? 0 : 7;
             sequence.sar_height = 5;
@@ -366,7 +374,7 @@ int main(int argc, char **argv)
     const unsigned height = argc == 9 ? atoi(argv[8]) : argc == 8 ? atoi(argv[7]) : argc == 7 && !lossless ? atoi(argv[6]) : 240;
     CHECK(!cropped_target || height % 8);
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
-    const struct geometry g = {width, height, coded_width, coded_height, depth, full, vui_none, prefix_none, cu16, cu16_cqp, cqp_transition, frames, lossless, 0};
+    const struct geometry g = {width, height, coded_width, coded_height, depth, full, vui_none, prefix_none, cu16, cu16_cqp, cqp_transition, frames, lossless, 0, 0};
     const unsigned sample = depth == 10 ? 2 : 1;
     const unsigned rate = fractional ? (1001U << 16) | 30000U : 24U;
     const unsigned rt = full ? (depth == 10 ? VA_RT_FORMAT_YUV444_10 : VA_RT_FORMAT_YUV444)
@@ -454,6 +462,10 @@ int main(int argc, char **argv)
         invalid.vui = vui_bad_timing;
         CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, invalid, 120, 0, rate, update) ==
               VA_STATUS_ERROR_INVALID_PARAMETER);
+        invalid.vui = vui_extended;
+        invalid.vui_restriction = 2;
+        CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, invalid, 120, 0, rate, update) ==
+              VA_STATUS_ERROR_INVALID_PARAMETER);
     }
     if (packed) {
         struct geometry incomplete = g;
@@ -500,8 +512,13 @@ int main(int argc, char **argv)
         const VASurfaceID reference = poc ? recon[frame - 1] : VA_INVALID_SURFACE;
         if (vui) {
             active.vui = frame < 2 ? (vui_zero_sar ? vui_unspecified : vui_extended) : vui_table;
+            active.vui_restriction = frame < 2;
             if (frame == 1) {
                 struct geometry changed = active;
+                changed.vui_restriction = 0;
+                CHECK(submit(va, ctx, source, recon[frame], reference, coded[frame], poc,
+                             changed, 120, 0, rate, update) == VA_STATUS_ERROR_INVALID_PARAMETER);
+                CHECK(vaSyncBuffer(va, coded[frame], 0) == VA_STATUS_ERROR_INVALID_BUFFER);
                 changed.vui = vui_table;
                 CHECK(submit(va, ctx, source, recon[frame], reference, coded[frame], poc,
                              changed, 120, 0, rate, update) == VA_STATUS_ERROR_INVALID_PARAMETER);

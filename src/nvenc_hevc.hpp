@@ -73,13 +73,15 @@ struct NvencHevcVui {
     unsigned sar_width = 0, sar_height = 0;
     unsigned units_in_tick = 0, time_scale = 0;
     bool neutral_chroma = false;
+    bool bitstream_restriction = false;
 
     void validate() const;
     bool operator==(const NvencHevcVui &other) const
     {
         return aspect_idc == other.aspect_idc && sar_width == other.sar_width &&
                sar_height == other.sar_height && units_in_tick == other.units_in_tick &&
-               time_scale == other.time_scale && neutral_chroma == other.neutral_chroma;
+               time_scale == other.time_scale && neutral_chroma == other.neutral_chroma &&
+               bitstream_restriction == other.bitstream_restriction;
     }
 };
 

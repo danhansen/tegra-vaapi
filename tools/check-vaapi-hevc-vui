@@ -58,11 +58,15 @@ if [(nal[0] >> 1) & 63 for nal in units if ((nal[0] >> 1) & 63) < 40] != [32, 33
     raise SystemExit("expected two SPS changes on the two IDRs")
 seqs, _, slices = syntax["trace_sections"]((run / "headers.log").read_text())
 fields = ("aspect_ratio_idc", "sar_width", "sar_height", "neutral_chroma_indication_flag",
-          "vui_timing_info_present_flag", "vui_num_units_in_tick", "vui_time_scale")
+          "vui_timing_info_present_flag", "vui_num_units_in_tick", "vui_time_scale",
+          "bitstream_restriction_flag", "tiles_fixed_structure_flag",
+          "motion_vectors_over_pic_boundaries_flag", "restricted_ref_pic_lists_flag",
+          "min_spatial_segmentation_idc", "max_bytes_per_pic_denom", "max_bits_per_min_cu_denom",
+          "log2_max_mv_length_horizontal", "log2_max_mv_length_vertical")
 observed = list(dict.fromkeys(tuple(seq.get(field, (0, "", None))[2] for field in fields) for seq in seqs))
 zero_sar = mode == "main10-zero-sar"
-expected = [(255, 0 if zero_sar else 7, 5, int(zero_sar), 1, 2002, 60000),
-            (14, None, None, 0, 0, None, None)]
+expected = [(255, 0 if zero_sar else 7, 5, int(zero_sar), 1, 2002, 60000, 1, 0, 1, 1, 0, 0, 0, 15, 15),
+            (14, None, None, 0, 0, None, None, 0, None, None, None, None, None, None, None, None)]
 if observed != expected or [entry["slice_type"][2] for entry in slices] != [2, 1, 2, 1]:
     raise SystemExit(f"unexpected VUI or picture order: {observed}")
 jobs = runpy.run_path(tools / "summarize-hevc-nvenc.py")["read_capture"](run / "encode.drm")

@@ -209,9 +209,16 @@ std::optional<NvencHevcVui> hevc_encode_vui(const VAEncSequenceParameterBufferHE
     if (!seq.vui_parameters_present_flag)
         return std::nullopt;
     const auto &fields = seq.vui_fields.bits;
-    if (seq.vui_parameters_present_flag != 1 || fields.field_seq_flag || fields.bitstream_restriction_flag)
+    if (seq.vui_parameters_present_flag != 1 || fields.field_seq_flag)
         throw std::invalid_argument("unsupported HEVC VUI fields");
+    if (fields.bitstream_restriction_flag &&
+        (fields.tiles_fixed_structure_flag || !fields.motion_vectors_over_pic_boundaries_flag ||
+         !fields.restricted_ref_pic_lists_flag || seq.min_spatial_segmentation_idc ||
+         seq.max_bytes_per_pic_denom || seq.max_bits_per_min_cu_denom ||
+         fields.log2_max_mv_length_horizontal != 15 || fields.log2_max_mv_length_vertical != 15))
+        throw std::invalid_argument("unsupported HEVC VUI bitstream restrictions");
     NvencHevcVui vui{};
+    vui.bitstream_restriction = fields.bitstream_restriction_flag;
     vui.neutral_chroma = fields.neutral_chroma_indication_flag;
     if (fields.aspect_ratio_info_present_flag) {
         vui.aspect_idc = seq.aspect_ratio_idc;

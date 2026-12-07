@@ -247,7 +247,17 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
             sps.bits(vui->time_scale, 32);
             sps.bits(0, 2); // No POC timing relation or HRD.
         }
-        sps.bit(false); // No bitstream restriction.
+        sps.bit(vui->bitstream_restriction);
+        if (vui->bitstream_restriction) {
+            sps.bit(false); // No fixed tile structure.
+            sps.bit(true);  // Motion vectors may cross picture boundaries.
+            sps.bit(true);  // The single slice has consistent reference lists.
+            sps.ue(0);      // No minimum spatial segmentation.
+            sps.ue(0);      // No extra picture-size limit.
+            sps.ue(0);      // No extra coding-unit size limit.
+            sps.ue(15);     // Default horizontal and vertical motion vector limits.
+            sps.ue(15);
+        }
     }
     sps.bit(false); // No SPS extension.
     sps.finish(output, {0x42, 1});

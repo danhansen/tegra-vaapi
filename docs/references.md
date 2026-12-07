@@ -6802,3 +6802,33 @@ to the baseline response. This board run remains within the old
 wait budget, so it demonstrates compatible output and the unit
 test verifies delayed publication. The longer server deadline
 does not change the independent hls.js fragment deadline.
+
+### Stock Jellyfin codec replay and HEVC VUI
+
+`stock-codec-replay-20261207/` records the ordinary
+`jellyfin-ffmpeg8 8.1.3-1-trixie` build from the published ARM64
+Go-VOD image, with a fresh combined VP8 and VP9 RTC driver.
+The input and module hashes, individual commands, engine traces,
+and oracle comparisons are stored with the run.
+
+The AVC, HEVC Main12, fixed-resolution VP8 and VP9 samples
+match stock software pixels exactly. The MPEG-2, MPEG-4 Part 2,
+VC-1 and baseline JPEG samples match the archived qualified
+reference pixels. All eight cases have NVDEC or NVJPG job
+evidence. The AVC run outputs 12 pictures after 18 decode
+submissions because the input and decoder can read ahead.
+The short AVC High, VP9 CQP/CBR/VBR and MJPEG encodes each
+submit 12 hardware jobs and match the prior decoded frame
+digests.
+
+The older client supplies HEVC VUI restrictions that the
+original driver rejects before NVENC submission. The native
+SPS now preserves the one supported tuple from that client.
+The driver still rejects tighter motion-vector limits and
+non-IDR parameter changes. Main I/P, Main with B pictures,
+and Main10 with B pictures each produce 12 stock-client hardware
+encodes and independently decoded pictures. All three emitted SPS
+records preserve the requested aspect, timing and restriction
+values. The separate libva probe checks exact reconstructed
+pictures, including both accepted and rejected SPS changes.
+[H.265 VUI semantics](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.265-201304-S%21%21PDF-E&lang=e&type=items#page=308)
