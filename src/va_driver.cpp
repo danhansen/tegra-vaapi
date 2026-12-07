@@ -1091,9 +1091,12 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
         if (!picture)
             return VA_STATUS_ERROR_INVALID_CONTEXT;
         std::uint64_t max_bytes = 4ULL * 1024 * 1024;
-        if (picture->decode && hevc_decode_profile(picture->profile) && type == VASliceDataBufferType)
-            max_bytes = hevc_max_access_unit_bytes;
-        else if (picture->encode && type == VAEncCodedBufferType) {
+        if (picture->decode && type == VASliceDataBufferType) {
+            if (hevc_decode_profile(picture->profile))
+                max_bytes = hevc_max_access_unit_bytes;
+            else if (vp9_profile(picture->profile))
+                max_bytes = NvdecVp9::max_frame_bytes;
+        } else if (picture->encode && type == VAEncCodedBufferType) {
             auto width = picture->encode->coded_width, height = picture->encode->coded_height;
             if (picture->profile == VAProfileVP9Profile0) {
                 width = (width + 63) & ~63U;

@@ -350,6 +350,8 @@ comparison are separate acceptance checks. [VP9 segmentation process](https://st
 
 Stock FFmpeg sends a single complete coded packet in an
 all-data VP9 slice buffer. This includes the uncompressed header.
+Both VA input and decoder assembly cap a compressed frame at 16 MiB
+less the 4 KiB NVDEC read padding. The stream buffer grows on demand.
 It automatically splits superframes and presents show-existing
 pictures by taking a reference to an already decoded VA surface.
 The VA worker therefore needs a one-coded-picture entry point

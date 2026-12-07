@@ -49,7 +49,8 @@ class NvdecVp9 {
 public:
     static constexpr unsigned min_width = 320, min_height = 240;
     static constexpr unsigned max_width = 7680, max_height = 4320;
-    static constexpr std::size_t max_frame_bytes = 1572864 - 4096;
+    // Bound compressed storage and reserve one page for NVDEC read padding.
+    static constexpr std::size_t max_frame_bytes = 16 * 1024 * 1024 - 4096;
     static bool supports_extent(unsigned width, unsigned height);
 
     explicit NvdecVp9(std::shared_ptr<const DrmDevice> device);

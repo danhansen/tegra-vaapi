@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 1 && ( $# != 2 || $2 != --8k ) ]]; then
-    printf 'usage: %s NEW_DISK_OUTPUT_DIR [--8k]\n' "$0" >&2
+if [[ $# != 1 && ( $# != 2 || ( $2 != --8k && $2 != --8k-detail ) ) ]]; then
+    printf 'usage: %s NEW_DISK_OUTPUT_DIR [--8k | --8k-detail]\n' "$0" >&2
     exit 2
 fi
 out=$(realpath -m -- "$1")
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 ffmpeg -version > "$out/ffmpeg.version"
-if [[ ${2:-} == --8k ]]; then
+crf=35
+detail=
+if [[ ${2:-} == --8k-detail ]]; then
+    printf '7680x4320 8 3 1\n' > "$out/cases.txt"
+    detail=noise=alls=4:all_seed=1234,
+    crf=28
+elif [[ ${2:-} == --8k ]]; then
     cat > "$out/cases.txt" <<'CASES'
 7680x4320 8 4 0
 7680x4320 10 4 0
@@ -41,9 +47,9 @@ while read -r size depth columns rows; do
         10) format=yuv420p10le; profile=2 ;;
         12) format=yuv420p12le; profile=2 ;;
     esac
-    ffmpeg -nostdin -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24,format=$format" \
+    ffmpeg -nostdin -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24,${detail}format=$format" \
         -an -c:v libvpx-vp9 -profile:v "$profile" -threads:v 1 -tile-columns "$columns" -tile-rows "$rows" \
-        -row-mt 0 -frame-parallel 1 -deadline realtime -cpu-used 6 -crf 35 -b:v 0 \
+        -row-mt 0 -frame-parallel 1 -deadline realtime -cpu-used 6 -crf "$crf" -b:v 0 \
         -g 6 -frames:v 6 -lag-in-frames 0 -auto-alt-ref 0 -f ivf "$out/$size-$depth-$columns-$rows.ivf"
 done < "$out/cases.txt"
 (cd "$out" && sha256sum ./*.ivf > inputs.sha256)

@@ -4265,3 +4265,16 @@ and the page-backed fallback recovers in each run. No engine
 faults are recorded. The installed driver passes all 30 capability
 pairs including the 320×240 to 7680×4320 VP9 decode bounds and the
 unchanged VP9 encoder rate mask. All 22 host tests pass.
+
+The separate high-detail clip in `detail/` begins with a
+6,159,786-byte packet. The original 8K candidate rejects it at
+VA slice buffer creation with no engine jobs. The larger software
+budget admits the frame at both the VA and decoder layers.
+`detail-qualified/` records all six exact frames and six jobs per
+engine. A replay of the fixture generator produced the same SHA-256.
+The 16 MiB allocation budget includes the 4 KiB read padding.
+
+The final module repeats the three 8K cases in `final-qualified/`
+and the three 4K depth regressions in `regression-4k/`. Each
+matches six software frame hashes and timestamps. All 22 host
+tests and the installed-driver bounds and P012 readback checks pass.

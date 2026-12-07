@@ -412,7 +412,9 @@ and run `tools/check-vaapi-vp9-geometry` on Xavier. The matrix covers
 8-, 10-, and 12-bit readback through 3840×2160, even sizes near
 allocation boundaries, and tile grids up to eight columns and four
 rows. Pass `--8k` to the generator for the separate 7680×4320
-matrix at all three depths with sixteen tile columns.
+matrix at all three depths with sixteen tile columns. Use
+`--8k-detail` for a Profile 0 clip whose first compressed frame
+exceeds both former software buffer limits.
 Require six correctly timed, SHA-256-matching frames and six
 NVDEC and VIC submits for each input. Confirm both tile dimensions in
 the VA trace. Compare the firmware pitches, chroma offsets, scratch
