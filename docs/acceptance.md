@@ -100,6 +100,13 @@ read from the original imported FDs. The host worker test pauses
 and faults the final split VIC copy to check that it gates readiness
 and invalidates both plane backings on a timeout.
 
+Run `tests/va_prime_xavier.c` with `--shared-file` and
+`--separate-file` for NV12, P010 and P012. Import the same DMA-BUF
+on both VA displays and close the first before copying on the
+second. Compare pixels after VPP and confirm matched GEM imports
+and closes. Repeat the NV12 case with the file query unavailable
+to check the independent-open fallback.
+
 For native block-linear NV12 and P010, run `tests/va_prime_xavier.c`
 with `--tiled` and `--tiled-seeded`. Pass the log2 GOB block height
 as the final argument and test values 0 through 5 in the seeded case.

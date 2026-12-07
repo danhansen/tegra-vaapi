@@ -18,7 +18,7 @@ Use C++17 and CMake. Keep one in-flight hardware job per session initially, with
 
 | Object | Owns | Strong references during use | When to release |
 |---|---|---|---|
-| Display | DRM file descriptor duplicate, immutable device capability data, object registry | Every created object has access to the display's device | After stopping new calls and retiring or quarantining outstanding work |
+| Display | DRM file reference, immutable device capability data, object registry | Every created object has access to the display's device | After stopping new calls and retiring or quarantining outstanding work |
 | Config | Profile, entry point and validated attributes | Context keeps an immutable snapshot | Remove its ID at destroy. Context uses the snapshot through teardown |
 | Context | Dimensions, codec or processing state, engine session, current picture | Active picture holds target, parameter buffers and references. Committed jobs hold every backing object they use | Invalidate the ID immediately. Finish or fail in-flight work before tearing down session references |
 | Surface | Layout, access policy, backing storage and readiness/error state | Pictures hold the target and decoded references. Video processing and encoding hold input surfaces through completion | Invalidate the ID at destroy. GEM handle and internal storage remain live while retained by jobs, images or exports |
@@ -32,6 +32,15 @@ A context is idle between pictures. BeginPicture validates and retains its targe
 ## Memory and surfaces
 
 Store one layout with fourcc, DRM modifier, visible and allocation geometry, plane pitches and offsets, and object sizes. Surface IDs reference storage through this description. Keep creation attributes, export descriptors, derived images and command relocations consistent with it. Driver-owned block-linear surfaces track the requested layout without allocating storage at creation. A matching decoded frame can supply its native backing directly. For other writes or exports, allocate storage when the operation first needs it. File descriptors, GEM handles, CPU mappings, channel mappings and fences have distinct owners. An exported descriptor transfers its own close-on-exec FD to the caller and keeps the allocation alive through the kernel's reference. VA clients must synchronize before external reads and before returning control after writes. Export alone does not transfer readiness. A successful import takes its own allocation reference without closing the caller's descriptor.
+
+GEM handles belong to the underlying DRM open file description.
+Use `F_DUPFD_QUERY` to share one backing registry between
+displays initialized from duplicate descriptors. Keep independent
+opens separate. If the query is unavailable, reopen the render
+node through the supplied descriptor to obtain a separate file
+description. After the last backing reference expires, a concurrent
+import waits for that registry entry to retire and its GEM handle
+to close before importing again.
 
 On Xavier, try the R36 NvMap IOVMM heap first when the process can
 open `/dev/nvmap`. Physically scattered pages receive contiguous engine

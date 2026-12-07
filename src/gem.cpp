@@ -1,5 +1,6 @@
 #include "gem.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <limits>
 #include <stdexcept>
@@ -7,6 +8,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include <fcntl.h>
 #include <linux/dma-buf.h>
@@ -148,6 +150,41 @@ DrmDevice::DrmDevice(int fd, Ioctl transport)
     verify_device();
 }
 
+std::shared_ptr<DrmDevice> DrmDevice::from_libva_fd(int fd)
+{
+    // Linux 6.10 added F_DUPFD_QUERY. Older libc headers may omit it.
+#ifdef F_DUPFD_QUERY
+    constexpr int same_file = F_DUPFD_QUERY;
+#else
+    constexpr int same_file = 1027;
+#endif
+    const auto reopen = [fd] {
+        const auto path = "/proc/self/fd/" + std::to_string(fd);
+        return std::make_shared<DrmDevice>(path.c_str());
+    };
+    if (fcntl(fd, same_file, fd) != 1)
+        return reopen();
+
+    static std::mutex mutex;
+    static std::vector<std::weak_ptr<DrmDevice>> devices;
+    std::lock_guard lock(mutex);
+    devices.erase(std::remove_if(devices.begin(), devices.end(), [](const auto &device) {
+        return device.expired();
+    }), devices.end());
+    for (const auto &device : devices) {
+        if (auto existing = device.lock()) {
+            const int match = fcntl(fd, same_file, existing->fd_);
+            if (match == 1)
+                return existing;
+            if (match < 0)
+                return reopen();
+        }
+    }
+    auto device = std::make_shared<DrmDevice>(fd, Ioctl{});
+    devices.push_back(device);
+    return device;
+}
+
 void DrmDevice::verify_device()
 {
     try {
@@ -228,28 +265,31 @@ std::shared_ptr<GemBuffer> GemBuffer::import_dma_buf(std::shared_ptr<const DrmDe
         throw std::invalid_argument("invalid Tegra DMA-buf size");
 
     auto imported = std::shared_ptr<GemBuffer>(new GemBuffer(device, size, ImportTag{}));
-    std::lock_guard lock(device->prime_mutex_);
-    const auto [entry, inserted] = device->prime_buffers_.try_emplace(identity);
-    if (auto existing = entry->second.buffer.lock())
-        return existing;
-
+    std::unique_lock lock(device->prime_mutex_);
+    for (;;) {
+        const auto entry = device->prime_buffers_.find(identity);
+        if (entry == device->prime_buffers_.end())
+            break;
+        if (auto existing = entry->second.lock())
+            return existing;
+        // The last owner has started retiring. Keep imports serialized
+        // with its GEM close, even after the weak reference expires.
+        device->prime_retired_.wait(lock);
+    }
+    const auto entry = device->prime_buffers_.emplace(identity, imported).first;
     const auto &ioctl = device->ioctl();
     drm_prime_handle prime{};
     prime.fd = owned.value;
     if (ioctl(DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime) < 0) {
         const auto error = errno;
-        if (inserted)
-            device->prime_buffers_.erase(entry);
+        device->prime_buffers_.erase(entry);
         throw std::system_error(error, std::generic_category(), "import Tegra DMA-buf");
     }
     auto *mapping = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, owned.value, 0);
     if (mapping == MAP_FAILED) {
         const auto error = errno;
-        // A dying alias can still own this handle until it takes prime_mutex_.
-        if (inserted || prime.handle != entry->second.handle)
-            close_handle(ioctl, prime.handle);
-        if (inserted)
-            device->prime_buffers_.erase(entry);
+        close_handle(ioctl, prime.handle);
+        device->prime_buffers_.erase(entry);
         throw std::system_error(error, std::generic_category(), "map Tegra DMA-buf");
     }
 
@@ -257,7 +297,6 @@ std::shared_ptr<GemBuffer> GemBuffer::import_dma_buf(std::shared_ptr<const DrmDe
     imported->handle_ = prime.handle;
     imported->dma_buf_ = std::exchange(owned.value, -1);
     imported->prime_identity_ = identity;
-    entry->second = {imported, imported.get(), prime.handle};
     return imported;
 }
 
@@ -278,11 +317,11 @@ int GemBuffer::export_dma_buf()
     PrimeFd caller{fcntl(fd, F_DUPFD_CLOEXEC, 0)};
     if (caller.value < 0)
         fail("duplicate exported Tegra DMA-buf");
+    const auto self = shared_from_this();
     std::lock_guard lock(device_->prime_mutex_);
-    const auto [entry, inserted] = device_->prime_buffers_.try_emplace(identity);
-    if (!inserted && entry->second.owner != this)
+    const auto [entry, inserted] = device_->prime_buffers_.try_emplace(identity, self);
+    if (!inserted && (entry->second.owner_before(self) || self.owner_before(entry->second)))
         throw std::logic_error("Tegra GEM DMA-buf already has an alias owner");
-    entry->second = {shared_from_this(), this, handle_};
     prime_identity_ = identity;
     if (dma_buf_ < 0)
         dma_buf_ = std::exchange(exported.value, -1);
@@ -295,14 +334,12 @@ GemBuffer::~GemBuffer()
         munmap(mapping_, size_);
     if (handle_) {
         if (prime_identity_) {
-            std::lock_guard lock(device_->prime_mutex_);
-            const auto entry = device_->prime_buffers_.find(*prime_identity_);
-            const bool transferred = entry != device_->prime_buffers_.end() &&
-                entry->second.owner != this && entry->second.handle == handle_;
-            if (entry != device_->prime_buffers_.end() && entry->second.owner == this)
-                device_->prime_buffers_.erase(entry);
-            if (!transferred)
+            {
+                std::lock_guard lock(device_->prime_mutex_);
                 close_handle(device_->ioctl(), handle_);
+                device_->prime_buffers_.erase(*prime_identity_);
+            }
+            device_->prime_retired_.notify_all();
         } else {
             close_handle(device_->ioctl(), handle_);
         }

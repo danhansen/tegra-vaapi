@@ -150,15 +150,74 @@ static void test_allocated(VADisplay va, unsigned format, unsigned depth)
     printf("%u-bit native blank read, export, VPP and upload preserve pixels.\n", depth);
 }
 
+static void test_display_alias(VADisplay first, int fd, const char *node, unsigned format, unsigned depth,
+                               int independent)
+{
+    const int peer = independent ? open(node, O_RDWR | O_CLOEXEC) : fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    CHECK(peer >= 0);
+    VADisplay second = vaGetDisplayDRM(peer);
+    int major, minor;
+    VA(vaInitialize(second, &major, &minor));
+
+    VADRMPRIMESurfaceDescriptor descriptor = prime_fixture_object(first, format, width, height);
+    VASurfaceID first_source, source, dest;
+    VA(prime_fixture_import(first, format, &descriptor, &first_source));
+    VA(prime_fixture_import(second, format, &descriptor, &source));
+    close(descriptor.objects[0].fd);
+    VA(vaCreateSurfaces(second, format, width, height, &dest, 1, NULL, 0));
+
+    VAImageFormat image_format = {.fourcc = descriptor.fourcc};
+    VAImage image;
+    VA(vaCreateImage(second, &image_format, width, height, &image));
+    void *map;
+    VA(vaMapBuffer(second, image.buf, &map));
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels((unsigned char *)map + image.offsets[plane], image.pitches[plane], plane, depth, 1);
+    VA(vaUnmapBuffer(second, image.buf));
+    VA(vaPutImage(second, source, image.image_id, 0, 0, width, height, 0, 0, width, height));
+
+    VA(vaDestroySurfaces(first, &first_source, 1));
+    VA(vaTerminate(first));
+
+    VAConfigID cfg;
+    VAContextID vpp;
+    VA(vaCreateConfig(second, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &cfg));
+    VA(vaCreateContext(second, cfg, width, height, VA_PROGRESSIVE, &dest, 1, &vpp));
+    VAProcPipelineParameterBuffer params = {.surface = source};
+    VABufferID job;
+    VA(vaCreateBuffer(second, vpp, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &job));
+    VA(vaBeginPicture(second, vpp, dest));
+    VA(vaRenderPicture(second, vpp, &job, 1));
+    VA(vaEndPicture(second, vpp));
+
+    VA(vaGetImage(second, dest, 0, 0, width, height, image.image_id));
+    VA(vaMapBuffer(second, image.buf, &map));
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels((unsigned char *)map + image.offsets[plane], image.pitches[plane], plane, depth, 0);
+    VA(vaUnmapBuffer(second, image.buf));
+    VA(vaDestroyBuffer(second, job));
+    VA(vaDestroyContext(second, vpp));
+    VA(vaDestroyConfig(second, cfg));
+    VA(vaDestroyImage(second, image.image_id));
+    VA(vaDestroySurfaces(second, &source, 1));
+    VA(vaDestroySurfaces(second, &dest, 1));
+    VA(vaTerminate(second));
+    close(peer);
+    printf("%u-bit import stays usable on a %s DRM descriptor after the first VA display closes.\n",
+           depth, independent ? "separately opened" : "duplicated");
+}
+
 int main(int argc, char **argv)
 {
     const int allocated = argc == 4 && !strcmp(argv[3], "--allocated");
+    const int shared_file = argc == 4 && !strcmp(argv[3], "--shared-file");
+    const int separate_file = argc == 4 && !strcmp(argv[3], "--separate-file");
     const int split = argc == 4 && !strcmp(argv[3], "--split");
     const int seed_tiled = argc >= 4 && !strcmp(argv[3], "--tiled-seeded");
     const int tiled = seed_tiled || (argc >= 4 && !strcmp(argv[3], "--tiled"));
     const unsigned block_height = argc == 5 ? strtoul(argv[4], NULL, 10) : 2;
     CHECK(argc <= 5 && (argc != 5 || tiled));
-    CHECK(argc == 3 || allocated || split || tiled);
+    CHECK(argc == 3 || allocated || split || tiled || shared_file || separate_file);
     const unsigned depth = strtoul(argv[2], NULL, 10);
     CHECK(depth == 8 || depth == 10 || depth == 12);
     const unsigned format = depth == 8 ? VA_RT_FORMAT_YUV420
@@ -168,6 +227,11 @@ int main(int argc, char **argv)
     VADisplay va = vaGetDisplayDRM(fd);
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
+    if (shared_file || separate_file) {
+        test_display_alias(va, fd, argv[1], format, depth, separate_file);
+        close(fd);
+        return 0;
+    }
     if (allocated) {
         test_allocated(va, format, depth);
         close(fd);

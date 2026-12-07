@@ -4640,3 +4640,28 @@ across re-import, checking CPU cache handoff before submission,
 and clearing active VPP state on validation failure. The normal
 teardown trace verifies DRM channel operations. Direct inspection
 of retained kernel DMA-BUFs requires privileged accounting.
+
+### Shared DRM-file GEM ownership
+
+The backing registry now follows the DRM open file description
+for VA displays. Importing from duplicated descriptors shares
+one owner and one backing reservation. Re-import waits for
+the retiring owner to close its handle and remove its entry.
+[Linux DRM GEM handle ownership](https://www.kernel.org/doc/html/v6.10/gpu/drm-uapi.html#drm-ioctl-gem-close)
+[Linux open-file comparison](https://raw.githubusercontent.com/torvalds/linux/v6.10/fs/fcntl.c)
+
+`prime-file-ownership-20261207/` verifies that the second VA
+display can copy and read back the imported NV12, P010 and
+P012 pixels after the first display is closed. This passes
+for duplicate descriptors and separate opens. The P012 syscall
+traces show seven successful PRIME imports and seven GEM closes
+for the shared file, versus eight of each for separate files.
+The NV12 compatibility test makes the query unavailable and
+verifies both display contexts reopen the node and complete.
+
+Stock FFmpeg's linear export path still matches all twelve AVC
+NV12 and all twelve HEVC P012 reference frames. All 30 installed
+capability checks and all 22 host tests pass. The remaining
+review items are preserving backing failure state across
+re-import, checking CPU cache handoff before submission, and
+clearing active VPP state on validation failure.

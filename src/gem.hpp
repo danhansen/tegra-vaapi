@@ -3,6 +3,7 @@
 #include "backing.hpp"
 #include "drm.hpp"
 
+#include <condition_variable>
 #include <cstddef>
 #include <map>
 #include <memory>
@@ -18,7 +19,8 @@ class DrmDevice {
 public:
     explicit DrmDevice(const char *path);
     // A supplied transport can simulate ioctls while fd backs the CPU maps.
-    explicit DrmDevice(int fd, Ioctl transport = {});
+    explicit DrmDevice(int fd, Ioctl transport);
+    static std::shared_ptr<DrmDevice> from_libva_fd(int fd);
     ~DrmDevice();
     DrmDevice(const DrmDevice &) = delete;
     DrmDevice &operator=(const DrmDevice &) = delete;
@@ -33,13 +35,9 @@ private:
     const bool allow_nvmap_ = true;
 
     using PrimeIdentity = std::pair<std::uint64_t, std::uint64_t>;
-    struct PrimeEntry {
-        std::weak_ptr<GemBuffer> buffer;
-        const GemBuffer *owner = nullptr;
-        std::uint32_t handle = 0;
-    };
     mutable std::mutex prime_mutex_;
-    mutable std::map<PrimeIdentity, PrimeEntry> prime_buffers_;
+    mutable std::condition_variable prime_retired_;
+    mutable std::map<PrimeIdentity, std::weak_ptr<GemBuffer>> prime_buffers_;
 };
 
 class GemBuffer : public std::enable_shared_from_this<GemBuffer> {

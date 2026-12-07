@@ -132,7 +132,7 @@ bool engine_available(const std::shared_ptr<DrmDevice> &device, unsigned engine)
 }
 }
 
-Display::Display(int fd) : Display(std::make_shared<DrmDevice>(fd)) {}
+Display::Display(int fd) : Display(DrmDevice::from_libva_fd(fd)) {}
 
 Display::Display(std::shared_ptr<DrmDevice> drm)
     : device(std::move(drm)), h264_available(engine_available(device, 0xf0)),
