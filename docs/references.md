@@ -4234,3 +4234,18 @@ windows contain no new media engine faults.
 `installed/` records all 30 advertised profile and entrypoint
 pairs, Main12 bounds and 12 exact 1080p P012 pictures. All 22
 host tests pass for the staged driver.
+
+The 8-bit Main and 10-bit Main10 transition regressions also pass
+18 exact pictures per depth with the same staged driver.
+
+### VP9 8K decode qualification baseline
+
+`tools/generate-vp9-geometry-fixtures DIRECTORY --8k` adds 7680×4320
+fixtures for Profile 0 and both Profile 2 depths. The input
+manifest and guarded baseline runs are under
+`vp9-decode-8k-20261207/`. All three fixtures were hash-checked
+after copying from the build host. FFprobe confirms the intended
+profile, geometry and bit depth in each file. The installed
+4K-limited VA driver rejects all three during hardware setup
+with no engine submissions.
+[Xavier NX hardware datasheet, decoder table](https://openzeka.com/en/wp-content/uploads/2025/02/Jetson-Xavier-NX-Series-Data-Sheet_DS10184001v1.8.pdf#page=16)

@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 1 ]]; then
-    printf 'usage: %s NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 1 && ( $# != 2 || $2 != --8k ) ]]; then
+    printf 'usage: %s NEW_DISK_OUTPUT_DIR [--8k]\n' "$0" >&2
     exit 2
 fi
 out=$(realpath -m -- "$1")
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
 ffmpeg -version > "$out/ffmpeg.version"
-cat > "$out/cases.txt" <<'CASES'
+if [[ ${2:-} == --8k ]]; then
+    cat > "$out/cases.txt" <<'CASES'
+7680x4320 8 4 0
+7680x4320 10 4 0
+7680x4320 12 4 0
+CASES
+else
+    cat > "$out/cases.txt" <<'CASES'
 320x242 8 0 0
 640x360 8 0 0
 854x478 10 1 0
@@ -27,6 +34,7 @@ cat > "$out/cases.txt" <<'CASES'
 3840x2160 12 3 0
 3840x2160 12 3 2
 CASES
+fi
 while read -r size depth columns rows; do
     case "$depth" in
         8)  format=yuv420p; profile=0 ;;
