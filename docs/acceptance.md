@@ -892,6 +892,16 @@ select VIC input 93 and output 68 or 99. Require 12 matching
 scaled frames from tiled decoder output, image upload, and
 imported Y412 backing for each output format.
 
+Generate a 14-second Main 4:4:4 12 fixture with stereo AAC using
+`tools/make-go-vod-hevc444-fixtures --main44412`. Run the isolated
+`tools/check-go-vod-vaapi.py` gate with `--expect-width 854`
+against the staged driver. Require exact frame counts across HLS
+seek and end-of-file requests and the complete progressive MP4,
+with all three media engines. Repeat for `--kind mp4
+--concurrent-progressive` and require overlapping hardware
+submissions, identical frame hashes, and unchanged initial AVC
+configuration.
+
 ## Encode inventory
 
 | Family | Coverage required |

@@ -4169,3 +4169,23 @@ Six large raw outputs from the completed 4K HEVC rate-control
 run were moved to Bunnybox after SHA-256 verification at both
 ends. The local run retains its traces and bitstreams and
 records the restore command in `native/ARCHIVED-RAW.txt`.
+
+
+### Go-VOD Main 4:4:4 12 playback
+
+`go-vod-44412-20261207/` records a pinned daemon and FFmpeg
+running against the staged P412 VIC driver over loopback.
+Go-VOD selected hardware decode and encode for an x265
+1280×720 Main 4:4:4 12 stream with 336 pictures and stereo AAC.
+All five HLS seeks returned the expected 48 pictures. The
+complete 854×480 progressive MP4 preserved the initial AVC
+SPS/PPS, decoded all 336 pictures and carried stereo AAC.
+The progressive trace records 336 NVDEC, 672 VIC and 336
+NVENC jobs. Its first media arrives at 2.96 seconds and the
+response completes at 6.58 seconds in this run.
+
+Two concurrent progressive responses each pass the same
+checks with identical per-engine job counts. Hardware
+submissions overlap for 5.71 seconds. All decoded frame hashes
+and timestamps match the single-client response. The recorded
+kernel windows contain no new media faults.
