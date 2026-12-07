@@ -1006,6 +1006,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
         if (jpeg && !valid_size(width, height, jpeg_max_extent, jpeg_max_extent))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         const bool hevc = encode ? hevc_profile(selected->profile) : hevc_decode_profile(selected->profile);
+        const bool vp9_decode = decode && vp9_profile(selected->profile);
         const bool vp9_encode = encode && selected->profile == VAProfileVP9Profile0;
         if (vp9_encode && !NvencVp9::supports_extent(width,
                 height == static_cast<int>(NvencVp9::max_coded_height) ? NvencVp9::max_height : unsigned(height)))
@@ -1030,7 +1031,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
             const auto profile = selected->profile;
             if (width <= 0 || height <= 0)
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
-            const bool valid = vp9_profile(profile) ? NvdecVp9::supports_extent(width, height)
+            const bool valid = vp9_decode ? NvdecVp9::supports_extent(width, height)
                 : vp8_profile(profile) ? NvdecVp8::supports_extent(width, height)
                 : mpeg2_profile(profile) ? NvdecMpeg2::supports_extent(width, height)
                 : mpeg4_profile(profile) ? NvdecMpeg2::supports_mpeg4_extent(width, height)
@@ -1040,7 +1041,7 @@ VAStatus create_context(VADriverContextP ctx, VAConfigID config, int width, int 
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
         }
         // VideoProc can declare no fixed dimensions or render targets.
-        if ((width || height) && !(decode && hevc) && !valid_size(width, height))
+        if ((width || height) && !(decode && hevc) && !vp9_decode && !valid_size(width, height))
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         if (!id || count < 0 || (count && !targets))
             return VA_STATUS_ERROR_INVALID_PARAMETER;

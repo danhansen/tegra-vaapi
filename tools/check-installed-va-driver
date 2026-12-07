@@ -47,7 +47,13 @@ awk -F '\t' '
             $6 != 7680 || $7 != 4352 || $8 != "0x1000" || $12 != "P012") exit 1
         main12++
     }
-    END { if (found != 3 || main12 != 1) exit 1 }
+    $2 ~ /^VAProfileVP9Profile[02]$/ && $3 == "VAEntrypointVLD" {
+        if ($4 != 320 || $5 != 240 || $6 != 7680 || $7 != 4320) exit 1
+        if ($2 == "VAProfileVP9Profile0" && ($8 != "0x1" || $12 != "NV12")) exit 1
+        if ($2 == "VAProfileVP9Profile2" && ($8 != "0x1100" || $12 != "P010,P012")) exit 1
+        vp9++
+    }
+    END { if (found != 3 || main12 != 1 || vp9 != 2) exit 1 }
 ' "$out/bounds.tsv"
 rate_mask=0x10
 if [[ ${7:-} == --rtc ]]; then rate_mask=0x16; fi

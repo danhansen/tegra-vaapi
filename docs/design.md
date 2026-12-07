@@ -371,7 +371,8 @@ and its VA interpolation enumeration swaps selectors 0 and 1.
 
 The session publishes a tiled generation for every successfully
 decoded picture, including hidden ones. The read-only facade supports
-NV12/P010 downloads, VPP regions and encoder input. A failed picture,
+NV12, P010 and P012 downloads through 7680×4320 for decode. VPP
+regions and encoder input use their own geometry limits. A failed picture,
 including one skipped after a failed dependency, invalidates the VA
 prediction chain until a key picture. An ambiguous submission stays
 quarantined for the life of its decode stream.

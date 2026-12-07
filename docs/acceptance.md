@@ -23,7 +23,7 @@ families** and all four listed encode families.
 | HEVC decode | Default Main, Main10, Main12 and Main 4:4:4 at 8, 10 and 12 bits | Main, Main10 and Main12 4:2:0 match software through 8K, including cropped and uncropped Main12 P012 output. All three Main 4:4:4 depths match at 3840×2176 coded, including UHD crops. |
 | JPEG decode | Default | NVJPG baseline and mixed-header MJPEG. Grayscale, 4:2:0, both 4:2:2 orientations and 4:4:4 match the software IDCT tolerance through 4096×4096. |
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
-| VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 4K. The geometry matrix includes 8-, 10- and 12-bit cases. |
+| VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 7680×4320, including 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Default | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. Main and High CQP B pictures pass at cropped and full 4K. High also passes 4K60 CBR and VBR with B pictures. Lossless 4:4:4 has a separate geometry and codec gate. |
 | HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. Main 4:4:4 and Main 4:4:4 10 pass CQP, CBR and VBR through 1080p, including B-picture GOPs. |
@@ -411,7 +411,9 @@ Generate the fixed-size VP9 matrix with `tools/generate-vp9-geometry-fixtures`
 and run `tools/check-vaapi-vp9-geometry` on Xavier. The matrix covers
 8-, 10-, and 12-bit readback through 3840×2160, even sizes near
 allocation boundaries, and tile grids up to eight columns and four
-rows. Require six correctly timed, SHA-256-matching frames and six
+rows. Pass `--8k` to the generator for the separate 7680×4320
+matrix at all three depths with sixteen tile columns.
+Require six correctly timed, SHA-256-matching frames and six
 NVDEC and VIC submits for each input. Confirm both tile dimensions in
 the VA trace. Compare the firmware pitches, chroma offsets, scratch
 offsets and tile shape records with matching NVIDIA captures.

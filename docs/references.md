@@ -2167,9 +2167,8 @@ client still passes the 8-bit resize regression.
 `vp9-geometry/` retains the NVIDIA traces, regenerated IVF inputs,
 native setup replays and verified VA frame hashes. The 17 fixtures
 run from 320×242 to 3840×2160, include uneven superblock partitions,
-and cover one to eight columns and one to four rows. The range
-matches the documented 3840×2160 upper extent for Xavier NX VP9
-decode. The VA capability check reports even dimensions in the
+and cover one to eight columns and one to four rows. For this
+4K qualification, the VA capability check reports even dimensions in the
 320–3840 and 240–2160 ranges. Context creation rejects values just
 outside these bounds and rejects odd dimensions. VP8 retains its
 previous capability bounds.
@@ -4249,3 +4248,20 @@ profile, geometry and bit depth in each file. The installed
 4K-limited VA driver rejects all three during hardware setup
 with no engine submissions.
 [Xavier NX hardware datasheet, decoder table](https://openzeka.com/en/wp-content/uploads/2025/02/Jetson-Xavier-NX-Series-Data-Sheet_DS10184001v1.8.pdf#page=16)
+
+The vendor trace shows 7680×4320 coded dimensions and 7680-sample
+luma and chroma pitches, sixteen tile columns, and the expected
+BSD and above-filter offsets at all three depths. The vendor
+wrapper returns no visible frames despite completed NVDEC jobs.
+At 8 and 12 bits it reports frame-buffer allocation failure.
+The blocked candidate matches the vendor geometry, stream length,
+tile extents and plane offsets for each first picture. Its plane
+mappings cover the full padded reconstruction.
+
+`qualified/` records six exact visible frame hashes and timestamps
+for each depth against software. Each run completes six NVDEC and
+six VIC jobs. The initial contiguous DRM surface allocation fails
+and the page-backed fallback recovers in each run. No engine
+faults are recorded. The installed driver passes all 30 capability
+pairs including the 320×240 to 7680×4320 VP9 decode bounds and the
+unchanged VP9 encoder rate mask. All 22 host tests pass.
