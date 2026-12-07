@@ -2,47 +2,59 @@
 """Measure packet delivery gaps for staged VAAPI driver builds."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 import hashlib
+from itertools import accumulate
 import json
 import math
 import os
 from pathlib import Path
 import re
+import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 
 @contextmanager
-def contender(cpu, enabled):
-    if not enabled:
-        yield
-        return
-    process = subprocess.Popen(["taskset", "-c", str(cpu), sys.executable, "-I", "-B",
-                                "-c", "while True: pass"])
+def contenders(cpus):
+    processes = []
     try:
-        if process.poll() is not None:
+        for cpu in cpus:
+            process = subprocess.Popen(["taskset", "-c", str(cpu), sys.executable, "-I", "-B",
+                                        "-c", "while True: pass"])
+            processes.append(process)
+        if any(process.poll() is not None for process in processes):
             raise RuntimeError("CPU contender exited")
         yield
     finally:
-        process.terminate()
-        process.wait(timeout=5)
+        for process in processes:
+            process.terminate()
+        for process in processes:
+            process.wait(timeout=5)
 
 
-def trial(args, driver, log, preload=None):
+def trial(args, driver, clip, log, preload, barrier, slow):
     env = dict(os.environ, LIBVA_DRIVER_NAME="tegra_direct", LIBVA_DRIVERS_PATH=str(driver),
                TMPDIR=str(args.output / "tmp"))
+    if args.bundled_libva:
+        env["LIBVA_DRIVER_NAME_JELLYFIN"] = driver.name
     env.pop("LD_PRELOAD", None)
-    if preload:
-        env["LD_PRELOAD"] = str(preload)
     env.pop("TEGRA_DRM_BLOCK_SUBMIT", None)
-    command = ["timeout", "-k", "2", "70", "taskset", "-c", str(args.cpu), args.ffmpeg,
+    libraries = [str(path) for path in (args.observer, preload) if path]
+    if libraries:
+        env["LD_PRELOAD"] = ":".join(libraries)
+    if args.observer:
+        env["TEGRA_DRM_TRACE"] = str(log.with_suffix(".drm"))
+    affinity = ["taskset", "-c", str(args.cpu)] if args.cpu is not None else []
+    command = ["timeout", "-k", "2", "70", *affinity, args.ffmpeg,
                "-nostdin", "-v", "error", "-xerror", "-init_hw_device", "vaapi=v:/dev/dri/renderD128",
                "-filter_hw_device", "v", "-hwaccel", "vaapi", "-hwaccel_device", "v",
                "-hwaccel_output_format", "vaapi", "-threads", "1", "-filter_threads", "1",
-               "-c:v", "h264", "-i", args.input, "-map", "0:v:0", "-an",
+               "-c:v", "h264", "-i", clip, "-map", "0:v:0", "-an",
                "-vf", "scale_vaapi=854:480:format=nv12", "-c:v", "h264_vaapi",
                "-profile:v", "main", "-rc_mode", "CQP", "-qp", "24", "-bf", "0", "-refs", "1",
                "-g", "48", "-frames:v", str(args.frames),
@@ -50,11 +62,12 @@ def trial(args, driver, log, preload=None):
                "-flush_packets", "1", "-f", "mp4", "pipe:1"]
     arrivals = []
     digest = hashlib.sha256()
-    begun = time.monotonic()
     with log.open("w") as errors:
         errors.write(json.dumps(command, default=os.fspath) + "\n")
         errors.flush()
-        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=errors) as worker:
+        barrier.wait(timeout=10)
+        begun = time.monotonic()
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=errors, start_new_session=True) as worker:
             try:
                 while header := worker.stdout.read(8):
                     if len(header) != 8:
@@ -68,15 +81,123 @@ def trial(args, driver, log, preload=None):
                     if kind == b"mdat":
                         arrivals.append(time.monotonic())
                         digest.update(payload)
+                        if slow:
+                            time.sleep(args.slow_ms / 1000)
             except BaseException:
-                worker.kill()
+                try:
+                    os.killpg(worker.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 raise
-            if worker.wait() or len(arrivals) != args.frames:
-                raise RuntimeError(f"{log}: expected {args.frames} one-packet fragments, got {len(arrivals)}")
+            _, status, usage = os.wait4(worker.pid, 0)
+            worker.returncode = os.waitstatus_to_exitcode(status)
+            if worker.returncode or len(arrivals) != args.frames:
+                raise RuntimeError(f"{log}: expected {args.frames} one-packet fragments, got {len(arrivals)} "
+                                   f"(exit {worker.returncode})")
     return {"first_ms": (arrivals[0] - begun) * 1000,
             "duration_ms": (arrivals[-1] - begun) * 1000,
             "gaps_ms": [(later - earlier) * 1000 for earlier, later in zip(arrivals, arrivals[1:])],
-            "digest": digest.hexdigest()}
+            "digest": digest.hexdigest(), "clip": str(clip), "slow": slow,
+            "first_at": arrivals[0], "last_at": arrivals[-1], "started": begun,
+            "cpu_s": usage.ru_utime + usage.ru_stime, "peak_rss_kib": usage.ru_maxrss}
+
+
+def system_sample(begun):
+    fields = re.findall(r"^(MemAvailable|SwapFree|CmaFree|NvMapMemUsed):\s+(\d+)",
+                        Path("/proc/meminfo").read_text(), re.M)
+    cores = {}
+    for counters in Path("/proc/stat").read_text().splitlines():
+        name, *values = counters.split()
+        if name.startswith("cpu") and name[3:].isdigit():
+            ticks = list(map(int, values[:8]))
+            cores[name] = [sum(ticks) - ticks[3] - ticks[4], sum(ticks)]
+    return {"seconds": time.monotonic() - begun, "cpu_ticks": cores,
+            **{name: int(value) for name, value in fields}}
+
+
+def clocks_and_thermal():
+    sysfs = Path("/sys")
+    paths = [*sysfs.glob("devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq"),
+             *sysfs.glob("class/devfreq/*/cur_freq"),
+             *sysfs.glob("class/thermal/thermal_zone*/temp")]
+    result = {}
+    for path in paths:
+        try:
+            result[str(path.relative_to(sysfs))] = int(path.read_text().strip())
+        except (OSError, ValueError):
+            continue
+    return result
+
+
+def batch(args, driver, stem, streams, mixed, preload):
+    barrier = threading.Barrier(streams)
+    begun = time.monotonic()
+    clocks_before = clocks_and_thermal()
+    samples = [system_sample(begun)]
+    with ThreadPoolExecutor(max_workers=streams) as pool:
+        workers = [pool.submit(trial, args, driver, args.mixed_input if mixed and index == 0 else args.input,
+                               args.output / (f"{stem}-{index}.log" if args.stream_counts else f"{stem}.log"),
+                               preload, barrier, mixed and index == 0)
+                   for index in range(streams)]
+        pending = workers
+        while pending:
+            _, pending = wait(pending, timeout=0.25)
+            samples.append(system_sample(begun))
+    outcomes = [worker.result() for worker in workers]
+    elapsed = max(row["last_at"] for row in outcomes) - min(row["started"] for row in outcomes)
+    result = {"streams": outcomes, "aggregate_fps": args.frames * streams / elapsed,
+              "memory": samples, "cpu_s": sum(row["cpu_s"] for row in outcomes),
+              "clocks_before": clocks_before, "clocks_after": clocks_and_thermal()}
+    if mixed:
+        slow = outcomes[0]
+        result["frames_during_slow_reader"] = [
+            sum(slow["first_at"] <= moment <= slow["last_at"] for moment in
+                accumulate((gap / 1000 for gap in row["gaps_ms"]), initial=row["first_at"]))
+            for row in outcomes[1:]
+        ]
+    return result
+
+
+def audit_dependencies(path, control):
+    channels = {}
+    submissions = {}
+    producers = {}
+    pending = {}
+    waits = []
+    nvdec = 0
+    vic = 0
+    with path.open() as records:
+        for line in records:
+            _, _, job, fd, event, *parts = line.split()
+            data = dict(part.split("=", 1) for part in parts if "=" in part)
+            if event == "submit.begin":
+                submissions[job] = channels.get((fd, data["ctx"]))
+            elif event == "command" and data["type"] == "1":
+                pending.setdefault(job, []).append((fd, data["a"], data["b"]))
+            elif event == "ioctl.end" and data.get("rc") == "0":
+                request = data["request"]
+                if request == "0xc0186450":
+                    channels[fd, data["ctx"]] = data["class"]
+                elif request == "0xc0086451":
+                    channels.pop((fd, data["ctx"]), None)
+                elif request in ("0xc0406454", "0xc0486454"):
+                    engine = submissions.pop(job)
+                    key = (fd, data["sync"], data["value"])
+                    if engine == "0xf0":
+                        nvdec += 1
+                        producers[key] = job
+                    if engine == "0x5d":
+                        vic += 1
+                    for dependency in pending.pop(job, ()):
+                        if control or engine != "0x5d" or dependency not in producers:
+                            raise RuntimeError(f"{path}: unmatched Host1x dependency {dependency}")
+                        waits.append({"producer": producers[dependency], "consumer": job,
+                                      "syncpoint": int(dependency[1]), "threshold": int(dependency[2])})
+    if submissions or pending:
+        raise RuntimeError(f"{path}: incomplete submit trace")
+    if not nvdec or not vic:
+        raise RuntimeError(f"{path}: missing decode or scale submissions")
+    return {"nvdec_jobs": nvdec, "vic_jobs": vic, "dependencies": waits}
 
 
 def percentile(values, fraction):
@@ -88,50 +209,79 @@ def main():
     for field in ("ffmpeg", "input", "control", "candidate", "output"):
         parser.add_argument(field, type=Path)
     parser.add_argument("--candidate-preload", type=Path, help="optional candidate-side client test adapter")
-    parser.add_argument("--cpu", type=int, required=True)
+    parser.add_argument("--cpu", type=int, help="pin each trial and its contender to this CPU")
+    parser.add_argument("--stream-counts", type=int, nargs="+")
+    parser.add_argument("--regimes", nargs="+", choices=("idle", "loaded", "mixed"), default=("idle", "loaded"))
+    parser.add_argument("--mixed-input", type=Path, help="AVC fixture used by the slow consumer")
+    parser.add_argument("--slow-ms", type=float, default=35.0)
+    parser.add_argument("--bundled-libva", action="store_true",
+                        help="use the staged driver basenames with the bundled Jellyfin libva")
+    parser.add_argument("--observer", type=Path, help="trace hardware commands in this separate pass")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--frames", type=int, default=336)
     args = parser.parse_args()
-    if args.rounds < 1 or args.frames < 2 or args.cpu not in os.sched_getaffinity(0):
-        parser.error("need a permitted CPU, at least one round, and at least two frames")
+    cpus = sorted(os.sched_getaffinity(0))
+    counts = args.stream_counts or (1,)
+    if (args.rounds < 1 or args.frames < 2 or min(counts) < 1 or
+            (args.cpu is not None and args.cpu not in cpus)):
+        parser.error("need a permitted CPU, positive rounds and stream counts, and at least two frames")
+    if "mixed" in args.regimes and (max(counts) < 2 or not args.mixed_input or args.slow_ms <= 0):
+        parser.error("mixed workload requires at least two streams, an input fixture and positive slow-consumer delay")
     args.output.mkdir(mode=0o700)
     (args.output / "tmp").mkdir(mode=0o700)
     drivers = {"control": args.control, "candidate": args.candidate}
     results = {}
-    reference = None
-    for loaded in (False, True):
-        regime = "loaded" if loaded else "idle"
-        results[regime] = {}
-        with contender(args.cpu, loaded):
-            for mode in drivers:
-                results[regime][mode] = []
-            for round_number in range(args.rounds):
-                order = tuple(drivers)
-                if round_number % 2:
-                    order = order[::-1]
-                for mode in order:
-                    stem = f"{regime}-{round_number+1}-{mode}"
-                    cursor = subprocess.check_output(
-                        ["journalctl", "-k", "-b", "-n", "1", "--show-cursor", "--no-pager"],
-                        text=True).split("-- cursor: ")[-1].strip()
-                    preload = args.candidate_preload if mode == "candidate" else None
-                    outcome = trial(args, drivers[mode], args.output / f"{stem}.log", preload)
-                    kernel = subprocess.check_output(
-                        ["journalctl", "-k", "-b", "--after-cursor", cursor, "--no-pager"], text=True)
-                    (args.output / f"{stem}.kernel").write_text(kernel)
-                    if re.search(r"Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error",
-                                 kernel, re.I):
-                        raise RuntimeError(f"{stem}: media fault")
-                    reference = reference or outcome["digest"]
-                    if reference != outcome["digest"]:
-                        raise RuntimeError(f"{stem}: video packet payloads differ")
-                    results[regime][mode].append(outcome)
-                    print(f"{stem}: first packet {outcome['first_ms']:.1f} ms", flush=True)
-    (args.output / "samples.json").write_text(json.dumps(results, indent=2) + "\n")
-    for regime, modes in results.items():
+    reference = {}
+    for regime in args.regimes:
+        mixed = regime == "mixed"
+        load_cpus = ([args.cpu] if args.cpu is not None else cpus) if regime == "loaded" else []
+        with contenders(load_cpus):
+            for streams in counts:
+                if mixed and streams < 2:
+                    continue
+                label = f"{regime}-{streams}" if args.stream_counts else regime
+                modes = results[label] = {name: [] for name in drivers}
+                for round_number in range(args.rounds):
+                    order = tuple(drivers)
+                    if round_number % 2:
+                        order = order[::-1]
+                    for mode in order:
+                        stem = f"{label}-{round_number+1}-{mode}"
+                        cursor = subprocess.check_output(
+                            ["journalctl", "-k", "-b", "-n", "1", "--show-cursor", "--no-pager"],
+                            text=True).split("-- cursor: ")[-1].strip() if not args.bundled_libva else None
+                        preload = args.candidate_preload if mode == "candidate" else None
+                        outcome = batch(args, drivers[mode], stem, streams, mixed, preload)
+                        if cursor:
+                            kernel = subprocess.check_output(
+                                ["journalctl", "-k", "-b", "--after-cursor", cursor, "--no-pager"], text=True)
+                            (args.output / f"{stem}.kernel").write_text(kernel)
+                            if re.search(r"Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error",
+                                         kernel, re.I):
+                                raise RuntimeError(f"{stem}: media fault")
+                        for row in outcome["streams"]:
+                            if reference.setdefault(row["clip"], row["digest"]) != row["digest"]:
+                                raise RuntimeError(f"{stem}: video packet payloads differ for {row['clip']}")
+                        modes[mode].append(outcome)
+                        print(f"{stem}: {outcome['aggregate_fps']:.1f} aggregate fps, "
+                              f"{outcome['cpu_s']:.2f} CPU seconds", flush=True)
+    if not args.stream_counts:
+        fields = ("first_ms", "duration_ms", "gaps_ms", "digest")
+        samples = {label: {mode: [{field: trial["streams"][0][field] for field in fields}
+                                  for trial in trials] for mode, trials in modes.items()}
+                   for label, modes in results.items()}
+    else:
+        samples = results
+    (args.output / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
+    if args.observer:
+        traced = {path.name: audit_dependencies(path, "-control" in path.stem)
+                  for path in sorted(args.output.glob("*.drm"))}
+        (args.output / "dependencies.json").write_text(json.dumps(traced, indent=2) + "\n")
+    for label, modes in results.items():
         for mode, trials in modes.items():
-            gaps = [gap for trial_result in trials for gap in trial_result["gaps_ms"]]
-            print(f"{regime} {mode}: n={len(gaps)}, "
+            rows = [row for outcome in trials for row in outcome["streams"] if not row["slow"]]
+            gaps = [gap for row in rows for gap in row["gaps_ms"]]
+            print(f"{label} {mode}: n={len(gaps)}, "
                   f"p50 {percentile(gaps, .50):.2f} ms, p95 {percentile(gaps, .95):.2f} ms, "
                   f"p99 {percentile(gaps, .99):.2f} ms")
 

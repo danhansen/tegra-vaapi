@@ -6977,3 +6977,52 @@ decodes and releases a picture using the same DRM file.
 The targeted AddressSanitizer and UndefinedBehaviorSanitizer
 run passes in
 `bunnybox.lan:Projects/build-scratch/tegra-vaapi-acquisition-gate-20261207/verified.log`.
+
+### Matched Host1x waits at multiple stream counts
+
+`wait-syncpt-sweep-20261207/` holds the current Runtime
+module and a control with only the early NVDEC-to-VIC
+selector disabled. Both run in the same pinned ARM64 Go-VOD
+image with its stock Jellyfin FFmpeg. The archived control
+diff, image digest, input and module hashes and commands
+identify both arms. Comparisons use one MP4 media fragment
+per encoded packet, checking every packet payload.
+
+The stock 720p MP4 comparison outputs identical payloads
+at one, two and four streams with idle or loaded CPUs and
+at two and four streams with a paced reader. Independent
+readers deliver 116–120 out of 120 packets while the paced
+reader remains active. The separate trace covers 2,900
+candidate VIC jobs and observes no absolute waits in this
+workload. Its timings are therefore a comparison of the two
+driver builds rather than a measure of Wait Syncpoint gains.
+Per-core counters show all six cores busy throughout each
+loaded telemetry trial. The lowest host available memory in
+the original sweep is 2,745 MiB. Per-worker RSS peaks and
+device-wide memory samples are recorded separately.
+
+The same stock package issues two matched hardware waits
+when replaying the archived 12-frame AVC Annex-B fixture.
+With the repeated fixture, the traced one-, two- and
+four-stream sweeps match 40 candidate VIC waits to earlier
+accepted NVDEC syncpoint IDs and thresholds across 885
+decoder jobs. The control has zero such waits. All outputs
+match. For the untraced repeats, aggregate rates are medians
+of three trials and p99 values pool packet delivery gaps:
+
+| AVC Annex-B, CPU loaded | Control fps | Candidate fps | Control p99 | Candidate p99 |
+|---|---:|---:|---:|---:|
+| One stream | 69.9 | 62.3 | 25.0 ms | 29.0 ms |
+| Two streams | 102.1 | 97.2 | 42.5 ms | 67.3 ms |
+| Four streams | 166.2 | 165.4 | 115.4 ms | 79.0 ms |
+
+For ordinary AVC MP4 at four, six and eight idle streams,
+the control medians are 400.9, 464.4 and 488.2 fps. The
+candidate medians are 417.4, 455.9 and 511.6 fps. The
+median uses two repeats per count, and the packet-gap
+tails rise as stream count increases. No media faults
+appear in the recorded kernel windows. A paced playback
+reader demonstrates independent delivery under backpressure.
+Progress with a deliberately pending GPU dependency and
+kernel-backed retention during unresolved DMA remain
+separate checks.
