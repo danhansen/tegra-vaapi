@@ -865,8 +865,14 @@ display order, with one NVDEC job per frame. The images exercise
 Verify the decode-only `VAProfileHEVCMain444_12` entry and its
 Y412 attribute with `tools/check-installed-va-driver`. Confirm
 that a stock FFmpeg Y412 `hwupload,hwdownload` round trip
-preserves every packed byte. VideoProc and PRIME export are
-outside the current Y412 path.
+preserves every packed byte. Run `tools/check-vaapi-y412-prime`
+with the `tests/va_prime_decode_readback.c` preload on both
+generated geometries. Require one linear object, layer and
+plane with Y412 format. Compare the visible bytes with native
+software and re-read a retained descriptor after destruction
+of the exporting surface. The harness also verifies alternate
+layer flags and rejection of write access. VideoProc and PRIME
+import remain outside the Y412 gate.
 
 ## Encode inventory
 

@@ -119,8 +119,67 @@ static uint64_t read_tiled_export(const VADRMPRIMESurfaceDescriptor *desc, FILE 
     return digest;
 }
 
+static struct Snapshot packed_snapshot;
+static int packed_surface_destroyed;
+
+VAStatus vaDestroySurfaces(VADisplay va, VASurfaceID *surfaces, int count)
+{
+    typedef VAStatus (*DestroySurfaces)(VADisplay, VASurfaceID *, int);
+    DestroySurfaces original = (DestroySurfaces)dlsym(RTLD_NEXT, "vaDestroySurfaces");
+    CHECK(original);
+    VAStatus status = original(va, surfaces, count);
+    if (status == VA_STATUS_SUCCESS && packed_snapshot.desc.num_objects) {
+        for (int i = 0; i < count; ++i)
+            if (surfaces[i] == packed_snapshot.surface)
+                packed_surface_destroyed = 1;
+    }
+    return status;
+}
+
+static uint64_t read_y412_export(const VADRMPRIMESurfaceDescriptor *desc, FILE *raw)
+{
+    CHECK(desc->fourcc == VA_FOURCC_Y412 && desc->num_objects == 1 && desc->num_layers == 1);
+    CHECK(desc->objects[0].drm_format_modifier == DRM_FORMAT_MOD_LINEAR);
+    CHECK(desc->layers[0].drm_format == DRM_FORMAT_Y412 && desc->layers[0].num_planes == 1);
+    CHECK(desc->layers[0].object_index[0] == 0 && desc->layers[0].offset[0] == 0);
+    const unsigned bytes = 8 * desc->width;
+    const unsigned pitch = desc->layers[0].pitch[0];
+    const int fd = desc->objects[0].fd;
+    const size_t size = desc->objects[0].size;
+    CHECK(bytes == pitch && (size_t)pitch * desc->height <= size);
+    unsigned visible_width = desc->width, visible_height = desc->height;
+    const char *visible = getenv("VA_PRIME_TEST_VISIBLE");
+    if (raw && visible) {
+        char trailing;
+        CHECK(sscanf(visible, "%ux%u%c", &visible_width, &visible_height, &trailing) == 2);
+        CHECK(visible_width && visible_height && visible_width <= desc->width && visible_height <= desc->height);
+    }
+    const unsigned char *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    CHECK(map != MAP_FAILED);
+    struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+    CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+    uint64_t digest = UINT64_C(14695981039346656037);
+    for (unsigned row = 0; row < desc->height; ++row) {
+        const unsigned char *line = map + row * (size_t)pitch;
+        for (unsigned byte = 0; byte < bytes; ++byte)
+            digest = (digest ^ line[byte]) * UINT64_C(1099511628211);
+        if (raw && row < visible_height)
+            CHECK(fwrite(line, 8, visible_width, raw) == visible_width);
+    }
+    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+    CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+    CHECK(munmap((void *)map, size) == 0);
+    return digest;
+}
+
 __attribute__((destructor)) static void check_retained_exports(void)
 {
+    if (packed_snapshot.desc.num_objects) {
+        CHECK(packed_surface_destroyed);
+        CHECK(read_y412_export(&packed_snapshot.desc, NULL) == packed_snapshot.digest);
+        close(packed_snapshot.desc.objects[0].fd);
+        fprintf(stderr, "Y412 DMA-BUF remained valid after VA surface destruction.\n");
+    }
     if (!count)
         return;
     for (unsigned i = 0; i < count; ++i) {
@@ -158,6 +217,14 @@ VAStatus vaExportSurfaceHandle(VADisplay va, VASurfaceID id, uint32_t memory, ui
     return status;
 }
 
+static VAStatus real_get_image(VADisplay va, VASurfaceID id, int x, int y,
+                               unsigned width, unsigned height, VAImageID image)
+{
+    typedef VAStatus (*GetImage)(VADisplay, VASurfaceID, int, int, unsigned, unsigned, VAImageID);
+    GetImage original = (GetImage)dlsym(RTLD_NEXT, "vaGetImage");
+    return original ? original(va, id, x, y, width, height, image) : VA_STATUS_ERROR_OPERATION_FAILED;
+}
+
 VAStatus vaGetImage(VADisplay va, VASurfaceID id, int x, int y, unsigned width, unsigned height, VAImageID image)
 {
     VADRMPRIMESurfaceDescriptor desc;
@@ -168,6 +235,25 @@ VAStatus vaGetImage(VADisplay va, VASurfaceID id, int x, int y, unsigned width, 
                                    VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS, &desc);
     if (status != VA_STATUS_SUCCESS)
         return status;
+    if (desc.fourcc == VA_FOURCC_Y412) {
+        CHECK(!x && !y && width == desc.width && height == desc.height);
+        const uint64_t digest = read_y412_export(&desc, stdout);
+        if (!packed_snapshot.desc.num_objects) {
+            VADRMPRIMESurfaceDescriptor alternate;
+            CHECK(vaExportSurfaceHandle(va, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                  VA_EXPORT_SURFACE_WRITE_ONLY, &alternate) == VA_STATUS_ERROR_INVALID_SURFACE);
+            VA(vaExportSurfaceHandle(va, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+               VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS, &alternate));
+            CHECK(read_y412_export(&alternate, NULL) == digest);
+            close(alternate.objects[0].fd);
+            packed_snapshot = (struct Snapshot){id, desc, digest};
+            packed_snapshot.desc.objects[0].fd = dup(desc.objects[0].fd);
+            CHECK(packed_snapshot.desc.objects[0].fd >= 0);
+        }
+        close(desc.objects[0].fd);
+        return real_get_image(va, id, x, y, width, height, image);
+    }
+
     // The test consumes the actual export without routing it back through VA.
     unsigned sample = desc.fourcc == VA_FOURCC_NV12 ? 1
         : (desc.fourcc == VA_FOURCC_P010 || desc.fourcc == VA_FOURCC_P012) ? 2 : 0;
@@ -223,7 +309,5 @@ VAStatus vaGetImage(VADisplay va, VASurfaceID id, int x, int y, unsigned width, 
     if (status != VA_STATUS_SUCCESS)
         return status;
 
-    typedef VAStatus (*GetImage)(VADisplay, VASurfaceID, int, int, unsigned, unsigned, VAImageID);
-    GetImage original = (GetImage)dlsym(RTLD_NEXT, "vaGetImage");
-    return original ? original(va, id, x, y, width, height, image) : VA_STATUS_ERROR_OPERATION_FAILED;
+    return real_get_image(va, id, x, y, width, height, image);
 }

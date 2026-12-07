@@ -60,7 +60,8 @@ void pack_y412(std::byte *destination, const std::byte *y, const std::byte *uv)
     destination[7] = std::byte{0xff};
 }
 
-void download_tiled_y412(const TiledSurface &tiled, const Linear444 &visible, Image &image)
+void download_tiled_y412(const TiledSurface &tiled, const Linear444 &visible,
+                         std::byte *data, unsigned pitch)
 {
     if (!tiled.video_444)
         throw std::invalid_argument("missing native HEVC 4:4:4 surface");
@@ -70,15 +71,34 @@ void download_tiled_y412(const TiledSurface &tiled, const Linear444 &visible, Im
         tiled.pixels->size() < native.uv_offset + native.chroma_size())
         throw std::invalid_argument("invalid native HEVC 12-bit readback extent");
     const auto source = tiled.pixels->map_cpu();
-    auto *data = image.buffer->bytes.data();
     for (unsigned row = 0; row < visible.height; ++row) {
         const auto *y = source.data() + xbar_row_offset(row, native.stride, native.block_height);
         const auto *uv = source.data() + native.uv_offset +
                          xbar_row_offset(row, native.chroma_stride, native.block_height);
-        auto *out = data + row * image.layout.pitches[0];
+        auto *out = data + row * pitch;
         for (unsigned x = 0; x < visible.width; ++x)
             pack_y412(out + 8 * x, y + xbar_column_offset(2 * x, native.block_height),
                       uv + xbar_column_offset(4 * x, native.block_height));
+    }
+}
+
+void download_y412(const Surface &surface, std::byte *data, unsigned pitch)
+{
+    const auto layout = surface.linear_444();
+    if (surface.tiled) {
+        download_tiled_y412(*surface.tiled, layout, data, pitch);
+        return;
+    }
+    std::optional<GemBuffer::CpuMap> map;
+    if (surface.backing)
+        map.emplace(surface.backing->map_cpu());
+    const std::byte zero[4]{};
+    for (unsigned row = 0; row < layout.height; ++row) {
+        const auto *y = map ? map->data() + row * layout.stride : nullptr;
+        const auto *uv = map ? map->data() + layout.luma_size() + row * layout.chroma_stride : nullptr;
+        auto *out = data + row * pitch;
+        for (unsigned x = 0; x < layout.width; ++x)
+            pack_y412(out + 8 * x, y ? y + 2 * x : zero, uv ? uv + 4 * x : zero);
     }
 }
 
@@ -123,6 +143,16 @@ std::shared_ptr<GemBuffer> Display::make_prime_projection(const Surface &surface
     const auto layout = surface.layout;
     detile(surface, linear, layout, VicRect{0, 0, layout.width - 1, layout.height - 1});
     return linear;
+}
+
+std::shared_ptr<GemBuffer> Display::make_y412_projection(const Surface &surface)
+{
+    const auto pitch = 8 * surface.layout.width;
+    auto result = std::make_shared<GemBuffer>(device, std::size_t(pitch) * surface.layout.height,
+                                              GemBuffer::Usage::readback);
+    const auto map = result->map_cpu();
+    download_y412(surface, map.data(), pitch);
+    return result;
 }
 
 void Display::detile(const Surface &surface, const std::shared_ptr<GemBuffer> &linear,
@@ -288,8 +318,8 @@ std::shared_ptr<GemBuffer> Display::pad_444_source(const Surface &source, Linear
 std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &image, bool upload)
 {
     const auto layout = surface.linear_444();
-    if (!upload && layout.format == Pixel444::p412 && surface.tiled) {
-        download_tiled_y412(*surface.tiled, layout, image);
+    if (!upload && layout.format == Pixel444::p412) {
+        download_y412(surface, image.buffer->bytes.data(), image.layout.pitches[0]);
         return {};
     }
     std::unique_lock readback(readback_mutex_, std::defer_lock);
@@ -336,13 +366,9 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
         } else if (layout.format == Pixel444::p412) {
             for (unsigned x = 0; x < layout.width; ++x) {
                 auto *pixel = packed + 8 * x;
-                if (upload) {
-                    std::memcpy(y + 2 * x, pixel + 2, 2);
-                    std::memcpy(uv + 4 * x, pixel, 2);
-                    std::memcpy(uv + 4 * x + 2, pixel + 4, 2);
-                } else {
-                    pack_y412(pixel, y + 2 * x, uv + 4 * x);
-                }
+                std::memcpy(y + 2 * x, pixel + 2, 2);
+                std::memcpy(uv + 4 * x, pixel, 2);
+                std::memcpy(uv + 4 * x + 2, pixel + 4, 2);
             }
         } else {
             // Y410 stores U, Y, V and opaque A in a little-endian 32-bit word.

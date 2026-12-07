@@ -1382,9 +1382,17 @@ backing. Image download maps the fenced surface and reads the
 XBAR sectors into the caller's packed Y412 image. The luma and
 interleaved chroma preserve their high 12 bits. This path avoids
 an intermediate linear surface. The driver can also transfer
-Y412 to and from driver-owned linear surfaces. It advertises
-decode and image transfer for 12-bit 4:4:4 while VIC processing
-and PRIME sharing remain separate.
+Y412 to and from driver-owned linear surfaces.
+
+A PRIME2 export of Y412 waits for the source and packs an
+independent linear DMA-BUF using the same image download code.
+It accepts read-only export requests and returns one object,
+one layer and one plane. Its pitch is eight bytes per pixel and
+its dimensions are the VA surface extent. A conformance crop
+can make the client's visible image smaller. The descriptor
+owns the packed storage independently of the VA surface and
+of the decoder's native references. PRIME import and VIC
+processing remain separate.
 [FFmpeg Y412 mapping](https://github.com/FFmpeg/FFmpeg/blob/master/libavutil/hwcontext_vaapi.c)
 
 The short-term reference path parses unpredicted inline sets

@@ -832,14 +832,17 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         auto &state = display(ctx);
         std::unique_lock lock(state.mutex);
         const auto surface = state.surfaces.lookup(id);
-        if (!surface || !prime_420_format(surface->format))
+        if (!surface)
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        const bool y412 = surface->format == SurfaceFormat{Pixel444::p412};
+        if (!y412 && !prime_420_format(surface->format))
             return VA_STATUS_ERROR_INVALID_SURFACE;
         const auto status = state.wait(*surface, lock, VA_TIMEOUT_INFINITE);
         if (status != VA_STATUS_SUCCESS)
             return status;
         const bool native_allocation = surface->sharing == Surface::Sharing::native_allocation;
-        const bool projection = native_allocation || surface->sharing == Surface::Sharing::exported_projection ||
-                                surface->tiled.has_value();
+        const bool projection = y412 || native_allocation ||
+                                surface->sharing == Surface::Sharing::exported_projection || surface->tiled.has_value();
         if (projection && (flags & VA_EXPORT_SURFACE_READ_WRITE) != VA_EXPORT_SURFACE_READ_ONLY)
             return VA_STATUS_ERROR_INVALID_SURFACE;
 
@@ -848,10 +851,12 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         auto backing = view.luma;
         surface->cpu_busy = true;
         const auto sharing = surface->sharing;
-        if (projection && !native_allocation)
-            surface->sharing = Surface::Sharing::exported_projection;
-        else if (!surface->prime_shared())
-            surface->sharing = Surface::Sharing::exported_linear;
+        if (!y412) {
+            if (projection && !native_allocation)
+                surface->sharing = Surface::Sharing::exported_projection;
+            else if (!surface->prime_shared())
+                surface->sharing = Surface::Sharing::exported_linear;
+        }
         lock.unlock();
         VADRMPRIMESurfaceDescriptor result{};
         result.num_objects = view.chroma ? 2 : 1;
@@ -868,7 +873,9 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         for (unsigned i = 0; i < result.num_objects; ++i)
             result.objects[i].fd = -1;
         try {
-            if (!backing)
+            if (y412)
+                backing = state.make_y412_projection(*surface);
+            else if (!backing)
                 backing = surface->tiled ? state.make_prime_projection(*surface) : state.allocate(layout);
             export_object(0, backing);
             if (view.chroma)
@@ -884,13 +891,22 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
             throw;
         }
         lock.lock();
-        surface->backing = std::move(backing);
+        if (!y412)
+            surface->backing = std::move(backing);
         surface->cpu_busy = false;
         state.completed_cpu_access();
 
         result.fourcc = fourcc(surface->format);
         result.width = layout.width;
         result.height = layout.height;
+        if (y412) {
+            result.num_layers = 1;
+            result.layers[0].drm_format = DRM_FORMAT_Y412;
+            result.layers[0].num_planes = 1;
+            result.layers[0].pitch[0] = 8 * layout.width;
+            std::memcpy(description, &result, sizeof(result));
+            return VA_STATUS_SUCCESS;
+        }
         const bool nv12 = surface->format == SurfaceFormat{Pixel420::nv12};
         const bool separate = flags & VA_EXPORT_SURFACE_SEPARATE_LAYERS;
         result.num_layers = separate ? 2 : 1;

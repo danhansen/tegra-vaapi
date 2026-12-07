@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER PRIME_TEST_SO MAIN44412_FIXTURE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+probe=$(realpath -- "$4")
+input=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset VA_PRIME_TEST_TARGETS TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$probe" "$input" > "$out/manifest.sha256"
+base=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
+output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1)
+"${base[@]}" -hwaccel none -c:v hevc -i "$input" -pix_fmt xv36le "${output[@]}" -f framemd5 \
+    "$out/software.frames" > "$out/software.log" 2>&1
+visible=$(awk '/^#dimensions /{print $NF; exit}' "$out/software.frames")
+test -n "$visible"
+cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+test -n "$cursor"
+status=0
+timeout -k 2 30 env VA_PRIME_TEST_VISIBLE="$visible" LD_PRELOAD="$probe:$observer" TEGRA_DRM_TRACE="$out/export.drm" \
+    "${base[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v hevc -i "$input" \
+    -vf hwdownload,format=xv36le "${output[@]}" -f null - 2> "$out/export.log" \
+    | python3 -I -B -c '
+import hashlib
+import sys
+
+width, height = map(int, sys.argv[1].split("x"))
+size = width * height * 8
+source = sys.stdin.buffer
+while frame := source.read(size):
+    if len(frame) != size:
+        raise ValueError("truncated exported Y412 frame")
+    print(hashlib.md5(frame).hexdigest())
+' "$visible" > "$out/export.frames" || status=$?
+journalctl -k -b --after-cursor "$cursor" --no-pager > "$out/kernel.log"
+if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then exit 1; fi
+if ((status)); then tail -35 "$out/export.log" >&2; exit "$status"; fi
+grep -Fq 'Y412 DMA-BUF remained valid after VA surface destruction.' "$out/export.log"
+jobs=$("$tools/count-engine-submits" 0xf0 "$out/export.drm")
+test "$jobs" -gt 0
+test "$("$tools/count-engine-submits" 0x5d "$out/export.drm")" -eq 0
+test "$(grep -c '^[0-9]' "$out/software.frames")" -eq "$jobs"
+cmp <(awk -F, '/^[0-9]/{print $6}' "$out/software.frames" | tr -d ' ') "$out/export.frames"
+printf 'Y412 matching packed bytes after %s NVDEC jobs, with export lifetime through surface destruction.\n' "$jobs"

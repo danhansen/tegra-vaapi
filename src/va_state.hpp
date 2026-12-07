@@ -328,6 +328,7 @@ public:
                                       unsigned row_bytes, bool upload);
     std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
     std::shared_ptr<GemBuffer> make_prime_projection(const Surface &surface);
+    std::shared_ptr<GemBuffer> make_y412_projection(const Surface &surface);
     void completed_cpu_access() { ready_.notify_all(); }
     VAStatus wait(Surface &surface, std::unique_lock<std::mutex> &lock, std::uint64_t timeout_ns);
 

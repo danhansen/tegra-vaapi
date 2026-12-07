@@ -4103,5 +4103,26 @@ reconstruction. The NvMap trace confirms 12 successful
 cacheable IOVMM allocations. The final module passes all
 30 capability pairs, the 149-frame scaling-list regression,
 the 12-frame Main12 readback, and all 22 host tests. The
-profile exposes VLD only. Video processing and export of
-Y412 surfaces remain outside this acceptance.
+profile exposes VLD only. Video processing remains outside this acceptance. The later
+[Y412 PRIME2 gate](#y412-prime2-export-and-lifetime)
+qualifies read-only export.
+
+
+### Y412 PRIME2 export and lifetime
+
+`y412-prime-20261207/` records the packed DMA-BUF gate. All 24
+exported frames match software at 136×104 and at the visible
+1920×1080 crop of a 1920×1088 VA surface. The test reads the
+visible rows using the exported pitch and retains a separate
+FD for the full buffer. That buffer has the same full-surface
+digest after destruction of the exporting VA surface. Both
+streams validate composed and separate-layer requests and
+reject a write-only export request. The export and ordinary
+Y412 download require no VIC jobs.
+[Linux DRM Y412 layout](https://github.com/torvalds/linux/blob/master/include/uapi/drm/drm_fourcc.h)
+
+A software-decoded Y412 image upload and subsequent DMA-BUF
+export match all 12 software frames with zero engine jobs.
+A decoded NV12 control matches the existing PRIME2 output on
+12 frames. All 22 host tests pass and the recorded test
+windows contain no media faults.
