@@ -1435,7 +1435,7 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     if ((source->format != target_format || full_chroma) && !to_nv12 && !to_p012)
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     const auto &target = picture->destination->layout;
-    if (!valid_size(source->layout.width, source->layout.height) ||
+    if (!valid_storage_size(source->layout.width, source->layout.height, source->format) ||
         !valid_size(target.width, target.height))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if (source == picture->destination || params.num_filters || params.blend_state ||
@@ -1780,7 +1780,9 @@ VAStatus pipeline_caps(VADriverContextP ctx, VAContextID id, VABufferID *, unsig
     out->input_color_standards = out->output_color_standards = standards;
     out->num_input_color_standards = out->num_output_color_standards = std::size(standards);
     out->min_input_width = out->min_input_height = out->min_output_width = out->min_output_height = 16;
-    out->max_input_width = out->max_input_height = out->max_output_width = out->max_output_height = max_extent;
+    out->max_input_width = NvdecHevc::max_width;
+    out->max_input_height = NvdecHevc::max_coded_height;
+    out->max_output_width = out->max_output_height = max_extent;
     out->rotation_flags = (1U << VA_ROTATION_NONE) | (1U << VA_ROTATION_90) |
                           (1U << VA_ROTATION_180) | (1U << VA_ROTATION_270);
     out->mirror_flags = VA_MIRROR_HORIZONTAL | VA_MIRROR_VERTICAL;

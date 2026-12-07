@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_8K_DIR MAIN12_8K_DIR VP9_8K_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+hevc=$(realpath -- "$4")
+main12=$(realpath -- "$5")/7680x4352-12-crop4320.mkv
+vp9=$(realpath -- "$6")/7680x4320-12-4-0.ivf
+out=$(realpath -m -- "$7")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$hevc/7680x4320-8.mkv" \
+    "$hevc/7680x4320-10.mkv" "$main12" "$vp9" > "$out/manifest.sha256"
+
+base=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1
+    -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra)
+hardware=(-hwaccel vaapi -hwaccel_device tegra -hwaccel_output_format vaapi)
+readback=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5)
+
+run() {
+    local stem=$1 cursor status=0
+    shift
+    cursor=$(journalctl -k -b -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 60 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" TEGRA_DRM_BUFFERS=1 \
+        "$@" > "$stem.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        return 1
+    fi
+    if ((status)); then tail -30 "$stem.log" >&2; fi
+    return "$status"
+}
+
+check_scale() {
+    local name=$1 codec=$2 input=$3 source=$4 coded_height=$5 output=$6 width=$7 height=$8
+    local stem="$out/$name"
+    local scale="scale_vaapi=w=$width:h=$height:format=$output:out_range=limited"
+    run "$stem.tiled" "${base[@]}" "${hardware[@]}" -c:v "$codec" -i "$input" \
+        -vf "$scale,hwdownload,format=$output" "${readback[@]}" "$stem.tiled.frames"
+    run "$stem.linear" "${base[@]}" -hwaccel none -c:v "$codec" -i "$input" \
+        -vf "format=$source,hwupload,$scale,hwdownload,format=$output" "${readback[@]}" "$stem.linear.frames"
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.tiled.drm")" -eq 6
+    test "$("$tools/count-engine-submits" 0xf0 "$stem.linear.drm")" -eq 0
+    test "$("$tools/count-engine-submits" 0x5d "$stem.tiled.drm")" -eq 6
+    test "$("$tools/count-engine-submits" 0x5d "$stem.linear.drm")" -eq 6
+    grep -Fxq "#dimensions 0: ${width}x${height}" "$stem.tiled.frames"
+    test "$(grep -c '^[0-9]' "$stem.tiled.frames")" -eq 6
+    cmp "$stem.tiled.frames" "$stem.linear.frames"
+
+    # Check that the direct scaling job reads the tiled source and
+    # samples only its visible rectangle, including when it has a crop.
+    python3 -I -B - "$stem.tiled.drm" "$source" "$coded_height" "$output" "$width" "$height" <<'PYTHON'
+from pathlib import Path
+import struct
+import sys
+
+trace, src, src_height, dst, dst_width, dst_height = sys.argv[1:]
+formats = {"nv12": 67, "p010le": 82, "p012le": 99}
+target_format = 68 if dst == "nv12" and src != dst else formats[dst]
+configs = [bytes.fromhex(line.split(" data ", 1)[1])
+           for line in Path(trace).read_text().splitlines()
+           if " config.before " in line and "method=0x708 " in line]
+assert len(configs) == 6
+for config in configs:
+    source, = struct.unpack_from("<Q", config, 0xd0)
+    target, = struct.unpack_from("<Q", config, 0x20)
+    assert source & (1 << 11)
+    assert (source & 127, (source >> 32 & 0x3fff) + 1, (source >> 46 & 0x3fff) + 1) == (
+        formats[src], 7680, int(src_height))
+    assert (target & 127, (target >> 32 & 0x3fff) + 1, (target >> 46 & 0x3fff) + 1) == (
+        target_format, int(dst_width), int(dst_height))
+    assert struct.unpack_from("<4I", config, 0xb0) == (0, 7679 << 16, 0, 4319 << 16)
+PYTHON
+    printf '%s: six exact VIC outputs at %sx%s\n' "$name" "$width" "$height"
+}
+
+check_scale hevc-main hevc "$hevc/7680x4320-8.mkv" nv12 4320 nv12 854 480
+check_scale hevc-main10 hevc "$hevc/7680x4320-10.mkv" p010le 4320 p010le 1920 1080
+check_scale hevc-main12 hevc "$main12" p012le 4352 p012le 1920 1080
+check_scale hevc-main12-to-nv12 hevc "$main12" p012le 4352 nv12 854 480
+check_scale vp9-profile2 vp9 "$vp9" p012le 4320 nv12 854 480
+
+run "$out/transcode" "${base[@]}" "${hardware[@]}" -c:v hevc -i "$main12" \
+    -vf scale_vaapi=w=854:h=480:format=nv12:out_range=limited -an -fps_mode passthrough \
+    -c:v h264_vaapi -profile:v main -level:v 3.1 -rc_mode CQP -qp 22 -g 6 -bf 0 -refs 1 \
+    -f h264 "$out/transcode.h264"
+test "$("$tools/count-engine-submits" 0xf0 "$out/transcode.drm")" -eq 6
+test "$("$tools/count-engine-submits" 0x5d "$out/transcode.drm")" -eq 12
+test "$("$tools/count-engine-submits" 0x21 "$out/transcode.drm")" -eq 6
+"$ffmpeg" -nostdin -v info -xerror -threads 1 -c:v h264 -i "$out/transcode.h264" \
+    "${readback[@]}" "$out/transcode.software.frames" > "$out/transcode.software.log" 2>&1
+grep -Fq 'Video: h264 (Main)' "$out/transcode.software.log"
+grep -Fxq '#dimensions 0: 854x480' "$out/transcode.software.frames"
+test "$(grep -c '^[0-9]' "$out/transcode.software.frames")" -eq 6
+printf '8K HEVC to 480p H.264: six frames through NVDEC, VIC and NVENC\n'

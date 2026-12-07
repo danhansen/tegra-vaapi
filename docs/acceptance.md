@@ -735,6 +735,15 @@ per output picture.
 Pass the Main12 fixture directory in both fixture arguments and add
 `--main12` to repeat the cycle with native P012 readback.
 
+Use `tools/check-vaapi-vpp-8k` with the Main, Main10, Main12 and
+VP9 geometry fixtures to check VPP input in NV12, P010 and P012.
+Compare six direct tiled-decoder outputs per case against software
+decode followed by a linear upload to VIC. Require matching frame
+hashes, timestamps, and a single VIC job per result. Check the
+visible source rectangle and coded extent in the VIC setup for
+all jobs. Complete a 480p H.264 transcode from 8K video with one
+NVDEC, two VIC, and one NVENC job per decoded output picture.
+
 For the cacheable staging gate, run the same 8K hash-only decode
 with the previous and candidate drivers. Enable `TEGRA_DRM_NVMAP`
 on the observer to verify the IOVMM cacheable allocation succeeds.

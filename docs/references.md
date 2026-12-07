@@ -4353,3 +4353,39 @@ encoding. The page-backed candidate also passes the complete
 The final build preserves the original GEM error on fallback
 failure and passes 22 host tests and all 30 installed capability
 checks.
+
+### 8K VA-API scaling and Go-VOD playback
+
+`vpp-8k-20261207/baseline.log` records the former VPP rejection
+at `vaRenderPicture` for 8K Main12 scaled to 854×480. The source
+now uses the format's storage bounds while the target uses the
+4096×4096 VPP bounds.
+
+`qualified/` records 30 exact VIC results from HEVC Main, Main10,
+Main12 and VP9 Profile 2. The six-frame comparisons cover NV12,
+P010 and P012 output through both tiled decode and software
+decode with a linear upload. The direct jobs use one VIC
+submission per decoded frame. At the Main12 coded extent of
+7680×4352, the scaler samples only the visible 7680×4320
+rectangle. A complete 854×480 H.264 transcode decodes back to six
+frames and uses six NVDEC, twelve VIC and six NVENC submissions.
+
+`govod-fixture/` repeats the six-picture 8K Main10 fixture from
+`hevc-decode-8k-20261206T124547Z/fixtures/` 56 times with
+0.25-second durations in a concat playlist. FFmpeg copies the
+video into a 14-second fast-start MP4 and encodes a 440 Hz tone as
+48 kHz stereo AAC. Each two-second interval has 48 pictures.
+
+The `govod/` loopback uses hardware decode, scaling and encode.
+Five HLS requests include forward, backward and EOF seeks and each
+returns 48 decodable pictures with stereo AAC. Progressive playback
+delivers all 336 pictures and stereo AAC, with 336 NVDEC, 672 VIC
+and 336 NVENC jobs. The first media arrives at 9.31 seconds and the
+response completes at 20.51 seconds in the traced run. Initial AVC
+SPS/PPS match the first video sample. No media faults appear in the
+recorded kernel window.
+
+The installed module passes all 30 capability checks, the small
+NV12 scale and round-trip regression, and all 22 host tests.
+FFmpeg rejects a 5000×1080 VPP output under the submit guard,
+before any engine work.

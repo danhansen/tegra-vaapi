@@ -884,8 +884,11 @@ HEVC slice data and the assembled access unit share a software limit of
 16 MiB less the 4 KiB NVDEC read padding. The stream buffer grows on demand.
 The 4:4:4 reconstruction uses a full-height UV plane with
 twice the luma byte pitch and the UHD filter scratch layout.
-NV12, P010 and P012 VA surfaces and image readbacks accept the larger
-extent. VA VPP processing is limited to 4096×4096.
+NV12, P010 and P012 VA surfaces, image readbacks and VPP inputs
+accept the larger extent. For VPP, validate the source against the
+storage limit for its format and the target against the 4096×4096
+output limit. The source rectangle can crop the coded padding before
+VIC scales directly into the output surface.
 VIC can scale, rotate or mirror NV24 or P410 and convert it to
 NV12 in one job. The decoder-backed path reads the tiled 4:4:4
 planes directly, and the upload path reads their pitch-linear
