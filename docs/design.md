@@ -804,7 +804,9 @@ When resynchronization is enabled, the packet markers and their
 headers stay in-band. The firmware takes one picture submission
 and parses the packet boundaries internally. The frontend rejects
 data partitioning, sprites and partial VOP payloads.
-Video-packet header extensions remain unqualified.
+Video-packet header extensions pass through in-band for the tested
+progressive Simple and Advanced Simple fixtures. The firmware returns
+the same pictures with the repeated timing and motion fields present.
 
 Interlaced Advanced Simple uses a frame submission with the VOL
 interlace flag, VOP field order and alternate scan. The decoder

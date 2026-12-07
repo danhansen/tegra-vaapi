@@ -683,6 +683,17 @@ and packet macroblock addresses. Require exact equality against
 the direct NVDEC readback and check native software pixels with
 `tools/check-mpeg2-pixels.py --mpeg4`.
 
+
+For video-packet header extensions, pass the same six progressive
+elementary streams to `tools/make-mpeg4-hec-fixture.py` with
+`--time-bits 3` for their 6 fps VOL and the matching
+`--size 320x240` or `--size 854x480`. Decode both versions under
+native FFmpeg with explicit `-f m4v`, `-xerror` and
+`-err_detect explode`. Require identical software frame digests
+and timestamps before running the VA decode. Require identical
+NV12 output from both VA inputs and the archived direct NVDEC
+reference, with one NVDEC and one VIC job per picture.
+
 For interlaced MPEG-4 Advanced Simple, generate genuinely
 time-separated fields with 48 Hz `testsrc2`,
 `tinterlace=interleave_top` or `interleave_bottom`, and

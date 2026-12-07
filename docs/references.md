@@ -1866,6 +1866,31 @@ and the largest mean for any frame plane was 0.033.
 [Stock FFmpeg MPEG-4 VA callback](https://www.ffmpeg.org/doxygen/trunk/vaapi__mpeg4_8c_source.html) · [Published Tegra MPEG-4 submission reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328559.html)
 
 
+
+### MPEG-4 video-packet header extensions through VA-API
+
+`mpeg4-hec-20261207/final/` covers the same six Simple,
+Advanced Simple and quarter-pixel Advanced Simple fixtures at
+320×240 and 854×480. The generator adds 1,605 redundant
+headers containing the original VOP timing, coding type, intra-DC
+threshold and applicable motion codes. It preserves the macroblock
+payload and restores byte alignment at every packet boundary.
+It leaves single-packet pictures intact and rejects input headers
+that already have an extension.
+[FFmpeg packet-header parser](https://ffmpeg.org/doxygen/9.0/mpeg4videodec_8c_source.html)
+· [FFmpeg basic packet-header writer](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/mpeg4videoenc.c#L1222-L1230)
+
+Native FFmpeg matches all 72 rewritten frames and timestamps to
+the originals. The combined driver at `bce2f91` matches both
+sets of VA output to the earlier direct NVDEC plane hashes in
+display order. Each of the 144 board-decoded frames records one
+NVDEC job and one VIC readback. The kernel window shows no media
+faults. The 854×480 Advanced Simple elementary stream needed an
+explicit `-f m4v` because automatic probing rejected the rewritten
+file. With that format selected, strict software and hardware
+decoding both passed. The persisted evidence includes commands and
+hashes for all six pairs.
+
 ### Interlaced MPEG-4 Advanced Simple through VA-API
 
 `mpeg4-interlace-KNqVP2Y0/` retains the true interlaced source
