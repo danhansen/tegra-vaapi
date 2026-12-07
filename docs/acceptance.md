@@ -117,6 +117,17 @@ second. Compare pixels after VPP and confirm matched GEM imports
 and closes. Repeat the NV12 case with the file query unavailable
 to check the independent-open fallback.
 
+Build the same client with `-pthread` and run
+`--race-shared-file` and `--race-separate-file` at each depth.
+Alternate imports before and after the first owner releases
+its surface with races that start both operations together.
+Check the imported pixels after each handoff and terminate the
+first display during the last import. Require the surviving
+display's VIC copy to produce exact pixels. Use the ioctl trace
+to verify every PRIME import has a matching GEM close and that
+holding both owners alive on duplicate DRM descriptors avoids
+a second import.
+
 For native block-linear NV12 and P010, run `tests/va_prime_xavier.c`
 with `--tiled` and `--tiled-seeded`. Pass the log2 GOB block height
 as the final argument and test values 0 through 5 in the seeded case.

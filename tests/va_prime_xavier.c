@@ -1,6 +1,7 @@
 // The PRIME2 buffers are deliberately offset inside larger linear objects.
 #include <fcntl.h>
 #include <linux/dma-buf.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,6 +151,30 @@ static void test_allocated(VADisplay va, unsigned format, unsigned depth)
     printf("%u-bit native blank read, export, VPP and upload preserve pixels.\n", depth);
 }
 
+static void check_alias_copy(VADisplay va, VASurfaceID source, VASurfaceID dest, VAImage *image, unsigned depth)
+{
+    VAConfigID cfg;
+    VAContextID vpp;
+    VA(vaCreateConfig(va, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &cfg));
+    VA(vaCreateContext(va, cfg, width, height, VA_PROGRESSIVE, &dest, 1, &vpp));
+    VAProcPipelineParameterBuffer params = {.surface = source};
+    VABufferID job;
+    VA(vaCreateBuffer(va, vpp, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &job));
+    VA(vaBeginPicture(va, vpp, dest));
+    VA(vaRenderPicture(va, vpp, &job, 1));
+    VA(vaEndPicture(va, vpp));
+
+    void *map;
+    VA(vaGetImage(va, dest, 0, 0, width, height, image->image_id));
+    VA(vaMapBuffer(va, image->buf, &map));
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels((unsigned char *)map + image->offsets[plane], image->pitches[plane], plane, depth, 0);
+    VA(vaUnmapBuffer(va, image->buf));
+    VA(vaDestroyBuffer(va, job));
+    VA(vaDestroyContext(va, vpp));
+    VA(vaDestroyConfig(va, cfg));
+}
+
 static void test_display_alias(VADisplay first, int fd, const char *node, unsigned format, unsigned depth,
                                int independent)
 {
@@ -179,25 +204,7 @@ static void test_display_alias(VADisplay first, int fd, const char *node, unsign
     VA(vaDestroySurfaces(first, &first_source, 1));
     VA(vaTerminate(first));
 
-    VAConfigID cfg;
-    VAContextID vpp;
-    VA(vaCreateConfig(second, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &cfg));
-    VA(vaCreateContext(second, cfg, width, height, VA_PROGRESSIVE, &dest, 1, &vpp));
-    VAProcPipelineParameterBuffer params = {.surface = source};
-    VABufferID job;
-    VA(vaCreateBuffer(second, vpp, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &job));
-    VA(vaBeginPicture(second, vpp, dest));
-    VA(vaRenderPicture(second, vpp, &job, 1));
-    VA(vaEndPicture(second, vpp));
-
-    VA(vaGetImage(second, dest, 0, 0, width, height, image.image_id));
-    VA(vaMapBuffer(second, image.buf, &map));
-    for (unsigned plane = 0; plane < 2; ++plane)
-        pixels((unsigned char *)map + image.offsets[plane], image.pitches[plane], plane, depth, 0);
-    VA(vaUnmapBuffer(second, image.buf));
-    VA(vaDestroyBuffer(second, job));
-    VA(vaDestroyContext(second, vpp));
-    VA(vaDestroyConfig(second, cfg));
+    check_alias_copy(second, source, dest, &image, depth);
     VA(vaDestroyImage(second, image.image_id));
     VA(vaDestroySurfaces(second, &source, 1));
     VA(vaDestroySurfaces(second, &dest, 1));
@@ -207,9 +214,107 @@ static void test_display_alias(VADisplay first, int fd, const char *node, unsign
            depth, independent ? "separately opened" : "duplicated");
 }
 
+enum { alias_rounds = 120 };
+
+struct alias_race {
+    pthread_barrier_t phase;
+    VADisplay peer;
+    unsigned format;
+    VADRMPRIMESurfaceDescriptor descriptor;
+    VASurfaceID source;
+};
+
+static void alias_rendezvous(struct alias_race *race)
+{
+    const int status = pthread_barrier_wait(&race->phase);
+    CHECK(status == 0 || status == PTHREAD_BARRIER_SERIAL_THREAD);
+}
+
+static void *race_alias_import(void *data)
+{
+    struct alias_race *race = data;
+    for (unsigned i = 0; i < alias_rounds; ++i) {
+        alias_rendezvous(race);
+        VA(prime_fixture_import(race->peer, race->format, &race->descriptor, &race->source));
+        alias_rendezvous(race);
+    }
+    return NULL;
+}
+
+static void test_display_alias_race(VADisplay first, int fd, const char *node, unsigned format,
+                                    unsigned depth, int independent)
+{
+    const int peer_fd = independent ? open(node, O_RDWR | O_CLOEXEC) : fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    CHECK(peer_fd >= 0);
+    VADisplay second = vaGetDisplayDRM(peer_fd);
+    int major, minor;
+    VA(vaInitialize(second, &major, &minor));
+
+    VADRMPRIMESurfaceDescriptor descriptor = prime_fixture_object(first, format, width, height);
+    VAImageFormat image_format = {.fourcc = descriptor.fourcc};
+    VAImage first_image, second_image;
+    VA(vaCreateImage(first, &image_format, width, height, &first_image));
+    VA(vaCreateImage(second, &image_format, width, height, &second_image));
+    void *map;
+    VA(vaMapBuffer(first, first_image.buf, &map));
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels((unsigned char *)map + first_image.offsets[plane], first_image.pitches[plane], plane, depth, 1);
+    VA(vaUnmapBuffer(first, first_image.buf));
+
+    struct alias_race race = {.peer = second, .format = format, .descriptor = descriptor};
+    pthread_t importer;
+    CHECK(pthread_barrier_init(&race.phase, NULL, 2) == 0);
+    CHECK(pthread_create(&importer, NULL, race_alias_import, &race) == 0);
+    for (unsigned i = 0; i < alias_rounds; ++i) {
+        VASurfaceID first_source;
+        VA(prime_fixture_import(first, format, &descriptor, &first_source));
+        if (i == 0) {
+            VA(vaPutImage(first, first_source, first_image.image_id, 0, 0, width, height, 0, 0, width, height));
+            VA(vaDestroyImage(first, first_image.image_id));
+        }
+        // Exercise both ordered handoffs as well as simultaneous release
+        // and import. In the final race release the entire first display.
+        const int final = i + 1 == alias_rounds;
+        if (i % 3 == 0)
+            VA(vaDestroySurfaces(first, &first_source, 1));
+        alias_rendezvous(&race);
+        if (final)
+            VA(vaTerminate(first));
+        else if (i % 3 == 1)
+            VA(vaDestroySurfaces(first, &first_source, 1));
+        alias_rendezvous(&race);
+        if (!final && i % 3 == 2)
+            VA(vaDestroySurfaces(first, &first_source, 1));
+
+        VA(vaGetImage(second, race.source, 0, 0, width, height, second_image.image_id));
+        VA(vaMapBuffer(second, second_image.buf, &map));
+        for (unsigned plane = 0; plane < 2; ++plane)
+            pixels((unsigned char *)map + second_image.offsets[plane], second_image.pitches[plane], plane, depth, 0);
+        VA(vaUnmapBuffer(second, second_image.buf));
+        if (i + 1 < alias_rounds)
+            VA(vaDestroySurfaces(second, &race.source, 1));
+    }
+    CHECK(pthread_join(importer, NULL) == 0);
+    CHECK(pthread_barrier_destroy(&race.phase) == 0);
+    close(descriptor.objects[0].fd);
+
+    VASurfaceID dest;
+    VA(vaCreateSurfaces(second, format, width, height, &dest, 1, NULL, 0));
+    check_alias_copy(second, race.source, dest, &second_image, depth);
+    VA(vaDestroyImage(second, second_image.image_id));
+    VA(vaDestroySurfaces(second, &race.source, 1));
+    VA(vaDestroySurfaces(second, &dest, 1));
+    VA(vaTerminate(second));
+    close(peer_fd);
+    printf("%u-bit pixels survived %u concurrent reimports on %s DRM files, display teardown and VIC copy.\n",
+           depth, alias_rounds, independent ? "separate" : "shared");
+}
+
 int main(int argc, char **argv)
 {
     const int allocated = argc == 4 && !strcmp(argv[3], "--allocated");
+    const int race_shared = argc == 4 && !strcmp(argv[3], "--race-shared-file");
+    const int race_separate = argc == 4 && !strcmp(argv[3], "--race-separate-file");
     const int shared_file = argc == 4 && !strcmp(argv[3], "--shared-file");
     const int separate_file = argc == 4 && !strcmp(argv[3], "--separate-file");
     const int split = argc == 4 && !strcmp(argv[3], "--split");
@@ -217,7 +322,7 @@ int main(int argc, char **argv)
     const int tiled = seed_tiled || (argc >= 4 && !strcmp(argv[3], "--tiled"));
     const unsigned block_height = argc == 5 ? strtoul(argv[4], NULL, 10) : 2;
     CHECK(argc <= 5 && (argc != 5 || tiled));
-    CHECK(argc == 3 || allocated || split || tiled || shared_file || separate_file);
+    CHECK(argc == 3 || allocated || split || tiled || shared_file || separate_file || race_shared || race_separate);
     const unsigned depth = strtoul(argv[2], NULL, 10);
     CHECK(depth == 8 || depth == 10 || depth == 12);
     const unsigned format = depth == 8 ? VA_RT_FORMAT_YUV420
@@ -227,6 +332,11 @@ int main(int argc, char **argv)
     VADisplay va = vaGetDisplayDRM(fd);
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
+    if (race_shared || race_separate) {
+        test_display_alias_race(va, fd, argv[1], format, depth, race_separate);
+        close(fd);
+        return 0;
+    }
     if (shared_file || separate_file) {
         test_display_alias(va, fd, argv[1], format, depth, separate_file);
         close(fd);

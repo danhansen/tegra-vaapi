@@ -5210,3 +5210,23 @@ build and 31 in the combined build. The VP9 rate-control masks
 are 0x10 and 0x16. Both pass twelve exact P012 pictures, the
 bounds checks, and the one-symbol export check. The combined
 stage includes the libvpx license and patent notice.
+
+### PRIME reimport and retirement in two live VA displays
+
+`prime-alias-race-20261207/ordered/` uses stock libva on the
+clean combined release module from revision `9bc1602`. The
+test retains one seeded linear DMA-BUF and alternates reimport
+before release, reimport after release, and concurrent starts
+on separate API threads. It closes the first display during
+the final import. All 120 iterations per case match the seeded
+pixels, and a final VIC operation on the surviving display
+copies those pixels exactly.
+
+The six cases cover NV12, P010, and P012 using duplicate DRM
+descriptors and independent opens. Every case balances PRIME
+imports and GEM closes, NvMap creation and release, and DRM maps
+and unmaps. Independent opens use 246 PRIME imports in each case.
+The shared DRM file uses 205–206, confirming that both VA displays
+can share one GEM handle when their lifetimes overlap. The six
+original sequential controls also pass with exact pixels. The
+observed kernel windows contain no new media faults.
