@@ -96,34 +96,46 @@ def stop_group(child):
 
 def trial(args, base, output, index):
     output.mkdir()
+    result = {}
+    if args.kind in ("hls", "both"):
+        result.update(hls_trial(args, base, output, f"{2 * index:016x}"))
+    if args.kind in ("mp4", "both"):
+        result.update(progressive_trial(args, base, output, f"{2 * index + 1:016x}"))
+    return result
+
+
+def hls_trial(args, base, output, client):
     started = time.monotonic()
-    def request(leaf, client):
-        # The HLS worker continues after an HTTP 408. Retry the same
-        # client and count all waiting time, just as the player does.
+
+    def request(leaf):
+        # The worker keeps going after HTTP 408. Retry the same client
+        # and include the entire wait in the startup measurement.
         attempts = 3 if leaf.endswith(".m4s") else 1
         return vod["fetch"](base, leaf, client, QUALITY, True, output, attempts=attempts, timeout=65)
 
-    client = f"{2 * index:016x}"
-    master = request("index.m3u8", client)
-    playlist = request(f"{QUALITY}.m3u8", client)
+    master = request("index.m3u8")
+    playlist = request(f"{QUALITY}.m3u8")
     segment = f"{QUALITY}-000000.m4s"
     if f"{QUALITY}.m3u8".encode() not in master or segment.encode() not in playlist:
         raise RuntimeError("first 480p segment is not in the playlist")
-    media = request(segment, client)
-    init = request(f"{QUALITY}-init.m4s", client)
+    media = request(segment)
+    init = request(f"{QUALITY}-init.m4s")
     hls_complete = time.monotonic() - started
     timeouts = (output / "requests.log").read_text().count(" status=408 ")
     hls = output / "hls-first.mp4"
     hls.write_bytes(init + media)
     vod["check_media"](args.ffmpeg, args.ffprobe, hls, 480, 48, expected_width=854)
+    return {"hls_init_and_first_segment_seconds": hls_complete, "hls_http_408s": timeouts}
 
+
+def progressive_trial(args, base, output, client):
     progressive = output / "progressive.mp4"
-    progressive.write_bytes(request(f"{QUALITY}.mp4", f"{2 * index + 1:016x}"))
+    progressive.write_bytes(vod["fetch"](base, f"{QUALITY}.mp4", client, QUALITY, True, output,
+                                        attempts=1, timeout=65))
     vod["check_media"](args.ffmpeg, args.ffprobe, progressive, 480, 336, expected_width=854)
     timings = json.loads((output / "progressive-boxes.json").read_text())
     first, pictures = verify_progressive_prefix(args.ffmpeg, progressive, timings)
-    return {"hls_init_and_first_segment_seconds": hls_complete, "hls_http_408s": timeouts,
-            "mp4_first_fragment_seconds": first, "mp4_first_fragment_pictures": pictures,
+    return {"mp4_first_fragment_seconds": first, "mp4_first_fragment_pictures": pictures,
             "mp4_eof_seconds": timings["eof_seconds"],
             "mp4_request_to_eof_fps": 336 / timings["eof_seconds"]}
 
@@ -144,15 +156,18 @@ def verify_progressive_prefix(ffmpeg, path, timings):
     return first["seconds"], pictures
 
 
-def verify_workers(log, backend, trials, input_codec):
+def verify_workers(log, backend, trials, input_codec, kind="both"):
     expected = {f"{2 * index + offset:016x}-{QUALITY}:": muxer
-                for index in range(trials) for offset, muxer in enumerate(("hls", "mp4"))}
+                for index in range(trials) for offset, muxer in enumerate(("hls", "mp4"))
+                if kind in (muxer, "both")}
     completed = set()
     for line in log.splitlines():
         prefix = line.split(maxsplit=3)
-        if len(prefix) != 4 or prefix[2] not in expected or " -hide_banner " not in line:
+        if len(prefix) != 4 or not prefix[2].endswith(f"-{QUALITY}:") or " -hide_banner " not in line:
             continue
         client = prefix[2]
+        if client not in expected:
+            raise RuntimeError(f"{backend} started an unexpected 480p worker for {client}")
         argv = shlex.split(prefix[3])
         input_index = argv.index("-i")
         output = argv[input_index + 2:]
@@ -178,6 +193,7 @@ def main():
         parser.add_argument(field, type=lambda path: Path(path).resolve())
     parser.add_argument("--image", required=True)
     parser.add_argument("--trials", type=int, default=2)
+    parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
     args = parser.parse_args()
     if args.trials < 1:
         parser.error("--trials must be positive")
@@ -230,7 +246,8 @@ def main():
                 (output / "kernel.log").write_text(kernel)
                 if bench["MEDIA_FAULT"].search(kernel):
                     raise RuntimeError(f"media engine fault logged during {backend}")
-            verify_workers((output / "govod.log").read_text(errors="replace"), backend, args.trials, input_codec)
+            verify_workers((output / "govod.log").read_text(errors="replace"), backend,
+                           args.trials, input_codec, args.kind)
     finally:
         origin.shutdown()
         origin.server_close()

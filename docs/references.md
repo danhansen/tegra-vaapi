@@ -5969,3 +5969,19 @@ use software conversion and scaling before hardware H.264 encoding.
 The progressive request follows HLS and may overlap work on
 that earlier request. The measurements compare the full Go-VOD
 pipelines. No media faults appear in the kernel logs.
+
+`govod-http-hevc-4k-mp4-only-20261207/` repeats the progressive
+portion with `--kind mp4`, fresh daemon instances and no HLS
+workers in either log. Both runs per backend deliver all 336
+pictures with stereo AAC. The first-media prefixes decode
+independently. No media faults appear in the kernel logs.
+
+| Metric | VA-API trial 1 / 2 | nvmpi trial 1 / 2 |
+|---|---:|---:|
+| First decodable progressive fragment | 2.38 / 2.31 s | 9.70 / 7.45 s |
+| Progressive EOF | 5.52 / 5.83 s | 46.27 / 43.47 s |
+| Progressive pictures per request-to-EOF second | 60.8 / 57.6 | 7.3 / 7.7 |
+
+Removing the HLS requests leaves the measured 4K-input throughput
+gap. This control compares the deployed pipeline choices, including
+their different scaling and progressive fragment sizes.
