@@ -4903,3 +4903,31 @@ respectively. Both mmap failures release the already created GEM
 handle. The regression uses fake transport and does not query or
 submit to an engine. All 23 host tests and 100 additional worker
 repetitions pass under ASan/UBSan and separately under TSan.
+
+### Repeated 8K processing and 4K HEVC 4:4:4 readback
+
+`hardened-8k-working-set-replay-20261207/` runs two copies of
+the 336-picture 8K Main10 input consecutively within each
+FFmpeg worker. The hardened module `c2b6490` produces the same
+672 encoded packet hashes and timestamps with one input thread
+and with automatic threading. The sampled anonymous RSS peaks
+are 241 and 602 MiB, respectively.
+
+With one input thread, the visible NvMap peak is 851 MiB in
+each of the four elapsed-time quartiles and the medians range
+from 755 to 757 MiB. The automatic run reaches 1,425 MiB in
+the final quartile. The difference from its earlier peak is
+one additional 100,270,080-byte buffer, the size of an 8K P010
+surface at the coded height. These measurements count exported
+NvMap descriptors visible in each process. The kernel window
+has no new media faults. Host-wide swap-outs rise by about
+10 MiB across both runs.
+
+`hevc-uhd-444-hardened-20261207/` repeats the three HEVC
+4:4:4 depth variants on the same installed module at
+3840×2176 coded, with both full-height and 2160-line cropped
+output. All 48 decoded frames match native software and the
+previous qualification. The guarded setup validates coded
+dimensions, pitches, and all seventeen luma and chroma
+relocation pairs. The 12-bit XV36 readback passes with no VIC
+submissions, and the kernel windows have no new media faults.

@@ -1496,7 +1496,10 @@ For each encode test use a software decoder to confirm independent playback, fra
   VA module to compare automatic and single-threaded input decode.
   Require identical encoded packet digests and timestamps. Record
   per-process anonymous RSS and deduplicate DMA-BUFs by inode when
-  summing the NvMap backing sizes. Repeat the dual 8K gate to verify
+  summing the NvMap backing sizes. Add `--repeats 2` to replay the
+  complete clip in each worker and compare the working set through
+  both plays. Require 672 identical encoded packets and timestamps
+  across the two thread settings. Repeat the dual 8K gate to verify
   the application's input-thread policy and overall host memory.
 - Run `tools/check-go-vod-vaapi.py --cancel-progressive 3 --kind mp4`
   on the 8K fixture. Close each HTTP connection after its first
