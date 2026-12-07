@@ -151,7 +151,10 @@ for size in "${sizes[@]}"; do
 
         test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
         vic_jobs=$frames
-        if ((!full_chroma && (width % 32 || height % 32))); then vic_jobs=$((frames * 2)); fi
+        # Bottom-padded P010 uses CPU staging before its single VIC upload.
+        if ((!full_chroma && (width % 32 || height % 32) && !(depth == 10 && height % 32))); then
+            vic_jobs=$((frames * 2))
+        fi
         test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$vic_jobs"
         grep -aq 'VAEntrypointEncSlice' "$name.va".*
         "$native" -nostdin -v error -xerror -threads 1 -c:v hevc -i "$name.hevc" \
@@ -241,7 +244,13 @@ for depth in 8 10; do
     name="$out/sdk-$depth"
     format=nv12
     bytes=$((320 * 256 * 3 / 2 * 4))
-    if [[ $depth == 10 ]]; then format=p010le; bytes=$((bytes * 2)); fi
+    vic_jobs=12
+    if [[ $depth == 10 ]]; then
+        format=p010le
+        bytes=$((bytes * 2))
+        # The SDK reads back every coded picture after its VIC upload.
+        vic_jobs=8
+    fi
     timeout -k 2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$name.drm.log" \
         "$sdk" "$node" "$depth" "$name.hevc" "$name.reconstruction"
     "$native" -nostdin -v error -xerror -apply_cropping 0 -threads 1 -c:v hevc -i "$name.hevc" \
@@ -249,7 +258,7 @@ for depth in 8 10; do
     cmp "$name.reconstruction" "$name.software"
     test "$(wc -c < "$name.reconstruction")" -eq "$bytes"
     test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 4
-    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$vic_jobs"
     sha256sum "$name.hevc" "$name.reconstruction" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
     printf 'VA SDK %s-bit reconstructions match all coded rows after context teardown\n' "$depth"
 done

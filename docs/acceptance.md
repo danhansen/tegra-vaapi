@@ -1203,8 +1203,9 @@ stock FFmpeg, and repeat with reference captures at 854×480 and
 two targets with a common peak. Require CBR and VBR negotiation,
 96 successful NVENC submissions, software decode at the requested
 visible resolution, and the same IDR cadence. Expect one VIC upload
-per aligned source picture and an additional VIC copy for each
-picture that needs CTB padding. Verify the
+per source picture. Count a preceding linear VIC copy for NV12
+pictures needing CTB padding and for P010 needing only right-edge
+padding. P010 bottom padding uses the CPU staging copy. Verify the
 SPS timing in FFmpeg's `trace_headers` output for every rate. For a
 fractional-rate check, run the 320×240 fixtures at `-framerate
 30000/1001` and pass the stream's header trace and `30000/1001` to
