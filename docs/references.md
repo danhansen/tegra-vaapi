@@ -5295,3 +5295,35 @@ The CQP compatibility control rebuilt the unmodified
 `ba67a4a` client against the same headers and libva libraries.
 Its eight CQP packets and post-context-destruction reconstructions
 match the extended client byte for byte.
+
+### Threaded VP8 resize and the patched-client deployment boundary
+
+`vp8-threaded-resize-20261207/` runs the patched FFmpeg 9.0.2
+client against the clean combined driver. Decoder thread requests
+of 1, 2, 4, and automatic all pass the two size changes and match
+all 36 stock software frames. Libva observes 1, 2, 4, and 7
+participating picture-submission threads, respectively. Every case
+creates three VA contexts and submits exactly 36 NVDEC and 36
+VIC jobs.
+
+Stock FFmpeg on the default module chooses software and returns
+all 36 exact frames with zero NVDEC submissions. Forcing the
+opt-in module with that unpatched client completes 12 NVDEC jobs,
+then reaches the first resize with the original VA context and
+receives invalid parameter. FFmpeg upstream still checks the
+dimension-reset flag after flushing the state that records the
+prior allocation. The companion patch saves that flag before
+flushing. [FFmpeg VP8 source](https://raw.githubusercontent.com/FFmpeg/FFmpeg/master/libavcodec/vp8.c)
+
+The current Go-VOD candidate `abdb7d0` passes the 336-frame
+fixture with switching dimensions in HLS and progressive playback.
+On the combined module with the patched client it uses hardware
+decode, scale and encode. On the default module it uses software
+decode and retains hardware scale and encode. All five requested
+HLS segments and the progressive MP4 are byte-identical between
+the two paths. The kernel windows contain no media faults. VP8
+remains an opt-in profile for the patched-client deployment.
+
+Four older byte-identical P010 diagnostic outputs were hard-linked
+after checksum verification, preserving their original paths and
+making room for the playback evidence.

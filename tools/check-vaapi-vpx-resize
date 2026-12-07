@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 7 ]]; then
-    printf 'usage: %s DRIVER_DIR HARDWARE_FFMPEG SOFTWARE_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR vp8|vp9\n' "$0" >&2
+if [[ $# != 7 && $# != 8 ]]; then
+    printf 'usage: %s DRIVER_DIR HARDWARE_FFMPEG SOFTWARE_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR vp8|vp9 [DECODE_THREADS]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -11,6 +11,11 @@ observer=$(realpath -- "$4")
 fixtures=$(realpath -- "$5")
 out=$(realpath -m -- "$6")
 codec=$7
+threads=${8:-1}
+if [[ ! $threads =~ ^[0-9]+$ ]]; then
+    printf 'Invalid decode thread count: %s\n' "$threads" >&2
+    exit 2
+fi
 case $codec in
     vp8) formats=('yuv420p nv12') ;;
     vp9) formats=('yuv420p nv12' 'yuv420p10le p010le' 'yuv420p12le p012le') ;;
@@ -23,11 +28,12 @@ export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$dri
 unset TEGRA_DRM_BLOCK_SUBMIT
 {
     uname -r
+    printf 'Requested hardware decode threads: %s\n' "$threads"
     sha256sum "$driver/tegra_direct_drv_video.so" "$hardware_ffmpeg" "$software_ffmpeg" "$observer" "$fixtures/$codec"-*.ivf
 } > "$out/manifest.txt"
 
-common=(-nostdin -hide_banner -nostats -v info -xerror -threads 1)
-hardware=("$hardware_ffmpeg" "${common[@]}" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v "$codec")
+common=(-nostdin -hide_banner -nostats -v info -xerror)
+hardware=("$hardware_ffmpeg" "${common[@]}" -threads "$threads" -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v "$codec")
 output=(-an -fps_mode passthrough -noautoscale -c:v wrapped_avframe -f null -)
 if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
     env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/guard.drm.log" TEGRA_DRM_BLOCK_SUBMIT=1 \
@@ -66,7 +72,7 @@ for row in "${formats[@]}"; do
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* | awk '{n += $1} END {print n}')" -eq 36
 
     for part in 0 1 2; do
-        "$software_ffmpeg" "${common[@]}" -hwaccel none -c:v "$codec" -i "$fixtures/$name-$part.ivf" \
+        "$software_ffmpeg" "${common[@]}" -threads 1 -hwaccel none -c:v "$codec" -i "$fixtures/$name-$part.ivf" \
             -vf "format=$format,showinfo" "${output[@]}" > "$stem.$part.software.log" 2>&1
     done
     python3 -I -B - "$stem" "$format" <<'PY'

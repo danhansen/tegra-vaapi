@@ -530,7 +530,10 @@ luma and chroma checksums, resolution and presentation order with
 software decoding of the three source segments. Stock FFmpeg 9.0.2
 passes VP9 Profile 0 and Profile 2 at 8, 10 and 12 bits. VP8 passes
 with `tools/patches/ffmpeg-vp8-resize.patch` applied to the hardware
-client. Run the software oracle with the unmodified FFmpeg binary.
+client. Run the software oracle with the unmodified FFmpeg binary. Repeat the patched VP8 gate with
+decoder thread requests of 1, 2, 4 and 0 for automatic. Record
+thread participation from the libva trace, in addition to the
+three contexts and exact frame comparison.
 Also request VA through unmodified FFmpeg with the default driver.
 Require all 36 resized frames to use software with the same plane
 checksums and no submitted Tegra jobs. With VP8 forced on, record
