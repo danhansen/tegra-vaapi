@@ -91,9 +91,15 @@ struct VicColor {
     bool input_limited, output_limited;
 };
 
+struct VicPadding {
+    VicRect inset;
+    bool limited;
+};
+
 struct VicTransform {
     bool flip_x = false, flip_y = false, transpose = false;
     std::optional<VicColor> color{};
+    std::optional<VicPadding> padding{};
     explicit operator bool() const { return flip_x || flip_y || transpose; }
 };
 

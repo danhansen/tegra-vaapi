@@ -241,14 +241,24 @@ static Vic42Config linear_420_config(Nv12Layout source, Nv12Layout destination,
     const auto width = transform.transpose ? destination.height : destination.width;
     const auto height = transform.transpose ? destination.width : destination.height;
     auto config = copy_config(crop, width, height, transform);
-    if (destination_region) {
-        const auto &rect = *destination_region;
+    const auto inset = transform.padding ? std::optional{transform.padding->inset} : destination_region;
+    if (inset) {
+        const auto &rect = *inset;
         if (rect.left > rect.right || rect.top > rect.bottom ||
             rect.right >= destination.width || rect.bottom >= destination.height ||
             (rect.left | rect.top | (rect.right + 1) | (rect.bottom + 1)) % 2)
             throw std::invalid_argument("invalid VIC 4:2:0 destination rectangle");
         const auto bounds = rectangle(rect);
-        write_le(config, 0x18, bounds);
+        if (transform.padding) {
+            if (destination_region || transform || transform.color ||
+                source_format != Pixel420::nv12 || destination_format != Pixel420::nv12)
+                throw std::invalid_argument("unsupported VIC padding configuration");
+            // Use the full output rectangle so VIC fills the area outside the source slot.
+            const auto black = transform.padding->limited ? 64ULL : 0ULL;
+            write_le(config, 0x10, (255ULL << 8) | (black << 16) | (512ULL << 26) | (512ULL << 36));
+        } else {
+            write_le(config, 0x18, bounds);
+        }
         write_le(config, 0xc0, bounds);
     }
     // The high-depth selectors order the chroma lanes oppositely to

@@ -616,6 +616,8 @@ VAStatus Display::queue(Job job)
 
 VAStatus Display::enqueue(Picture &picture)
 {
+    if (picture.transform.padding && (picture.source->prime_shared() || picture.destination->prime_shared()))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     return queue({picture.source, picture.destination, std::nullopt, picture.source_region,
                   std::nullopt, picture.transform});
 }
@@ -1479,6 +1481,7 @@ std::optional<TiledSurface> Display::prepare_vpp_encoder_input(const Job &job)
     const auto &target = *job.destination;
     if (!target.encoder_vpp_output || target.prime_shared() || target.backing ||
         target.format != SurfaceFormat{Pixel420::nv12} || job.transform || job.transform.color ||
+        job.transform.padding ||
         !source.tiled || !source.tiled->h264_progressive || source.backing ||
         !NvencH264::valid_extent(target.layout.width, target.layout.height))
         return std::nullopt;
@@ -1579,7 +1582,7 @@ void Display::process()
                                 auto &next = jobs_.front();
                                 if (next.source != job.destination || !next.destination ||
                                     next.destination == job.destination || next.decode || next.encode ||
-                                    next.transform || next.transform.color ||
+                                    next.transform || next.transform.color || next.transform.padding ||
                                     next.destination->prime_shared() || next.destination->cpu_busy ||
                                     next.destination->encoder_vpp_output ||
                                     next.destination->format != SurfaceFormat{Pixel420::nv12})
@@ -1786,7 +1789,13 @@ void Display::process()
                     if (stage_destination)
                         target_view = padded_vic_backing(device, job.destination->layout, GemBuffer::Usage::cpu_read);
                     const auto target_format = std::get<Pixel420>(job.destination->format);
-                    if (source.full_chroma()) {
+                    if (job.transform.padding) {
+                        if (!source.backing && !source.tiled)
+                            throw std::invalid_argument("uninitialized VIC padding source");
+                        vic_.blit_linear_420(source.linear_view(linear_pixels(source)), target_view,
+                                             Pixel420::nv12, Pixel420::nv12,
+                                             region, job.transform);
+                    } else if (source.full_chroma()) {
                         if (source.tiled && source.tiled->video_444 && !source.imported_y412)
                             vic_.blit_444_to_420(source.tiled->pixels, {}, *source.tiled->video_444,
                                                 target_view, target_format, region, job.transform);

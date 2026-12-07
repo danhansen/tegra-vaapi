@@ -1348,7 +1348,7 @@ bool full_region(const VARectangle *region, Nv12Layout layout)
                        region->width == layout.width && region->height == layout.height);
 }
 
-bool valid_source_region(const VARectangle *region, Nv12Layout layout)
+bool valid_region(const VARectangle *region, Nv12Layout layout)
 {
     if (!region)
         return true;
@@ -1356,6 +1356,13 @@ bool valid_source_region(const VARectangle *region, Nv12Layout layout)
            (region->x | region->y | region->width | region->height) % 2 == 0 &&
            static_cast<unsigned>(region->x) + region->width <= layout.width &&
            static_cast<unsigned>(region->y) + region->height <= layout.height;
+}
+
+VicRect vic_region(const VARectangle &rect)
+{
+    const auto x = static_cast<unsigned>(rect.x);
+    const auto y = static_cast<unsigned>(rect.y);
+    return {x, y, x + rect.width - 1, y + rect.height - 1};
 }
 
 VAStatus color_transform(const VAProcPipelineParameterBuffer &params, SurfaceFormat source, SurfaceFormat target,
@@ -1502,13 +1509,25 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
          params.filter_flags != VA_FILTER_SCALING_FAST &&
          params.filter_flags != VA_FILTER_SCALING_HQ) ||
         params.input_surface_flag || params.output_surface_flag || params.pipeline_flags ||
-        !valid_source_region(params.surface_region, source->layout) ||
-        !full_region(params.output_region, picture->destination->layout))
+        !valid_region(params.surface_region, source->layout) ||
+        !valid_region(params.output_region, target))
         return reject(VA_STATUS_ERROR_INVALID_PARAMETER);
     std::optional<VicColor> color;
     const auto color_status = color_transform(params, source->format, picture->destination->format, color);
     if (color_status != VA_STATUS_SUCCESS)
         return reject(color_status);
+    std::optional<VicPadding> padding;
+    if (!full_region(params.output_region, target)) {
+        const auto range = params.output_color_properties.color_range
+            ? params.output_color_properties.color_range : params.input_color_properties.color_range;
+        if (source->format != SurfaceFormat{Pixel420::nv12} || target_format != SurfaceFormat{Pixel420::nv12} ||
+            source->prime_shared() || picture->destination->prime_shared() ||
+            params.rotation_state || params.mirror_state || color ||
+            params.output_background_color != 0xff000000 ||
+            (range && range != VA_SOURCE_RANGE_FULL && range != VA_SOURCE_RANGE_REDUCED))
+            return reject(VA_STATUS_ERROR_INVALID_PARAMETER);
+        padding = VicPadding{vic_region(*params.output_region), range != VA_SOURCE_RANGE_FULL};
+    }
     // Consume only supported fields now. No pointers into client buffers
     // are held by the queued processing job.
     picture->source = source;
@@ -1518,13 +1537,10 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     const bool mirror_pre_y = params.mirror_state == (transpose ? VA_MIRROR_HORIZONTAL : VA_MIRROR_VERTICAL);
     // VIC flips before transposing. VA mirrors after rotating.
     picture->transform = {(angle == VA_ROTATION_180 || angle == VA_ROTATION_270) != mirror_pre_x,
-                          (angle == VA_ROTATION_180 || angle == VA_ROTATION_90) != mirror_pre_y, transpose, color};
-    if (params.surface_region) {
-        const auto &rect = *params.surface_region;
-        const auto x = static_cast<unsigned>(rect.x);
-        const auto y = static_cast<unsigned>(rect.y);
-        picture->source_region = VicRect{x, y, x + rect.width - 1, y + rect.height - 1};
-    }
+                          (angle == VA_ROTATION_180 || angle == VA_ROTATION_90) != mirror_pre_y,
+                          transpose, color, padding};
+    if (params.surface_region)
+        picture->source_region = vic_region(*params.surface_region);
     return VA_STATUS_SUCCESS;
 }
 

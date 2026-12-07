@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <va/va.h>
 #include <va/va_drm.h>
+#include <va/va_drmcommon.h>
 
 #define CHECK(expression) do { \
     if (!(expression)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expression); exit(1); } \
@@ -163,6 +164,91 @@ static void check_p010(VADisplay va)
     VA(vaDestroyImage(va, image10.image_id));
 }
 
+static void check_nv12_padding(VADisplay va)
+{
+    enum { w = 64, h = 32, canvas_w = 96, canvas_h = 52 };
+    VAImageFormat format = {.fourcc = VA_FOURCC_NV12};
+    VAImage input, output;
+    VASurfaceID source, target;
+    VA(vaCreateImage(va, &format, w, h, &input));
+    VA(vaCreateImage(va, &format, canvas_w, canvas_h, &output));
+    VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, w, h, &source, 1, NULL, 0));
+    VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, canvas_w, canvas_h, &target, 1, NULL, 0));
+    void *mapped;
+    VA(vaMapBuffer(va, input.buf, &mapped));
+    memset(mapped, 91, input.data_size);
+    VA(vaUnmapBuffer(va, input.buf));
+    VA(vaPutImage(va, source, input.image_id, 0, 0, w, h, 0, 0, w, h));
+
+    VAConfigID config;
+    VAContextID ctx;
+    VA(vaCreateConfig(va, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &config));
+    VA(vaCreateContext(va, config, 0, 0, 0, NULL, 0, &ctx));
+    VA(vaDestroyConfig(va, config));
+    VARectangle inset = {.x = 14, .y = 8, .width = w, .height = h};
+    VAProcPipelineParameterBuffer params = {
+        .surface = source, .output_region = &inset, .output_background_color = 0xff000000,
+    };
+    const unsigned ranges[] = {VA_SOURCE_RANGE_REDUCED, VA_SOURCE_RANGE_FULL};
+    for (unsigned i = 0; i < sizeof(ranges) / sizeof(ranges[0]); ++i) {
+        VA(vaMapBuffer(va, output.buf, &mapped));
+        memset(mapped, 109, output.data_size);
+        VA(vaUnmapBuffer(va, output.buf));
+        VA(vaPutImage(va, target, output.image_id, 0, 0, canvas_w, canvas_h, 0, 0, canvas_w, canvas_h));
+        params.input_color_properties.color_range = params.output_color_properties.color_range = ranges[i];
+        VABufferID buffer;
+        VA(vaCreateBuffer(va, ctx, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &buffer));
+        VA(vaBeginPicture(va, ctx, target));
+        VA(vaRenderPicture(va, ctx, &buffer, 1));
+        VA(vaDestroyBuffer(va, buffer));
+        VA(vaEndPicture(va, ctx));
+        VA(vaGetImage(va, target, 0, 0, canvas_w, canvas_h, output.image_id));
+        VA(vaMapBuffer(va, output.buf, &mapped));
+        for (unsigned p = 0; p < 2; ++p) {
+            const unsigned char *bytes = (unsigned char *)mapped + output.offsets[p];
+            const unsigned top = (unsigned)inset.y >> p;
+            const unsigned bottom = top + (h >> p);
+            const unsigned left = inset.x;
+            const unsigned right = left + w;
+            const unsigned black = p ? 128 : ranges[i] == VA_SOURCE_RANGE_FULL ? 0 : 16;
+            for (unsigned y = 0; y < (canvas_h >> p); ++y)
+                for (unsigned x = 0; x < canvas_w; ++x)
+                    CHECK(bytes[y * output.pitches[p] + x] ==
+                          (y >= top && y < bottom && x >= left && x < right ? 91 : black));
+        }
+        VA(vaUnmapBuffer(va, output.buf));
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        inset.x = i ? 14 : 15;
+        params.output_background_color = i ? 0 : 0xff000000;
+        VABufferID buffer;
+        VA(vaCreateBuffer(va, ctx, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &buffer));
+        VA(vaBeginPicture(va, ctx, target));
+        CHECK(vaRenderPicture(va, ctx, &buffer, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
+        VA(vaDestroyBuffer(va, buffer));
+    }
+    // Sharing the destination after RenderPicture must still prevent queueing.
+    params.output_background_color = 0xff000000;
+    VABufferID buffer;
+    VA(vaCreateBuffer(va, ctx, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &buffer));
+    VA(vaBeginPicture(va, ctx, target));
+    VA(vaRenderPicture(va, ctx, &buffer, 1));
+    VA(vaDestroyBuffer(va, buffer));
+    VADRMPRIMESurfaceDescriptor descriptor;
+    VA(vaExportSurfaceHandle(va, target, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                             VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS, &descriptor));
+    for (unsigned i = 0; i < descriptor.num_objects; ++i)
+        close(descriptor.objects[i].fd);
+    CHECK(vaEndPicture(va, ctx) == VA_STATUS_ERROR_INVALID_PARAMETER);
+
+    VA(vaDestroyContext(va, ctx));
+    VA(vaDestroySurfaces(va, &source, 1));
+    VA(vaDestroySurfaces(va, &target, 1));
+    VA(vaDestroyImage(va, input.image_id));
+    VA(vaDestroyImage(va, output.image_id));
+    puts("NV12 padding overwrote every visible border sample in both ranges");
+}
+
 int main(int argc, char **argv)
 {
     const char *node = argc > 1 ? argv[1] : "/dev/dri/renderD128";
@@ -279,6 +365,7 @@ int main(int argc, char **argv)
     VA(vaDestroyImage(va, image.image_id));
     VA(vaDestroySurfaces(va, &rotated, 1));
     check_p010(va);
+    check_nv12_padding(va);
     VA(vaTerminate(va));
     close(fd);
     puts("Verified queued NV12 dependency, early ID retirement, capability bounds, exact NV12 and P010 transfers, crops and cropped rotation");

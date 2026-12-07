@@ -1597,6 +1597,17 @@ For each encode test use a software decoder to confirm independent playback, fra
   thread per hardware worker, first-attempt HLS status and latency,
   host available memory, and swap activity. Report HTTP client or
   browser deadlines separately from the daemon's wait budget.
+- Run the NV12 padding case in `tests/va_vpp_xavier.c`. Prefill the
+  destination, then compare every visible border and inset sample for
+  opaque black in limited and full range. Reject odd chroma offsets,
+  transparent composition, and a surface exported between rendering
+  and enqueueing. The ordinary VPP and rotation cases must still pass.
+- Run the stock container with the default module on all three VP8
+  fixtures from `tools/make-go-vod-vp8-resize-fixture`. Require complete
+  HLS and MP4 playback through the resolution and aspect changes with
+  `--expect-software-decode --require-hardware-workers`. Check for a
+  fixed encoder canvas, square pixels, and an HLS master resolution
+  that agrees with the landscape or portrait output.
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
 - For HDR10, generate the Main10 fixtures with `tools/generate-hevc-hdr-fixtures` and build the unmodified FFmpeg sources with `tools/build-go-vod-test-ffmpeg CROSS_WORKSPACE ZIMG_SOURCE`. Run `tools/check-vaapi-hdr-transcode` for all four decode/encode combinations. Require NVDEC and NVENC submissions on their selected axes, CPU tone mapping with P010 readback, independent BT.709 playback, and matching decoded sample digests between the VA and software input decoders for each output encoder.
 - Run `tools/check-vaapi-color` on NV12. Exercise both range directions,

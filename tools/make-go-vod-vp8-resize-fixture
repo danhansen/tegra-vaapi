@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 3 ]]; then
-    printf 'usage: %s PACKAGING_FFMPEG FFPROBE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+    printf 'usage: %s PACKAGING_FFMPEG FFPROBE NEW_DISK_OUTPUT_DIR [--mixed-aspect|--portrait]\n' "$0" >&2
     exit 2
 fi
+first_size=1280x720
+second_size=640x360
+case "${4:-}" in
+    '') ;;
+    --mixed-aspect) second_size=640x480 ;;
+    --portrait) first_size=720x1280; second_size=480x640 ;;
+    *) printf 'Unknown fixture variant: %s\n' "$4" >&2; exit 2 ;;
+esac
 ffmpeg=$(realpath -- "$1")
 ffprobe=$(realpath -- "$2")
 out=$(realpath -m -- "$3")
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp"
-for size in 1280x720 640x360; do
+for size in "$first_size" "$second_size"; do
     "$ffmpeg" -nostdin -hide_banner -v error -xerror -f lavfi -i "testsrc2=size=$size:rate=24" \
         -frames:v 24 -an -c:v libvpx -pix_fmt yuv420p -threads:v 1 -cpu-used 6 \
         -profile:v 0 -g 24 -lag-in-frames 0 -auto-alt-ref 0 -b:v 0 -crf 34 "$out/$size.mkv"
@@ -17,7 +25,7 @@ done
 {
     printf 'ffconcat version 1.0\n'
     for _ in {1..7}; do
-        printf "file '1280x720.mkv'\nduration 1\nfile '640x360.mkv'\nduration 1\n"
+        printf "file '%s.mkv'\nduration 1\nfile '%s.mkv'\nduration 1\n" "$first_size" "$second_size"
     done
 } > "$out/playlist.ffconcat"
 clip="$out/vp8-resize.mkv"
@@ -26,7 +34,7 @@ clip="$out/vp8-resize.mkv"
     -t 14 "$clip" > "$out/fixture.log" 2>&1
 "$ffprobe" -v error -select_streams v:0 -show_entries frame=pts_time,width,height,key_frame \
     -show_frames -of json "$clip" > "$out/frames.json"
-python3 -I -B - "$out/frames.json" <<'PY'
+python3 -I -B - "$out/frames.json" "$first_size" "$second_size" <<'PY'
 import json
 import sys
 
@@ -34,8 +42,9 @@ with open(sys.argv[1]) as stream:
     frames = json.load(stream)["frames"]
 if len(frames) != 336:
     raise ValueError("expected 336 VP8 pictures")
+first_size, second_size = (tuple(map(int, value.split("x"))) for value in sys.argv[2:])
 for index, frame in enumerate(frames):
-    width, height = (1280, 720) if index // 24 % 2 == 0 else (640, 360)
+    width, height = first_size if index // 24 % 2 == 0 else second_size
     if (frame["width"], frame["height"], frame["key_frame"]) != (width, height, int(index % 24 == 0)):
         raise ValueError(f"unexpected VP8 geometry or keyframe at picture {index}")
     if abs(float(frame["pts_time"]) - index / 24) > 0.001:

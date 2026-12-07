@@ -522,7 +522,7 @@ def verify_progressive_overlap(output):
     print(f"Progressive hardware submissions overlapped for {end - start:.2f}s")
 
 
-def rendition_engine_counts(output, required_workers=()):
+def rendition_engine_counts(output, required_workers=(), software_decode=False):
     counter = Path(__file__).with_name("count-engine-submits")
     totals = {"hls": [0, 0, 0], "mp4": [0, 0, 0]}
     for args_path in sorted(output.glob("ffmpeg-*.args.json")):
@@ -541,7 +541,7 @@ def rendition_engine_counts(output, required_workers=()):
             int(subprocess.check_output([counter, engine, trace]))
             for engine in ("0xf0", "0x5d", "0x21")
         ]
-        if kind in required_workers and not all(counts):
+        if kind in required_workers and (bool(counts[0]) == software_decode or not all(counts[1:])):
             raise RuntimeError(f"{kind} worker {args_path.name}: NVDEC/VIC/NVENC counts {counts}")
         for index, count in enumerate(counts):
             totals[kind][index] += count
@@ -550,7 +550,8 @@ def rendition_engine_counts(output, required_workers=()):
 
 
 def verify_engine_traces(output, software, expected, software_decode=False, require_each=False):
-    totals = rendition_engine_counts(output, required_workers=expected if require_each else ())
+    totals = rendition_engine_counts(output, required_workers=expected if require_each else (),
+                                     software_decode=software_decode)
     for kind in expected:
         if software and any(totals[kind]):
             raise RuntimeError(f"{kind}: software control submitted hardware jobs")
@@ -820,7 +821,7 @@ def main():
     parser.add_argument("--startup-entrypoint", type=Path, metavar="SCRIPT",
                         help="serve the daemon binary to the Go-VOD image entrypoint (isolated port 47788)")
     parser.add_argument("--require-hardware-workers", action="store_true",
-                        help="require decode, scaling and encode submissions from every rendition worker")
+                        help="require the expected decode path and hardware scaling and encoding for every worker")
     parser.add_argument("--encoder-vpp-output", action="store_true",
                         help="request encoder usage on AVC VAAPI scale outputs using the patched client")
     args = parser.parse_args()
@@ -834,9 +835,8 @@ def main():
         parser.error("--interrupt-hls-origin requires --kind hls")
     if args.recover_origin and not args.origin_fault:
         parser.error("--recover-origin requires --origin-fault")
-    if args.require_hardware_workers and (args.software or guarded or origin_test or
-                                          args.expect_software_decode or args.cancel_progressive):
-        parser.error("--require-hardware-workers requires every rendition to use hardware")
+    if args.require_hardware_workers and (args.software or guarded or origin_test or args.cancel_progressive):
+        parser.error("--require-hardware-workers requires hardware scaling and encoding for every rendition")
     if args.cancel_progressive < 0:
         parser.error("cancellation count must be nonnegative")
     if args.transpose and (args.software or guarded or origin_test):

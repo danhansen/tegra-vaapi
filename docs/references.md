@@ -6832,3 +6832,40 @@ records preserve the requested aspect, timing and restriction
 values. The separate libva probe checks exact reconstructed
 pictures, including both accepted and rejected SPS changes.
 [H.265 VUI semantics](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.265-201304-S%21%21PDF-E&lang=e&type=items#page=308)
+
+### VIC padding and VP8 aspect changes with stock Jellyfin
+
+`vic-padding-20261207/final/` records native opaque-black NV12
+padding into a private VA surface. The output target covers the
+canvas and VIC slot zero covers only the even-aligned inset. The
+Xavier probe prefilled the canvas and then checked every visible
+luma and chroma sample. Both full-range and limited-range black
+match exactly. Odd offsets, transparent composition and export
+after `vaRenderPicture` are rejected. The existing transfer, crop
+and rotated-picture checks pass, as do all 26 native tests.
+
+The stock Jellyfin package fails when its software-decode and
+VA-encode pipeline tries to auto-insert a software scaler after
+a source resize. Disabling its output autoscaler fixes the tested
+same-aspect change, but a change in aspect still produces an
+incompatible encoder surface. A fixed square-pixel canvas with
+even-aligned hardware padding keeps the rendition dimensions
+stable.
+
+Go-VOD `c431b50` on `danhansen/vaapi-vp8-fixed-canvas` uses that
+canvas and reports its displayed dimensions in the master
+playlist. The final three runs under
+`go-vod-upstream-package-20261207/container-vp8-final-*` exercise
+the original image entrypoint, a same-aspect change, a mixed-aspect
+landscape change and a mixed-aspect portrait change. Every HLS
+worker uses VIC and NVENC and no NVDEC. Each progressive output
+contains 336 square-pixel AVC frames and stereo AAC. The HLS
+master and coded frames agree on 854×480 for both landscape
+fixtures and 480×854 for portrait. The landscape and portrait
+mixed-aspect progressive runs each submit 840 VIC and 336 NVENC
+jobs. The same-aspect run submits 1008 VIC and 336 NVENC jobs.
+There are no media-engine faults in the journal windows.
+
+This deployment uses the default VA module and a software VP8
+decoder. Hardware VP8 resize still uses the opt-in driver and a
+VP8-resize-aware FFmpeg frontend.
