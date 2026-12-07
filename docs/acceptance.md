@@ -1387,6 +1387,15 @@ For each encode test use a software decoder to confirm independent playback, fra
   `format=p012le,hwupload` with native software decode. Require equal
   visible frame hashes in display order and one VIC job per output
   in both paths.
+- To compare progressive startup on the 8K Main10 fixture, run
+  `tools/check-go-vod-vaapi.py --kind mp4 --drm-trace-only` with
+  default arguments, with `--progressive-fragment-ms 1000`, and
+  with `--progressive-gop 48`. Require all 336 video frames, stereo AAC,
+  matching initial AVC configuration, and the same engine counts.
+  Compare timestamps, packet hashes and keyframe flags against the
+  default for the muxer-only variant. Decode each initialization and
+  first media fragment independently and compare its output prefix
+  with the complete response.
 - Test MPEG-2 Main and MPEG-4 Advanced Simple with 336 pictures and
   stereo AAC through HLS and progressive. Require NVDEC, VIC and NVENC.
   Use `--drm-trace-only` when verbose libva buffer dumps are unnecessary.

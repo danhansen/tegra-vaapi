@@ -495,6 +495,11 @@ def main():
                       help="explicitly select the qualified Main CQP encoder configuration")
     parser.add_argument("--delay-progressive-moov", action="store_true",
                         help="delay the progressive MP4 header without changing encoder arguments")
+    fragmentation = parser.add_mutually_exclusive_group()
+    fragmentation.add_argument("--progressive-fragment-ms", type=int,
+                               help="cap progressive MP4 fragment duration in milliseconds")
+    fragmentation.add_argument("--progressive-gop", type=int,
+                               help="set the progressive keyframe interval in frames")
     parser.add_argument("--expect-software-decode", action="store_true",
                         help="require software input decode with hardware scaling and encoding")
     parser.add_argument("--expect-hdr10-tonemap", action="store_true",
@@ -516,8 +521,12 @@ def main():
         parser.error("the concurrent gate requires progressive MP4 with hardware decode")
     if args.expect_software_decode and (args.software or guarded):
         parser.error("software-decode evidence requires live hardware encoding")
-    if guarded and args.delay_progressive_moov:
+    if guarded and (args.delay_progressive_moov or args.progressive_fragment_ms is not None or
+                    args.progressive_gop is not None):
         parser.error("guarded modes require unmodified rendition arguments")
+    for value in (args.progressive_fragment_ms, args.progressive_gop):
+        if value is not None and value < 1:
+            parser.error("fragment duration and keyframe interval must be positive")
     out = args.output
     block_guard = Path(__file__).resolve().with_name("block-tegra-submits.py")
     out.mkdir(mode=0o700)
@@ -540,6 +549,18 @@ if {bool(args.qualified_main or args.delay_progressive_moov)!r} and "h264_vaapi"
     # In-band SPS/PPS arrive with the first encoded IDR. Let the
     # progressive muxer see them before writing the initial moov.
     argv[argv.index("-movflags") + 1] = "frag_keyframe+delay_moov"
+fragment_ms = {args.progressive_fragment_ms!r}
+gop = {args.progressive_gop!r}
+if "-movflags" in argv and "-f" in argv and argv[argv.index("-f") + 1] == "mp4":
+    if fragment_ms is not None:
+        pos = argv.index("-movflags")
+        argv[pos:pos] = ["-frag_duration", str(fragment_ms * 1000)]
+    if gop is not None:
+        if "-g" in argv:
+            argv[argv.index("-g") + 1] = str(gop)
+        else:
+            pos = argv.index("-movflags")
+            argv[pos:pos] = ["-g", str(gop)]
 if {bool(args.origin_fault)!r} and "-f" in argv and argv[argv.index("-f") + 1] in ("hls", "mp4"):
     pos = argv.index("-i")
     argv[pos:pos] = ["-user_agent", "GoVOD-Origin-Fault-Fixture/" + argv[argv.index("-f") + 1]]

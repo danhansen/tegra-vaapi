@@ -4389,3 +4389,31 @@ The installed module passes all 30 capability checks, the small
 NV12 scale and round-trip regression, and all 22 host tests.
 FFmpeg rejects a 5000×1080 VPP output under the submit guard,
 before any engine work.
+
+### Progressive MP4 fragment latency with 8K input
+
+`vpp-8k-20261207/progressive-startup/` uses the same 14-second 8K
+Main10 fixture, Go-VOD binary, FFmpeg build and VA module in three
+isolated progressive requests. The stock encoder puts keyframes
+120 pictures apart, or five seconds at the input frame rate. With
+keyframe fragmentation, the first media cannot flush until the
+following keyframe.
+[FFmpeg MP4 fragmentation rules](https://ffmpeg.org/ffmpeg-formats.html#Fragmentation)
+
+| Progressive test | First media | Response complete | Media fragments | Independently decoded first-fragment frames |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 9.749 s | 20.408 s | 3 | 120 |
+| One-second muxer limit | 4.049 s | 19.807 s | 15 | 25 |
+| 48-frame GOP | 5.131 s | 18.864 s | 7 | 48 |
+
+The one-second limit preserves every AVC packet hash, timestamp,
+and keyframe flag. Three of its 14 fragments containing video start
+at a keyframe. The 48-frame GOP starts all seven fragments with a
+keyframe and adds 32,788 bytes to the complete response. Each initial
+fragment decodes to the same prefix as the full response. Every
+variant returns all 336 video frames and stereo AAC, with 336 NVDEC,
+672 VIC and 336 NVENC jobs. The test harness applies the two overrides
+only to progressive MP4 renditions.
+
+A repeat of the one-second limit on the final harness produces
+the same AVC packet hashes and timestamps and first media at 4.137 s.
