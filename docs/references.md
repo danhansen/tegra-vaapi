@@ -5867,3 +5867,13 @@ existing block-linear conversion. `staging-final.log` records 25
 passing native tests and hashes for both ARM64 builds. Hardware
 qualification of the revised staging path and direct packed
 Main10 is pending. Live tests used an isolated staged module.
+
+`host-qualification-5c77084/` records the full 26-test native
+suite and 100 additional VA worker runs per sanitizer build.
+ASan with UBSan and the separate TSan build both passed. The
+worker exercises CPU staging for bottom-padded Main10 and the
+VIC linear copy for right-only padding. It inspects visible and
+extended luma and chroma bytes at the fake VIC upload boundary.
+The source revision, build image, libva header hashes and logs
+are saved with the evidence. These runs use a simulated DRM
+transport and leave on-device qualification open.
