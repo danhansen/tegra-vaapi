@@ -6742,3 +6742,31 @@ passed its Nextcloud-backed health check and the HLS and MP4
 playback gates. The startup run records 687 NVDEC, 1303 VIC and
 648 NVENC jobs across HLS workers and 336, 672 and 336 for MP4.
 The test used a permissive SELinux host and a loopback origin.
+
+### Recovering playback in the stock Go-VOD image
+
+The `container-*-truncated` and `container-*-cancel` runs in
+`go-vod-upstream-package-20261207/` keep the published image,
+stock Jellyfin FFmpeg, VA module, and AVC/AAC source fixed.
+Only the Go-VOD binary downloaded by the image's startup script
+changes between baseline `c31ecbd` and candidate `abdb7d0`.
+
+The baseline serves the shortened 29-frame HLS segment with
+HTTP 200 and closes the shortened 144-frame MP4 response as
+a successful body. With `abdb7d0`, the affected HLS segment
+returns an empty HTTP 408 and its worker exits. The original
+client receives full 48-frame segments for the retry, backward
+seek and clean EOF. The first completed segment is byte-identical
+after recovery.
+
+The candidate aborts the committed HTTP 200 progressive body
+after 144 decodable frames. Five earlier fragments and all
+144 timestamps match the original client's successful hardware
+retry, which contains 336 frames and stereo AAC. The retry
+uses 336 NVDEC, 672 VIC and 336 NVENC jobs.
+
+With either daemon, each of three cancelled MP4 workers exits
+within 0.051 seconds as sampled by the test. All 24 delivered
+packets and decoded frames per cancellation match the full
+retry. The kernel logs show no media-engine faults during
+these cases.

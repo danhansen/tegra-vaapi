@@ -1587,7 +1587,11 @@ For each encode test use a software decoder to confirm independent playback, fra
   `--startup-entrypoint /app/entrypoint.sh`. The fixture serves the pinned
   daemon at the Nextcloud binary endpoint. Require a byte-identical
   download, a healthy Nextcloud check and hardware playback through
-  the downloaded daemon.
+  the downloaded daemon. With that entrypoint and the same stock
+  FFmpeg, run `--cancel-progressive 3`, `--interrupt-progressive-origin`
+  and `--interrupt-hls-origin` separately. Keep the image, fixture and
+  VA driver fixed when comparing Go-VOD revisions. Verify the
+  no-fault retries and check the kernel log for media-engine errors.
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
 - For HDR10, generate the Main10 fixtures with `tools/generate-hevc-hdr-fixtures` and build the unmodified FFmpeg sources with `tools/build-go-vod-test-ffmpeg CROSS_WORKSPACE ZIMG_SOURCE`. Run `tools/check-vaapi-hdr-transcode` for all four decode/encode combinations. Require NVDEC and NVENC submissions on their selected axes, CPU tone mapping with P010 readback, independent BT.709 playback, and matching decoded sample digests between the VA and software input decoders for each output encoder.
 - Run `tools/check-vaapi-color` on NV12. Exercise both range directions,
