@@ -4327,6 +4327,19 @@ plugin imports the buffers into Tegra DRM and submits through Host1x.
 [Linux V4L2 DMA-Buf importing](https://docs.kernel.org/userspace-api/media/v4l/dmabuf.html)
 [NvMap UAPI heap constants](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328552.html)
 
+The generic requests all select cacheable mappings. Their tags
+identify the video encoder, video decoder, and video conversion
+components. The trace alone does not identify each buffer's role.
+The live `nvmap-source/live-heap-query.txt` probe reports no
+registered carveout heaps. Both a generic request and an explicit
+IOVMM request return IOVMM backing with the contiguous flag clear.
+The packaged NVIDIA OOT source explains the result. When no generic
+carveout exists, the kernel routes generic requests to IOVMM page
+allocation. The trace counts therefore describe userspace's
+requested heap masks, while the live probe establishes how this
+Xavier kernel resolves both requests.
+[NVIDIA NvBufSurface allocation tags](https://docs.nvidia.com/jetson/archives/r35.1/ApiReference/group__ds__aaa.html)
+
 The alternating startup tests compare fresh processes and exact
 first-frame hashes. Trying NvMap first from 8 MiB up eliminated
 the failed GEM allocation in each of the three trials per workload
