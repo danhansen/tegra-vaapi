@@ -1563,7 +1563,24 @@ a later snapshot to distinguish delayed retirement from persistence.
 Record the observed fence and kernel messages alongside those snapshots.
 The measurement samples exported NvMap descriptors at 200 ms
 intervals. The report covers those observed objects. Keep the
-mapping and handle traces for short-lived and native GEM allocations.
+mapping and handle traces for native GEM allocations.
+
+For export-time coverage, build the CMake `tegra-drm-observe`
+target and start the same worker with the observer in
+`TEGRA_DRM_NVMAP_EXPORTS_ONLY` mode. Initialize its append-only trace
+with the boot ID and compare it with the same two kernel inventories.
+
+```bash
+printf 'boot_id %s\n' "$(cat /proc/sys/kernel/random/boot_id)" > "$evidence/exports.trace"
+env LD_PRELOAD="$observer" TEGRA_DRM_NVMAP_EXPORTS_ONLY=1 \
+    TEGRA_DRM_TRACE="$evidence/exports.trace" \
+    tools/measure-vaapi-transcode-memory "$driver" "$ffmpeg" "$clip" "$evidence/traced-worker"
+tools/check-vaapi-dmabuf-retirement --export-trace \
+    "$evidence/exports.trace" "$evidence/before.bufinfo" "$evidence/after.bufinfo"
+```
+
+Match the successful export count against an independent ioctl trace.
+Record any missing identity as incomplete evidence.
 
 ## Standalone fault reproducers for hardening
 

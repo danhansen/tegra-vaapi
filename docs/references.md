@@ -4963,3 +4963,27 @@ and cross-boot evidence. The board's debugfs inventory requires
 privileged access and noninteractive sudo reported that a password
 is required. Live kernel retirement after unresolved work remains
 unverified.
+
+### Continuous NvMap export identity
+
+`dmabuf-export-audit-20261207/` tests the export-only observer
+against a separate syscall trace on the hardened driver. For
+two ordinary 720p replays, all 2,748 successful NvMap export
+ioctls have distinct recorded DMA-BUF inodes and byte extents.
+All 1,913 inodes seen by FD sampling also occur in the export
+trace with matching sizes. The remaining 835 exports were
+never present in an FD sample. The 672 encoded packet hashes
+and timestamps from each worker match the earlier runs.
+
+The independent ioctl trace balances all 2,748 NvMap and GEM
+handle acquisitions and releases and all 15,692 engine maps
+and unmaps. The archived syscall trace is compressed and
+byte-verified. The host observer test also confirms that this
+mode preserves the submit guard.
+
+The inventory checker detects an otherwise unsampled export
+when a synthetic after snapshot retains it, and rejects an
+export trace with a successful return and missing identity.
+The live test window has no media faults. The observed IDs
+are available for matching against a privileged kernel
+snapshot. Retirement after unresolved work is still open.

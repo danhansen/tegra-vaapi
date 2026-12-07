@@ -41,6 +41,8 @@ static int vp9_segments;
 static int vp8_capture;
 static int block_submit;
 static int nvmap_capture;
+static int nvmap_exports_only;
+static dev_t nvmap_device;
 static unsigned vic_guard_stride, vic_guard_height, vic_guard_coded_height;
 static atomic_int fail_first_gem;
 
@@ -93,6 +95,12 @@ static void initialize(void)
     vp8_capture = getenv("TEGRA_DRM_VP8_SETUP") != NULL;
     block_submit = getenv("TEGRA_DRM_BLOCK_SUBMIT") != NULL;
     nvmap_capture = getenv("TEGRA_DRM_NVMAP") != NULL;
+    nvmap_exports_only = getenv("TEGRA_DRM_NVMAP_EXPORTS_ONLY") != NULL;
+    if (nvmap_exports_only) {
+        struct stat device;
+        if (stat("/dev/nvmap", &device) == 0 && S_ISCHR(device.st_mode))
+            nvmap_device = device.st_rdev;
+    }
     const char *rows = getenv("TEGRA_DRM_VIC_GUARD_ROWS");
     unsigned stride, height, coded_height;
     if (block_submit && rows && strlen(rows) < 24 &&
@@ -865,10 +873,41 @@ static int observes(unsigned long request, int fd)
 #endif
 int observe_ioctl(int fd, unsigned long request, uintptr_t arg) __asm__("ioctl");
 
+static int observe_nvmap_export(int fd, unsigned long request, uintptr_t arg, int incoming_errno)
+{
+    struct stat device;
+    const int trace = log_file && nvmap_device &&
+        fstat(fd, &device) == 0 && S_ISCHR(device.st_mode) && device.st_rdev == nvmap_device;
+    errno = incoming_errno;
+    int result = forward(fd, request, arg);
+    const int result_errno = errno;
+    if (trace) {
+        uint32_t exported[2];
+        struct stat buffer;
+        flockfile(log_file);
+        prefix(atomic_fetch_add(&sequence, 1) + 1, fd, "nvmap.export");
+        fprintf(log_file, " rc=%d", result);
+        if (result < 0)
+            fprintf(log_file, " errno=%d", result_errno);
+        else if (snapshot(arg, exported, sizeof(exported)) && exported[0] <= INT_MAX &&
+                 fstat((int)exported[0], &buffer) == 0 && buffer.st_size > 0)
+            fprintf(log_file, " inode=%ju bytes=%jd", (uintmax_t)buffer.st_ino, (intmax_t)buffer.st_size);
+        else
+            fputs(" unreadable", log_file);
+        fputc('\n', log_file);
+        fflush(log_file);
+        funlockfile(log_file);
+    }
+    errno = result_errno;
+    return result;
+}
+
 int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
 {
     int incoming_errno = errno;
     pthread_once(&initialize_once, initialize);
+    if (nvmap_exports_only && request == _IOWR('N', 15, uint32_t[2]))
+        return observe_nvmap_export(fd, request, arg, incoming_errno);
     // R36 NvMap ALLOC includes a fifth word for the NUMA node.
     if (log_file && nvmap_capture && request == _IOW('N', 3, uint32_t[5])) {
         uint32_t allocation[5];
@@ -898,7 +937,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         errno = ENOMEM;
         return -1;
     }
-    int trace = arg && log_file && observes(request, fd);
+    int trace = arg && log_file && (!nvmap_exports_only || block_submit) && observes(request, fd);
     int submit = request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT ||
                  request == OBSERVED_EXTENDED_SUBMIT;
     struct status_target status = {

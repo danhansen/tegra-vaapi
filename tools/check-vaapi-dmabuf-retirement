@@ -8,6 +8,7 @@ import re
 
 
 OBJECT = re.compile(r"^(\d+)\s+[\da-f]+\s+[\da-f]+\s+(\d+)\s+(\S+)\s+(\d+)\s+", re.I)
+EXPORT = re.compile(r" nvmap\.export rc=(-?\d+)(?: inode=(\d+) bytes=(\d+)| errno=\d+| unreadable)$")
 TOTAL = re.compile(r"^Total (\d+) objects, (\d+) bytes$")
 
 
@@ -33,19 +34,47 @@ def read_snapshot(path, expected_boot):
     return objects
 
 
+def read_exports(path):
+    buffers = {}
+    with path.open() as stream:
+        header = stream.readline().strip().split()
+        if len(header) != 2 or header[0] != "boot_id":
+            raise ValueError(f"{path}: missing boot ID")
+        for line in stream:
+            if " nvmap.export" not in line:
+                continue
+            match = EXPORT.search(line)
+            if not match:
+                raise ValueError(f"{path}: unrecognized NvMap export record")
+            result, inode_field, size_field = match.groups()
+            if int(result) < 0:
+                continue
+            if inode_field is None or size_field is None:
+                raise ValueError(f"{path}: successful NvMap export had no readable identity")
+            inode, size = int(inode_field), int(size_field)
+            if size != buffers.setdefault(inode, size):
+                raise ValueError(f"{path}: inconsistent size for inode {inode}")
+    return header[1], buffers
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("worker", type=Path, help="nvmap-objects.json from the measured worker")
     parser.add_argument("before", type=Path, help="kernel inventory before starting the worker")
     parser.add_argument("after", type=Path, help="kernel inventory after the worker has exited")
+    parser.add_argument("--export-trace", action="store_true", help="read a worker NvMap export trace")
     args = parser.parse_args()
     try:
-        worker = json.loads(args.worker.read_text())
-        buffers = {int(inode): size for inode, size in worker["buffers"].items()}
+        if args.export_trace:
+            boot_id, buffers = read_exports(args.worker)
+        else:
+            worker = json.loads(args.worker.read_text())
+            boot_id = worker["boot_id"]
+            buffers = {int(inode): size for inode, size in worker["buffers"].items()}
         if not buffers:
             raise ValueError("no NvMap DMA-BUFs were captured in this worker")
-        before = read_snapshot(args.before, worker["boot_id"])
-        after = read_snapshot(args.after, worker["boot_id"])
+        before = read_snapshot(args.before, boot_id)
+        after = read_snapshot(args.after, boot_id)
         if before.keys() & buffers.keys():
             raise ValueError("worker inventory includes buffers present before launch")
         retained = []
@@ -59,7 +88,8 @@ def main():
 
     for inode, size, refs in sorted(retained):
         print(f"inode {inode}: {size} bytes, {refs} file references")
-    print(f"{len(retained)}/{len(buffers)} sampled worker DMA-BUFs remain in the kernel inventory")
+    tracked = "exported" if args.export_trace else "sampled"
+    print(f"{len(retained)}/{len(buffers)} {tracked} worker DMA-BUFs remain in the kernel inventory")
     return bool(retained)
 
 

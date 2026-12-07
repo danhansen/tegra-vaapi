@@ -67,5 +67,9 @@ int main(void)
 {
     check_mapped_copy();
     check_after_ranges();
+    pthread_once(&initialize_once, initialize);
+    nvmap_exports_only = 1;
+    block_submit = 1;
+    CHECK(observe_ioctl(-1, DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, 0) == -1 && errno == ECANCELED);
     return 0;
 }
