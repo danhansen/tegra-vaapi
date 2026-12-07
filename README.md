@@ -57,6 +57,32 @@ layout. Image builds can set `DESTDIR` when installing with a target
 prefix such as `/usr`. The module exports its libva initialization
 symbol and keeps its statically linked libvpx RTC symbols local.
 
+### Cross-compile an ARM64 runtime stage
+
+Use an AArch64 Linux toolchain and libva headers matching the target.
+The Xavier release check uses GCC 13 in the pinned bunnybox cross-build
+image. Run CMake from the normal checkout and put the build tree on
+persistent storage.
+
+```sh
+tegra_build="$HOME/Projects/build-scratch/tegra-vaapi-arm64"
+tegra_libva_headers=/path/to/target/libva/include
+cmake -S . -B "$tegra_build" \
+  -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+  -DCMAKE_C_COMPILER=/usr/bin/aarch64-linux-gnu-gcc-13 \
+  -DCMAKE_CXX_COMPILER=/usr/bin/aarch64-linux-gnu-g++-13 \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
+  -DLIBVA_INCLUDE_DIR="$tegra_libva_headers" -DBUILD_TESTING=OFF
+cmake --build "$tegra_build" --target tegra_direct_drv_video --parallel
+DESTDIR="$tegra_build/stage" cmake --install "$tegra_build" --prefix /usr --component Runtime
+```
+
+For the combined variant, use a separate build directory and add
+`-DTEGRA_VPX_SOURCE_DIR=/path/to/pinned/libvpx` and
+`-DTEGRA_EXPERIMENTAL_VP8=ON` to the configure command. Keep the
+libvpx checkout read-only. Transfer the `stage/usr` tree to the Xavier
+and scope libva to its `lib/dri` directory for installed validation.
+
 ### Build with VP9 bitrate control
 
 Set `-DTEGRA_VPX_SOURCE_DIR=/path/to/libvpx` to build the static VP9

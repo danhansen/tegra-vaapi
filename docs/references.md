@@ -5176,3 +5176,37 @@ run records 506 NVDEC, 973 VIC and 481 NVENC jobs. The kernel logs
 have no new entries. Byte-identical segment copies are hard-linked
 in the evidence directory, and replaced local candidate binaries
 are retained with checksums on bunnybox.
+
+### Hardened HDR10 integration and reproducible release stages
+
+`hdr-hardened-20261207/` repeats the twelve-picture HDR10
+matrix on the combined hardened module at `c2b6490`. All
+four hardware and software decode/encode combinations produce
+BT.709 SDR with output digests identical to the previous
+qualification. Hardware input readback, CPU tone mapping,
+and hardware upload and encode remain verified on the path
+with hardware on both axes.
+
+The rotated loopback check uses Go-VOD `abdb7d0` and the
+FFmpeg 9.0.2 client containing both zscale and transpose_vaapi.
+The earlier HDR-only client lacks transpose_vaapi, so Go-VOD
+correctly chose software encode with that binary on both driver
+revisions. With the appropriate client, all five HLS segments
+and the complete progressive response are portrait 480×854
+BT.709 with stereo AAC. CPU tone mapping is followed by
+native VIC transpose. The progressive trace records 336 NVDEC,
+1,008 VIC and 336 NVENC jobs. All 336 decoded picture hashes
+and timestamps match the earlier native-VIC rendition exactly.
+The kernel window has no media faults. Larger captured DRM
+traces were compressed and byte-verified.
+
+`release-driver-9bc1602/` records clean source builds of the
+default and combined modules from revision `9bc1602` on bunnybox.
+The manifest pins the cross-build image, libva headers, libvpx
+commit and installed artifacts. Both fresh ARM64 modules match
+the corresponding hardened modules byte for byte. Installed
+checks through libva find 30 capability pairs in the default
+build and 31 in the combined build. The VP9 rate-control masks
+are 0x10 and 0x16. Both pass twelve exact P012 pictures, the
+bounds checks, and the one-symbol export check. The combined
+stage includes the libvpx license and patent notice.

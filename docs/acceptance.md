@@ -1349,7 +1349,10 @@ For each encode test use a software decoder to confirm independent playback, fra
   workers and cleared output rotation metadata. Compare every SDR
   decoded frame with the `--transpose software` control. For the HDR10
   fixture add `--expect-hdr10-tonemap` and verify BT.709 output from CPU
-  tone mapping followed by hardware transpose.
+  tone mapping followed by hardware transpose. Check for both
+  `zscale` and `transpose_vaapi` in the chosen FFmpeg binary first.
+  Compare the progressive frame hashes and timestamps with the
+  qualified native-VIC reference.
 - Use Go-VOD with generated fixtures for HLS and progressive MP4. Verify forward and backward seeks, independently decodable HLS segments, clean EOF and truncated or stalled pipeline handling. Check that incomplete output is not published as a successful rendition.
 - Run the Go-VOD gate with `--origin-fault truncate` and
   `--origin-fault stall` on the fast-start H.264/AAC fixture.
