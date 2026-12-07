@@ -5913,3 +5913,35 @@ pairs per backend. All transcodes passed native decode. Each backend's
 concurrent decoded hashes match its own isolated runs. The kernel logs
 record no new media faults. This measures local fragment delivery for
 this H.264 workload. HTTP playback has separate acceptance.
+
+### Go-VOD HLS and progressive delivery with VA-API and nvmpi
+
+`govod-http-latency-reviewed-20261207/` compares identical Go-VOD
+daemon binaries with their respective FFmpeg builds. Both daemons
+are ready before requests start. Each serves the same synthetic
+720p H.264 and stereo AAC fixture over loopback at 854×480. For
+each trial, a new HLS client requests its playlists, initial
+segment and initialization data before a separate client requests
+the progressive rendition. The later requests can benefit from
+the same file's probe and keyframe caches.
+
+| Metric | VA-API trial 1 / 2 | nvmpi trial 1 / 2 |
+|---|---:|---:|
+| HLS playlists, init and first segment | 0.60 / 0.56 s | 2.15 / 1.70 s |
+| First complete progressive fragment | 1.23 / 1.59 s | 1.75 / 1.51 s |
+| Pictures decoded from that fragment | 120 / 120 | 50 / 50 |
+| Progressive EOF | 2.80 / 3.20 s | 4.32 / 4.36 s |
+| Progressive pictures per request-to-EOF second | 120.0 / 104.9 | 77.7 / 77.1 |
+
+The output checks decode 48 pictures from each HLS segment and 336
+pictures from each full progressive response, both with stereo AAC.
+They separately decode the bytes available at first-fragment receipt.
+The logged commands select VA hardware decode and encode with
+`scale_vaapi`, and nvmpi hardware decode and encode with a software
+`scale` filter. The two paths use different progressive fragment
+sizes. No media faults appear in either kernel log.
+
+`hevc-cqp-packed-live-20261207/reviewed-submit-guard-final-20261207/`
+records the revised packed-CQP module on the rebooted Xavier.
+The Main and Main10 cases each reach the first job with one
+blocked attempt and zero successful kernel submissions.

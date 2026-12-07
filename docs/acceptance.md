@@ -1572,6 +1572,12 @@ For each encode test use a software decoder to confirm independent playback, fra
   fragments. Record elapsed time from launch separately from the
   frame delivery rate between those fragments. Native-decode each
   result and compare the single and overlapping runs per backend.
+- For the application boundary, use `tools/compare-go-vod-latency.py`
+  with a host daemon binary that matches the pinned nvmpi image.
+  Record HLS startup, first independently decodable progressive
+  fragment, its picture count, and full-progressive completion.
+  Keep the selected decoder, filter, and encoder arguments for
+  every timed client. Note protocol order and shared file caches.
 - Use `tools/check-vaapi-concurrent-transcode.py` for two distinct
   336-frame 720p AVC clips. Compare isolated and concurrent 480p
   H.264 Main CBR outputs at the same target bitrate. Confirm exact
