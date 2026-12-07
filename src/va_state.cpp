@@ -17,9 +17,17 @@ P010Layout p010_layout(Nv12Layout layout)
 
 bool needs_vic_linear_staging(const Surface &surface)
 {
-    return surface.sharing == Surface::Sharing::imported && !surface.native_layout &&
+    return surface.imported_linear &&
         (surface.format == SurfaceFormat{Pixel420::p010} || surface.format == SurfaceFormat{Pixel420::p012}) &&
         surface.layout.height % 8;
+}
+
+Linear420View padded_vic_backing(const std::shared_ptr<DrmDevice> &device, const Nv12Layout &visible,
+                                  GemBuffer::Usage usage = GemBuffer::Usage::general)
+{
+    Nv12Layout layout{visible.width, visible.height, visible.stride};
+    layout.align_plane_rows();
+    return {layout, std::make_shared<GemBuffer>(device, layout.size(), usage)};
 }
 
 bool aliases_linear_storage(const Linear420View &source, const Linear420View &target)
@@ -284,9 +292,17 @@ std::shared_ptr<GemBuffer> Display::store_native(const Surface &surface, const s
 std::shared_ptr<GemBuffer> Display::linear_pixels(const Surface &surface)
 {
     if (surface.split) {
+        const auto view = surface.linear_view(surface.backing);
+        if (needs_vic_linear_staging(surface)) {
+            // HEVC will pad this visible copy before the VIC upload. Avoid
+            // an earlier VIC read directly from the imported planes.
+            auto linear = std::make_shared<GemBuffer>(device, surface.layout.size(), GemBuffer::Usage::readback);
+            copy_visible_high_depth(view, {surface.layout, linear});
+            return linear;
+        }
         auto linear = allocate(surface.layout);
         const auto pixels = std::get<Pixel420>(surface.format);
-        vic_.blit_linear_420(surface.linear_view(surface.backing), {surface.layout, linear}, pixels, pixels);
+        vic_.blit_linear_420(view, {surface.layout, linear}, pixels, pixels);
         return linear;
     }
     if (surface.imported_y412) {
@@ -1680,12 +1696,8 @@ void Display::process()
                         aliases_linear_storage(source.linear_view(source.backing), destination_view))
                         throw std::invalid_argument("VIC input and output alias the same buffer");
                     auto target_view = destination_view;
-                    if (stage_destination) {
-                        const auto &visible = job.destination->layout;
-                        Nv12Layout layout{visible.width, visible.height, visible.stride};
-                        layout.align_plane_rows();
-                        target_view = {layout, std::make_shared<GemBuffer>(device, layout.size(), GemBuffer::Usage::readback)};
-                    }
+                    if (stage_destination)
+                        target_view = padded_vic_backing(device, job.destination->layout, GemBuffer::Usage::readback);
                     const auto target_format = std::get<Pixel420>(job.destination->format);
                     if (source.full_chroma()) {
                         if (source.tiled && source.tiled->video_444 && !source.imported_y412)
@@ -1701,10 +1713,7 @@ void Display::process()
                         const auto linear = source.backing ? source.backing : allocate(source.layout);
                         auto source_view = source.linear_view(linear);
                         if (stage_source) {
-                            const auto &visible = source.layout;
-                            Nv12Layout layout{visible.width, visible.height, visible.stride};
-                            layout.align_plane_rows();
-                            Linear420View staging{layout, allocate(layout)};
+                            auto staging = padded_vic_backing(device, source.layout);
                             copy_visible_high_depth(source_view, staging);
                             source_view = std::move(staging);
                         }
@@ -1746,6 +1755,15 @@ void Display::process()
                     auto map = output->map_cpu();
                     download_tiled_y412(*tiled, destination.linear_444(), map.data() + plane.offset, plane.pitch);
                     map.finish();
+                }
+                if (project && tiled && !published_native && needs_vic_linear_staging(*job.destination)) {
+                    const auto &destination = *job.destination;
+                    const auto staging = padded_vic_backing(device, destination.layout, GemBuffer::Usage::readback);
+                    const auto &layout = destination.layout;
+                    detile(*tiled, staging, std::get<Pixel420>(destination.format),
+                           VicRect{0, 0, layout.width - 1, layout.height - 1}, {});
+                    copy_visible_high_depth(staging, destination.linear_view(destination.backing));
+                    output = destination.backing;
                 }
                 if (project && !published_native && (!output || output != job.destination->backing)) {
                     const auto &destination = *job.destination;

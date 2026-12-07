@@ -756,6 +756,7 @@ void import_prime_surface(Surface &surface, const std::shared_ptr<const DrmDevic
         surface.backing = import(yi, layout.size());
         surface.layout = layout;
     }
+    surface.imported_linear = modifier == DRM_FORMAT_MOD_LINEAR;
     surface.sharing = Surface::Sharing::imported;
 }
 

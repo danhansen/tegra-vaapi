@@ -279,6 +279,7 @@ void check_vic_plane_storage(Pixel420 format, bool transpose, bool imported = fa
         constexpr std::byte preserved{0xa5}, y_sample{0x60}, uv_sample{0x80};
         if (imported) {
             source.surface->sharing = output.surface->sharing = Surface::Sharing::imported;
+            source.surface->imported_linear = output.surface->imported_linear = true;
             output.surface->backing = std::make_shared<GemBuffer>(display.device, out.size() + 4096);
             auto source_map = source.surface->backing->map_cpu();
             source_map.data()[0] = y_sample;
@@ -351,6 +352,7 @@ void check_imported_vpp_alias()
         source.surface->layout = output.surface->layout = {318, 242, 768};
         source.surface->format = output.surface->format = Pixel420::p010;
         source.surface->sharing = output.surface->sharing = Surface::Sharing::imported;
+        source.surface->imported_linear = output.surface->imported_linear = true;
         source.surface->backing = output.surface->backing = display.allocate(source.surface->layout);
         {
             std::lock_guard lock(display.mutex);
@@ -376,6 +378,7 @@ void check_imported_vpp_timeout()
             surface->layout = {318, 242, 768};
             surface->format = Pixel420::p012;
             surface->sharing = Surface::Sharing::imported;
+            surface->imported_linear = true;
             surface->backing = std::make_shared<GemBuffer>(display.device, 512 + 768 * 242);
             auto chroma = std::make_shared<GemBuffer>(display.device, 768 + 1024 * 121);
             surface->split = Surface::SplitPlanes{{318, 242, 768, 256, 512}, 1024, chroma};
@@ -408,7 +411,7 @@ void check_imported_vpp_timeout()
     CHECK(fake.empty());
 }
 
-void check_hevc_main10_staging(unsigned visible_height)
+void check_hevc_main10_staging(unsigned visible_height, bool imported = false)
 {
     constexpr unsigned visible_width = 854;
     constexpr Nv12Layout coded_layout{864, 480, 1792};
@@ -430,13 +433,36 @@ void check_hevc_main10_staging(unsigned visible_height)
         source.surface->backing = display.allocate(source_layout);
         reconstructed.surface->layout = coded_layout;
         reconstructed.surface->format = Pixel420::p010;
+        constexpr std::byte sentinel{0x9a};
+        if (imported) {
+            source.surface->sharing = reconstructed.surface->sharing = Surface::Sharing::imported;
+            source.surface->imported_linear = reconstructed.surface->imported_linear = true;
+            const Nv12Layout split{visible_width, visible_height, source_layout.stride, 0, 512};
+            auto chroma = std::make_shared<GemBuffer>(display.device, 512 + 2048 * (visible_height / 2));
+            source.surface->split = Surface::SplitPlanes{split, 2048, std::move(chroma)};
+            reconstructed.surface->layout.height = visible_height;
+            const auto &layout = reconstructed.surface->layout;
+            reconstructed.surface->backing = std::make_shared<GemBuffer>(display.device, layout.size() + 4096);
+            auto mapped = reconstructed.surface->backing->map_cpu();
+            std::fill_n(mapped.data(), reconstructed.surface->backing->size(), sentinel);
+            mapped.finish();
+        }
         {
             auto map = source.surface->backing->map_cpu();
             auto *last_y_row = map.data() + (visible_height - 1) * source_layout.stride;
-            auto *last_uv_row = map.data() + source_layout.uv_offset() +
-                               (visible_height / 2 - 1) * source_layout.stride;
             std::copy(last_luma.begin(), last_luma.end(), last_y_row + 2 * visible_width - last_luma.size());
-            std::copy(last_uv.begin(), last_uv.end(), last_uv_row + 2 * visible_width - last_uv.size());
+            if (imported) {
+                const auto &split = *source.surface->split;
+                auto chroma = split.chroma->map_cpu();
+                auto *last_uv_row = chroma.data() + split.layout.chroma_offset +
+                                    (visible_height / 2 - 1) * split.chroma_pitch;
+                std::copy(last_uv.begin(), last_uv.end(), last_uv_row + 2 * visible_width - last_uv.size());
+                chroma.finish();
+            } else {
+                auto *last_uv_row = map.data() + source_layout.uv_offset() +
+                                    (visible_height / 2 - 1) * source_layout.stride;
+                std::copy(last_uv.begin(), last_uv.end(), last_uv_row + 2 * visible_width - last_uv.size());
+            }
             map.finish();
         }
 
@@ -505,10 +531,34 @@ void check_hevc_main10_staging(unsigned visible_height)
         fake.release_wait();
 
         std::unique_lock lock(display.mutex);
+        const auto foreign = reconstructed.surface->backing;
         CHECK(display.wait_coded(*buffer, lock, wait_ns) == VA_STATUS_SUCCESS);
         CHECK(buffer->segment.size > 0);
-        CHECK(fake.vic_submits == (bottom_padding ? 1U : 2U));
+        CHECK(fake.vic_submits == (bottom_padding ? 1U : 2U) + unsigned(imported));
         CHECK(fake.submits == fake.vic_submits + 1);
+        if (imported) {
+            const auto &layout = reconstructed.surface->layout;
+            const auto check_projection = [&] {
+                CHECK(reconstructed.surface->backing == foreign);
+                CHECK(reconstructed.surface->tiled && reconstructed.surface->tiled->hevc_reconstruction);
+                CHECK(fake.binding(0x724).offset == coded_layout.uv_offset());
+                auto readback = foreign->map_cpu();
+                CHECK(readback.data()[0] == std::byte{0});
+                CHECK(readback.data()[layout.uv_offset()] == std::byte{0});
+                CHECK(readback.data()[2 * layout.width] == sentinel);
+                CHECK(readback.data()[layout.size()] == sentinel);
+                readback.finish();
+            };
+            check_projection();
+
+            // Read-only PRIME export changes the sharing policy for an
+            // existing projection. The caller still owns its backing.
+            reconstructed.surface->sharing = Surface::Sharing::exported_projection;
+            CHECK(display.enqueue_hevc_encode(*context) == VA_STATUS_SUCCESS);
+            CHECK(display.wait_coded(*buffer, lock, wait_ns) == VA_STATUS_SUCCESS);
+            CHECK(fake.vic_submits == 4 && fake.submits == 6);
+            check_projection();
+        }
     }
     CHECK(fake.empty());
 }
@@ -969,6 +1019,7 @@ int main()
     check_imported_vpp_timeout();
     check_hevc_main10_staging(478);
     check_hevc_main10_staging(480);
+    check_hevc_main10_staging(478, true);
     check_hevc_packed_cqp(false);
     check_hevc_packed_cqp(true);
 #ifdef TEGRA_EXPERIMENTAL_HEVC_B

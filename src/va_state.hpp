@@ -88,6 +88,8 @@ struct Surface {
         std::shared_ptr<GemBuffer> chroma;
     };
     std::optional<SplitPlanes> split;
+    // Provenance is independent of later PRIME export policy.
+    bool imported_linear = false;
     struct PackedPlane {
         unsigned pitch, offset;
     };

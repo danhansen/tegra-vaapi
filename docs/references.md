@@ -6109,3 +6109,18 @@ caller buffers byte-identical and usable for CPU access. All
 26 native tests and both ARM64 builds pass. The staged VPP
 changes still need a fresh-boot hardware check. Codec input
 gathering and reconstruction projection have separate paths.
+
+`vic-prime-codec-20261207/` extends the staging rule to two
+codec paths. Cropped split high-depth input is gathered by CPU
+before HEVC staging and upload. Cropped imported high-depth
+reconstruction uses a padded private VIC destination and copies
+only the visible rows back after the fence. Import provenance
+persists when a read-only re-export changes the sharing state.
+
+The fake Main10 worker verifies visible and extended luma and
+chroma at the first VIC upload, plus two reconstruction projections
+into the same imported buffer across the re-export state change.
+It verifies that the original backing and private tiled
+reconstruction survive and that caller padding remains intact.
+All 26 native tests and both ARM64 builds pass. Live validation
+still requires a fresh boot.
