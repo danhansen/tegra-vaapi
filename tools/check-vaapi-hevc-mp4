@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR ENCODING_FFMPEG NATIVE_FFMPEG NATIVE_FFPROBE DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# -lt 6 || $# -gt 7 || ( $# == 7 && $7 != --444 ) ]]; then
+    printf 'usage: %s DRIVER_DIR ENCODING_FFMPEG NATIVE_FFMPEG NATIVE_FFPROBE DRM_OBSERVER NEW_DISK_OUTPUT_DIR [--444]\n' "$0" >&2
     exit 2
 fi
+profiles=(main main10)
+if [[ ${7:-} == --444 ]]; then profiles=(main444 main44410); fi
 driver=$(realpath -- "$1")
 ffmpeg=$(realpath -- "$2")
 native=$(realpath -- "$3")
@@ -18,21 +20,34 @@ frames=48
 sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$ffprobe" "$observer" "$0" "$tools/check-hevc-mp4-config.py" > "$out/manifest.sha256"
 uname -r > "$out/kernel-release.txt"
 
-for profile in main main10; do
+for profile in "${profiles[@]}"; do
+    encoder_profile="$profile"
     format=nv12
     expected_profile=Main
     expected_format=yuv420p
     rate=(-rc_mode CQP -qp 24 -bf 0)
-    if [[ $profile == main10 ]]; then
+    if [[ $profile == *10 ]]; then
         format=p010le
         expected_profile="Main 10"
         expected_format=yuv420p10le
         rate=(-rc_mode VBR -b:v 500k -maxrate 750k -bufsize 1500k -bf 2 -b_depth 1)
     fi
+    case $profile in
+        main444)
+            encoder_profile=rext
+            expected_profile=Rext
+            expected_format=yuv444p
+            format=yuv444p ;;
+        main44410)
+            encoder_profile=rext
+            expected_profile=Rext
+            expected_format=yuv444p10le
+            format=xv30le ;;
+    esac
     common=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -filter_threads 1
         -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra
         -f lavfi -i "testsrc2=size=352x256:rate=24,format=$format" -vf hwupload
-        -c:v hevc_vaapi -profile:v "$profile" -g 12 -refs 1 -async_depth 2
+        -c:v hevc_vaapi -profile:v "$encoder_profile" -g 12 -refs 1 -async_depth 2
         "${rate[@]}" -frames:v "$frames")
     for mode in ts mp4 fragmented; do
         stem="$out/$profile-$mode"

@@ -7073,3 +7073,29 @@ fragment alone decode 12 pictures matching the corresponding
 prefix of the full file. The existing Fedora 9.0.2 acceptance
 command also passes the new independent-fragment check.
 No media-engine faults appear in the kernel windows.
+
+### Stock Jellyfin HEVC 4:4:4 encode and playback
+
+`hevc444-stock-container-20261207/` uses the default
+ARM64 Runtime archive and unmodified Jellyfin FFmpeg
+8.1.3-1-trixie. Main 4:4:4 CQP and Main 4:4:4 10 VBR
+with B pictures each complete 48 hardware encodes in
+TS, MP4, and pipe-based fragmented MP4. The native
+decoder reports the expected 4:4:4 depths. The MP4
+outputs contain identical parameter sets, decoded
+pictures, and timestamps relative to the TS control.
+Each initialization and first fragment independently
+decodes its first 12 pictures. The same checks pass
+with Fedora's FFmpeg through the `--444` test variant.
+
+`go-vod-upstream-package-20261207/container-44412-*`
+qualifies the default driver's 12-bit 4:4:4 input
+through the published image's Go-VOD startup path.
+All five HLS seeks return 48 decodable AVC pictures
+with stereo AAC. The single and dual progressive
+runs each return all 336 pictures per request with
+stereo AAC. All three complete MP4 files are
+byte-identical. Each progressive worker uses 336
+NVDEC, 672 VIC and 336 NVENC submissions, and the
+simultaneous workers overlap for 5.26 s. The kernel
+journals contain no media-engine faults.

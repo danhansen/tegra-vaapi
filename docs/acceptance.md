@@ -1970,7 +1970,9 @@ match the TS control. In the fragmented output, the box must
 arrive in the initial `moov` before media. Extract initialization
 and the first complete media fragment and decode them on their
 own. Require the decoded pixels and timestamps to match the
-corresponding prefix of the full recording.
+corresponding prefix of the full recording. Repeat with
+`--444` for 8-bit and 10-bit 4:4:4, checking the decoded
+pixel format as well as the profile and first fragment.
 
 
 Run `tools/check-vaapi-hevc-vui` with the updated libva HEVC SDK
