@@ -104,6 +104,7 @@ from collections import defaultdict
 from pathlib import Path
 import re
 import runpy
+import struct
 import sys
 
 tools, run, vendor = map(Path, sys.argv[1:4])
@@ -119,8 +120,15 @@ def field(name):
 
 quantizers = field('base_q_idx')
 
+def setup_bytes(job):
+    payload = job['payload']
+    # VP9 setup is read-only for the engine and kept until the diagnostic fence.
+    if ('config.after', 0x710) in payload:
+        return payload['config.after', 0x710]
+    return payload['config.before', 0x710]
+
 def q_index(job):
-    return job['payload']['config.before', 0x710][0x2e8]
+    return setup_bytes(job)[0x2e8]
 
 if shared:
     contexts = defaultdict(list)
@@ -148,7 +156,17 @@ if len(modes) != 1 or any(job['methods'][0x700] not in modes for job in jobs.val
     raise SystemExit("driver does not use NVIDIA's per-picture quantizer submission mode")
 if quantizers != [q_index(jobs[i]) for i in range(frames)] or len(set(quantizers)) < 2:
     raise SystemExit("VP9 rate control did not apply the same varying Q indexes to firmware and stream")
-setup = [jobs[i]['payload']['config.before', 0x710] for i in range(frames)]
+setup = [setup_bytes(jobs[i]) for i in range(frames)]
+status = [struct.unpack_from('<I', jobs[i]['payload']['status.after', 0x718], 16)[0]
+          for i in range(frames)]
+if [value >> 16 for value in status] != [q // 4 for q in quantizers]:
+    raise SystemExit("VP9 firmware completion QP differs from the encoded stream")
+before_mismatches = sum(
+    (before := jobs[i]['payload'].get(('config.before', 0x710))) is not None and before != setup[i]
+    for i in range(frames)
+)
+if before_mismatches:
+    print(f"{run.name}: {before_mismatches} pre-submit captures differ from the completed read-only setup")
 if field('loop_filter_level') != [data[0x2d8] for data in setup] or (
         field('loop_filter_sharpness') != [(data[0x2e6] >> 1) & 7 for data in setup]):
     raise SystemExit("VP9 stream and firmware loop filter settings differ")

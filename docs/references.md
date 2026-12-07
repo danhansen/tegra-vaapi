@@ -6932,3 +6932,48 @@ encode in every worker, with 336 NVDEC, 672 VIC and 336 NVENC
 submissions in the progressive worker. No media faults appear in
 the journal windows. The allocation failures are synthetic and
 confined to the fixture processes.
+
+### Fresh ARM64 Runtime stages at 3a2b0e4
+
+`runtime-release-3a2b0e4/` contains verified compressed
+CMake Runtime stages, module and archive SHA-256 manifests,
+the Git revision, toolchain image identifier and build logs.
+The builds use the pinned GCC 13 toolchain. The combined
+stage builds libvpx from the read-only source rather than
+using an existing archive. It contains the libvpx license
+and patent notice.
+
+The unpacked default module matches the previous qualified
+runtime byte for byte. Both installed checks verify one public
+libva init symbol and the advertised bounds with submissions
+blocked. The default build exposes 30 pairs and VP9 rate mask
+0x10. The combined build exposes 31 pairs and rate mask 0x16.
+Each module independently decodes 12 exact Main12 P012 frames.
+
+The combined stage decodes all 36 VP8 pictures exactly across
+both size changes with the patched client and four decoder
+threads. Concurrent VP9 CBR and VBR on a shared VA display
+each deliver 480 decoded pictures at 509,834 and 301,270
+bit/s against 500,000 and 300,000 targets. The final diagnostic
+run records 11.32 seconds of overlapping submissions.
+
+Two earlier observer runs generated the same IVF files byte
+for byte, while each had a pre-submit capture that disagreed
+with the encoded Q index. The completed run independently
+captures the read-only setup after the hardware fence. All
+960 setups match the VP9 stream quantizers and loop-filter
+fields, and the firmware completion QP matches the stream's
+quarter-scale Q index. The run counts differences between the
+pre-submit and post-fence snapshots. No driver code changed
+between these three runs.
+
+### Partial NVDEC acquisition failures
+
+The host fault suite denies syncpoint allocation and the third
+channel map in separate AVC decoder constructions. It verifies
+no submission and an empty ledger for GEM handles, mappings,
+channels and syncpoints after each failure, then successfully
+decodes and releases a picture using the same DRM file.
+The targeted AddressSanitizer and UndefinedBehaviorSanitizer
+run passes in
+`bunnybox.lan:Projects/build-scratch/tegra-vaapi-acquisition-gate-20261207/verified.log`.

@@ -64,7 +64,7 @@ def read_jobs(path, *, submission_order=False):
             }
         elif event == "diagnostic_wait.end":
             jobs[job_id]["completed"] = values["completed"] == "1"
-        elif event in ("config.before", "status.after", "vp9.encode.before", "vp9.encode.after"):
+        elif event in ("config.before", "config.after", "status.after", "vp9.encode.before", "vp9.encode.after"):
             if "data" in tokens and tokens[-1] != "unavailable":
                 payload = bytes.fromhex(" ".join(tokens[tokens.index("data") + 1:]))
                 if len(payload) != int(values["size"]):

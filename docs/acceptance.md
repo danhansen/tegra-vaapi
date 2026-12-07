@@ -52,6 +52,17 @@ test points. Full acceptance still requires the remaining profile
 and mode checks below, including B-picture encoding, hardware
 limit cases and the integrated, concurrency and failure tests.
 
+## Remaining hardening checks
+
+The installed 3a2b0e4 Runtime stages have fresh hardware
+qualification. The remaining board checks include retirement
+while DMA is unresolved, matched WAIT_SYNCPT and synchronous
+runs under mixed multi-stream load, and the isolated incident
+comparisons listed below. The normal-exit DMA-BUF inventory,
+synthetic allocation failure, and completed-fence error tests
+cover distinct conditions. Dependent-view MV-HEVC coverage
+still depends on a verified firmware interface.
+
 ## Direct capture and unit tests
 
 Use `tools/measure-vaapi-decode-startup` to compare two installed

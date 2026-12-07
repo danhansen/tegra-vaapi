@@ -193,7 +193,7 @@ struct channel_record {
 
 struct mapping_record {
     int used, fd, dma_fd;
-    uint32_t context, mapping;
+    uint32_t context, mapping, permissions;
 };
 
 static struct channel_record channels[64];
@@ -220,7 +220,7 @@ static const struct {
 };
 
 struct status_target {
-    struct after_target status, motion, motion_writer, counts, jpeg_packet, enc_rate;
+    struct after_target status, motion, motion_writer, counts, jpeg_packet, enc_rate, vp9_setup;
     struct after_target vp8_setup, vp8_probabilities, vp8_history;
     struct after_target vp9_segment_input, vp9_segment_output;
     struct after_target mpeg4_luma, mpeg4_chroma;
@@ -287,16 +287,19 @@ static void forget_channel(int fd, uint32_t context)
             forget_mapping(&mappings[i]);
 }
 
+static const struct mapping_record *find_mapping(int fd, uint32_t context, uint32_t mapping)
+{
+    for (size_t i = 0; i < sizeof(mappings) / sizeof(mappings[0]); ++i)
+        if (mappings[i].used && mappings[i].fd == fd &&
+            mappings[i].context == context && mappings[i].mapping == mapping)
+            return &mappings[i];
+    return NULL;
+}
+
 static int mapped_fd(int fd, uint32_t context, uint32_t mapping)
 {
-    for (size_t i = 0; i < sizeof(mappings) / sizeof(mappings[0]); ++i) {
-        if (!mappings[i].used || mappings[i].fd != fd ||
-            mappings[i].context != context || mappings[i].mapping != mapping)
-            continue;
-        return mappings[i].dma_fd >= 0
-            ? fcntl(mappings[i].dma_fd, F_DUPFD_CLOEXEC, 0) : -1;
-    }
-    return -1;
+    const struct mapping_record *record = find_mapping(fd, context, mapping);
+    return record && record->dma_fd >= 0 ? fcntl(record->dma_fd, F_DUPFD_CLOEXEC, 0) : -1;
 }
 
 // This is only used for an observer-owned, bounds-checked DMA-BUF mmap.
@@ -476,7 +479,8 @@ static int has_after_targets(const struct status_target *target)
            target->status.fd >= 0 || target->enc_rate.fd >= 0 || target->motion.fd >= 0 || target->motion_writer.fd >= 0 ||
            target->counts.fd >= 0 || target->jpeg_packet.fd >= 0 || target->vp8_setup.fd >= 0 ||
            target->vp8_probabilities.fd >= 0 || target->vp8_history.fd >= 0 ||
-           target->vp9_segment_input.fd >= 0 || target->vp9_segment_output.fd >= 0;
+           target->vp9_segment_input.fd >= 0 || target->vp9_segment_output.fd >= 0 ||
+           target->vp9_setup.fd >= 0;
 }
 
 static void release_target(struct after_target *target)
@@ -679,6 +683,11 @@ static void select_payload(unsigned long id, int fd, uint32_t context, uint32_t 
                       method, reloc->mapping, reloc->reloc.gather_offset_words);
         if (dma >= 0)
             close(dma);
+        if (full_setup && codec == 4 && (engine == 0x21 || engine == 0x22) && method == 0x710) {
+            const struct mapping_record *record = find_mapping(fd, context, reloc->mapping);
+            if (record && record->permissions == DRM_TEGRA_CHANNEL_MAP_READ)
+                select_after(fd, context, method, reloc, &status->vp9_setup, 0, config_size, 0);
+        }
     }
 }
 
@@ -829,7 +838,7 @@ static void record_result(unsigned long number, int fd, unsigned long request,
                         };
                         const int rc = forward(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, (uintptr_t)&export);
                         mappings[i] = (struct mapping_record){
-                            1, fd, rc == 0 ? export.fd : -1, op.context, op.mapping,
+                            1, fd, rc == 0 ? export.fd : -1, op.context, op.mapping, op.flags,
                         };
                         struct stat backing;
                         if (rc == 0 && fstat(export.fd, &backing) == 0)
@@ -1039,7 +1048,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         .status.fd = -1, .motion.fd = -1, .motion_writer.fd = -1, .counts.fd = -1,
         .jpeg_packet.fd = -1, .enc_rate.fd = -1,
         .vp8_setup.fd = -1, .vp8_probabilities.fd = -1, .vp8_history.fd = -1,
-        .vp9_segment_input.fd = -1, .vp9_segment_output.fd = -1,
+        .vp9_segment_input.fd = -1, .vp9_segment_output.fd = -1, .vp9_setup.fd = -1,
         .mpeg4_luma.fd = -1, .mpeg4_chroma.fd = -1,
         .hevc_encode_luma.fd = -1, .hevc_encode_chroma.fd = -1,
     };
@@ -1140,6 +1149,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         release_target(&status.motion_writer);
         record_after(number, fd, "counts.after", &status.counts, waited);
         record_after(number, fd, "config.after", &status.vp8_setup, waited);
+        record_after(number, fd, "config.after", &status.vp9_setup, waited);
         record_after(number, fd, "probabilities.after", &status.vp8_probabilities, waited);
         record_after(number, fd, "history.after", &status.vp8_history, waited);
         record_after(number, fd, "segment.input.after", &status.vp9_segment_input, waited);
