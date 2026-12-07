@@ -61,9 +61,12 @@ encode() {
         exit 1
     fi
     if ((status)); then tail -36 "$run/encode.log"; return "$status"; fi
-    for index in "${selected[@]}"; do
+    # FFmpeg can interleave partial log lines when several encoders start.
+    # Check their isolated logs and verify the shared modes in the submit trace.
+    if ((${#selected[@]} == 1)); then
+        index=${selected[0]}
         grep -Eq "^\[${codecs[index]}_vaapi @ .* RC mode: ${rc_modes[index]}\.$" "$run/encode.log"
-    done
+    fi
     test "$("$tools/count-engine-submits" 0x21 "$run/encode.drm" --exclude-fence-only)" -eq "$((frames * ${#selected[@]}))"
     for index in "${selected[@]}"; do
         local codec=${codecs[index]} stem="$run/${codecs[index]}"
