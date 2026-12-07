@@ -1758,9 +1758,12 @@ zero accepted submits. For hardware qualification use an isolated
 board. Verify Matroska codec private data, matching in-band headers,
 effective QP, picture order, and native-decoder output through EOF
 with fixed and cropped geometries. Check fence completion and new
-kernel logs as part of each lane. Bottom-padded P010 staging also
-requires a readback check for the extended luma and interleaved
-chroma samples. Record throughput for the CPU staging path.
+kernel logs as part of each lane. The host-only
+`tegra-hevc-staging` test checks visible bytes, both padding
+directions, and independent plane offsets before hardware testing.
+Bottom-padded P010 staging also requires a device readback check
+for the extended luma and interleaved chroma samples. Record
+throughput for the CPU staging path.
 
 Use `tools/capture-nvenc-hevc-presets` with the saved 320×240
 NVENC reference inputs to capture vendor VBR output. Keep the

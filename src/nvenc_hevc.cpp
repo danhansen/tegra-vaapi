@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstring>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -12,6 +13,41 @@
 #include <system_error>
 
 namespace tegra {
+
+void copy_hevc_420_edges(const std::byte *input, std::size_t input_length, Nv12Layout visible,
+                         std::byte *output, std::size_t output_length, Nv12Layout coded,
+                         bool high_depth, bool copy_visible)
+{
+    const auto plane_size = [high_depth](Nv12Layout layout) {
+        return high_depth ? P010Layout{layout.width, layout.height, layout.stride,
+                                       layout.luma_offset, layout.chroma_offset}.size()
+                          : layout.size();
+    };
+    if (visible.width > coded.width || visible.height > coded.height ||
+        input_length < plane_size(visible) || output_length < plane_size(coded))
+        throw std::invalid_argument("invalid linear HEVC padding surfaces");
+
+    const unsigned sample = high_depth ? 2 : 1;
+    const unsigned visible_bytes = visible.width * sample;
+    const unsigned coded_bytes = coded.width * sample;
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        const auto src_height = visible.height >> plane;
+        const auto dst_height = coded.height >> plane;
+        const auto unit = sample << plane;
+        const auto input_offset = plane ? visible.uv_offset() : visible.luma_offset;
+        const auto output_offset = plane ? coded.uv_offset() : coded.luma_offset;
+        const unsigned first_row = !copy_visible && visible_bytes == coded_bytes ? src_height : 0;
+        for (unsigned y = first_row; y < dst_height; ++y) {
+            const auto *from = input + input_offset + std::size_t(std::min(y, src_height - 1)) * visible.stride;
+            auto *to = output + output_offset + std::size_t(y) * coded.stride;
+            if (copy_visible || y >= src_height)
+                std::memcpy(to, from, visible_bytes);
+            for (unsigned x = visible_bytes; x < coded_bytes; x += unit)
+                std::memcpy(to + x, from + visible_bytes - unit, unit);
+        }
+    }
+}
+
 namespace {
 constexpr unsigned page = 4096;
 constexpr unsigned plane_alignment = 128 * 1024;

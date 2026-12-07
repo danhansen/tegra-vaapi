@@ -294,25 +294,8 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
 
     auto input = linear->map_cpu();
     auto output = staging->map_cpu();
-    const unsigned sample = high_depth ? 2 : 1;
-    const unsigned visible_bytes = visible.width * sample;
-    const unsigned coded_bytes = coded.width * sample;
-    for (unsigned plane = 0; plane < 2; ++plane) {
-        const auto src_height = visible.height >> plane;
-        const auto dst_height = coded.height >> plane;
-        const auto unit = sample << plane;
-        const auto input_offset = plane ? visible.uv_offset() : visible.luma_offset;
-        const auto output_offset = plane ? coded.uv_offset() : coded.luma_offset;
-        const unsigned first_row = !copy_visible && visible_bytes == coded_bytes ? src_height : 0;
-        for (unsigned y = first_row; y < dst_height; ++y) {
-            const auto *from = input.data() + input_offset + std::min(y, src_height - 1) * visible.stride;
-            auto *to = output.data() + output_offset + y * coded.stride;
-            if (copy_visible || y >= src_height)
-                std::memcpy(to, from, visible_bytes);
-            for (unsigned x = visible_bytes; x < coded_bytes; x += unit)
-                std::memcpy(to + x, from + visible_bytes - unit, unit);
-        }
-    }
+    copy_hevc_420_edges(input.data(), linear->size(), visible, output.data(), staging->size(),
+                        coded, high_depth, copy_visible);
     output.finish();
     input.finish();
     return staging;

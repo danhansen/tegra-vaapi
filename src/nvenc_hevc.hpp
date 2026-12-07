@@ -11,6 +11,12 @@ namespace tegra {
 
 using NvencHevcFormat = std::variant<Pixel420, Pixel444>;
 
+// Extend the visible edges to the coded size. If VIC copied the visible
+// pixels already, leave that rectangle in the destination intact.
+void copy_hevc_420_edges(const std::byte *input, std::size_t input_length, Nv12Layout visible,
+                         std::byte *output, std::size_t output_length, Nv12Layout coded,
+                         bool high_depth, bool copy_visible);
+
 enum class NvencHevcCoding { cu8, cu16_vbr, cu16_cqp, lossless444 };
 
 constexpr bool hevc_sps_reference_mode(NvencHevcCoding coding)
