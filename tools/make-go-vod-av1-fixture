@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 3 ]]; then
+    printf 'usage: %s FFMPEG_WITH_LIBAOM FFPROBE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+ffprobe=$(realpath -- "$2")
+out=$(realpath -m -- "$3")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+loop="$out/loop.mp4"
+clip="$out/fixture.mp4"
+
+# Twelve pictures at 24 fps repeat 28 times. Each half-second
+# sequence begins at a keyframe, including at the HLS seek points.
+"$ffmpeg" -nostdin -v error -xerror -f lavfi -i 'testsrc2=size=1280x720:rate=24' \
+    -c:v libaom-av1 -cpu-used 8 -crf 42 -g 12 -lag-in-frames 0 -row-mt 1 -threads:v 3 \
+    -pix_fmt yuv420p -frames:v 12 -an "$loop"
+"$ffmpeg" -nostdin -v error -xerror -stream_loop 27 -i "$loop" \
+    -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=14' \
+    -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -ac 2 -movflags +faststart "$clip"
+"$ffprobe" -v error -select_streams v:0 -show_entries stream=codec_name,profile,nb_frames,width,height \
+    -of default=nw=1 "$clip" > "$out/fixture.stream"
+grep -Fxq 'nb_frames=336' "$out/fixture.stream"
+sha256sum "$ffmpeg" "$ffprobe" "$loop" "$clip" > "$out/manifest.sha256"

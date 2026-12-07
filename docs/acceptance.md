@@ -1371,6 +1371,14 @@ For each encode test use a software decoder to confirm independent playback, fra
   linear paths. Verify the full-range endpoints, agreement
   within one value of zscale and zero attempted submissions
   for transfer-function changes or an unknown input range.
+- Generate the 336-picture AV1 Main and stereo AAC fixture with
+  `tools/make-go-vod-av1-fixture`. Run the loopback HLS and
+  progressive gates with `--expect-software-decode --drm-trace-only`.
+  Require the frame probe to select software input decode and retain
+  hardware scaling and encoding. Verify independently decodable
+  48-frame HLS segments and a complete 336-frame progressive response.
+  Require zero NVDEC jobs in either rendition and 672 VIC and 336
+  NVENC jobs in the progressive worker.
 - Use 8-bit and 12-bit VP9 fixtures with stereo AAC for the loopback
   HLS and progressive gates. Require NVDEC, VIC and NVENC through
   the SDR path at both depths. Use `--expect-software-decode` with the
