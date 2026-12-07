@@ -636,33 +636,38 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
 
 NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                      const std::optional<NvencRateControl> &rate, bool reset_rate, unsigned frame_rate,
-                                     std::optional<NvencHevcOrder> order, std::optional<NvencHevcVui> vui)
+                                     std::optional<NvencHevcOrder> order, std::optional<NvencHevcVui> vui,
+                                     const HevcPackedPrefix &prefix)
 {
     if (vui)
         vui->validate();
-    return encode(vic, std::move(source), qp, PictureType::idr, rate, reset_rate, frame_rate, order, vui);
+    return encode(vic, std::move(source), qp, PictureType::idr, rate, reset_rate, frame_rate, order, vui, prefix);
 }
 
 NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                      const std::optional<NvencRateControl> &rate, bool reset_rate,
-                                     std::optional<NvencHevcOrder> order)
+                                     std::optional<NvencHevcOrder> order, const HevcPackedPrefix &prefix)
 {
-    return encode(vic, std::move(source), qp, PictureType::p, rate, reset_rate, 0, order);
+    return encode(vic, std::move(source), qp, PictureType::p, rate, reset_rate, 0, order, std::nullopt, prefix);
 }
 
 NvencHevcResult NvencHevc::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, NvencHevcOrder order,
-                                   const std::optional<NvencRateControl> &rate, bool reset_rate)
+                                   const std::optional<NvencRateControl> &rate, bool reset_rate,
+                                   const HevcPackedPrefix &prefix)
 {
-    return encode(vic, std::move(source), qp, PictureType::b, rate, reset_rate, 0, order);
+    return encode(vic, std::move(source), qp, PictureType::b, rate, reset_rate, 0, order, std::nullopt, prefix);
 }
 
 NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                         unsigned qp, PictureType type,
                                const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
-                               std::optional<NvencHevcOrder> order, std::optional<NvencHevcVui> vui)
+                               std::optional<NvencHevcOrder> order, std::optional<NvencHevcVui> vui,
+                               const HevcPackedPrefix &prefix_headers)
 {
     const bool predicted = type != PictureType::idr;
     const bool bidirectional = type == PictureType::b;
+    if (!prefix_headers.permits_picture_type(bidirectional ? 2U : predicted ? 1U : 0U))
+        throw std::invalid_argument("packed HEVC AUD disagrees with the picture type");
     const bool reordered = order.has_value();
     const unsigned ip_period = order ? order->ip_period : 1;
     if (qp > 51)
@@ -721,7 +726,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
             std::fill_n(initial.data(), layout.me, std::byte{0});
         }
     }
-    std::vector<std::byte> result;
+    auto result = prefix_headers.aud();
     if (!predicted) {
         const unsigned scale = frame_rate ? frame_rate & 0xffffU : rate ? rate->fps_256 : 0;
         if (!vui && scale) {
@@ -729,8 +734,10 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
             const unsigned divisor = std::gcd(scale, tick);
             vui = NvencHevcVui{std::nullopt, 0, 0, tick / divisor, scale / divisor};
         }
-        result = parameter_sets(layout, width_, height_, level_, vui, ip_period - 1);
+        const auto headers = parameter_sets(layout, width_, height_, level_, vui, ip_period - 1);
+        result.insert(result.end(), headers.begin(), headers.end());
     }
+    result.insert(result.end(), prefix_headers.sei().begin(), prefix_headers.sei().end());
     if (layout.full_chroma()) {
         vic.tile_444(std::move(source), source_layout_444(), work.input.backing, layout.tiled_444(false));
     } else {

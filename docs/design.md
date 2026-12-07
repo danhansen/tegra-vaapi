@@ -198,6 +198,19 @@ that drives firmware rate control. When VUI is omitted, the
 encoder derives timing from its configured rate.
 [VA HEVC sequence parameters](https://intel.github.io/libva/va__enc__hevc_8h_source.html)
 
+
+HEVC access-unit delimiters and prefix SEI are negotiated through
+packed raw data and the miscellaneous-header compatibility flag.
+The frontend accepts legacy SEI-only buffers as well. Normalize
+Annex B start codes and emulation prevention, validate the NAL
+layer and payload structure, and cap the complete prefix at
+8 KiB per access unit. The current SEI types are registered
+ITU-T T.35 user data, mastering display colour volume, and
+content light level information. The queued picture owns the
+validated bytes. The encoder assembles AUD, native VPS/SPS/PPS
+when present, prefix SEI, and then the firmware's VCL NAL.
+[libva HEVC packed-header types](https://intel.github.io/libva/va__enc__hevc_8h_source.html)
+
 The HEVC encoder generates parameter sets for its own programmed
 syntax and emits them at the random-access picture. Packed sequence
 negotiation would require exact coded geometry and matching

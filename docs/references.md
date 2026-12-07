@@ -5699,3 +5699,29 @@ FFmpeg 9.0.2 initializes the libva VUI-present field to zero,
 so clients supplying explicit VA sequence metadata exercise the
 new behaviour.
 [FFmpeg HEVC VA sequence initialization](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vaapi_encode_h265.c#L312-L361)
+
+### HEVC packed AUD and HDR10 prefix SEI
+
+`hevc-va-prefix-20261207/qualified/` compares plain, raw-prefix
+and legacy SEI output on Main, Main10, Main 4:4:4 and Main 4:4:4
+10. All 48 SDK pictures match their native-decoded hardware
+reconstructions. Each prefix variant retains the plain encoded
+slice bytes. The AUDs and content-light SEIs appear on the
+requested IDR and P pictures. Incomplete parameter/data pairs
+and contradictory AUDs are rejected before an encode submission.
+The tests compare the coded rows in NV12/P010 and the visible
+rows in planar 4:4:4, matching the SDK client output.
+
+Stock FFmpeg 9.0.2 negotiates miscellaneous headers and supplies
+raw prefix SEI. Re-encoding the 640×480 HDR10 fixture preserves
+its mastering display coordinates, white point, luminance limits
+and content-light levels. All 12 decoded frames and the VCL
+NALs match the encode through the previous driver. The AUD test
+uses the direct libva client. Stock FFmpeg's standalone AUD
+insertion uses its sequence or slice packed-header path.
+[FFmpeg HEVC extra-header writer](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vaapi_encode_h265.c#L186-L230)
+
+All 24 native CTest cases pass. A separate release build also
+passes the prefix parser checks. The explicit VUI and ordinary
+and fragmented MP4 board gates pass with the new module. Encoder-provided packed
+VPS/SPS/PPS remains open.

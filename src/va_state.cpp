@@ -1531,11 +1531,11 @@ void Display::process()
                         ? pad_444_source(source, encoder.source_layout_444(), session.encode_upload)
                         : pad_hevc_source(source, encoder.source_layout(), session.encode_upload);
                     auto picture = encoded.past_anchor
-                        ? encoder.encode_b(vic_, linear, params.qp, *params.order, params.rate, params.reset_rate)
+                        ? encoder.encode_b(vic_, linear, params.qp, *params.order, params.rate, params.reset_rate, params.prefix)
                         : encoded.reference
-                            ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate, params.order)
+                            ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate, params.order, params.prefix)
                             : encoder.encode_idr(vic_, linear, params.qp, params.rate, params.reset_rate,
-                                                 params.frame_rate, params.order, params.vui);
+                                                 params.frame_rate, params.order, params.vui, params.prefix);
                     packet = std::move(picture.packet);
                     average_qp = picture.average_qp;
                     if (!encoded.past_anchor) {

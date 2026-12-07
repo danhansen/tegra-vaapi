@@ -14,6 +14,7 @@ struct HevcEncodeParameters {
     bool reset_rate = false;
     std::optional<NvencHevcOrder> order{};
     std::optional<NvencHevcVui> vui{};
+    HevcPackedPrefix prefix{};
 };
 
 struct HevcEncodeInput {
@@ -24,7 +25,10 @@ struct HevcEncodeInput {
     std::optional<VAEncMiscParameterRateControl> rate_control;
     std::optional<VAEncMiscParameterHRD> hrd;
 
-    VAStatus append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes);
+    std::optional<VAEncPackedHeaderParameterBuffer> packed_parameter;
+    HevcPackedPrefix prefix;
+
+    VAStatus append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes, unsigned packed_modes);
     HevcEncodeParameters finish(const VAEncSequenceParameterBufferHEVC &seq, NvencHevcFormat format,
                                 unsigned width, unsigned height, unsigned previous_rate) const;
 };

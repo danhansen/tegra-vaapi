@@ -33,16 +33,44 @@ bool invalid_ref(const VAPictureHEVC &ref)
     return ref.picture_id == VA_INVALID_SURFACE || (ref.flags & VA_PICTURE_HEVC_INVALID);
 }
 
+// Legacy VAEncPackedHeaderHEVC_SEI is deprecated in favour of RawData.
+constexpr unsigned legacy_hevc_sei = 0x80000001U;
+
 constexpr unsigned forbidden_picture = VA_PICTURE_HEVC_INVALID | VA_PICTURE_HEVC_FIELD_PIC |
                                        VA_PICTURE_HEVC_BOTTOM_FIELD | VA_PICTURE_HEVC_LONG_TERM_REFERENCE;
 }  // namespace
 
-VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes)
+VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes,
+                                 unsigned packed_modes)
 {
+    if (packed_parameter && type != VAEncPackedHeaderDataBufferType)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
     switch (type) {
     case VAEncSequenceParameterBufferType: return copy_record(sequence, size, bytes);
     case VAEncPictureParameterBufferType: return copy_record(picture, size, bytes);
     case VAEncSliceParameterBufferType: return copy_record(slice, size, bytes);
+    case VAEncPackedHeaderParameterBufferType: {
+        if (!(packed_modes & (VA_ENC_PACKED_HEADER_MISC | VA_ENC_PACKED_HEADER_RAW_DATA)))
+            return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
+        if (copy_record(packed_parameter, size, bytes) != VA_STATUS_SUCCESS)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        const auto &meta = *packed_parameter;
+        const bool legacy = meta.type == legacy_hevc_sei && (packed_modes & VA_ENC_PACKED_HEADER_MISC);
+        if ((meta.type != VAEncPackedHeaderRawData && !legacy) || meta.has_emulation_bytes > 1 ||
+            !meta.bit_length || meta.bit_length % 8 || meta.bit_length / 8 > hevc_max_packed_prefix_bytes)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        return VA_STATUS_SUCCESS;
+    }
+    case VAEncPackedHeaderDataBufferType: {
+        if (!packed_parameter || size != bytes.size() || bytes.size() != packed_parameter->bit_length / 8)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        auto incoming = HevcPackedPrefix::parse(bytes, packed_parameter->has_emulation_bytes);
+        if (packed_parameter->type == legacy_hevc_sei && !incoming.aud().empty())
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        prefix.append(std::move(incoming));
+        packed_parameter.reset();
+        return VA_STATUS_SUCCESS;
+    }
     case VAEncMiscParameterBufferType: {
         VAEncMiscParameterType misc{};
         if (bytes.size() < sizeof(misc) || size != bytes.size())
@@ -70,7 +98,7 @@ VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::ve
 HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferHEVC &seq,
                                            NvencHevcFormat format, unsigned width, unsigned height, unsigned previous_rate) const
 {
-    if (!picture || !slice)
+    if (!picture || !slice || packed_parameter)
         throw std::invalid_argument("incomplete HEVC encode picture");
     const auto &p = *picture;
     const auto &s = *slice;
@@ -80,6 +108,8 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
         format == NvencHevcFormat{Pixel420::p010} ? 2U : 0U;
     const bool idr = p.pic_fields.bits.idr_pic_flag;
     const bool b = s.slice_type == 0;
+    if (!prefix.permits_picture_type(b ? 2U : idr ? 0U : 1U))
+        throw std::invalid_argument("packed HEVC AUD disagrees with the picture type");
     const bool reordered = seq.ip_period > 1;
     const auto poc = p.decoded_curr_pic.pic_order_cnt;
     const int qp = static_cast<int>(p.pic_init_qp) + s.slice_qp_delta;
@@ -138,6 +168,7 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     }
     HevcEncodeParameters result{width, height, seq.general_level_idc, unsigned(qp), unsigned(poc)};
     result.vui = hevc_encode_vui(seq);
+    result.prefix = prefix;
     if (reordered)
         result.order = NvencHevcOrder{result.poc, seq.ip_period};
     return result;

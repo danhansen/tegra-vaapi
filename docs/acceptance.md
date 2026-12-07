@@ -1677,6 +1677,18 @@ must succeed with inherited sequence data. For the CBR case,
 the firmware must still use the configured 24 fps. Compare all
 fenced reconstruction pixels with native software.
 
+
+Run `tools/check-vaapi-hevc-prefix` with Main, Main10, Main 4:4:4,
+and Main 4:4:4 10 SDK output. Exercise raw AUD and SEI, legacy
+SEI, incomplete packed pairs, and an AUD that contradicts a
+P picture. Verify exactly four completed encodes per rendition,
+unchanged VCL bytes, matching reconstructions, and prefix order
+before and after an IDR. Compare coded rows for 4:2:0 and visible
+rows for the SDK's 4:4:4 output. Re-encode the HDR10 fixture with
+stock FFmpeg and compare the emitted mastering-display and
+content-light metadata to the input. Require unchanged VCL
+and native software frame digests against the earlier driver.
+
 For packed-header compatibility investigations, build
 `tools/va-hevc-packed-capture.c` as a shared library with the
 libva headers. Use a single-stream FFmpeg Main or Main10

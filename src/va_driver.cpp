@@ -403,6 +403,8 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
 #endif
             return 1;
         case VAConfigAttribEncPackedHeaders:
+            if (hevc_profile(profile))
+                return VA_ENC_PACKED_HEADER_MISC | VA_ENC_PACKED_HEADER_RAW_DATA;
             if (h264_profile(profile))
                 return VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_PICTURE |
                        VA_ENC_PACKED_HEADER_MISC | VA_ENC_PACKED_HEADER_RAW_DATA;
@@ -1397,7 +1399,7 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
                 return picture->vp9_encode->append(buffer.type, buffer.element_size, buffer.bytes);
             if (picture->jpeg_encode)
                 return picture->jpeg_encode->append(buffer.type, buffer.element_size, buffer.bytes);
-            return picture->hevc_encode->append(buffer.type, buffer.element_size, buffer.bytes);
+            return picture->hevc_encode->append(buffer.type, buffer.element_size, buffer.bytes, picture->packed_headers);
         };
         try {
             for (int index = 0; index < count; ++index) {

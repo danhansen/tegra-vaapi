@@ -24,10 +24,13 @@ enum vui_mode {
     vui_none, vui_extended, vui_unspecified, vui_table, vui_inherit, vui_bad_sar, vui_bad_timing,
 };
 
+enum prefix_mode { prefix_none, prefix_valid, prefix_missing_data, prefix_wrong_aud, prefix_legacy };
+
 struct geometry {
     unsigned width, height, coded_width, coded_height;
     unsigned depth, full_chroma;
     enum vui_mode vui;
+    enum prefix_mode prefix;
 };
 
 static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VASurfaceID recon,
@@ -92,7 +95,7 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
         VAEncMiscParameterType type;
         VAEncMiscParameterFrameRate value;
     } misc = {VAEncMiscParameterTypeFrameRate, {.framerate = rate}};
-    VABufferID params[6];
+    VABufferID params[8];
     unsigned count = 0;
     if (g.vui != vui_inherit)
         VA(vaCreateBuffer(va, context, VAEncSequenceParameterBufferType, sizeof(sequence), 1, &sequence, &params[count++]));
@@ -116,6 +119,20 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
         }};
         VA(vaCreateBuffer(va, context, VAEncMiscParameterBufferType, sizeof(rc), 1, &rc, &params[count++]));
         VA(vaCreateBuffer(va, context, VAEncMiscParameterBufferType, sizeof(hrd), 1, &hrd, &params[count++]));
+    }
+    if (g.prefix != prefix_none) {
+        unsigned char raw[] = {0, 0, 1, 70, 1, 16, 0, 0, 0, 1, 78, 1, 144, 4, 3, 232, 1, 144, 128};
+        if (frame && g.prefix != prefix_wrong_aud)
+            raw[5] = 48;
+        const unsigned offset = g.prefix == prefix_legacy ? 6 : 0;
+        const unsigned size = sizeof(raw) - offset;
+        VAEncPackedHeaderParameterBuffer meta = {
+            .type = g.prefix == prefix_legacy ? 0x80000001U : VAEncPackedHeaderRawData,
+            .bit_length = size * 8, .has_emulation_bytes = 1,
+        };
+        VA(vaCreateBuffer(va, context, VAEncPackedHeaderParameterBufferType, sizeof(meta), 1, &meta, &params[count++]));
+        if (g.prefix != prefix_missing_data)
+            VA(vaCreateBuffer(va, context, VAEncPackedHeaderDataBufferType, size, 1, raw + offset, &params[count++]));
     }
     VA(vaBeginPicture(va, context, source));
     VA(vaRenderPicture(va, context, params, count));
@@ -286,6 +303,8 @@ int main(int argc, char **argv)
 {
     const int vui_rate = argc == 6 && !strcmp(argv[5], "--vui-rate");
     const int vui_zero_sar = argc == 6 && !strcmp(argv[5], "--vui-zero-sar");
+    const int packed_legacy = argc == 6 && !strcmp(argv[5], "--packed-legacy-sei");
+    const int packed = packed_legacy || (argc == 6 && !strcmp(argv[5], "--packed-prefix"));
     const int update = vui_rate || (argc == 6 && !strcmp(argv[5], "--rate-reset"));
     const int vui = vui_rate || vui_zero_sar || (argc == 6 && !strcmp(argv[5], "--vui"));
     const int fractional = argc == 6 && !strcmp(argv[5], "--fractional");
@@ -296,7 +315,7 @@ int main(int argc, char **argv)
     const int split_target = argc == 6 && !strcmp(argv[5], "--prime-split-target");
     const int tiled_target = argc == 6 && !strcmp(argv[5], "--prime-tiled-target");
     const int prime_target = split_target || tiled_target || (argc == 6 && !strcmp(argv[5], "--prime-target"));
-    CHECK(argc == 5 || argc == 7 || fractional || update || prime || prime_recon || prime_target || vui);
+    CHECK(argc == 5 || argc == 7 || fractional || update || prime || prime_recon || prime_target || vui || packed);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
     CHECK((depth == 8 || depth == 10) && (!(prime || prime_recon || prime_target) || !full));
@@ -304,7 +323,7 @@ int main(int argc, char **argv)
     const unsigned width = argc == 7 ? atoi(argv[5]) : 320;
     const unsigned height = argc == 7 ? atoi(argv[6]) : 240;
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
-    const struct geometry g = {width, height, coded_width, coded_height, depth, full, vui_none};
+    const struct geometry g = {width, height, coded_width, coded_height, depth, full, vui_none, prefix_none};
     const unsigned sample = depth == 10 ? 2 : 1;
     const unsigned rate = fractional ? (1001U << 16) | 30000U : 24U;
     const unsigned rt = full ? (depth == 10 ? VA_RT_FORMAT_YUV444_10 : VA_RT_FORMAT_YUV444)
@@ -318,9 +337,12 @@ int main(int argc, char **argv)
     VADisplay va = vaGetDisplayDRM(fd);
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
-    VAConfigAttrib rc = {.type = VAConfigAttribRateControl, .value = update ? VA_RC_CBR : VA_RC_CQP};
+    VAConfigAttrib config[] = {
+        {.type = VAConfigAttribRateControl, .value = update ? VA_RC_CBR : VA_RC_CQP},
+        {.type = VAConfigAttribEncPackedHeaders, .value = VA_ENC_PACKED_HEADER_MISC},
+    };
     VAConfigID cfg;
-    VA(vaCreateConfig(va, profile, VAEntrypointEncSlice, &rc, 1, &cfg));
+    VA(vaCreateConfig(va, profile, VAEntrypointEncSlice, config, packed ? 2 : 1, &cfg));
     if (full) {
         VAEntrypoint entries[8];
         int count;
@@ -385,6 +407,12 @@ int main(int argc, char **argv)
         CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, invalid, 120, 0, rate, update) ==
               VA_STATUS_ERROR_INVALID_PARAMETER);
     }
+    if (packed) {
+        struct geometry incomplete = g;
+        incomplete.prefix = prefix_missing_data;
+        CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, incomplete, 120, 0, rate, update) ==
+              VA_STATUS_ERROR_INVALID_PARAMETER);
+    }
     CHECK(vaSyncBuffer(va, coded[0], 0) == VA_STATUS_ERROR_INVALID_BUFFER);
     for (unsigned frame = 0; frame < frames; ++frame) {
         void *mapped;
@@ -423,6 +451,15 @@ int main(int argc, char **argv)
                 active.vui = vui_inherit;
             }
         }
+        if (packed && frame == 1) {
+            struct geometry changed = g;
+            changed.prefix = prefix_wrong_aud;
+            CHECK(submit(va, ctx, source, recon[frame], reference, coded[frame], poc, changed, 120, 0, rate, update) ==
+                  VA_STATUS_ERROR_INVALID_PARAMETER);
+            CHECK(vaSyncBuffer(va, coded[frame], 0) == VA_STATUS_ERROR_INVALID_BUFFER);
+        }
+        if (packed && frame % 2 == 0)
+            active.prefix = packed_legacy ? prefix_legacy : prefix_valid;
         VA(submit(va, ctx, source, recon[frame], reference, coded[frame], poc, active, 120, 0, rate, update));
     }
     VA(vaDestroyContext(va, ctx));

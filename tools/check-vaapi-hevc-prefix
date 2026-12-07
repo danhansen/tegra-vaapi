@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 8 ]]; then
+    printf 'usage: %s BASE_DRIVER DRIVER TRACE_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_SDK_PROBE HDR10_FIXTURE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+baseline=$(realpath -- "$1")
+driver=$(realpath -- "$2")
+ffmpeg=$(realpath -- "$3")
+native=$(realpath -- "$4")
+observer=$(realpath -- "$5")
+probe=$(realpath -- "$6")
+source=$(realpath -- "$7")
+out=$(realpath -m -- "$8")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct
+sha256sum "$baseline/tegra_direct_drv_video.so" "$driver/tegra_direct_drv_video.so" \
+    "$ffmpeg" "$native" "$observer" "$probe" "$source" "$0" > "$out/manifest.sha256"
+uname -r > "$out/kernel-release.txt"
+
+encode() {
+    local module=$1 stem=$2 frames=$3 cursor rc=0
+    shift 3
+    local -a command=(timeout -k 2 45 env LIBVA_DRIVERS_PATH="$module"
+        LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" "$@")
+    printf '%q ' "${command[@]}" > "$stem.command"
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    "${command[@]}" > "$stem.log" 2>&1 || rc=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$stem.kernel"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then exit 1; fi
+    if ((rc)); then tail -n 28 "$stem.log"; exit "$rc"; fi
+    test "$("$tools/count-engine-submits" 0x21 "$stem.drm" --exclude-fence-only)" -eq "$frames"
+}
+
+for profile in 8 10 444 444-10; do
+    # The SDK writes coded 4:2:0 rows and visible 4:4:4 rows.
+    crop=(-apply_cropping 0)
+    case $profile in
+        8) format=nv12; bytes_per_frame=$((320 * 256 * 3 / 2)) ;;
+        10) format=p010le; bytes_per_frame=$((320 * 256 * 3)) ;;
+        444) format=yuv444p; bytes_per_frame=$((320 * 240 * 3)); crop=() ;;
+        444-10) format=yuv444p10le; bytes_per_frame=$((320 * 240 * 6)); crop=() ;;
+    esac
+    for mode in plain raw legacy; do
+        stem="$out/sdk-$profile-$mode"
+        options=()
+        case $mode in
+            raw) options=(--packed-prefix) ;;
+            legacy) options=(--packed-legacy-sei) ;;
+        esac
+        encode "$driver" "$stem" 4 "$probe" "$node" "$profile" "$stem.hevc" "$stem.hardware" "${options[@]}"
+        "$native" -nostdin -v error -xerror -err_detect explode -threads 1 "${crop[@]}" -c:v hevc \
+            -i "$stem.hevc" -fps_mode passthrough -threads:v 1 -pix_fmt "$format" -f rawvideo "$stem.software"
+        cmp "$stem.hardware" "$stem.software"
+        cmp "$out/sdk-$profile-plain.software" "$stem.software"
+        test "$(stat -c %s "$stem.software")" -eq "$((bytes_per_frame * 4))"
+    done
+done
+
+for mode in baseline candidate; do
+    module="$driver"
+    if [[ $mode == baseline ]]; then module="$baseline"; fi
+    stem="$out/hdr-$mode"
+    encode "$module" "$stem" 12 "$native" -nostdin -hide_banner -v verbose -xerror -threads 1 -c:v hevc \
+        -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra -i "$source" \
+        -map 0:v:0 -vf format=p010le,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 \
+        -g 6 -bf 0 -sei hdr -frames:v 12 -f hevc "$stem.hevc"
+    "$native" -nostdin -v error -xerror -err_detect explode -threads 1 -c:v hevc -i "$stem.hevc" \
+        -fps_mode passthrough -threads:v 1 -f framemd5 "$stem.frames"
+    test "$(grep -c '^0,' "$stem.frames")" -eq 12
+    "$ffmpeg" -nostdin -v info -xerror -i "$stem.hevc" -c:v copy -bsf:v trace_headers -f null - > "$stem.headers" 2>&1
+done
+cmp "$out/hdr-baseline.frames" "$out/hdr-candidate.frames"
+"$ffmpeg" -nostdin -v info -xerror -i "$source" -map 0:v:0 -c:v copy \
+    -bsf:v trace_headers -frames:v 1 -f null - > "$out/hdr-source.headers" 2>&1
+
+python3 -I -B - "$out" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+out = Path(sys.argv[1])
+def units(name):
+    return [(nal[0] >> 1 & 63, nal) for nal in re.split(rb"\x00\x00(?:\x00)?\x01", (out / name).read_bytes())[1:]]
+
+for profile in ("8", "10", "444", "444-10"):
+    plain = units(f"sdk-{profile}-plain.hevc")
+    for label, expected in (
+        ("raw", [35, 32, 33, 34, 39, 19, 1, 35, 39, 1, 1]),
+        ("legacy", [32, 33, 34, 39, 19, 1, 39, 1, 1]),
+    ):
+        found = units(f"sdk-{profile}-{label}.hevc")
+        if [kind for kind, _ in found] != expected or [entry for entry in found if entry[0] not in (35, 39)] != plain:
+            raise SystemExit(f"SDK {profile} {label} changed VCL, parameter sets or access-unit order")
+        if [nal for kind, nal in found if kind == 39] != [bytes((78, 1, 144, 4, 3, 232, 1, 144, 128))] * 2:
+            raise SystemExit(f"SDK {profile} {label} changed the requested SEI payload")
+        if label == "raw" and [nal for kind, nal in found if kind == 35] != [bytes((70, 1, 16)), bytes((70, 1, 48))]:
+            raise SystemExit("incorrect SDK AUD picture types")
+        print(f"SDK {profile} {label}: ordered prefix, unchanged coded video, exact reconstructions")
+
+before, after = (units(f"hdr-{label}.hevc") for label in ("baseline", "candidate"))
+if not any(kind == 39 for kind, _ in after) or [entry for entry in after if entry[0] != 39] != before:
+    raise SystemExit("FFmpeg prefix SEI changed the coded video or was not emitted")
+fields = re.compile(r"\]\s+\d+\s+((?:display_primaries|white_point|(?:max|min)_display_mastering_luminance|"
+                    r"max_content_light_level|max_pic_average_light_level)\S*)\s+[01]+ = (\d+)$", re.M)
+def hdr_fields(stem):
+    return set(fields.findall((out / f"hdr-{stem}.headers").read_text()))
+
+expected = hdr_fields("source")
+if len(expected) != 12 or hdr_fields("baseline") or hdr_fields("candidate") != expected:
+    raise SystemExit("FFmpeg mastering display or light levels differ from the source")
+print("FFmpeg: exact HDR10 SEI values and 12 unchanged decoded pictures")
+PY

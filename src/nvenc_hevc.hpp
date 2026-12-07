@@ -1,5 +1,6 @@
 #pragma once
 
+#include "hevc_packed_prefix.hpp"
 #include "nvenc_rate_control.hpp"
 #include "vic.hpp"
 
@@ -92,12 +93,14 @@ public:
     NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
                                unsigned frame_rate = 0, std::optional<NvencHevcOrder> order = std::nullopt,
-                               std::optional<NvencHevcVui> vui = std::nullopt);
+                               std::optional<NvencHevcVui> vui = std::nullopt, const HevcPackedPrefix &prefix = {});
     NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
-                               std::optional<NvencHevcOrder> order = std::nullopt);
+                               std::optional<NvencHevcOrder> order = std::nullopt,
+                               const HevcPackedPrefix &prefix = {});
     NvencHevcResult encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, NvencHevcOrder order,
-                             const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false);
+                             const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
+                             const HevcPackedPrefix &prefix = {});
     // Snapshot the most recent native reconstruction for format qualification.
     NvencHevcReconstruction snapshot_reconstruction();
     std::vector<std::byte> download_reconstruction(Vic42 &vic,
@@ -108,7 +111,7 @@ private:
     NvencHevcResult encode(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, PictureType type,
                            const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
                            std::optional<NvencHevcOrder> order,
-                           std::optional<NvencHevcVui> vui = std::nullopt);
+                           std::optional<NvencHevcVui> vui, const HevcPackedPrefix &prefix);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
