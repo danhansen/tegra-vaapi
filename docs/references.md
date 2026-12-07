@@ -3513,6 +3513,37 @@ The default driver leaves VP8 opt-in. Stock FFmpeg takes its software
 path and returns the same samples and timestamps with zero submits.
 [FFmpeg VP8 dimension update](https://www.ffmpeg.org/doxygen/trunk/vp8_8c_source.html)
 
+
+### MPEG-4 packet headers and partition fallback in Go-VOD
+
+`govod-mpeg4-packets-20261207/` qualifies Go-VOD at `abdb7d0`
+with the combined driver at `bce2f91` and stock FFmpeg 9.0.2.
+The three MP4 sources are 336-frame Advanced Simple MPEG-4 at
+1280×720 and 24 fps with the same stereo AAC. The extended
+fixture adds 7,895 redundant video-packet headers. Native FFmpeg
+matches its decoded output and timestamps to the basic fixture.
+The fixture recipe checks the 14-second video timeline and the
+copied AAC packets against the origin.
+
+Guarded libva traces show data partitioning off for both
+packet-header variants and on for the partitioned fixture.
+The data-partitioned source returns an invalid-parameter error
+during VA picture setup before any submit attempt. In Go-VOD,
+the frame probe selects software decode with hardware encoding
+for both HLS and progressive MP4. Each verifies five playable
+48-frame HLS segments across seek and EOF, and a complete
+336-frame progressive rendition with stereo AAC.
+
+| Source | HLS NVDEC / VIC / NVENC | Progressive NVDEC / VIC / NVENC |
+|---|---:|---:|
+| Basic and extended headers, per source | 576 / 1152 / 576 | 336 / 672 / 336 |
+| Data-partitioned | 0 / 1824 / 912 | 0 / 672 / 336 |
+
+The six rendered media files for the extended fixture match the
+basic control byte for byte. No new kernel messages appear in any
+playback window. The results qualify the software decode path for
+partitioned MPEG-4 on this client and hardware configuration.
+
 ### Decode fallback and encode capability boundaries on the default build
 
 `codec-boundary-20261206/` repeats both fallback matrices using the

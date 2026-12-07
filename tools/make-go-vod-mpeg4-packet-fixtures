@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    printf 'usage: %s FFMPEG FFPROBE SDR_720P24_AVC_AAC_ORIGIN NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -- "$1")
+ffprobe=$(realpath -- "$2")
+origin=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+tools=$(dirname "$(realpath -- "$0")")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+
+video_info() {
+    "$ffprobe" -v error -select_streams v:0 \
+        -show_entries stream=width,height,r_frame_rate,duration,nb_frames -of csv=p=0 "$1"
+}
+
+audio_packets() {
+    "$ffprobe" -v error -select_streams a:0 -show_packets -show_data_hash sha256 \
+        -show_entries packet=pts_time,dts_time,duration_time,data_hash -of csv=p=0 "$1"
+}
+
+test "$(video_info "$origin")" = 1280,720,24/1,14.000000,336
+audio_packets "$origin" > "$out/origin.audio-packets"
+
+for variant in basic partitioned; do
+    partition=0
+    if [[ $variant == partitioned ]]; then partition=1; fi
+    "$ffmpeg" -nostdin -v error -xerror -threads 1 -i "$origin" -map 0:v:0 \
+        -c:v mpeg4 -threads:v 1 -q:v 4 -profile:v 15 -g 48 -bf 0 -ps 1200 \
+        -data_partitioning "$partition" -f m4v "$out/$variant.m4v"
+done
+python3 -I -B "$tools/make-mpeg4-hec-fixture.py" "$out/basic.m4v" "$out/hec.m4v" \
+    --time-bits 5 --size 1280x720 | tee "$out/hec.generator.log"
+for variant in basic hec partitioned; do
+    "$ffmpeg" -nostdin -v error -xerror -f m4v -i "$out/$variant.m4v" -i "$origin" \
+        -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart "$out/$variant.mp4"
+    "$ffmpeg" -nostdin -v error -xerror -err_detect explode -threads 1 -c:v mpeg4 -i "$out/$variant.mp4" \
+        -map 0:v:0 -threads:v 1 -f framemd5 "$out/$variant.frames"
+    test "$(video_info "$out/$variant.mp4")" = 1280,720,24/1,14.000000,336
+    grep -Fxq '#tb 0: 1/24' "$out/$variant.frames"
+    awk -F, '!/^#/ {if ($3 != n || $4 != 1) exit 1; ++n} END {if (n != 336) exit 1}' "$out/$variant.frames"
+    test "$("$ffprobe" -v error -select_streams a:0 -show_entries stream=codec_name,channels \
+        -of csv=p=0 "$out/$variant.mp4")" = aac,2
+    audio_packets "$out/$variant.mp4" > "$out/$variant.audio-packets"
+    cmp "$out/origin.audio-packets" "$out/$variant.audio-packets"
+done
+cmp "$out/basic.frames" "$out/hec.frames"
+sha256sum "$origin" "$ffmpeg" "$ffprobe" "$(realpath -- "$0")" "$tools/make-mpeg4-hec-fixture.py" \
+    "$out/"*.{m4v,mp4,frames} > "$out/fixtures.sha256"

@@ -1393,6 +1393,16 @@ For each encode test use a software decoder to confirm independent playback, fra
   Compare the progressive frame hashes and timestamps with the
   qualified native-VIC reference.
 - Use Go-VOD with generated fixtures for HLS and progressive MP4. Verify forward and backward seeks, independently decodable HLS segments, clean EOF and truncated or stalled pipeline handling. Check that incomplete output is not published as a successful rendition.
+- Build the MPEG-4 playback fixtures with
+  `tools/make-go-vod-mpeg4-packet-fixtures` using the 720p24 AVC/AAC
+  origin. Confirm the basic and extended-header fixtures report
+  `data_partitioned=0` in the guarded VA trace. Require both to
+  complete HLS seeking and progressive playback on the hardware
+  path, with equal rendered outputs. Confirm the partitioned
+  fixture reports `data_partitioned=1` and rejects VA decode
+  before a submit attempt. Run the same playback gate with
+  `--expect-software-decode` for that file and require VIC scaling
+  and NVENC in HLS and MP4 with zero NVDEC jobs.
 - Run the Go-VOD gate with `--origin-fault truncate` and
   `--origin-fault stall` on the fast-start H.264/AAC fixture.
   Allow source probes to read the complete fixture. Cut the
