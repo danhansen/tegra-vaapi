@@ -4,6 +4,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, wait
 import errno
+import filecmp
 from fractions import Fraction
 import http.server
 from http.client import IncompleteRead
@@ -12,6 +13,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import struct
@@ -69,7 +71,7 @@ def partial_origin_cutoff(ffprobe, clip, seconds):
     return cutoff
 
 
-def origin_for(clip, fault=None, release=None, fault_log=None, *, cutoff=None, interrupt=None):
+def origin_for(clip, fault=None, release=None, fault_log=None, *, cutoff=None, interrupt=None, daemon=None):
     size = clip.stat().st_size
     content_type = mimetypes.guess_type(clip.name)[0] or "application/octet-stream"
     if cutoff is None:
@@ -83,6 +85,15 @@ def origin_for(clip, fault=None, release=None, fault_log=None, *, cutoff=None, i
             self.serve(True)
 
         def serve(self, body):
+            if daemon and self.path == f"/index.php/apps/memories/static/go-vod?arch={os.uname().machine}":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(daemon.stat().st_size))
+                self.end_headers()
+                if body:
+                    with daemon.open("rb") as file:
+                        shutil.copyfileobj(file, self.wfile)
+                return
             if self.path == "/index.php/apps/memories/api/describe":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -806,6 +817,8 @@ def main():
                         help="request explicit rotation and verify the corresponding FFmpeg filter during VA encoding")
     parser.add_argument("--drm-trace-only", action="store_true",
                         help="skip verbose libva buffers while retaining engine submissions")
+    parser.add_argument("--startup-entrypoint", type=Path, metavar="SCRIPT",
+                        help="serve the daemon binary to the Go-VOD image entrypoint (isolated port 47788)")
     parser.add_argument("--require-hardware-workers", action="store_true",
                         help="require decode, scaling and encode submissions from every rendition worker")
     parser.add_argument("--encoder-vpp-output", action="store_true",
@@ -917,13 +930,11 @@ os.execv(ffmpeg, [ffmpeg, *argv])
     if interrupt_origin:
         cutoff = partial_origin_cutoff(args.ffprobe, args.clip, 5.25 if args.interrupt_hls_origin else 6)
     fault = "truncate" if interrupt is not None else args.origin_fault
-    origin = origin_for(args.clip, fault, release, fault_log, cutoff=cutoff, interrupt=interrupt)
+    origin = origin_for(args.clip, fault, release, fault_log, cutoff=cutoff, interrupt=interrupt,
+                        daemon=args.daemon if args.startup_entrypoint else None)
     thread = threading.Thread(target=origin.serve_forever, daemon=True)
     thread.start()
-    port = local_port()
-    config = out / "govod.json"
-    config.write_text(json.dumps({"bind": f"127.0.0.1:{port}", "tempdir": str(out / "segments"),
-                                  "cacheDir": str(out / "cache")}))
+    port = 47788 if args.startup_entrypoint else local_port()
     env = dict(os.environ, NEXTCLOUD_HOST=f"http://127.0.0.1:{origin.server_port}",
                GO_VOD_BRIDGE_ENABLED="false", GO_VOD_JETSON_MMAPI="false", CACHE_DIR=str(out / "cache"),
                GO_VOD_FFMPEG_PATH=str(out / "ffmpeg.observe"), GO_VOD_FFPROBE_PATH=str(args.ffprobe),
@@ -934,11 +945,19 @@ os.execv(ffmpeg, [ffmpeg, *argv])
     fault_totals = None
     try:
         with (out / "govod.log").open("wb") as log:
-            daemon = [args.daemon, config]
+            if args.startup_entrypoint:
+                daemon = [args.startup_entrypoint.resolve()]
+                env.update(NEXTCLOUD_ALLOW_INSECURE="true", GO_VOD_TEMP_DIR=str(out / "segments"))
+            else:
+                config = out / "govod.json"
+                config.write_text(json.dumps({"bind": f"127.0.0.1:{port}", "tempdir": str(out / "segments"),
+                                              "cacheDir": str(out / "cache")}))
+                daemon = [args.daemon, config]
             if guarded:
                 env.pop("LD_PRELOAD", None)
                 daemon = [sys.executable, "-I", "-B", block_guard, *daemon]
-            child = subprocess.Popen(daemon, env=env, stdout=log, stderr=log, start_new_session=True)
+            child = subprocess.Popen(daemon, cwd=out if args.startup_entrypoint else None,
+                                     env=env, stdout=log, stderr=log, start_new_session=True)
             try:
                 for _ in range(50):
                     if child.poll() is not None:
@@ -951,6 +970,13 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         time.sleep(0.1)
                 else:
                     raise RuntimeError("go-vod did not become ready")
+                if args.startup_entrypoint:
+                    if not filecmp.cmp(args.daemon, out / "go-vod.bin", shallow=False):
+                        raise RuntimeError("entrypoint did not download the pinned Go-VOD binary")
+                    with urlopen(f"{base}/health", timeout=3) as health:
+                        if json.load(health)["status"] != "healthy":
+                            raise RuntimeError("downloaded Go-VOD did not pass its Nextcloud health check")
+                    print("Go-VOD entrypoint downloaded the pinned binary and passed /health")
                 quality = "480p"
                 vaapi = not args.software
                 profile = None if args.software or args.va_fallback else "Main" if args.qualified_main else "High"

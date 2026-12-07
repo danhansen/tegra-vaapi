@@ -6717,3 +6717,28 @@ with stereo AAC match the archived controls byte for
 byte. The live kernel logs record no media faults.
 Hardware traces archived to bunnybox have local
 `drm-archive.location` and `drm-archive.sha256` records.
+
+### Stock Jellyfin FFmpeg in the published Go-VOD image
+
+`go-vod-upstream-package-20261207/` records the ARM64
+`radialapps/go-vod` image with manifest digest
+`sha256:e1505529be550baf07b36993437d4d7a089e30dfb868371a850107b5596bacda`
+and its unmodified `jellyfin-ffmpeg8 8.1.3-1-trixie` package.
+The package defaults to the VA fast-scaling hint. Twenty-four
+NV12 frames produced with fast and HQ matched the earlier HQ
+control. The container tests used driver commit `2c09ce4` and
+Go-VOD commit `c31ecbd` on Xavier NX with kernel
+`7.3.1-200.xavier2.fc45.aarch64`.
+
+The standard HLS and MP4 run required hardware jobs from every
+worker. The concurrent MP4 run submitted overlapping jobs for
+5.47 seconds. Each worker submitted 336 NVDEC, 672 VIC and
+336 NVENC jobs. Both responses decoded all 336 frames with
+matching pixels and timestamps and included stereo AAC.
+
+The image's original startup script downloaded a byte-identical
+Go-VOD binary from the isolated Nextcloud fixture. The daemon
+passed its Nextcloud-backed health check and the HLS and MP4
+playback gates. The startup run records 687 NVDEC, 1303 VIC and
+648 NVENC jobs across HLS workers and 336, 672 and 336 for MP4.
+The test used a permissive SELinux host and a loopback origin.
