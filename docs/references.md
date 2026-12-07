@@ -4987,3 +4987,38 @@ export trace with a successful return and missing identity.
 The live test window has no media faults. The observed IDs
 are available for matching against a privileged kernel
 snapshot. Retirement after unresolved work is still open.
+
+### Same-client recovery after a failed origin response
+
+`hardened-origin-recovery-20261207/` tests Go-VOD at
+`c31ecbd` with the installed hardened Tegra module at `c2b6490`.
+The range-capable loopback origin lets metadata and frame probes
+read the intact 720p AVC/AAC fixture. Actual rendition requests
+stop at the first media-data box. The truncation case closes the
+connection. The stall case holds it open.
+
+Both cases return empty HTTP 408 responses for HLS and empty
+HTTP 500 responses for progressive MP4. The pre-restoration
+rendition traces count zero NVDEC, VIC and NVENC jobs. The
+harness then restores the origin in the same daemon and sends the
+original requests with the same client IDs. The failed HLS
+segment and the backward seek each decode 48 frames with stereo
+AAC. The progressive response decodes all 336 frames with
+stereo AAC and matching initial AVC parameter sets. It records
+336 NVDEC, 672 VIC and 336 NVENC submissions in both cases.
+
+HLS keeps the software mode selected during the failed startup
+for these runs, including on the subsequent backward seek.
+Playback remains functional through that fallback. The two
+failure scenarios produce identical decoded pixel hashes and
+timestamps for each recovered response. Teardown leaves no
+fixture FFmpeg workers alive, and the kernel records no new
+messages in either test window. The separate case of losing the
+origin after the first progressive fragment is still open.
+
+Initial diagnostic output is archived with checksum verification
+on `bunnybox.lan` under
+`Projects/build-scratch/tegra-vaapi-archive-20261207/origin-recovery-diagnostics/`.
+The older local 4K VP9 output copies were removed after checking
+that their bytes match the earlier verified bunnybox archive
+under the archive's `vp9-4k-hardened/` directory.

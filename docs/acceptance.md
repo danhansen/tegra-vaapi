@@ -1351,7 +1351,20 @@ For each encode test use a software decoder to confirm independent playback, fra
   fixture add `--expect-hdr10-tonemap` and verify BT.709 output from CPU
   tone mapping followed by hardware transpose.
 - Use Go-VOD with generated fixtures for HLS and progressive MP4. Verify forward and backward seeks, independently decodable HLS segments, clean EOF and truncated or stalled pipeline handling. Check that incomplete output is not published as a successful rendition.
-- Run the Go-VOD gate with `--origin-fault truncate` and `--origin-fault stall` on the fast-start H.264/AAC fixture. Allow source probes to read the complete fixture. Cut the rendition workers off at the first media-data box and require empty HLS HTTP 408 and progressive HTTP 500 responses, with zero encode submissions from those workers. Verify that worker processes are gone after teardown and that healthy playback still passes.
+- Run the Go-VOD gate with `--origin-fault truncate` and
+  `--origin-fault stall` on the fast-start H.264/AAC fixture.
+  Allow source probes to read the complete fixture. Cut the
+  rendition workers off at the first media-data box and require
+  empty HLS HTTP 408 and progressive HTTP 500 responses, with
+  zero encode submissions. Verify that worker processes are gone
+  after teardown. Add `--recover-origin` to restore the origin in
+  the same daemon and repeat the original HLS segment and
+  progressive requests using their original client IDs. Check
+  48 frames with stereo AAC in the HLS segment and backward seek,
+  and all 336 video frames with stereo AAC in the progressive
+  retry. Record the HLS worker's selected fallback and require
+  hardware decode, scale and encode on the recovered progressive
+  request.
 - Run `tools/check-vaapi-depth-conversion` with linear inputs and
   one-picture HEVC and VP9 fixtures at 320×240. Use P010 and P012
   step patterns with separate U and V values. Generate VP9 with

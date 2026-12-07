@@ -22,6 +22,12 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
+ORIGIN_REQUESTS = (
+    ("hls", "480p-000003.m4s", "0123456789abcdef", 408),
+    ("mp4", "480p.mp4", "1123456789abcdef", 500),
+)
+
+
 def local_port():
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -99,7 +105,8 @@ def origin_for(clip, fault=None, release=None, fault_log=None):
             if body:
                 agent = self.headers.get("User-Agent", "")
                 rendition = agent.removeprefix("GoVOD-Origin-Fault-Fixture/")
-                faulted = fault and rendition != agent and rendition in ("hls", "mp4") and end >= cutoff
+                faulted = (fault and not release.is_set() and rendition != agent
+                           and rendition in ("hls", "mp4") and end >= cutoff)
                 remaining = max(0, min(end + 1, cutoff) - start) if faulted else end - start + 1
                 sent = remaining
                 try:
@@ -555,6 +562,30 @@ def verify_software_fallback(output, expected):
     print(f"Both hardware axes degraded in order, with {blocked} blocked probe submissions")
 
 
+def check_origin_recovery(args, base, output, expected):
+    for kind, leaf, client, _ in ORIGIN_REQUESTS:
+        if kind not in expected:
+            continue
+        if kind == "hls":
+            # The failed seek can recover through an existing FFmpeg retry.
+            # A backward seek then requires a new worker beyond that retry.
+            for segment in (leaf, "480p-000000.m4s"):
+                media = fetch(base, segment, client, "480p", True, output)
+                init = fetch(base, "480p-init.m4s", client, "480p", True, output)
+                path = output / segment.replace(".m4s", ".mp4")
+                path.write_bytes(init + media)
+                check_media(args.ffmpeg, args.ffprobe, path, args.expect_height, 48, "High",
+                            expected_width=args.expect_width)
+            print("HLS: the original client recovered the failed segment and a backward seek")
+        else:
+            path = output / "progressive.mp4"
+            path.write_bytes(fetch(base, leaf, client, "480p", True, output))
+            check_media(args.ffmpeg, args.ffprobe, path, args.expect_height, 336, "High",
+                        expected_width=args.expect_width)
+            verify_initial_avc_sample(args.ffprobe, path, output)
+            print("Progressive MP4: the original client recovered all 336 frames")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("daemon", "ffmpeg", "ffprobe", "driver", "observer", "clip", "output"):
@@ -571,6 +602,8 @@ def main():
                       help="verify that the pinned daemon rejects media when VA submissions are denied")
     mode.add_argument("--origin-fault", choices=("truncate", "stall"),
                       help="deny media bytes only to HLS and progressive rendition workers")
+    parser.add_argument("--recover-origin", action="store_true",
+                        help="restore the same origin and retry the same clients after the injected failure")
     mode.add_argument("--qualified-main", action="store_true",
                       help="explicitly select the qualified Main CQP encoder configuration")
     parser.add_argument("--delay-progressive-moov", action="store_true",
@@ -595,6 +628,8 @@ def main():
                         help="skip verbose libva buffers while retaining engine submissions")
     args = parser.parse_args()
     guarded = args.blocked_va or args.va_fallback
+    if args.recover_origin and not args.origin_fault:
+        parser.error("--recover-origin requires --origin-fault")
     if args.cancel_progressive < 0:
         parser.error("cancellation count must be nonnegative")
     if args.transpose and (args.software or guarded or args.origin_fault):
@@ -619,6 +654,8 @@ import os
 import pathlib
 import sys
 folder = pathlib.Path({str(out)!r})
+if (folder / "origin-restored").exists():
+    folder = folder / "recovered"
 base = folder / ("ffmpeg-" + str(os.getpid()))
 argv = sys.argv[1:]
 base.with_suffix(".args.json").write_text(json.dumps(argv))
@@ -689,6 +726,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
     base = f"http://127.0.0.1:{port}"
     errors = []
     completed = []
+    fault_totals = None
     try:
         with (out / "govod.log").open("wb") as log:
             daemon = [args.daemon, config]
@@ -712,9 +750,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                 vaapi = not args.software
                 profile = None if args.software or args.va_fallback else "Main" if args.qualified_main else "High"
                 if args.blocked_va or args.origin_fault:
-                    for kind, leaf, client, status in (
-                            ("hls", "480p-000003.m4s", "0123456789abcdef", 408),
-                            ("mp4", "480p.mp4", "1123456789abcdef", 500)):
+                    for kind, leaf, client, status in ORIGIN_REQUESTS:
                         if args.kind not in (kind, "both"):
                             continue
                         completed.append(kind)
@@ -725,6 +761,16 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                             print(f"{kind}: {cause} request returned empty HTTP {status}")
                         except (IncompleteRead, RuntimeError) as error:
                             errors.append(f"{kind}: {error}")
+                if args.recover_origin and not errors:
+                    fault_totals = rendition_engine_counts(out)
+                    recovered = out / "recovered"
+                    recovered.mkdir()
+                    (out / "origin-restored").touch()
+                    release.set()
+                    try:
+                        check_origin_recovery(args, base, recovered, completed)
+                    except (RuntimeError, subprocess.CalledProcessError) as error:
+                        errors.append(f"Origin recovery: {error}")
                 if args.kind != "mp4" and not (args.blocked_va or args.origin_fault):
                     try:
                         request = lambda leaf: fetch(base, leaf, "0123456789abcdef", quality, vaapi, out,
@@ -808,11 +854,17 @@ os.execv(ffmpeg, [ffmpeg, *argv])
         if not set(completed).issubset(observed):
             errors.append(f"renditions missing origin fault evidence: {sorted(set(completed) - observed)}")
         address = f"127.0.0.1:{origin.server_port}".encode()
-        totals = rendition_engine_counts(out)
+        totals = fault_totals if fault_totals is not None else rendition_engine_counts(out)
         for kind in completed:
             if totals[kind][2]:
                 errors.append(f"{kind}: faulted rendition submitted {totals[kind][2]} encode jobs")
-        for invocation in out.glob("ffmpeg-*.args.json"):
+        if args.recover_origin and not errors:
+            restored = out / "recovered"
+            verify_engine_traces(restored, False, set(completed) & {"mp4"})
+            if "hls" in completed:
+                counts = json.loads((restored / "engine-counts.json").read_text())["hls"]
+                print(f"hls recovery: NVDEC, VIC and NVENC counts {counts}")
+        for invocation in out.rglob("ffmpeg-*.args.json"):
             pid = invocation.name.split("-", 1)[1].split(".", 1)[0]
             try:
                 command = Path("/proc", pid, "cmdline").read_bytes()
