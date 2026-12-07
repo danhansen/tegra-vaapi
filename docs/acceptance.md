@@ -122,6 +122,17 @@ retains the first exported descriptor for each VA ID and verifies
 its bytes after the application reuses IDs and tears down VA. Repeat
 with `VA_PRIME_TEST_TARGETS=allocated-copy` to request a mismatched
 GOB height and require the two VIC jobs per frame for conversion.
+Run `tests/va_prime_xavier.c --allocated` at all supported depths
+to verify blank download and export, VPP using an untouched source
+and destination, upload, and retention of the exported blank snapshot.
+Compare allocation counts before a guarded decode to verify the
+decoder does not allocate an empty native backing just to replace it.
+Repeat the matching-modifier case on the six-picture 7680×4352
+Main12 fixture. Compare a streamed SHA-256 from the preload with
+raw P012 software output and require six NVDEC and zero VIC jobs.
+Use `VA_PRIME_TEST_ALLOW_NO_REUSE=1` for this clip because each
+frame gets a separate VA surface. Run the 12-frame AVC tests
+separately with mandatory reuse checks for both modifiers.
 
 At 12 bits, run the image and VIC fixture in single, split, tiled and
 tiled-seeded modes. Check that the four low padding bits and all

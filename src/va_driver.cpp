@@ -831,7 +831,6 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
                         const auto offset = std::size_t(pitch) * ((height + block_rows - 1) & ~(block_rows - 1));
                         surface->native_layout = BlockLinear420{width, height, pitch, bh, offset, false,
                                                                  std::get<Pixel420>(pixels)};
-                        surface->backing = state.allocate_native(*surface->native_layout);
                         surface->sharing = Surface::Sharing::native_allocation;
                     }
                 }
@@ -902,8 +901,12 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         try {
             if (y412 && projection)
                 backing = state.make_y412_projection(*surface);
-            else if (!backing)
-                backing = surface->tiled ? state.make_prime_projection(*surface) : state.allocate(layout);
+            else if (!backing) {
+                if (surface->native_layout)
+                    backing = state.allocate_native(*surface->native_layout);
+                else
+                    backing = surface->tiled ? state.make_prime_projection(*surface) : state.allocate(layout);
+            }
             export_object(0, backing);
             if (view.chroma)
                 export_object(1, view.chroma);
@@ -1689,16 +1692,21 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
                 linear = state.transfer_444(*surface, *image, upload);
             } else if (upload) {
                 linear = surface->backing;
-                if (!linear || linear->poisoned() || (surface->split && surface->split->chroma->poisoned())) {
+                if ((linear && linear->poisoned()) || (surface->split && surface->split->chroma->poisoned())) {
                     if (surface->prime_shared())
                         throw std::runtime_error("DMA-BUF upload target has unresolved work");
-                    linear = state.allocate(surface->layout);
+                    linear.reset();
                 }
                 if (surface->native_layout) {
                     auto staging = state.allocate(surface->layout);
                     state.transfer_linear_image({surface->layout, staging}, *image->buffer, row_bytes, true);
                     linear = state.store_native(*surface, staging);
                 } else {
+                    if (!linear) {
+                        if (surface->prime_shared())
+                            throw std::runtime_error("DMA-BUF upload target has no backing");
+                        linear = state.allocate(surface->layout);
+                    }
                     state.transfer_linear_image(surface->linear_view(linear), *image->buffer, row_bytes, true);
                 }
             } else {

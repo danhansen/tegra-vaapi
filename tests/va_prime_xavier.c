@@ -70,14 +70,95 @@ static void cpu_sync(int fd, uint64_t flags)
     CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
 }
 
+static void check_blank_image(VADisplay va, VASurfaceID surface, const VAImage *image, unsigned bytes)
+{
+    VA(vaGetImage(va, surface, 0, 0, width, height, image->image_id));
+    void *mapped;
+    VA(vaMapBuffer(va, image->buf, &mapped));
+    const unsigned char *data = mapped;
+    for (unsigned plane = 0; plane < 2; ++plane)
+        for (unsigned y = 0; y < ((unsigned)height >> plane); ++y)
+            for (unsigned x = 0; x < width * bytes; ++x)
+                CHECK(data[image->offsets[plane] + y * image->pitches[plane] + x] == 0);
+    VA(vaUnmapBuffer(va, image->buf));
+}
+
+static void test_allocated(VADisplay va, unsigned format, unsigned depth)
+{
+    uint64_t modifier = DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 0, 0xfe, 4);
+    VADRMFormatModifierList mods[] = {{1, &modifier}, {1, &modifier}, {1, &modifier}};
+    VASurfaceAttrib request = {VASurfaceAttribDRMFormatModifiers, VA_SURFACE_ATTRIB_SETTABLE,
+        {.type = VAGenericValueTypePointer, .value.p = mods}};
+    VASurfaceID surfaces[3];
+    VA(vaCreateSurfaces(va, format, width, height, surfaces, 3, &request, 1));
+
+    const unsigned bytes = depth == 8 ? 1 : 2;
+    VAImageFormat image_format = {.fourcc = depth == 8 ? VA_FOURCC_NV12 :
+        depth == 10 ? VA_FOURCC_P010 : VA_FOURCC_P012};
+    VAImage image;
+    VA(vaCreateImage(va, &image_format, width, height, &image));
+    check_blank_image(va, surfaces[0], &image, bytes);
+
+    VADRMPRIMESurfaceDescriptor initial;
+    VA(vaExportSurfaceHandle(va, surfaces[0], VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                            VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS, &initial));
+    CHECK(initial.num_objects == 1 && initial.num_layers == 1);
+    CHECK(initial.objects[0].drm_format_modifier == modifier);
+    CHECK(initial.layers[0].pitch[0] >= width * bytes && initial.layers[0].pitch[1] == initial.layers[0].pitch[0]);
+    CHECK(initial.layers[0].offset[1] >= initial.layers[0].pitch[0] * height);
+
+    VAConfigID cfg;
+    VAContextID vpp;
+    VA(vaCreateConfig(va, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &cfg));
+    VA(vaCreateContext(va, cfg, width, height, VA_PROGRESSIVE, surfaces + 2, 1, &vpp));
+    VAProcPipelineParameterBuffer params = {.surface = surfaces[1]};
+    VABufferID job;
+    VA(vaCreateBuffer(va, vpp, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &job));
+    VA(vaBeginPicture(va, vpp, surfaces[2]));
+    VA(vaRenderPicture(va, vpp, &job, 1));
+    VA(vaEndPicture(va, vpp));
+    check_blank_image(va, surfaces[2], &image, bytes);
+    VA(vaDestroyBuffer(va, job));
+    VA(vaDestroyContext(va, vpp));
+    VA(vaDestroyConfig(va, cfg));
+
+    void *data;
+    VA(vaMapBuffer(va, image.buf, &data));
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels((unsigned char *)data + image.offsets[plane], image.pitches[plane], plane, depth, 1);
+    VA(vaUnmapBuffer(va, image.buf));
+    VA(vaPutImage(va, surfaces[0], image.image_id, 0, 0, width, height, 0, 0, width, height));
+    VA(vaGetImage(va, surfaces[0], 0, 0, width, height, image.image_id));
+    VA(vaMapBuffer(va, image.buf, &data));
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels((unsigned char *)data + image.offsets[plane], image.pitches[plane], plane, depth, 0);
+    VA(vaUnmapBuffer(va, image.buf));
+    VA(vaDestroyImage(va, image.image_id));
+    VA(vaDestroySurfaces(va, surfaces, 3));
+    VA(vaTerminate(va));
+
+    const int exported = initial.objects[0].fd;
+    const size_t size = initial.objects[0].size;
+    const unsigned char *map = mmap(NULL, size, PROT_READ, MAP_SHARED, exported, 0);
+    CHECK(map != MAP_FAILED);
+    cpu_sync(exported, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+    for (size_t offset = 0; offset < size; ++offset)
+        CHECK(map[offset] == 0);
+    cpu_sync(exported, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+    CHECK(munmap((void *)map, size) == 0);
+    close(exported);
+    printf("%u-bit native blank read, export, VPP and upload preserve pixels.\n", depth);
+}
+
 int main(int argc, char **argv)
 {
+    const int allocated = argc == 4 && !strcmp(argv[3], "--allocated");
     const int split = argc == 4 && !strcmp(argv[3], "--split");
     const int seed_tiled = argc >= 4 && !strcmp(argv[3], "--tiled-seeded");
     const int tiled = seed_tiled || (argc >= 4 && !strcmp(argv[3], "--tiled"));
     const unsigned block_height = argc == 5 ? strtoul(argv[4], NULL, 10) : 2;
     CHECK(argc <= 5 && (argc != 5 || tiled));
-    CHECK(argc == 3 || split || tiled);
+    CHECK(argc == 3 || allocated || split || tiled);
     const unsigned depth = strtoul(argv[2], NULL, 10);
     CHECK(depth == 8 || depth == 10 || depth == 12);
     const unsigned format = depth == 8 ? VA_RT_FORMAT_YUV420
@@ -87,6 +168,11 @@ int main(int argc, char **argv)
     VADisplay va = vaGetDisplayDRM(fd);
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
+    if (allocated) {
+        test_allocated(va, format, depth);
+        close(fd);
+        return 0;
+    }
     VADRMPRIMESurfaceDescriptor in = split ? prime_fixture_split(va, format, width, height)
                                          : prime_fixture_object(va, format, width, height);
     VADRMPRIMESurfaceDescriptor out = split ? prime_fixture_split(va, format, width, height)

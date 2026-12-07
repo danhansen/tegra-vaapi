@@ -257,7 +257,7 @@ std::shared_ptr<GemBuffer> Display::linear_pixels(const Surface &surface)
         return linear;
     }
     auto linear = allocate(surface.layout);
-    if (surface.native_layout)
+    if (surface.native_layout && surface.backing)
         detile(TiledSurface{surface.backing, *surface.native_layout}, surface.format, linear, surface.layout, std::nullopt);
     else if (surface.tiled)
         detile(surface, linear, surface.layout,
@@ -459,7 +459,7 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
 {
     std::unique_lock lock(readback_mutex_, std::defer_lock);
     auto linear = surface.backing;
-    if (surface.native_layout || (!linear && surface.tiled)) {
+    if ((surface.native_layout && linear) || (!linear && surface.tiled)) {
         // The VA metadata lock is released before this call. Keep the staging
         // slot exclusive until the CPU has copied the visible samples.
         lock.lock();
@@ -470,7 +470,7 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
         if (!readback_)
             readback_ = std::make_shared<GemBuffer>(device, surface.layout.size(), GemBuffer::Usage::readback);
         const VicRect region{0, 0, surface.layout.width - 1, surface.layout.height - 1};
-        if (surface.native_layout)
+        if (surface.native_layout && linear)
             detile(TiledSurface{surface.backing, *surface.native_layout}, surface.format, readback_, surface.layout, region);
         else
             detile(surface, readback_, surface.layout, region);
@@ -1589,15 +1589,14 @@ void Display::process()
                     tiled = std::move(reconstructed);
                 } else {
                     output = job.destination->backing;
-                    if (!output || output->poisoned() ||
-                        (job.destination->split && job.destination->split->chroma->poisoned())) {
-                        if (job.destination->prime_shared())
-                            throw std::runtime_error("DMA-BUF destination has unresolved work");
+                    const bool native_target = job.destination->native_layout.has_value();
+                    const bool needs_storage = output ? output->poisoned() ||
+                        (job.destination->split && job.destination->split->chroma->poisoned()) : !native_target;
+                    if (needs_storage && job.destination->prime_shared())
+                        throw std::runtime_error("DMA-BUF destination has unresolved work");
+                    if (needs_storage || native_target)
                         output = allocate(job.destination->layout);
-                    }
                     const auto &source = *job.source;
-                    if (job.destination->native_layout)
-                        output = allocate(job.destination->layout);
                     const auto region = job.source_region.value_or(
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
                     const auto target_view = job.destination->linear_view(output);
@@ -1609,11 +1608,12 @@ void Display::process()
                         else
                             vic_.blit_444_to_420(linear_pixels(source), source.linear_444(),
                                                 target_view, target_format, region, job.transform);
-                    } else if (source.native_layout) {
+                    } else if (source.native_layout && source.backing) {
                         vic_.blit_tiled_420(source.backing, {}, *source.native_layout, target_view,
                                             target_format, region, job.transform);
-                    } else if (source.backing) {
-                        vic_.blit_linear_420(source.linear_view(source.backing), target_view,
+                    } else if (source.backing || source.native_layout) {
+                        const auto linear = source.backing ? source.backing : allocate(source.layout);
+                        vic_.blit_linear_420(source.linear_view(linear), target_view,
                                              std::get<Pixel420>(source.format), target_format, region, job.transform);
                     } else if (source.tiled) {
                         detile(*source.tiled, target_view, target_format, region, job.transform);
@@ -1645,7 +1645,7 @@ void Display::process()
                     const auto map = output->map_cpu();
                     download_tiled_y412(*tiled, destination.linear_444(), map.data() + plane.offset, plane.pitch);
                 }
-                if (project && !published_native && output != job.destination->backing) {
+                if (project && !published_native && (!output || output != job.destination->backing)) {
                     const auto &destination = *job.destination;
                     const auto layout = destination.layout;
                     if (tiled) {

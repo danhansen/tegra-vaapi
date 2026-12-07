@@ -275,7 +275,8 @@ __attribute__((destructor)) static void check_retained_exports(void)
         CHECK(read_tiled_export(&snapshots[i].desc, NULL) == snapshots[i].digest);
         close(snapshots[i].desc.objects[0].fd);
     }
-    CHECK(remaps);
+    if (!getenv("VA_PRIME_TEST_ALLOW_NO_REUSE"))
+        CHECK(remaps);
     fprintf(stderr, "%u retained DMA-BUFs remained valid after %u VA surface reuses.\n", count, remaps);
 }
 

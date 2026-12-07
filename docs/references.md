@@ -4478,3 +4478,31 @@ The CBR and VBR gates decode 480 frames each at 320×240 and
 12,610,121 bit/s against 12,000,000 for CBR and 5,298,632 bit/s
 against 6,000,000 for VBR, within the 15% acceptance tolerance.
 Programmed and signalled quantizers and loop filter settings match.
+
+### Deferred allocation for driver-owned block-linear surfaces
+
+`prime-lazy-native-20261207/` compares the same guarded 4K
+Main10 decode invocation with both drivers. Each reaches a
+Tegra submit ioctl denied by the guard. The original path makes
+13 NvMap allocation calls. Deferring native surface backing
+reduces that to 10. A matching decode surface can publish the
+decoder's existing backing on completion.
+
+The allocated-surface tests check blank download, initial
+export, VPP using untouched surfaces, and upload for NV12,
+P010 and P012. They verify that the exported blank snapshot
+survives upload and VA teardown. The imported block-linear
+tests still match exactly at all three depths.
+
+The 12-frame AVC tests retain seven DMA-BUFs through five VA
+surface reuses in each modifier mode. The identical layout
+requires zero VIC jobs, and the mismatched layout uses 24 VIC
+jobs. Both match native software pixels. At 7680×4352 Main12,
+six native P012 exports match software SHA-256 with six NVDEC
+jobs and zero VIC jobs. The clip does not reuse VA surface IDs,
+and the six retained descriptors still match after teardown.
+No new kernel messages appear in the 8K live test window.
+
+The ordinary linear PRIME2 path also matches 12 AVC NV12 and 12
+HEVC P012 software frames. All 30 installed capability checks
+and all 22 host tests pass.
