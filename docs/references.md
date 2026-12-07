@@ -6242,3 +6242,16 @@ configuration. The packed archive enables experimental
 Main/Main10 packed CQP. The archives and original build trees
 are retained under
 `bunnybox.lan:Projects/build-scratch/tegra-vaapi-p010-cacheable-qualified-20261207/`.
+
+### Live DMA-BUF retirement after normal worker exit
+
+`dmabuf-retirement-live-20261207T191845Z/` records privileged
+kernel inventories before and after the AVC transcode replay on
+the combined normal `63bb230` module. Both inventories use the
+same boot ID. The automatic and single-threaded workers each
+produce 672 matching packets. The export observer agrees with
+the independent syscall trace, and all 2,748 exported worker
+DMA-BUFs are absent after exit. The kernel log records no
+media faults. This verifies normal-exit retirement for that
+workload. Retirement after unresolved media work is a separate
+case.
