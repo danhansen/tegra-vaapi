@@ -5056,3 +5056,42 @@ are preserved with verified checksums on bunnybox under
 `Projects/build-scratch/tegra-vaapi-archive-20261207/`. Identical
 local soak videos were hard-linked to preserve their paths while
 freeing disk space for the new acceptance artifacts.
+
+### HLS interruption after a completed segment
+
+`hardened-hls-tail-20261207/` exercises an origin failure
+within the third two-second segment on the hardened driver at
+`c2b6490`. The baseline Go-VOD candidate `3350b56` delivers
+the first requested 48-picture segment, then incorrectly serves
+the interrupted 29-picture segment with HTTP 200. With strict
+FFmpeg error propagation in `31c89a1`, the demuxer reports EIO
+but the muxer still lists the shortened segment before FFmpeg
+exits. Both shortened baseline outputs were checked independently.
+
+Go-VOD branch `danhansen/hls-origin-error` adds confirmation
+before publication for HLS VA-API transcodes. The suspected
+tail remains pending until the following segment appears or
+FFmpeg exits successfully. This adds one segment of lookahead
+to normal publication. The Astra 6.2 medium review identified
+startup timeout, premature pruning, and abandoned init-file
+cases. Follow-ups `3902a92` and `1599dd4` keep a pending
+segment owned by its worker, remove unpublished init files
+after teardown, and allow one existing watchdog window to
+confirm the first observed segment. The Go suite and race
+checks for the stream and FFmpeg packages pass.
+
+On the board, the final `1599dd4` build delivers the first two
+48-picture segments, rejects the interrupted third segment
+with an empty HTTP 408, and reaps both failed workers before
+the origin is restored. The same client then gets a full
+hardware-transcoded retry, backward seek, and final segment
+at clean EOF. The completed first segment is byte-identical
+after recovery. All recovered segments decode with stereo AAC
+and the kernel log has no new entries.
+
+The code changes live in Go-VOD. The Tegra driver checkout
+carries the test harness and acceptance evidence. Older
+synthetic output and local duplicate candidate binaries were
+archived or removed after checksum verification of the bunnybox
+copies. The candidate's branch, binary hashes, and archive
+manifests are retained with the run.

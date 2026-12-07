@@ -1375,6 +1375,15 @@ For each encode test use a software decoder to confirm independent playback, fra
   with the same client ID. Compare all earlier fragments byte for
   byte, verify the timestamps through the final delivered picture
   and require the complete 336-picture hardware rendition on retry.
+- Run the same fast-start fixture with `--kind hls --interrupt-hls-origin`.
+  Serve a complete segment before interrupting the origin partway
+  through a later segment. Verify the preceding segments decode,
+  the incomplete segment returns empty HTTP 408, and the failed
+  workers exit before the origin is restored. Retry the failed
+  segment with the original client, seek backwards and request the
+  last segment at clean EOF. Require independently decodable
+  48-frame segments with stereo AAC and hardware processing after
+  restoration.
 - Run `tools/check-vaapi-depth-conversion` with linear inputs and
   one-picture HEVC and VP9 fixtures at 320×240. Use P010 and P012
   step patterns with separate U and V values. Generate VP9 with
