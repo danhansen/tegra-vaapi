@@ -3,6 +3,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -162,6 +163,24 @@ def batch(args, backend, label, clips, trace):
     return checksums
 
 
+def soak(args, backend, clips, isolated):
+    for index in range(1, args.soak_rounds + 1):
+        label = f"soak-{index:03d}"
+        if batch(args, backend, label, clips, False) != isolated:
+            raise RuntimeError(f"{backend} {label} changed decoded output relative to the isolated runs")
+        # Keep commands, measurements and decoded hashes for every round.
+        # Keep the media too if validation fails.
+        root = args.output / f"{backend}-{label}"
+        with (root / "output.sha256").open("w") as manifest:
+            for key, _ in clips:
+                path = root / key / "video.mp4"
+                with path.open("rb") as media:
+                    digest = hashlib.file_digest(media, "sha256").hexdigest()
+                manifest.write(f"{digest}  {path.relative_to(root)}\n")
+        for key, _ in clips:
+            (root / key / "video.mp4").unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("driver", "ffmpeg", "ffprobe", "va_observer", "nv_observer", "clip_a", "clip_b", "output"):
@@ -169,7 +188,11 @@ def main():
     parser.add_argument("--image", required=True)
     parser.add_argument("--backend", choices=("both", "vaapi", "nvmpi"), default="both")
     parser.add_argument("--frames", type=int, default=336)
+    parser.add_argument("--soak-rounds", type=int, default=0, metavar="N",
+                        help="add N concurrent pairs, retaining decoded hashes and discarding verified media")
     args = parser.parse_args()
+    if args.soak_rounds < 0:
+        parser.error("--soak-rounds must be nonnegative")
     if args.frames < 2:
         parser.error("the clips must contain at least two frames")
     args.output.mkdir(mode=0o700)
@@ -191,6 +214,7 @@ def main():
             observed = batch(args, backend, label, clips, trace)
             if observed != isolated:
                 raise RuntimeError(f"{backend} {label} changed decoded output relative to the isolated runs")
+        soak(args, backend, clips, isolated)
 
 
 if __name__ == "__main__":

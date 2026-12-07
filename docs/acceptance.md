@@ -1462,7 +1462,13 @@ For each encode test use a software decoder to confirm independent playback, fra
   per-client decoded digests, record process-launch and first-output
   timing separately from steady throughput, and repeat the dual
   run with DRM tracing to prove overlapping hardware submissions.
+  Pass `--soak-rounds N` to repeat the concurrent test and retain
+  the per-frame checksums, timings, and memory samples for each pair.
+  The tool discards each soak pair's MP4 files after validating the
+  pixels against the isolated references and recording both file hashes.
   Treat device-wide memory samples as observations of the test host.
+  Check the allocation and release calls for an ordinary worker exit
+  separately from kernel retention after unresolved work.
 - Run `tools/check-go-vod-vaapi.py --concurrent-progressive --kind mp4`
   with two independent clients on one loopback daemon. Verify the
   initial AVC headers and decode each complete MP4, including audio.

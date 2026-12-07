@@ -4813,3 +4813,31 @@ Both ASan/UBSan and TSan pass the full 22-test suite and 250
 additional worker-test repetitions per build. The archived
 test patch, source revision, headers, and image identity record
 the exact instrumented test inputs.
+
+### Repeated concurrent transcodes on the hardened module
+
+`hardened-transcode-soak-20261207/` records the exact command,
+driver, FFmpeg, two 720p fixtures, kernel and installed firmware.
+It uses the same combined module at `c2b6490` as the codec
+family checks. After the isolated, concurrent and traced controls,
+36 further concurrent pairs completed in 226.5 seconds. All
+24,192 decoded pictures and timestamps match the two isolated
+references, and all 72 workers exited successfully. The pair
+throughput ranged from 121.6 to 261.4 fps with a median of 207.8
+fps on the live host. The two uncompressed DRM traces were
+archived as verified `drm.log.zst` files.
+
+The traced pair confirms overlapping hardware work, with 336
+NVDEC, 672 VIC and 336 NVENC jobs per worker. Both workers
+balance channel, syncpoint and mapping operations. A separate
+normal-exit replay matches all 336 reference frame hashes and
+balances 699 NvMap handle acquisitions and releases, 699 GEM
+imports and closes, and 3,708 DRM maps and unmaps.
+
+The run encountered zero sampled free CMA and no logged
+media-controller faults. The host recorded no additional
+swap-outs across the baseline and soak. Available host memory
+ended 606 MiB below the starting snapshot. This device-wide change
+is unattributed. Kernel DMA-BUF retention accounting is still
+required to distinguish live allocations from unreleased kernel
+references and to qualify retirement after unresolved work.
