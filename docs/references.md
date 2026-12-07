@@ -5780,6 +5780,35 @@ transform/quantization bypass and returns valid pictures,
 but 71,676 samples differ from the input across the four
 frames. CPU round-trip checks confirm that both source formats
 repack exactly. The driver CQP mode qualified here uses
-ordinary quantization. Lossless driver encoding and packed
-VPS/SPS/PPS from stock clients remain open.
+ordinary quantization. The following gate qualifies driver
+lossless encoding separately. Packed VPS/SPS/PPS from
+stock clients remains open.
+[NVIDIA Xavier-era lossless control](https://docs.nvidia.com/jetson/archives/r35.1/ApiReference/group__V4L2Enc.html)
+
+### Lossless HEVC 4:4:4 encoding through VA-API
+
+`hevc-va-lossless-20261207/qualified-wide/` qualifies 8-bit
+and 10-bit 4:4:4 at 320×240 and 854×480. All 16 decoded
+pictures match both the source samples and the hardware
+reconstructions exactly. The highest 10-bit VCL payloads
+were 457,256 bytes at 320×240 and 2,366,551 bytes at 854×480.
+Both exceed the ordinary capacity of three bytes per
+coded pixel. The lossless allocation uses six bytes per
+coded pixel and the visible-sized VA context accepts
+that budget using the padded dimensions.
+
+The firmware and slice headers carry QP 0 or −12 as
+appropriate. The SDK rejects a non-minimum QP and a
+mid-GOP transform-bypass change before submission. The
+separate 10-bit IDR switch run preserves its first two
+lossless pictures, then emits two lossy CQP pictures.
+All four hardware reconstructions match software.
+
+The earlier vendor 8-bit v4l2 wrapper repeats its source
+differences on planar and semiplanar input and logs
+NvMap read/write errors in both cases. The direct VA
+path passes both 8-bit sizes. The 10-bit SDK reference
+and both direct sizes preserve the source exactly.
+The 24 native tests pass and the no-delta CQP and
+stock MP4 gates pass again with the lossless build.
 [NVIDIA Xavier-era lossless control](https://docs.nvidia.com/jetson/archives/r35.1/ApiReference/group__V4L2Enc.html)

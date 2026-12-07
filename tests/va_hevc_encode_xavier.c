@@ -32,6 +32,7 @@ struct geometry {
     enum vui_mode vui;
     enum prefix_mode prefix;
     unsigned cu16, cu16_cqp, cqp_transition, intra_period;
+    unsigned lossless, lossless_qp_offset;
 };
 
 static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VASurfaceID recon,
@@ -76,6 +77,7 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
     picture.pic_fields.bits.coding_type = frame ? 2 : 1;
     picture.pic_fields.bits.transform_skip_enabled_flag = 1;
     picture.pic_fields.bits.cu_qp_delta_enabled_flag = g.cu16 && !g.cu16_cqp;
+    picture.pic_fields.bits.transquant_bypass_enabled_flag = g.lossless;
     picture.diff_cu_qp_delta_depth = g.cu16_cqp ? 2 : 0;
     picture.pic_fields.bits.pps_loop_filter_across_slices_enabled_flag = 1;
     for (unsigned i = 0; i < 15; ++i)
@@ -83,6 +85,8 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
     int qp_delta = g.cu16_cqp ? -2 : -9;
     if (g.cqp_transition)
         qp_delta = frame ? 2 : -6;
+    if (g.lossless)
+        qp_delta = -26 - 6 * ((int)g.depth - 8) + (int)g.lossless_qp_offset;
     VAEncSliceParameterBufferHEVC slice = {
         .num_ctu_in_slice = g.coded_width / 32 * (g.coded_height / 32),
         .slice_type = frame ? 1 : 2, .slice_qp_delta = qp_delta,
@@ -154,23 +158,40 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
     return result;
 }
 
+static unsigned noise_sample(uint32_t *state, unsigned mask)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    return *state & mask;
+}
+
 static void fill_444(unsigned char *data, const VAImage *image, struct geometry g, unsigned frame)
 {
+    uint32_t seed = 0x44a7fcc5U ^ frame;
+    const unsigned mask = (1U << g.depth) - 1;
     for (unsigned y = 0; y < g.height; ++y)
         for (unsigned x = 0; x < g.width; ++x) {
             const unsigned marker = x > 32 + frame * 4 && x < 96 + frame * 4 && y < 96;
-            const unsigned luma = 80 + 30 * marker;
-            const unsigned cb = 80 + (x + y) % 61;
-            const unsigned cr = 146 + (2 * x + y) % 49;
+            unsigned luma = 80 + 30 * marker;
+            unsigned cb = 80 + (x + y) % 61;
+            unsigned cr = 146 + (2 * x + y) % 49;
+            if (g.depth == 10) {
+                luma = 4 * luma + (x + y) % 4;
+                cb = 4 * cb + (x + 2 * y) % 4;
+                cr = 4 * cr + (2 * x + y) % 4;
+            }
+            if (g.lossless && frame >= 2) {
+                luma = noise_sample(&seed, mask);
+                cb = noise_sample(&seed, mask);
+                cr = noise_sample(&seed, mask);
+            }
             if (g.depth == 8) {
                 data[y * image->pitches[0] + x] = luma;
                 data[image->offsets[1] + y * image->pitches[1] + x] = cb;
                 data[image->offsets[2] + y * image->pitches[2] + x] = cr;
             } else {
-                const unsigned u10 = 4 * cb + (x + 2 * y) % 4;
-                const unsigned y10 = 4 * luma + (x + y) % 4;
-                const unsigned v10 = 4 * cr + (2 * x + y) % 4;
-                const uint32_t packed = u10 | (y10 << 10) | (v10 << 20) | (3U << 30);
+                const uint32_t packed = cb | (luma << 10) | (cr << 20) | (3U << 30);
                 memcpy(data + y * image->pitches[0] + 4 * x, &packed, 4);
             }
         }
@@ -319,7 +340,9 @@ int main(int argc, char **argv)
     const int packed = packed_legacy || (argc == 6 && !strcmp(argv[5], "--packed-prefix"));
     const int cu16_switch = argc == 6 && !strcmp(argv[5], "--cu16-switch");
     const int cqp_transition = argc == 6 && !strcmp(argv[5], "--cu16-cqp-transition");
-    const int cu16_cqp = cqp_transition || ((argc == 6 || argc == 8) && !strcmp(argv[5], "--cu16-cqp"));
+    const int lossless_switch = argc == 7 && !strcmp(argv[5], "--lossless-switch");
+    const int lossless = lossless_switch || ((argc == 7 || argc == 9) && !strcmp(argv[5], "--lossless"));
+    const int cu16_cqp = lossless || cqp_transition || ((argc == 6 || argc == 8) && !strcmp(argv[5], "--cu16-cqp"));
     const int cu16 = cu16_cqp || cu16_switch || ((argc == 6 || argc == 8) && !strcmp(argv[5], "--cu16"));
     const int cu16_vbr = cu16 && !cu16_cqp;
     const int update = cu16_vbr || vui_rate || (argc == 6 && !strcmp(argv[5], "--rate-reset"));
@@ -337,11 +360,11 @@ int main(int argc, char **argv)
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
     CHECK((depth == 8 || depth == 10) && (!(prime || prime_recon || prime_target) || !full));
     CHECK(!vui_zero_sar || depth == 10);
-    CHECK(!cu16_vbr || !full);
-    const unsigned width = argc == 7 ? atoi(argv[5]) : argc == 8 ? atoi(argv[6]) : 320;
-    const unsigned height = argc == 7 ? atoi(argv[6]) : argc == 8 ? atoi(argv[7]) : 240;
+    CHECK((!cu16_vbr || !full) && (!lossless || full));
+    const unsigned width = argc == 9 ? atoi(argv[7]) : argc == 8 ? atoi(argv[6]) : argc == 7 && !lossless ? atoi(argv[5]) : 320;
+    const unsigned height = argc == 9 ? atoi(argv[8]) : argc == 8 ? atoi(argv[7]) : argc == 7 && !lossless ? atoi(argv[6]) : 240;
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
-    const struct geometry g = {width, height, coded_width, coded_height, depth, full, vui_none, prefix_none, cu16, cu16_cqp, cqp_transition, frames};
+    const struct geometry g = {width, height, coded_width, coded_height, depth, full, vui_none, prefix_none, cu16, cu16_cqp, cqp_transition, frames, lossless, 0};
     const unsigned sample = depth == 10 ? 2 : 1;
     const unsigned rate = fractional ? (1001U << 16) | 30000U : 24U;
     const unsigned rt = full ? (depth == 10 ? VA_RT_FORMAT_YUV444_10 : VA_RT_FORMAT_YUV444)
@@ -401,7 +424,9 @@ int main(int argc, char **argv)
         VA(vaCreateSurfaces(va, rt, coded_width, coded_height, recon, frames, NULL, 0));
     }
     VAContextID ctx;
-    VA(vaCreateContext(va, cfg, coded_width, coded_height, VA_PROGRESSIVE, recon, frames, &ctx));
+    // The visible-sized lossless context supplies each coded reconstruction in its picture buffer.
+    VA(vaCreateContext(va, cfg, lossless ? width : coded_width, lossless ? height : coded_height,
+                       VA_PROGRESSIVE, lossless ? NULL : recon, lossless ? 0 : frames, &ctx));
     VA(vaDestroyConfig(va, cfg));
 
     VAImage input, output;
@@ -409,7 +434,7 @@ int main(int argc, char **argv)
     VA(vaCreateImage(va, &format, coded_width, coded_height, &output));
     VABufferID coded[frames];
     for (unsigned i = 0; i < frames; ++i)
-        VA(vaCreateBuffer(va, ctx, VAEncCodedBufferType, 3 * coded_width * coded_height + 65536, 1, NULL, &coded[i]));
+        VA(vaCreateBuffer(va, ctx, VAEncCodedBufferType, (lossless ? 6U : 3U) * coded_width * coded_height + 65536, 1, NULL, &coded[i]));
     CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, g, 30, 0, 24, update) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
     CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, g, 60, 0, 60, update) ==
@@ -431,13 +456,23 @@ int main(int argc, char **argv)
         CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, incomplete, 120, 0, rate, update) ==
               VA_STATUS_ERROR_INVALID_PARAMETER);
     }
+    if (lossless) {
+        struct geometry invalid = g;
+        invalid.lossless_qp_offset = 1;
+        CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, invalid, 120, 0, rate, update) ==
+              VA_STATUS_ERROR_INVALID_PARAMETER);
+    }
     CHECK(vaSyncBuffer(va, coded[0], 0) == VA_STATUS_ERROR_INVALID_BUFFER);
+    FILE *input_pixels = lossless ? fopen(argv[6], "wb") : NULL;
+    CHECK(!lossless || input_pixels);
     for (unsigned frame = 0; frame < frames; ++frame) {
         void *mapped;
         VA(vaMapBuffer(va, input.buf, &mapped));
         unsigned char *data = mapped;
         if (full) {
             fill_444(data, &input, g, frame);
+            if (input_pixels)
+                write_444(input_pixels, data, &input, g);
         } else {
             for (unsigned y = 0; y < height * 3 / 2; ++y)
                 for (unsigned x = 0; x < width; ++x) {
@@ -456,7 +491,7 @@ int main(int argc, char **argv)
         VA(vaUnmapBuffer(va, input.buf));
         VA(vaPutImage(va, source, input.image_id, 0, 0, width, height, 0, 0, width, height));
         struct geometry active = g;
-        const unsigned poc = vui || cu16_switch || cqp_transition ? frame % 2 : frame;
+        const unsigned poc = vui || cu16_switch || cqp_transition || lossless_switch ? frame % 2 : frame;
         const VASurfaceID reference = poc ? recon[frame - 1] : VA_INVALID_SURFACE;
         if (vui) {
             active.vui = frame < 2 ? (vui_zero_sar ? vui_unspecified : vui_extended) : vui_table;
@@ -471,6 +506,8 @@ int main(int argc, char **argv)
         }
         if (cu16_switch && frame >= 2)
             active.cu16 = 0;
+        if (lossless_switch && frame >= 2)
+            active.lossless = 0;
         if (cqp_transition) {
             if (frame >= 2) {
                 active.intra_period = 8;
@@ -484,7 +521,10 @@ int main(int argc, char **argv)
         }
         if (cu16 && frame == 1) {
             struct geometry changed = g;
-            changed.cu16 = 0;
+            if (lossless)
+                changed.lossless = 0;
+            else
+                changed.cu16 = 0;
             CHECK(submit(va, ctx, source, recon[frame], reference, coded[frame], poc, changed, 120, 0, rate, update) ==
                   VA_STATUS_ERROR_INVALID_PARAMETER);
             CHECK(vaSyncBuffer(va, coded[frame], 0) == VA_STATUS_ERROR_INVALID_BUFFER);
@@ -500,6 +540,8 @@ int main(int argc, char **argv)
             active.prefix = packed_legacy ? prefix_legacy : prefix_valid;
         VA(submit(va, ctx, source, recon[frame], reference, coded[frame], poc, active, 120, 0, rate, update));
     }
+    if (input_pixels)
+        CHECK(fclose(input_pixels) == 0);
     VA(vaDestroyContext(va, ctx));
 
     FILE *encoded = fopen(argv[3], "wb"), *raw = fopen(argv[4], "wb");
@@ -510,6 +552,8 @@ int main(int argc, char **argv)
         VA(vaMapBuffer(va, coded[frame], &mapped));
         const VACodedBufferSegment *segment = mapped;
         CHECK(segment->size && !segment->next);
+        if (lossless && (!lossless_switch || frame < 2))
+            CHECK(!(segment->status & VA_CODED_BUF_STATUS_PICTURE_AVE_QP_MASK));
         CHECK(fwrite(segment->buf, 1, segment->size, encoded) == segment->size);
         VA(vaUnmapBuffer(va, coded[frame]));
         VA(vaDestroyBuffer(va, coded[frame]));

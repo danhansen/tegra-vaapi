@@ -686,13 +686,14 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     auto parameters = input.finish(*sequence, source.hevc_format(), source.layout.width,
                                    source.layout.height, frame_rate);
     const auto &previous_sequence = picture.hevc_encode_sequence;
-    if (parameters.poc && input.sequence &&
-        (!previous_sequence || !(parameters.vui == hevc_encode_vui(*previous_sequence)) ||
-         sequence->log2_min_luma_coding_block_size_minus3 != previous_sequence->log2_min_luma_coding_block_size_minus3 ||
-         (parameters.coding == NvencHevcCoding::cu16_cqp && parameters.intra_period != previous_sequence->intra_period)))
+    if (parameters.poc &&
+        (!previous_sequence || parameters.coding != picture.hevc_encode_coding ||
+         (input.sequence && (!(parameters.vui == hevc_encode_vui(*previous_sequence)) ||
+                            (hevc_sps_reference_mode(parameters.coding) &&
+                             parameters.intra_period != previous_sequence->intra_period)))))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     if ((parameters.coding == NvencHevcCoding::cu16_vbr && session.rc_mode != VA_RC_VBR) ||
-        (parameters.coding == NvencHevcCoding::cu16_cqp && session.rc_mode != VA_RC_CQP))
+        (hevc_sps_reference_mode(parameters.coding) && session.rc_mode != VA_RC_CQP))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
 #ifndef TEGRA_EXPERIMENTAL_HEVC_B
     if (parameters.order)
@@ -745,6 +746,7 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
                                Encode{picture.encode, coded, parameters, reference, past_anchor}});
     if (result == VA_STATUS_SUCCESS) {
         picture.hevc_encode_sequence = sequence;
+        picture.hevc_encode_coding = parameters.coding;
         picture.encode_rate = rate;
         picture.encode_hrd = hrd;
         if (input.frame_rate)
@@ -1514,7 +1516,7 @@ void Display::process()
                     const bool refresh = !session.hevc_encoder || session.needs_idr ||
                         params.width != session.encoder_width || params.height != session.encoder_height ||
                         params.level != session.hevc_level || params.coding != session.hevc_coding ||
-                        (params.coding == NvencHevcCoding::cu16_cqp && params.intra_period != session.hevc_intra_period);
+                        (hevc_sps_reference_mode(params.coding) && params.intra_period != session.hevc_intra_period);
                     if (refresh && encoded.reference)
                         throw std::invalid_argument("HEVC encode session requires an IDR");
                     if (refresh) {

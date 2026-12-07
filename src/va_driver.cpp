@@ -373,6 +373,8 @@ unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttrib
                 features.bits.amp = VA_FEATURE_REQUIRED;
                 features.bits.sao = VA_FEATURE_REQUIRED;
                 features.bits.transform_skip = VA_FEATURE_REQUIRED;
+                if (profile == VAProfileHEVCMain444 || profile == VAProfileHEVCMain444_10)
+                    features.bits.transquant_bypass = VA_FEATURE_SUPPORTED;
                 return features.value;
             }
             if (type == VAConfigAttribEncHEVCBlockSizes) {
@@ -1103,7 +1105,14 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
                 width = (width + 63) & ~63U;
                 height = (height + 63) & ~63U;
             }
-            max_bytes = 3ULL * width * height + 65536;
+            if (hevc_profile(picture->profile)) {
+                // The HEVC bitstream buffer covers the complete 32x32 CTU grid.
+                width = (width + 31) & ~31U;
+                height = (height + 31) & ~31U;
+            }
+            const unsigned bytes_per_pixel = picture->profile == VAProfileHEVCMain444 ||
+                picture->profile == VAProfileHEVCMain444_10 ? 6 : 3;
+            max_bytes = std::uint64_t(bytes_per_pixel) * width * height + 65536;
         }
         if (!out || !size || !elements || std::uint64_t(size) * elements > max_bytes)
             return VA_STATUS_ERROR_INVALID_PARAMETER;

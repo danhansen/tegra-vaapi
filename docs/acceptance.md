@@ -1713,6 +1713,18 @@ with the native decoder. For the IDR transition case, require
 slice and firmware QPs of 20 and 28 and an intra period
 change from four to eight pictures on the second IDR.
 
+Run `tools/check-vaapi-hevc-lossless` with the 8-bit and
+10-bit vendor lossless captures. Require source, hardware
+reconstruction, and native software decode to match byte
+for byte in both bit depths at 320×240 and 854×480.
+Use a visible-sized VA context and request the coded CTU
+packet budget. Include high-entropy frames that exceed the
+ordinary lossy budget, and compare the expected signed
+quantizer with the firmware setup and completion. Reject
+a non-minimum lossless QP and a mid-GOP bypass change.
+A separate IDR transition should preserve the earlier
+lossless frames and produce valid ordinary CQP afterward.
+
 For packed-header compatibility investigations, build
 `tools/va-hevc-packed-capture.c` as a shared library with the
 libva headers. Use a single-stream FFmpeg Main or Main10

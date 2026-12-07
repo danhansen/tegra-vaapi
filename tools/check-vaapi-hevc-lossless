@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s DRIVER TRACE_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_PROBE VENDOR_CAPTURE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+native=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+probe=$(realpath -- "$5")
+vendor=$(realpath -- "$6")
+out=$(realpath -m -- "$7")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$observer" "$probe" \
+    "$vendor/"{8,10}-lossless/vendor.drm "$0" > "$out/manifest.sha256"
+uname -r > "$out/kernel-release.txt"
+
+for case in 320x240-444 320x240-444-10 854x480-444 854x480-444-10 320x240-switch; do
+    size=${case%%-*}
+    mode=${case#*-}
+    width=${size%x*}
+    height=${size#*x}
+    profile=444-10
+    depth=10
+    format=yuv444p10le
+    option=--lossless
+    if [[ $mode == 444 ]]; then profile=444; depth=8; format=yuv444p; fi
+    if [[ $mode == switch ]]; then option=--lossless-switch; fi
+    run="$out/$case"
+    dimensions=()
+    if [[ $size != 320x240 ]]; then dimensions=("$width" "$height"); fi
+    mkdir -m 700 "$run"
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    command=(timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/encode.drm"
+        TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1
+        "$probe" "$node" "$profile" "$run/output.hevc" "$run/hardware.raw" "$option" "$run/input.raw" "${dimensions[@]}")
+    printf '%q ' "${command[@]}" > "$run/encode.command"
+    rc=0
+    "${command[@]}" > "$run/encode.log" 2>&1 || rc=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$run/kernel.log"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then exit 1; fi
+    if ((rc)); then tail -n 25 "$run/encode.log"; exit "$rc"; fi
+    "$native" -nostdin -v error -xerror -err_detect explode -threads 1 -c:v hevc -i "$run/output.hevc" \
+        -fps_mode passthrough -threads:v 1 -pix_fmt "$format" -f rawvideo "$run/software.raw"
+    cmp "$run/hardware.raw" "$run/software.raw"
+    "$ffmpeg" -nostdin -v info -xerror -i "$run/output.hevc" -c:v copy -bsf:v trace_headers \
+        -f null - > "$run/headers.log" 2>&1
+    python3 -I -B - "$tools" "$run" "$depth" "$vendor/$depth-lossless/vendor.drm" "$width" "$height" <<'PY'
+from pathlib import Path
+import runpy
+import struct
+import sys
+
+tools, run = map(Path, sys.argv[1:3])
+depth, reference = int(sys.argv[3]), Path(sys.argv[4])
+switch = run.name.endswith("-switch")
+width, height = map(int, sys.argv[5:7])
+frame_bytes = width * height * 3 * (1 if depth == 8 else 2)
+coded_area = ((width + 31) // 32 * 32) * ((height + 31) // 32 * 32)
+original, decoded = [(run / name).read_bytes() for name in ("input.raw", "software.raw")]
+if len(original) != frame_bytes * 4 or len(decoded) != len(original):
+    raise SystemExit("unexpected lossless fixture geometry")
+exact = [original[start:start + frame_bytes] == decoded[start:start + frame_bytes]
+         for start in range(0, len(original), frame_bytes)]
+if exact != ([True, True, False, False] if switch else [True] * 4):
+    raise SystemExit(f"unexpected lossless picture matches in {run}: {exact}")
+
+parser = runpy.run_path(tools / "make-hevc-sps-long-term-fixture.py")["trace_sections"]
+_, pps, slices = parser((run / "headers.log").read_text())
+bypass = list(dict.fromkeys(item["transquant_bypass_enabled_flag"][2] for item in pps))
+if bypass != ([1, 0] if switch else [1]):
+    raise SystemExit("unexpected PPS bypass state")
+if [item["slice_type"][2] for item in slices] != ([2, 1, 2, 1] if switch else [2, 1, 1, 1]):
+    raise SystemExit("unexpected lossless reference order")
+expected_qp = -6 * (depth - 8)
+qps = [26 + item["slice_qp_delta"][2] for item in slices]
+if qps != ([expected_qp, expected_qp, 24, 24] if switch else [expected_qp] * 4):
+    raise SystemExit(f"unexpected lossless QPs: {qps}")
+
+read = runpy.run_path(tools / "summarize-hevc-nvenc.py")["read_capture"]
+jobs = read(run / "encode.drm")
+if len(jobs) != 4 or not all(job.get("completed") for job in jobs):
+    raise SystemExit("expected four hardware jobs and no submission for either rejected control")
+offsets = (0x64, 0x68, 0x6c, 0x74, 0x78, 0x7c, 0x1bc, 0x404, 0x40c)
+packet_sizes = []
+effective = jobs[:2] if switch else jobs
+for actual, expected in zip(effective, read(reference)[:len(effective)], strict=True):
+    for offset in offsets:
+        values = [struct.unpack_from("<I", job["config.before"], offset)[0] for job in (actual, expected)]
+        if values[0] != values[1]:
+            raise SystemExit(f"lossless word {offset:#x} differs from vendor: {values}")
+    setup, status = actual["config.before"], actual["status.after"]
+    slice_word = struct.unpack_from("<I", setup, 0x400)[0]
+    if slice_word != ((expected_qp & 255) << 19) | (coded_area // 1024):
+        raise SystemExit("incorrect lossless slice QP or CTU count")
+    if struct.unpack_from("<I", setup, 0x1a0)[0] != coded_area * 6:
+        raise SystemExit("incorrect lossless packet capacity")
+    if struct.unpack_from("<H", status, 22)[0] != (expected_qp & 0xffff):
+        raise SystemExit("firmware reported the wrong signed QP")
+    packet_sizes.append(struct.unpack_from("<I", status, 8)[0] // 8)
+if not switch and depth == 10 and max(packet_sizes) <= coded_area * 3:
+    raise SystemExit("high-entropy fixture did not exercise the enlarged packet buffer")
+print(f"{run.name}: exact native reconstructions, source matches {exact}, lossless VCL bytes {packet_sizes}")
+PY
+done

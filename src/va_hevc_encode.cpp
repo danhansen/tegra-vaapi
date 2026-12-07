@@ -113,6 +113,9 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     const bool reordered = seq.ip_period > 1;
     const bool cu16 = seq.log2_min_luma_coding_block_size_minus3 == 1;
     const bool fixed_rps = cu16 && !p.pic_fields.bits.cu_qp_delta_enabled_flag;
+    const bool lossless = p.pic_fields.bits.transquant_bypass_enabled_flag;
+    if (lossless && (!fixed_rps || !full || (depth && depth != 2)))
+        throw std::invalid_argument("HEVC lossless requires no-delta 4:4:4 CQP");
     if (cu16 && ((full && !fixed_rps) || reordered || s.slice_fields.bits.slice_deblocking_filter_disabled_flag ||
                  !s.slice_fields.bits.slice_loop_filter_across_slices_enabled_flag ||
                  !p.pic_fields.bits.pps_loop_filter_across_slices_enabled_flag ||
@@ -147,17 +150,18 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
         !p.pic_fields.bits.transform_skip_enabled_flag ||
         p.pic_fields.bits.tiles_enabled_flag || p.pic_fields.bits.entropy_coding_sync_enabled_flag ||
         p.pic_fields.bits.weighted_pred_flag || p.pic_fields.bits.weighted_bipred_flag ||
-        p.pic_fields.bits.transquant_bypass_enabled_flag || p.pic_fields.bits.scaling_list_data_present_flag ||
+        p.pic_fields.bits.scaling_list_data_present_flag ||
         p.pps_cb_qp_offset || p.pps_cr_qp_offset ||
         !std::all_of(std::begin(p.reference_frames) + (idr ? 0 : b ? 2 : 1),
                      std::end(p.reference_frames), invalid_ref))
         throw std::invalid_argument("unsupported HEVC encode picture fields");
+    const bool invalid_qp = lossless ? qp != -6 * static_cast<int>(depth) : qp < 0 || qp > 51;
     if (s.slice_type != (idr ? 2U : b ? 0U : 1U) || s.slice_segment_address ||
         s.num_ctu_in_slice != blocks(width) * blocks(height) || s.slice_pic_parameter_set_id ||
         !s.slice_fields.bits.last_slice_of_pic_flag || s.slice_fields.bits.dependent_slice_segment_flag ||
         !s.slice_fields.bits.slice_sao_luma_flag || !s.slice_fields.bits.slice_sao_chroma_flag ||
         s.slice_fields.bits.slice_temporal_mvp_enabled_flag || s.slice_fields.bits.cabac_init_flag ||
-        s.slice_cb_qp_offset || s.slice_cr_qp_offset || qp < 0 || qp > 51)
+        s.slice_cb_qp_offset || s.slice_cr_qp_offset || invalid_qp)
         throw std::invalid_argument("unsupported HEVC encode slice");
     if (!idr) {
         const auto &past = p.reference_frames[0];
@@ -176,10 +180,13 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
             !std::all_of(std::begin(s.ref_pic_list1) + unsigned(b), std::end(s.ref_pic_list1), invalid_ref))
             throw std::invalid_argument("unsupported HEVC reference picture lists");
     }
-    HevcEncodeParameters result{width, height, seq.general_level_idc, unsigned(qp), unsigned(poc)};
+    HevcEncodeParameters result{width, height, seq.general_level_idc, qp, unsigned(poc)};
     result.vui = hevc_encode_vui(seq);
     result.prefix = prefix;
-    result.coding = !cu16 ? NvencHevcCoding::cu8 : fixed_rps ? NvencHevcCoding::cu16_cqp : NvencHevcCoding::cu16_vbr;
+    if (lossless)
+        result.coding = NvencHevcCoding::lossless444;
+    else if (cu16)
+        result.coding = fixed_rps ? NvencHevcCoding::cu16_cqp : NvencHevcCoding::cu16_vbr;
     result.intra_period = seq.intra_period;
     if (reordered)
         result.order = NvencHevcOrder{result.poc, seq.ip_period};

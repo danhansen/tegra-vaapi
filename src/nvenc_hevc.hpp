@@ -10,7 +10,12 @@ namespace tegra {
 
 using NvencHevcFormat = std::variant<Pixel420, Pixel444>;
 
-enum class NvencHevcCoding { cu8, cu16_vbr, cu16_cqp };
+enum class NvencHevcCoding { cu8, cu16_vbr, cu16_cqp, lossless444 };
+
+constexpr bool hevc_sps_reference_mode(NvencHevcCoding coding)
+{
+    return coding == NvencHevcCoding::cu16_cqp || coding == NvencHevcCoding::lossless444;
+}
 
 struct NvencHevcReconstruction {
     std::vector<std::byte> luma, chroma;
@@ -93,15 +98,15 @@ public:
     Nv12Layout source_layout() const;
     Linear444 source_layout_444() const;
     // Set order on every picture of a reordered GOP, starting with zero at IDR.
-    NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
+    NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
                                unsigned frame_rate = 0, std::optional<NvencHevcOrder> order = std::nullopt,
                                std::optional<NvencHevcVui> vui = std::nullopt, const HevcPackedPrefix &prefix = {});
-    NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
+    NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
                                std::optional<NvencHevcOrder> order = std::nullopt,
                                const HevcPackedPrefix &prefix = {});
-    NvencHevcResult encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, NvencHevcOrder order,
+    NvencHevcResult encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp, NvencHevcOrder order,
                              const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
                              const HevcPackedPrefix &prefix = {});
     // Snapshot the most recent native reconstruction for format qualification.
@@ -111,7 +116,7 @@ public:
 
 private:
     enum class PictureType : unsigned { p = 0, b = 1, idr = 3 };
-    NvencHevcResult encode(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, PictureType type,
+    NvencHevcResult encode(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp, PictureType type,
                            const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
                            std::optional<NvencHevcOrder> order,
                            std::optional<NvencHevcVui> vui, const HevcPackedPrefix &prefix);

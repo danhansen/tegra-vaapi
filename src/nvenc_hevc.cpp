@@ -62,7 +62,7 @@ struct Layout {
     }
 };
 
-Layout make_layout(unsigned width, unsigned height, NvencHevcFormat format)
+Layout make_layout(unsigned width, unsigned height, NvencHevcFormat format, NvencHevcCoding coding)
 {
     if (!NvencHevc::valid_extent(width, height))
         throw std::invalid_argument("unsupported Xavier HEVC encode dimensions");
@@ -80,8 +80,9 @@ Layout make_layout(unsigned width, unsigned height, NvencHevcFormat format)
     const auto uv = align(src_uv * bytes * align(full ? h : h / 2, 64), plane_alignment);
     const auto recon_uv_bytes = full ? align(recon_uv * bytes * align(h, 64), plane_alignment) :
         bytes == 2 ? align(2 * pitch * align(h, 64), plane_alignment) : uv;
+    const unsigned capacity = (coding == NvencHevcCoding::lossless444 ? 6U : 3U) * w * h;
     return {format, w, h, bytes, samples, src_uv, recon_uv, y, uv, recon_uv_bytes,
-            align(192 * (w / 16) * (h / 16 + 1), 256), 3 * w * h, w * h / 1024,
+            align(192 * (w / 16) * (h / 16 + 1), 256), capacity, w * h / 1024,
             align(4 * align(w / 16, 16) * (h / 16), page)};
 }
 
@@ -135,7 +136,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
                                       NvencHevcCoding coding)
 {
     const auto depth_offset = layout.depth_offset();
-    const bool fixed_rps = coding == NvencHevcCoding::cu16_cqp;
+    const bool fixed_rps = hevc_sps_reference_mode(coding);
     const auto profile = layout.full_chroma() ? 4U : depth_offset ? 2U : 1U;
     std::vector<std::byte> output;
     Rbsp vps;
@@ -227,7 +228,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
         pps.ue(0); // CU QP delta depth.
     pps.se(0);
     pps.se(0);
-    pps.bits(0, 6); // No chroma QP offsets in slice, weighting, bypass, tile or WPP.
+    pps.bits(coding == NvencHevcCoding::lossless444 ? 4 : 0, 6); // Enable bypass only for lossless.
     const bool deblock = coding != NvencHevcCoding::cu8;
     pps.bits(deblock ? 0xc : 0xd, 4); // Slice loop filter, PPS deblocking control and no slice override.
     if (deblock) {
@@ -298,7 +299,7 @@ void setup_rate(std::byte *data, const Layout &layout, const NvencRateControl &r
     put(data, 0xb4, per_picture(rate.peak_bps));
 }
 
-void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsigned qp, unsigned poc, unsigned type,
+void setup_picture(std::byte *data, std::size_t size, const Layout &layout, int qp, unsigned poc, unsigned type,
                    const std::optional<NvencHevcReference> &past,
                    const std::optional<NvencHevcReference> &future,
                    const std::optional<NvencRateControl> &rate, unsigned ip_period, NvencHevcCoding coding,
@@ -315,11 +316,13 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
         put(data, offset + 28, layout.full_chroma() ? 0x302 : 2);
     }
     const bool cu16 = coding != NvencHevcCoding::cu8;
-    const bool fixed_rps = coding == NvencHevcCoding::cu16_cqp;
+    const bool fixed_rps = hevc_sps_reference_mode(coding);
     // Chroma IDC, eight POC bits, CU and TU sizes, AMP, one short-term RPS.
     put(data, 0x64, 0x028f6420 | (cu16 ? 0x80 : 0) | (layout.full_chroma() ? 3 : 1));
     put(data, 0x68, 0x200 | (layout.depth_offset() << 5)); // SAO and bit depth.
-    put(data, 0x6c, fixed_rps ? 0x00500000 : 0x05d00300); // PPS tools and default reference count.
+    const bool lossless = coding == NvencHevcCoding::lossless444;
+    const unsigned qp_byte = static_cast<std::uint8_t>(qp);
+    put(data, 0x6c, fixed_rps ? (lossless ? 0x00580000 : 0x00500000) : 0x05d00300);
 
     // Firmware's CQP comes from the slice table. Retain the measured
     // sequence-level constants for the auxiliary rate-control workspace.
@@ -330,9 +333,9 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
         {0xbc, 0x01000000}, {0xc0, 0x10200},
     };
     if (fixed_rps) {
-        put(data, 0x74, 2 | (qp * 0x01010100U));
-        put(data, 0x78, 0x33000000);
-        put(data, 0x7c, 0x03063333);
+        put(data, 0x74, 2 | (qp_byte * 0x01010100U));
+        put(data, 0x78, lossless ? qp_byte * 0x010101U : 0x33000000);
+        put(data, 0x7c, lossless ? 0 : 0x03063333);
         put(data, 0xa4, intra_period);
         put(data, 0xbc, 0x01000000);
         put(data, 0xc0, 0x10200);
@@ -361,7 +364,7 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
     put(data, 0x2b0, 0xf00);
     put(data, 0x2c8, 8);
     std::copy(refs.relocation_indices.begin(), refs.relocation_indices.end(), data + 0x2cc);
-    put(data, 0x400, layout.ctbs | (qp << 19));
+    put(data, 0x400, layout.ctbs | (qp_byte << 19));
     put(data, 0x404, (cu16 ? 0x18cc0200 : 0x18cc0300) | (bidirectional ? 2U : predicted ? 0U : 4U));
     if (predicted) {
         if (!fixed_rps) {
@@ -602,11 +605,14 @@ NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, un
     if (coding_ == NvencHevcCoding::cu16_vbr &&
         (!std::holds_alternative<Pixel420>(format) || (rate_ && rate_->mode != NvencRateMode::vbr)))
         throw std::invalid_argument("16x16 minimum HEVC CU mode requires 4:2:0 VBR");
-    if (coding_ == NvencHevcCoding::cu16_cqp && (rate_ || !intra_period_ || intra_period_ > 256))
+    if (hevc_sps_reference_mode(coding_) && (rate_ || !intra_period_ || intra_period_ > 256))
         throw std::invalid_argument("no-delta HEVC CQP requires a valid intra period");
+    if (coding_ == NvencHevcCoding::lossless444 &&
+        !(format == NvencHevcFormat{Pixel444::nv24} || format == NvencHevcFormat{Pixel444::p410}))
+        throw std::invalid_argument("HEVC lossless requires 8-bit or 10-bit 4:4:4");
     if (rate_)
         rate_->validate(256);
-    work_ = std::make_unique<Workspace>(device_, channel_, make_layout(width, height, format));
+    work_ = std::make_unique<Workspace>(device_, channel_, make_layout(width, height, format, coding_));
     if (rate_)
         initialize_rate(work_->rate, *rate_, 1);
 }
@@ -687,7 +693,7 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
     return visible;
 }
 
-NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
+NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp,
                                      const std::optional<NvencRateControl> &rate, bool reset_rate, unsigned frame_rate,
                                      std::optional<NvencHevcOrder> order, std::optional<NvencHevcVui> vui,
                                      const HevcPackedPrefix &prefix)
@@ -697,14 +703,14 @@ NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> sou
     return encode(vic, std::move(source), qp, PictureType::idr, rate, reset_rate, frame_rate, order, vui, prefix);
 }
 
-NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
+NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp,
                                      const std::optional<NvencRateControl> &rate, bool reset_rate,
                                      std::optional<NvencHevcOrder> order, const HevcPackedPrefix &prefix)
 {
     return encode(vic, std::move(source), qp, PictureType::p, rate, reset_rate, 0, order, std::nullopt, prefix);
 }
 
-NvencHevcResult NvencHevc::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, NvencHevcOrder order,
+NvencHevcResult NvencHevc::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp, NvencHevcOrder order,
                                    const std::optional<NvencRateControl> &rate, bool reset_rate,
                                    const HevcPackedPrefix &prefix)
 {
@@ -712,7 +718,7 @@ NvencHevcResult NvencHevc::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> sourc
 }
 
 NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                        unsigned qp, PictureType type,
+                                        int qp, PictureType type,
                                const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
                                std::optional<NvencHevcOrder> order, std::optional<NvencHevcVui> vui,
                                const HevcPackedPrefix &prefix_headers)
@@ -723,10 +729,12 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw std::invalid_argument("packed HEVC AUD disagrees with the picture type");
     const bool reordered = order.has_value();
     const unsigned ip_period = order ? order->ip_period : 1;
-    if (qp > 51)
-        throw std::invalid_argument("invalid HEVC constant QP");
     std::lock_guard lock(mutex_);
     auto &work = *work_;
+    const bool lossless = coding_ == NvencHevcCoding::lossless444;
+    const int minimum_qp = -6 * static_cast<int>(work.layout.depth_offset());
+    if (lossless ? qp != minimum_qp : qp < 0 || qp > 51)
+        throw std::invalid_argument("invalid HEVC constant QP");
     if (failed_ || work.input.backing->poisoned())
         throw std::logic_error("HEVC encoder requires a new session after a failed submission");
     if (index_ == std::numeric_limits<unsigned>::max())
@@ -752,7 +760,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto &rate = update ? update : rate_;
     if (coding_ == NvencHevcCoding::cu16_vbr && (reordered || !rate || rate->mode != NvencRateMode::vbr))
         throw std::invalid_argument("16x16 minimum HEVC CU mode requires I/P VBR");
-    if (coding_ == NvencHevcCoding::cu16_cqp && (reordered || rate || poc >= intra_period_))
+    if (hevc_sps_reference_mode(coding_) && (reordered || rate || poc >= intra_period_))
         throw std::invalid_argument("no-delta HEVC CQP requires an I/P GOP with an SPS reference");
     auto &slot = work.recon[target];
     std::unique_ptr<Workspace::Reconstruction> replacement;
@@ -894,6 +902,8 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto bits = word(report.data(), 8);
     const auto status_word = word(report.data(), 4);
     const auto average_qp = word(report.data(), 20) >> 16;
+    // The firmware reports the signed lossless quantizer in this 16-bit field.
+    const bool valid_qp = lossless ? average_qp == static_cast<std::uint16_t>(qp) : average_qp <= 51;
     const auto bytes = bits / 8;
     const std::uint64_t coded_cells = 16ULL * word(report.data(), 40) + 4ULL * word(report.data(), 48) +
                                      word(report.data(), 56);
@@ -901,7 +911,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                      word(report.data(), 60);
     if (word(report.data(), 0) != index_ || (status_word != 0 && status_word != 2) ||
         word(report.data(), 16) != (0x10000U | static_cast<unsigned>(type)) || word(report.data(), 32) ||
-        bits % 8 || bytes < 6 || bytes > layout.capacity || average_qp > 51 ||
+        bits % 8 || bytes < 6 || bytes > layout.capacity || !valid_qp ||
         coded_cells + inter_cells != 16ULL * layout.ctbs || (!predicted && inter_cells))
         throw std::runtime_error("invalid HEVC picture status " + std::to_string(status_word) +
                                  ", bits " + std::to_string(bits) + ", intra cells " + std::to_string(coded_cells) +
@@ -944,6 +954,6 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     }
     rate_ = rate;
     failed_ = false;
-    return {std::move(result), coded_cells, inter_cells, average_qp, std::move(published)};
+    return {std::move(result), coded_cells, inter_cells, lossless ? 0U : average_qp, std::move(published)};
 }
 }  // namespace tegra

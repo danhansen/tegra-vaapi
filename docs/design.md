@@ -232,6 +232,17 @@ requested reference is the immediately preceding picture.
 The configured intra period is fixed until the next IDR, and
 the slice QP is programmed for each picture.
 
+HEVC 4:4:4 lossless encoding uses the same single-SPS-reference
+prediction structure with transform bypass enabled. The VA
+client requests the 16×16 minimum CU mode, CQP, and the minimum
+legal slice QP of 0 at 8 bits or −12 at 10 bits. The firmware
+stores that quantizer in signed fields. The coded-buffer status
+reports zero for lossless, while the slice and completion checks
+use the signed QP. Lossless reserves six bytes per coded CTU
+pixel for the VCL packet. The VA buffer limit uses the same
+padded dimensions and leaves additional space for headers.
+Switching bypass mode requires an IDR.
+
 The HEVC encoder generates parameter sets for its own programmed
 syntax and emits them at the random-access picture. Packed sequence
 negotiation would require exact coded geometry and matching
