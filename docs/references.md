@@ -6310,6 +6310,24 @@ per run. The imported split P010 and P012 cases matched all visible
 bytes and preserved caller padding, with one VIC job each. The
 kernel journals show no media fault during these checks.
 
+### Pending VIC fences on native GEM and imported NvMap
+
+`vic-pending-sync-file-20261207/both-allocators/` records a
+traced run on Xavier. Each 1024×1024 ARGB fill submitted one
+ordinary VIC job on the observed DRM file. After the submit
+ioctl succeeded, the output DMA-BUF's original read dependency
+was ready. Attaching the VIC sync-file as a write dependency
+made the re-exported read dependency pending before the
+normal wait. Both descriptors subsequently reported successful
+completion and the visible output matched every pixel.
+This passed on the first attempt for each allocator. The
+kernel journal shows no media fault during the runs.
+
+The probe qualifies the userspace readiness interface during
+real hardware completion. Further acceptance covers hardware
+consumption, failed-job status, and backing retirement after
+an unresolved submit.
+
 ### Current cache policy soak and image-buffer lifetime
 
 `directional-sync-soak-20261207/` records revision `cb66bba`.

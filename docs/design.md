@@ -29,10 +29,13 @@ when its direction is known. Keep the backing reservation and
 fence checks separate from cache synchronization. AMDGPU
 publishes per-object completion fences through DMA reservations.
 The running Xavier submit path supports explicit syncobjs and
-retains the submitted mappings. Completed VIC sync-file export
-and attachment pass on Xavier. Before removing userspace waits,
-verify the pending dependency path, buffer ownership across
-teardown, and completion error signaling. [DMA-BUF CPU access](https://docs.kernel.org/driver-api/dma-buf.html#c.dma_buf_sync) · [AMDGPU reservation fences](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c#L1275)
+retains the submitted mappings. A live VIC probe on Xavier
+observed the PRIME read dependency change from ready to pending
+after attaching the engine's sync-file, for both native GEM
+and NvMap imports. The normal VIC wait and readback then passed.
+Before removing userspace waits, qualify a downstream hardware
+consumer, buffer ownership across teardown, and completion
+error signaling. [DMA-BUF CPU access](https://docs.kernel.org/driver-api/dma-buf.html#c.dma_buf_sync) · [AMDGPU reservation fences](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c#L1275)
 
 For direct CPU mapping, first qualify a retained derived image
 on a compatible single-object linear surface with its true

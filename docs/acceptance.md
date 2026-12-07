@@ -76,6 +76,18 @@ before native GEM allocation. Check that errors during GEM creation
 or mapping reach the caller and that a created GEM handle is closed
 on failure. For cacheable readback, check the write-combined retry.
 
+For pending PRIME synchronization, run
+`tegra-vic-probe DRM_RENDER_NODE --pending-sync-file`.
+Require a ready read dependency before attachment and a pending
+DMA-BUF read dependency immediately after importing the actual
+VIC completion fence. Keep both sync-file descriptors through
+the normal VIC wait and require signaled status plus exact
+ARGB output. Test native Tegra GEM and a separately imported
+NvMap allocation, checking the latter's exporter identity.
+The probe isolates explicit attachment and checks the consumer
+readiness interface. A hardware consumer and failed-job
+retirement have separate acceptance requirements.
+
 For the GEM PRIME lifetime gate, run `tegra-prime-nv12 DRM_RENDER_NODE`
 under the submit guard and then live on Xavier. Require duplicate
 descriptors to resolve to one backing with a shared CPU reservation.

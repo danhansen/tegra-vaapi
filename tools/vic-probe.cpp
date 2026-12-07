@@ -5,11 +5,15 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
+#include <exception>
+#include <fcntl.h>
 #include <fstream>
+#include <functional>
 #include <linux/dma-buf.h>
 #if __has_include(<linux/sync_file.h>)
 #include <linux/sync_file.h>
 #endif
+#include <optional>
 #include <poll.h>
 #include <stdexcept>
 #include <string>
@@ -23,8 +27,11 @@ namespace {
 #if defined(DMA_BUF_IOCTL_IMPORT_SYNC_FILE) && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE) && \
     defined(SYNC_IOC_FILE_INFO) && defined(DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD)
 struct File {
-    int fd;
+    explicit File(int descriptor) : fd(descriptor) {}
+    File(const File &) = delete;
+    File &operator=(const File &) = delete;
     ~File() { close(fd); }
+    const int fd;
 };
 
 struct Syncobj {
@@ -56,7 +63,22 @@ void check_signaled_sync_file(int fd)
         throw std::runtime_error("completion sync_file lacks a successful fence");
 }
 
-void check_sync_file(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)
+using SubmitObserver = std::function<void()>;
+
+std::string dma_buf_exporter(int fd)
+{
+    std::ifstream info("/proc/self/fdinfo/" + std::to_string(fd));
+    std::string line;
+    constexpr std::string_view field = "exp_name:\t";
+    while (std::getline(info, line))
+        if (line.compare(0, field.size(), field) == 0)
+            return line.substr(field.size());
+    throw std::runtime_error("DMA-BUF exporter missing from fdinfo");
+}
+
+bool check_sync_file(const std::shared_ptr<tegra::DrmDevice> &device,
+                     const std::shared_ptr<tegra::DrmDevice> &allocator, tegra::Vic42 &vic,
+                     tegra::ArgbLayout layout, SubmitObserver *observer = nullptr)
 {
     const auto &drm = device->ioctl();
     drm_get_cap capability{};
@@ -68,26 +90,73 @@ void check_sync_file(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic
     check_ioctl(drm(DRM_IOCTL_SYNCOBJ_CREATE, &create), "create DRM syncobj");
     const Syncobj syncobj{drm, create.handle};
 
-    constexpr tegra::ArgbLayout layout{64, 32, 256};
-    auto output = std::make_shared<tegra::GemBuffer>(device, layout.size());
-    vic.fill(output, layout, {0, 0, 63, 31}, 0xffff0000, syncobj.handle);
+    auto allocation = std::make_shared<tegra::GemBuffer>(allocator, layout.size());
+    // Export before the submit acquires its exclusive backing reservation.
+    const File buffer{allocation->export_dma_buf()};
+    // The observation transport allocates native GEM. Import the separate
+    // allocator's DMA-BUF to exercise the normal NvMap backing as well.
+    if (allocator != device && dma_buf_exporter(buffer.fd) != "nvmap_dmabuf")
+        throw std::runtime_error("pending NvMap probe fell back to native GEM");
+    auto output = allocator == device ? allocation :
+        tegra::GemBuffer::import_dma_buf(device, buffer.fd, layout.size());
+    std::optional<File> fence, dependency;
+    std::exception_ptr observation_error;
+    bool pending = false;
+    const auto publish = [&] {
+        try {
+            if (observer) {
+                // The read dependency must have been ready before the explicit
+                // attachment. Otherwise this cannot isolate the attachment.
+                dma_buf_export_sync_file initial{DMA_BUF_SYNC_READ, -1};
+                check_ioctl(ioctl(buffer.fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &initial),
+                            "export initial DMA-BUF read dependency");
+                const File initial_dependency{initial.fd};
+                pollfd before{initial_dependency.fd, POLLIN, 0};
+                const auto ready = poll(&before, 1, 0);
+                check_ioctl(ready, "poll initial DMA-BUF read dependency");
+                if (ready != 1 || before.revents != POLLIN)
+                    throw std::runtime_error("VIC DMA-BUF already had a pending or invalid dependency");
+            }
+            drm_syncobj_handle exported{};
+            exported.handle = syncobj.handle;
+            exported.flags = DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE;
+            check_ioctl(drm(DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &exported), "export VIC completion sync_file");
+            fence.emplace(exported.fd);
+            dma_buf_import_sync_file attach{DMA_BUF_SYNC_WRITE, fence->fd};
+            check_ioctl(ioctl(buffer.fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &attach), "attach VIC fence to DMA-BUF");
+            dma_buf_export_sync_file retrieve{DMA_BUF_SYNC_READ, -1};
+            check_ioctl(ioctl(buffer.fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &retrieve), "export DMA-BUF read dependency");
+            dependency.emplace(retrieve.fd);
+            pollfd wait{dependency->fd, POLLIN, 0};
+            const int status = poll(&wait, 1, 0);
+            check_ioctl(status, "poll DMA-BUF read dependency");
+            pending = status == 0;
+        } catch (...) {
+            // The probe must finish the normal VIC wait even if inspection fails.
+            observation_error = std::current_exception();
+        }
+    };
+    if (observer)
+        *observer = publish;
+    try {
+        vic.fill(output, layout, {0, 0, layout.width - 1, layout.height - 1}, 0xffff0000, syncobj.handle);
+    } catch (...) {
+        if (observer)
+            *observer = {};
+        throw;
+    }
+    if (observer)
+        *observer = {};
+    else
+        publish();
+    if (observation_error)
+        std::rethrow_exception(observation_error);
+    if (!fence || !dependency)
+        throw std::runtime_error("VIC probe did not observe its submission");
+    check_signaled_sync_file(fence->fd);
+    check_signaled_sync_file(dependency->fd);
 
-    drm_syncobj_handle exported{};
-    exported.handle = syncobj.handle;
-    exported.flags = DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE;
-    check_ioctl(drm(DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &exported), "export VIC completion sync_file");
-    const File fence{exported.fd};
-    check_signaled_sync_file(fence.fd);
-
-    const File buffer{output->export_dma_buf()};
-    dma_buf_import_sync_file attach{DMA_BUF_SYNC_WRITE, fence.fd};
-    check_ioctl(ioctl(buffer.fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &attach), "attach completed VIC fence to DMA-BUF");
-    dma_buf_export_sync_file retrieve{DMA_BUF_SYNC_READ, -1};
-    check_ioctl(ioctl(buffer.fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &retrieve), "export DMA-BUF read dependency");
-    const File dependency{retrieve.fd};
-    check_signaled_sync_file(dependency.fd);
-
-    auto pixels = output->map_cpu();
+    auto pixels = output->map_cpu(tegra::GemBuffer::CpuAccess::read);
     constexpr std::array red{std::byte{0}, std::byte{0}, std::byte{0xff}, std::byte{0xff}};
     for (unsigned y = 0; y < layout.height; ++y)
         for (unsigned x = 0; x < layout.width; ++x) {
@@ -96,10 +165,46 @@ void check_sync_file(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic
                 throw std::runtime_error("VIC fill with a completion syncobj changed the expected pixels");
         }
     pixels.finish();
-    std::puts("VIC syncobj completion exported as sync_file and attached to DMA-BUF. Exact ARGB readback.");
+    return pending;
+}
+
+void check_sync_file(const char *node, bool require_pending)
+{
+    if (!require_pending) {
+        auto device = std::make_shared<tegra::DrmDevice>(node);
+        tegra::Vic42 vic(device);
+        check_sync_file(device, device, vic, {64, 32, 256});
+        std::puts("VIC syncobj completion exported as sync_file and attached to DMA-BUF. Exact ARGB readback.");
+        return;
+    }
+
+    const File render{open(node, O_RDWR | O_CLOEXEC)};
+    check_ioctl(render.fd, "open render node for pending VIC fence probe");
+    SubmitObserver on_submit;
+    auto device = std::make_shared<tegra::DrmDevice>(render.fd,
+        [system = tegra::system_ioctl(render.fd), &on_submit](unsigned long request, void *value) {
+            const auto result = system(request, value);
+            if (result == 0 && request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT && on_submit)
+                on_submit();
+            return result;
+        });
+    tegra::Vic42 vic(device);
+    const auto verify = [&](const std::shared_ptr<tegra::DrmDevice> &allocator, const char *name) {
+        constexpr unsigned attempts = 8;
+        for (unsigned i = 1; i <= attempts; ++i) {
+            if (check_sync_file(device, allocator, vic, {1024, 1024, 1024}, &on_submit)) {
+                std::printf("%s read dependency was pending before VIC wait on attempt %u. "
+                            "Both fences signaled and ARGB readback was exact.\n", name, i);
+                return;
+            }
+        }
+        throw std::runtime_error(std::string("VIC finished before every dependency poll for ") + name);
+    };
+    verify(device, "Native Tegra GEM");
+    verify(std::make_shared<tegra::DrmDevice>(node), "Imported NvMap DMA-BUF");
 }
 #else
-void check_sync_file(const std::shared_ptr<tegra::DrmDevice> &, tegra::Vic42 &)
+void check_sync_file(const char *, bool)
 {
     throw std::runtime_error("VIC sync-file probe requires DRM syncobj and DMA-BUF sync-file headers");
 }
@@ -369,9 +474,11 @@ void check_scale(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &
 
 int main(int argc, char **argv)
 {
-    const bool sync_file = argc > 1 && std::string_view(argv[argc - 1]) == "--sync-file";
+    const std::string_view last = argc > 1 ? argv[argc - 1] : "";
+    const bool pending = last == "--pending-sync-file";
+    const bool sync_file = pending || last == "--sync-file";
     if (argc > (sync_file ? 3 : 2)) {
-        std::fprintf(stderr, "usage: %s [DRM_NODE] [--sync-file]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s [DRM_NODE] [--sync-file|--pending-sync-file]\n", argv[0]);
         return 2;
     }
     std::ifstream soc_id("/sys/devices/soc0/soc_id");
@@ -382,12 +489,13 @@ int main(int argc, char **argv)
     }
     try {
         const bool explicit_node = argc == (sync_file ? 3 : 2);
-        auto device = std::make_shared<tegra::DrmDevice>(explicit_node ? argv[1] : "/dev/dri/renderD128");
-        tegra::Vic42 vic(device);
+        const char *node = explicit_node ? argv[1] : "/dev/dri/renderD128";
         if (sync_file) {
-            check_sync_file(device, vic);
+            check_sync_file(node, pending);
             return 0;
         }
+        auto device = std::make_shared<tegra::DrmDevice>(node);
+        tegra::Vic42 vic(device);
         constexpr tegra::ArgbLayout layout{64, 32, 256};
         const auto extent = layout.size();
         auto output = std::make_shared<tegra::GemBuffer>(device, extent + 4096);
