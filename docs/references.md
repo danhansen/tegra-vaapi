@@ -5888,3 +5888,28 @@ FFmpeg parameter sets. The checker rejects the incomplete
 Main10 recording, the wrong reference, and synthetic out-of-order
 parameter sets. The original MP4 check passes on four archived
 plain and fragmented Main and Main10 files.
+
+### First complete fragment with a warm nvmpi container
+
+`warm-first-fragment-final-20261207/` uses the two prior 336-frame
+720p H.264 clips and the same 854×480 H.264 Main configurations on
+a fresh Xavier boot. The tool starts the nvmpi container before
+timing. Each timed rendition starts a fresh FFmpeg process and
+validates one video sample per MP4 fragment. Startup ends when the
+first complete fragment reaches the host. Frame delivery rate uses
+the interval from the first fragment to the last. These measurements
+include muxing and pipe delivery. The nvmpi path also includes
+`podman exec` startup and forwarding.
+
+| Metric | VA-API | nvmpi |
+|---|---:|---:|
+| Single-stream first fragment | 98–195 ms | 1,032–1,290 ms |
+| Two-stream first fragment | 106–153 ms | 1,020–1,301 ms |
+| Two-stream aggregate fps, launch through worker exit | 192.9–229.3 | 165.8–197.6 |
+| Two-stream fps per worker, first to last fragment | 100.9–121.2 | 125.2–170.5 |
+
+The untraced sweep has one isolated run per clip and three overlapping
+pairs per backend. All transcodes passed native decode. Each backend's
+concurrent decoded hashes match its own isolated runs. The kernel logs
+record no new media faults. This measures local fragment delivery for
+this H.264 workload. HTTP playback has separate acceptance.

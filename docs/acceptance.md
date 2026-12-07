@@ -1565,6 +1565,13 @@ For each encode test use a software decoder to confirm independent playback, fra
   Use `--drm-trace-only` when verbose libva buffer dumps are unnecessary.
 - Run `tools/check-go-vod-vaapi.py --blocked-va` on the synthetic SDR H.264/AAC fixture. Deny submissions for the daemon and all descendants, and confirm the rendition workers reached blocked H.264 NVDEC jobs. Check that repeated HLS segment requests yield no media. Reject any progressive HTTP 200 response when no video frames can be decoded, including a broken HTTP body with only audio samples. This option checks failure containment on the older pinned daemon. With the fallback candidate use `--va-fallback` to require the ordered four-mode probe, complete HLS and progressive responses, and zero successful hardware submits. Also run the ordinary hardware gate to confirm that the preferred mode still works. Use `--software` for the software control.
 - Run repeat and concurrency cases with bounded memory, full cleanup and no persistent kernel allocations after all users release them. Compare the current nvmpi stack for per-rendition startup latency, throughput and copies. Record at least single-session and concurrent results.
+- Use `tools/check-vaapi-concurrent-transcode.py --packet-timing` for
+  first-media delivery. Start the nvmpi container before timing and
+  start a fresh FFmpeg process per rendition for both backends.
+  Timestamp receipt of the first and last complete one-sample MP4
+  fragments. Record elapsed time from launch separately from the
+  frame delivery rate between those fragments. Native-decode each
+  result and compare the single and overlapping runs per backend.
 - Use `tools/check-vaapi-concurrent-transcode.py` for two distinct
   336-frame 720p AVC clips. Compare isolated and concurrent 480p
   H.264 Main CBR outputs at the same target bitrate. Confirm exact
