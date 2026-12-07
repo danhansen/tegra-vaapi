@@ -5634,9 +5634,8 @@ disagree on the emitted deblocking flag. Bit 7 at `0x64`,
 bit 8 at `0x404`, and eight other setup words change in
 every picture at both depths. The preset comparison therefore
 leaves the independent reconstruction control unresolved.
-These captures verify emitted syntax and software playback.
-Matching hardware reconstruction would require a fenced
-readback of the vendor reference surfaces. All presets retain
+The following check confirms the visible reconstruction against
+the emitted syntax using fenced reference-surface readback. All presets retain
 CU QP deltas at depth zero, which differs from the captured
 stock FFmpeg PPS with CU QP deltas disabled.
 
@@ -5650,3 +5649,27 @@ in any of the seven queries. No jobs are submitted. This
 measures those read entry points in the pinned vendor wrapper.
 Vendor-private and write-only controls remain unverified.
 [NVIDIA Xavier-era encoder control reference](https://docs.nvidia.com/jetson/archives/r35.5.0/ApiReference/group__V4L2Enc.html)
+
+### Fenced vendor HEVC reconstruction at all four presets
+
+`hevc-vendor-reconstruction-20261207/` repeats the same Main
+and Main10 preset matrix with an opt-in encoder reconstruction
+capture. Each of the 64 pictures has both visible planes
+captured after its returned syncpoint and threshold completed.
+The checker validates relocations, DMA-BUF identity, offsets,
+I/P status and bit depth. It converts the captured two-GOB
+XBAR layout to NV12 or P010. All 64 hardware reconstructions
+match the native software decoder byte for byte. A repeated
+sweep reproduces the bitstreams and reconstruction hashes.
+The comparison covers visible samples. Padded rows and other
+codec configurations need their own evidence.
+
+The software-only fast-preset controls disable deblocking in
+the PPS. Every VCL NAL remains byte-identical, and the slice
+SAO flags stay on. The first IDR has 4,657 changed samples in
+Main and 12,038 in Main10. All eight pictures differ at each
+depth. This confirms that the enabled deblocking signaled by
+fast has an observable effect on the samples that matched the
+hardware reconstruction. Fast and medium still differ in
+several firmware words, so the independent encoder control
+for deblocking remains unverified.

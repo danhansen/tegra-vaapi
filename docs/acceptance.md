@@ -1686,6 +1686,17 @@ pictures per run. Use `tools/summarize-hevc-presets.py` to
 compare the emitted PPS and setup words for all eight pairs.
 Treat a preset comparison as correlation across its changes.
 
+Repeat with `--reconstruction` to capture the vendor's
+reconstructed luma and chroma after completion. Match the
+returned syncpoint and threshold, the plane relocations and
+the captured DMA-BUF identity across chunks. Untile the visible
+320×240 NV12 or P010 planes and require exact native-decoder
+pixels for all eight I/P frames at each preset and depth.
+Use `tools/make-hevc-no-deblock-control.py` on each fast-preset
+stream and decode that control in software. Verify the VCL
+NALs and SAO syntax stay the same and that the changed PPS
+produces different first-IDR pixels.
+
 The configuration-only `tools/query-mmapi-hevc-controls.c`
 probe can be built with `cc -O2 -o PROBE SOURCE -ldl` and
 run against the pinned vendor library in the Jetson image.

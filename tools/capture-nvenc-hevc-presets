@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+reconstruction=()
+if [[ ${1-} == --reconstruction ]]; then
+    reconstruction=(TEGRA_DRM_HEVC_ENCODE_RECON=1)
+    shift
+fi
 if [[ $# != 4 ]]; then
-    printf 'usage: %s DRM_OBSERVER NATIVE_FFMPEG 320X240_SOURCE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    printf 'usage: %s [--reconstruction] DRM_OBSERVER NATIVE_FFMPEG 320X240_SOURCE_DIR NEW_DISK_OUTPUT_DIR\n' "$0" >&2
     exit 2
 fi
 observer=$(realpath -- "$1")
@@ -33,7 +38,7 @@ for profile in main main10; do
             -v "$run:/out" -v "$source/input.$format:/input.raw:ro" -v "$observer:/observer.so:ro"
             --entrypoint /usr/bin/timeout "$image" -k 2 25
             /usr/bin/env LD_PRELOAD=/observer.so TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1
-            TEGRA_DRM_TRACE=/out/vendor.drm /usr/bin/jetson-ffmpeg -nostdin -hide_banner -v verbose -xerror
+            "${reconstruction[@]}" TEGRA_DRM_TRACE=/out/vendor.drm /usr/bin/jetson-ffmpeg -nostdin -hide_banner -v verbose -xerror
             -f rawvideo -pix_fmt "$format" -video_size 320x240 -framerate 24 -i /input.raw
             -an -frames:v 8 -c:v hevc_nvmpi "${options[@]}" -rc vbr -preset "$preset"
             -g 8 -bf 0 -b:v 500k -maxrate:v 750k -bufsize:v 1500k -f hevc /out/vendor.hevc)
@@ -52,6 +57,15 @@ for profile in main main10; do
         "$headers" -nostdin -v info -xerror -i "$run/vendor.hevc" -map 0:v:0 -c:v copy -bsf:v trace_headers \
             -f null - > "$run/headers.log" 2>&1
         python3 -I -B "$tools/summarize-hevc-nvenc.py" "$run/vendor.drm" > "$run/firmware.json"
+        if ((${#reconstruction[@]})); then
+            depth=8
+            raw_format=nv12
+            if [[ $profile == main10 ]]; then depth=10; raw_format=p010le; fi
+            "$native" -nostdin -v error -xerror -err_detect explode -threads 1 -c:v hevc \
+                -i "$run/vendor.hevc" -threads:v 1 -pix_fmt "$raw_format" -f rawvideo "$run/software.$raw_format"
+            python3 -I -B "$tools/check-nvenc-hevc-reconstruction-capture.py" "$run/vendor.drm" \
+                "$run/software.$raw_format" --depth "$depth" > "$run/reconstruction.sha256"
+        fi
         printf '%s %s: eight hardware packets verified by native software\n' "$profile" "$preset"
     done
 done

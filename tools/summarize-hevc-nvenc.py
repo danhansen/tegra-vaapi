@@ -19,7 +19,13 @@ def surface(setup, offset):
             "block_layout": word(setup, offset + 28)}
 
 
-def read_capture(path):
+RECONSTRUCTION_PLANES = {
+    "hevc.encode.luma.after": "0x730",
+    "hevc.encode.chroma.after": "0x74c",
+}
+
+
+def read_capture(path, *, reconstruction=False):
     mapped = {}
     jobs = {}
     for line in path.read_text().splitlines():
@@ -40,14 +46,39 @@ def read_capture(path):
             backing = mapped.get((fd, job["context"], params["mapping"]))
             job["relocations"][method] = {"bytes": backing, "offset": int(params["offset"]),
                                           "flags": int(params["flags"], 0)}
+            if reconstruction:
+                job["relocations"][method].update(mapping=params["mapping"], word=params["word"])
         elif event == "diagnostic_wait.end" and params.get("completed") == "1":
             jobs[job_id]["completed"] = True
+            if reconstruction:
+                jobs[job_id]["waited_fence"] = (params["sync"], params["threshold"])
+        elif (reconstruction and event == "ioctl.end" and params.get("rc") == "0"
+              and params.get("request") in {"0xc0406454", "0xc0486454"}):
+            jobs[job_id]["returned_fence"] = (params["sync"], params["value"])
         elif event in {"config.before", "status.after"} and "data" in tokens:
             if params.get("method") in {"0x710", "0x718"}:
                 payload = bytes.fromhex("".join(tokens[tokens.index("data") + 1:]))
                 if len(payload) != int(params["size"]):
                     raise ValueError(f"{path}: truncated {event} for {job_id}")
                 jobs[job_id][event] = payload
+        elif reconstruction and event in RECONSTRUCTION_PLANES:
+            job = jobs[job_id]
+            method = RECONSTRUCTION_PLANES[event]
+            if (params["method"] != method or "data" not in tokens or tokens[-1] == "unavailable"
+                    or not job.get("completed") or job.get("waited_fence") != job.get("returned_fence")):
+                raise ValueError(f"{path}: unavailable or unfenced {event} for {job_id}")
+            binding = job["relocations"][method]
+            identity = (int(params["dev"]), int(params["inode"]))
+            identities = job.setdefault("reconstruction_identities", {})
+            if (params["map"] != binding["mapping"] or params["word"] != binding["word"]
+                    or not identity[1] or identities.setdefault(event, identity) != identity):
+                raise ValueError(f"{path}: inconsistent mapping for {event} on {job_id}")
+            payload = bytes.fromhex("".join(tokens[tokens.index("data") + 1:]))
+            chunks = job.setdefault(event, {})
+            offset = int(params["offset"])
+            if len(payload) != int(params["size"]) or offset in chunks:
+                raise ValueError(f"{path}: invalid {event} chunk for {job_id}")
+            chunks[offset] = payload
     return [job for job in jobs.values()
             if any(job["gather"][i:i + 3] == [0x10100002, 0x200 // 4, 3]
                    for i in range(len(job["gather"]) - 2))]
