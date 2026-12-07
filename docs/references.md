@@ -5877,3 +5877,14 @@ extended luma and chroma bytes at the fake VIC upload boundary.
 The source revision, build image, libva header hashes and logs
 are saved with the evidence. These runs use a simulated DRM
 transport and leave on-device qualification open.
+
+`hevc-cqp-packed-live-20261207/container-verification/` checks
+the demuxed Matroska configuration against the original
+length-prefixed packet bytes. The archived direct Main output
+has eight packets, with byte-identical VPS, SPS and PPS in
+both IDRs and the track configuration. Four offline Main and
+Main10 remuxes also match their independently captured stock
+FFmpeg parameter sets. The checker rejects the incomplete
+Main10 recording, the wrong reference, and synthetic out-of-order
+parameter sets. The original MP4 check passes on four archived
+plain and fragmented Main and Main10 files.

@@ -1756,9 +1756,12 @@ For live packed CQP qualification, build with
 Main and Main10 with I/P GOPs under the submit guard first. Require
 the client parameter buffers to reach the submit boundary and
 zero accepted submits. For hardware qualification use an isolated
-board. Verify Matroska codec private data, matching in-band headers,
-effective QP, picture order, and native-decoder output through EOF
-with fixed and cropped geometries. Check fence completion and new
+board. Verify Matroska CodecPrivate against every in-band IDR
+using `tools/check-hevc-mp4-config.py --matroska-ffprobe FFPROBE
+--frames COUNT MEDIA [ANNEX_B_REFERENCE]`. Pass the independently
+captured client parameter sets when available. Check effective QP,
+picture order, and native-decoder output through EOF with fixed and
+cropped geometries. Check fence completion and new
 kernel logs as part of each lane. The host-only
 `tegra-hevc-staging` test checks visible bytes, both padding
 directions, and independent plane offsets before hardware testing.
