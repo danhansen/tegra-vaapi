@@ -5266,3 +5266,32 @@ reclaimed. The durable 4K IVF copies remain in the prior
 verified `vp9-4k-hardened/` bunnybox archive. The shared
 run retains the decoded digests, VBR and CBR header records,
 and byte-verified compressed hardware traces.
+
+### VP9 bitrate changes within a live context
+
+`vp9-rate-switch-20261207/` tests one 320×240 context per
+mode on the clean combined module. The libva client changes
+the bitrate at pictures 161 and 322, both inter pictures.
+Only those changes and the initial picture carry a rate-control
+parameter buffer. The driver retains the setting for later
+pictures and preserves the preceding reconstruction across
+the update. Each run keeps the original eight-picture GOP
+cadence and all 483 timestamps.
+
+| Mode | Requested phase rates | Measured phase rates |
+|---|---|---|
+| CBR | 300 → 600 → 300 kbit/s | 319.7 → 629.8 → 317.3 kbit/s |
+| VBR | 320 → 640 → 320 kbit/s | 361.5 → 548.7 → 358.1 kbit/s |
+
+All six phases are within 15% of target. The high VBR phase
+is 14.3% below target on this fixture. All programmed and
+signalled quantizers agree, and each hardware reconstruction
+matches the software decode exactly. The kernel windows have
+no media faults. The test streams reconstructed raw video
+through a FIFO into frame hashes and keeps the IVF and
+byte-verified compressed firmware traces.
+
+The CQP compatibility control rebuilt the unmodified
+`ba67a4a` client against the same headers and libva libraries.
+Its eight CQP packets and post-context-destruction reconstructions
+match the extended client byte for byte.

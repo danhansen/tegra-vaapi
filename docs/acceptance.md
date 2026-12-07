@@ -1595,6 +1595,16 @@ byte-identical packets and decoded digests against the isolated
 encodes. Record short-window bitrate observations separately
 from the average bitrate gate.
 
+
+Run `tools/check-vaapi-vp9-rate-switch` with the matching libva
+test client and the 320×240 NV12 rate-control fixture. Switch
+both CBR and VBR from a lower target to a higher target and back
+on inter pictures, using one VA context per encode. Require
+all 483 timestamps and the original eight-picture keyframe
+cadence, exact software and hardware reconstruction digests, and
+matching firmware and stream quantizers. Each 161-picture phase
+must average within 15% of its requested bitrate.
+
 ## Kernel DMA-BUF retirement accounting
 
 On one boot, record the kernel inventory before launching the

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG VA_CLIENT DRM_OBSERVER 320X240_NV12 NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+client=$(realpath -- "$3")
+observer=$(realpath -- "$4")
+input=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname -- "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$client" "$observer" "$input" > "$out/manifest.sha256"
+
+run_case() (
+    local mode=$1 run="$out/$1" cursor reader rc=0
+    mkdir -m 700 -- "$run"
+    mkfifo -m 600 "$run/recon.nv12"
+    timeout -k 2 90 "$ffmpeg" -nostdin -v error -xerror -threads 1 -f rawvideo -pixel_format nv12 \
+        -video_size 320x240 -framerate 24 -i "$run/recon.nv12" -an -c:v rawvideo -threads:v 1 \
+        -f framemd5 "$run/recon.md5" > "$run/recon.log" 2>&1 &
+    reader=$!
+    trap 'kill "$reader" 2>/dev/null || :; wait "$reader" 2>/dev/null || :; rm -- "$run/recon.nv12"' EXIT
+
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 85 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/encode.drm" \
+        TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 "$client" "$node" 320 240 "$input" \
+        "$run/output.ivf" "$run/recon.nv12" "--rate-switch-$mode" > "$run/encode.log" 2>&1 || rc=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$run/kernel.log"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then exit 1; fi
+    if ((rc)); then tail -35 "$run/encode.log" >&2; exit "$rc"; fi
+    wait "$reader"
+    trap - EXIT
+    rm -- "$run/recon.nv12"
+
+    "$ffmpeg" -nostdin -v error -xerror -threads 1 -c:v vp9 -i "$run/output.ivf" \
+        -an -fps_mode passthrough -pix_fmt nv12 -c:v rawvideo -threads:v 1 -f framemd5 "$run/software.md5"
+    cmp "$run/recon.md5" "$run/software.md5"
+    "$ffmpeg" -nostdin -hide_banner -v info -xerror -i "$run/output.ivf" -c:v copy -bsf:v trace_headers \
+        -f null - > "$run/headers.log" 2>&1
+
+    python3 -I -B - "$tools" "$run" "$mode" <<'PY'
+from pathlib import Path
+import re
+import runpy
+import sys
+
+tools, run = map(Path, sys.argv[1:3])
+mode = sys.argv[3]
+capture = runpy.run_path(str(tools / "check-nvenc-vp9-capture.py"))
+width, height, rate, scale, packets = capture["read_ivf"](run / "output.ivf")
+jobs = capture["read_jobs"](run / "encode.drm", submission_order=True)
+phase_frames = 161
+frames = 3 * phase_frames
+if (width, height, rate, scale) != (320, 240, 24, 1) or len(packets) != frames or len(jobs) != frames:
+    raise SystemExit("unexpected VP9 geometry, cadence or picture count")
+if len({(job["fd"], job["context"]) for job in jobs.values()}) != 1:
+    raise SystemExit("the bitrate switches must stay in one NVENC context")
+if [timestamp for timestamp, _ in packets] != list(range(frames)):
+    raise SystemExit("VP9 timestamps changed on a bitrate switch")
+if [bool(packet[0] & 4) for _, packet in packets] != [i % 8 != 0 for i in range(frames)]:
+    raise SystemExit("VP9 keyframe cadence or inter pictures changed on a bitrate switch")
+quantizers = [int(q) for q in re.findall(r" base_q_idx +[01]+ = (\d+)$", (run/"headers.log").read_text(), re.M)]
+if quantizers != [job["payload"]["config.before", 0x710][0x2e8] for job in jobs.values()]:
+    raise SystemExit("VP9 bitstream quantizers do not match the firmware submissions")
+if not all(job.get("completed") for job in jobs.values()):
+    raise SystemExit("missing completed encoder fence")
+targets = (300000, 600000, 300000) if mode == "cbr" else (320000, 640000, 320000)
+for index, target in enumerate(targets):
+    start = index * phase_frames
+    stop = start + phase_frames
+    actual = sum(len(packet) for _, packet in packets[start:stop]) * 8 * rate / (phase_frames * scale)
+    print(f"{mode}: frames {start}–{stop-1}, {actual:.0f} bit/s against {target}, "
+          f"Q {min(quantizers[start:stop])}–{max(quantizers[start:stop])}")
+    if abs(actual - target) > target * 0.15:
+        raise SystemExit("VP9 phase average bitrate outside 15% of the requested target")
+PY
+    sha256sum "$run/output.ivf" "$run/recon.md5" "$run/software.md5" "$run/encode.drm" > "$run/artifacts.sha256"
+)
+
+for mode in cbr vbr; do
+    run_case "$mode"
+    zstd -q -T1 "$out/$mode/encode.drm"
+    zstd -dc "$out/$mode/encode.drm.zst" | cmp "$out/$mode/encode.drm" -
+    rm -- "$out/$mode/encode.drm"
+done
