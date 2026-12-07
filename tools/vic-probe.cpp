@@ -2,13 +2,108 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdio>
 #include <fstream>
+#include <linux/dma-buf.h>
+#if __has_include(<linux/sync_file.h>)
+#include <linux/sync_file.h>
+#endif
+#include <poll.h>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <sys/ioctl.h>
+#include <system_error>
+#include <unistd.h>
 
 namespace {
+
+#if defined(DMA_BUF_IOCTL_IMPORT_SYNC_FILE) && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE) && \
+    defined(SYNC_IOC_FILE_INFO) && defined(DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD)
+struct File {
+    int fd;
+    ~File() { close(fd); }
+};
+
+struct Syncobj {
+    const tegra::Ioctl &ioctl;
+    std::uint32_t handle;
+    ~Syncobj()
+    {
+        drm_syncobj_destroy request{};
+        request.handle = handle;
+        ioctl(DRM_IOCTL_SYNCOBJ_DESTROY, &request);
+    }
+};
+
+void check_ioctl(int status, const char *operation)
+{
+    if (status < 0)
+        throw std::system_error(errno, std::generic_category(), operation);
+}
+
+void check_signaled_sync_file(int fd)
+{
+    pollfd wait{fd, POLLIN, 0};
+    check_ioctl(poll(&wait, 1, 1000), "poll completion sync_file");
+    if (!(wait.revents & POLLIN))
+        throw std::runtime_error("completion sync_file did not become readable");
+    sync_file_info info{};
+    check_ioctl(ioctl(fd, SYNC_IOC_FILE_INFO, &info), "query completion sync_file");
+    if (info.status != 1 || !info.num_fences)
+        throw std::runtime_error("completion sync_file lacks a successful fence");
+}
+
+void check_sync_file(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)
+{
+    const auto &drm = device->ioctl();
+    drm_get_cap capability{};
+    capability.capability = DRM_CAP_SYNCOBJ;
+    check_ioctl(drm(DRM_IOCTL_GET_CAP, &capability), "query DRM syncobj capability");
+    if (!capability.value)
+        throw std::runtime_error("render node has no DRM syncobj support");
+    drm_syncobj_create create{};
+    check_ioctl(drm(DRM_IOCTL_SYNCOBJ_CREATE, &create), "create DRM syncobj");
+    const Syncobj syncobj{drm, create.handle};
+
+    constexpr tegra::ArgbLayout layout{64, 32, 256};
+    auto output = std::make_shared<tegra::GemBuffer>(device, layout.size());
+    vic.fill(output, layout, {0, 0, 63, 31}, 0xffff0000, syncobj.handle);
+
+    drm_syncobj_handle exported{};
+    exported.handle = syncobj.handle;
+    exported.flags = DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE;
+    check_ioctl(drm(DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &exported), "export VIC completion sync_file");
+    const File fence{exported.fd};
+    check_signaled_sync_file(fence.fd);
+
+    const File buffer{output->export_dma_buf()};
+    dma_buf_import_sync_file attach{DMA_BUF_SYNC_WRITE, fence.fd};
+    check_ioctl(ioctl(buffer.fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &attach), "attach completed VIC fence to DMA-BUF");
+    dma_buf_export_sync_file retrieve{DMA_BUF_SYNC_READ, -1};
+    check_ioctl(ioctl(buffer.fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &retrieve), "export DMA-BUF read dependency");
+    const File dependency{retrieve.fd};
+    check_signaled_sync_file(dependency.fd);
+
+    auto pixels = output->map_cpu();
+    constexpr std::array red{std::byte{0}, std::byte{0}, std::byte{0xff}, std::byte{0xff}};
+    for (unsigned y = 0; y < layout.height; ++y)
+        for (unsigned x = 0; x < layout.width; ++x) {
+            const auto offset = (y * layout.stride + x) * red.size();
+            if (!std::equal(red.begin(), red.end(), pixels.data() + offset))
+                throw std::runtime_error("VIC fill with a completion syncobj changed the expected pixels");
+        }
+    pixels.finish();
+    std::puts("VIC syncobj completion exported as sync_file and attached to DMA-BUF. Exact ARGB readback.");
+}
+#else
+void check_sync_file(const std::shared_ptr<tegra::DrmDevice> &, tegra::Vic42 &)
+{
+    throw std::runtime_error("VIC sync-file probe requires DRM syncobj and DMA-BUF sync-file headers");
+}
+#endif
 
 void check_nv12(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &vic)
 {
@@ -274,8 +369,9 @@ void check_scale(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &
 
 int main(int argc, char **argv)
 {
-    if (argc > 2) {
-        std::fprintf(stderr, "usage: %s [DRM_NODE]\n", argv[0]);
+    const bool sync_file = argc > 1 && std::string_view(argv[argc - 1]) == "--sync-file";
+    if (argc > (sync_file ? 3 : 2)) {
+        std::fprintf(stderr, "usage: %s [DRM_NODE] [--sync-file]\n", argv[0]);
         return 2;
     }
     std::ifstream soc_id("/sys/devices/soc0/soc_id");
@@ -285,8 +381,13 @@ int main(int argc, char **argv)
         return 1;
     }
     try {
-        auto device = std::make_shared<tegra::DrmDevice>(argc > 1 ? argv[1] : "/dev/dri/renderD128");
+        const bool explicit_node = argc == (sync_file ? 3 : 2);
+        auto device = std::make_shared<tegra::DrmDevice>(explicit_node ? argv[1] : "/dev/dri/renderD128");
         tegra::Vic42 vic(device);
+        if (sync_file) {
+            check_sync_file(device, vic);
+            return 0;
+        }
         constexpr tegra::ArgbLayout layout{64, 32, 256};
         const auto extent = layout.size();
         auto output = std::make_shared<tegra::GemBuffer>(device, extent + 4096);

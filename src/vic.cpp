@@ -363,9 +363,9 @@ Vic42::Vic42(std::shared_ptr<const DrmDevice> device)
 }
 
 void Vic42::fill(std::shared_ptr<GemBuffer> destination, ArgbLayout layout, VicRect rect,
-                 std::uint32_t argb)
+                 std::uint32_t argb, std::uint32_t output_syncobj)
 {
-    submit(vic42_fill_config(layout, rect, argb), {std::move(destination), layout.size()}, {});
+    submit(vic42_fill_config(layout, rect, argb), {std::move(destination), layout.size()}, {}, output_syncobj);
 }
 
 Vic42::Planes Vic42::linear_planes(std::shared_ptr<GemBuffer> buffer, Nv12Layout layout)
@@ -693,7 +693,8 @@ void Vic42::detile_444(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffe
             DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT, std::move(chroma)});
 }
 
-void Vic42::submit(const Vic42Config &config, const Planes &destination, const Planes &source)
+void Vic42::submit(const Vic42Config &config, const Planes &destination, const Planes &source,
+                   std::uint32_t output_syncobj)
 {
     const auto validate = [](const Planes &planes) {
         if (!planes.buffer || planes.buffer->size() < planes.extent())
@@ -767,6 +768,7 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     command.gather_uptr.words = gather.words().size();
     drm_tegra_channel_submit submit{};
     submit.context = engine_->channel().id();
+    submit.syncobj_out = output_syncobj;
     submit.num_bufs = gather.relocations().size();
     submit.num_cmds = 1;
     submit.gather_data_words = command.gather_uptr.words;

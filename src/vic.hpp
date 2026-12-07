@@ -109,7 +109,7 @@ public:
     explicit Vic42(std::shared_ptr<const DrmDevice> device);
 
     void fill(std::shared_ptr<GemBuffer> destination, ArgbLayout layout, VicRect rect,
-              std::uint32_t argb);
+              std::uint32_t argb, std::uint32_t output_syncobj = 0);
 
     void blit_nv12(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
                    std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
@@ -188,7 +188,8 @@ private:
     };
     static Planes linear_planes(std::shared_ptr<GemBuffer> buffer, Nv12Layout layout);
     static Planes linear_planes(const Linear420View &view, Pixel420 format);
-    void submit(const Vic42Config &config, const Planes &destination, const Planes &source);
+    void submit(const Vic42Config &config, const Planes &destination, const Planes &source,
+                std::uint32_t output_syncobj = 0);
 
     std::mutex mutex_;
     std::shared_ptr<EngineChannel> engine_;

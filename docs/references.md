@@ -6272,3 +6272,21 @@ byte, and all four decode in software. The kernel journal
 contains no media faults. This test exercises the driver's
 completion-error path after a real, completed job. Kernel
 retirement while DMA remains outstanding is a separate case.
+
+### VIC completion fence and DMA-BUF handoff
+
+`vic-sync-file-20261207/` qualifies the optional DRM output
+syncobj on the running Xavier. A normal 64×32 ARGB VIC fill
+uses an initially empty syncobj. The test waits using the
+existing Host1x syncpoint path, exports the completed job's
+syncobj as a signaled sync_file, attaches it to the destination
+DMA-BUF as a write fence, and exports the DMA-BUF's read
+dependency. Both exported descriptors report successful
+completion. The visible ARGB readback is exact. The trace
+records one VIC job and there are no media faults.
+
+The default submission path continues to wait synchronously.
+This probe establishes completed-fence interoperability. The
+pending-fence ordering of an asynchronous PRIME handoff and
+integration with implicit client synchronization require
+separate qualification.
