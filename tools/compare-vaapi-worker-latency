@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Measure packet delivery gaps for staged VAAPI driver builds."""
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import time
+
+
+@contextmanager
+def contender(cpu, enabled):
+    if not enabled:
+        yield
+        return
+    process = subprocess.Popen(["taskset", "-c", str(cpu), sys.executable, "-I", "-B",
+                                "-c", "while True: pass"])
+    try:
+        if process.poll() is not None:
+            raise RuntimeError("CPU contender exited")
+        yield
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
+
+
+def trial(args, driver, log):
+    env = dict(os.environ, LIBVA_DRIVER_NAME="tegra_direct", LIBVA_DRIVERS_PATH=str(driver),
+               TMPDIR=str(args.output / "tmp"))
+    env.pop("LD_PRELOAD", None)
+    env.pop("TEGRA_DRM_BLOCK_SUBMIT", None)
+    command = ["timeout", "-k", "2", "70", "taskset", "-c", str(args.cpu), args.ffmpeg,
+               "-nostdin", "-v", "error", "-xerror", "-init_hw_device", "vaapi=v:/dev/dri/renderD128",
+               "-filter_hw_device", "v", "-hwaccel", "vaapi", "-hwaccel_device", "v",
+               "-hwaccel_output_format", "vaapi", "-threads", "1", "-filter_threads", "1",
+               "-c:v", "h264", "-i", args.input, "-map", "0:v:0", "-an",
+               "-vf", "scale_vaapi=854:480:format=nv12", "-c:v", "h264_vaapi",
+               "-profile:v", "main", "-rc_mode", "CQP", "-qp", "24", "-bf", "0", "-refs", "1",
+               "-g", "48", "-frames:v", str(args.frames),
+               "-movflags", "+delay_moov+default_base_moof+frag_every_frame",
+               "-flush_packets", "1", "-f", "mp4", "pipe:1"]
+    arrivals = []
+    digest = hashlib.sha256()
+    begun = time.monotonic()
+    with log.open("w") as errors:
+        errors.write(json.dumps(command, default=os.fspath) + "\n")
+        errors.flush()
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=errors) as worker:
+            try:
+                while header := worker.stdout.read(8):
+                    if len(header) != 8:
+                        raise RuntimeError("truncated MP4 header")
+                    size, kind = struct.unpack(">I4s", header)
+                    if not 8 <= size <= 32 * 1024 * 1024:
+                        raise RuntimeError(f"invalid MP4 box size {size}")
+                    payload = worker.stdout.read(size - 8)
+                    if len(payload) != size - 8:
+                        raise RuntimeError("truncated MP4 payload")
+                    if kind == b"mdat":
+                        arrivals.append(time.monotonic())
+                        digest.update(payload)
+            except BaseException:
+                worker.kill()
+                raise
+            if worker.wait() or len(arrivals) != args.frames:
+                raise RuntimeError(f"{log}: expected {args.frames} one-packet fragments, got {len(arrivals)}")
+    return {"first_ms": (arrivals[0] - begun) * 1000,
+            "duration_ms": (arrivals[-1] - begun) * 1000,
+            "gaps_ms": [(later - earlier) * 1000 for earlier, later in zip(arrivals, arrivals[1:])],
+            "digest": digest.hexdigest()}
+
+
+def percentile(values, fraction):
+    return sorted(values)[math.ceil(len(values) * fraction) - 1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for field in ("ffmpeg", "input", "control", "candidate", "output"):
+        parser.add_argument(field, type=Path)
+    parser.add_argument("--cpu", type=int, required=True)
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--frames", type=int, default=336)
+    args = parser.parse_args()
+    if args.rounds < 1 or args.frames < 2 or args.cpu not in os.sched_getaffinity(0):
+        parser.error("need a permitted CPU, at least one round, and at least two frames")
+    args.output.mkdir(mode=0o700)
+    (args.output / "tmp").mkdir(mode=0o700)
+    drivers = {"control": args.control, "candidate": args.candidate}
+    results = {}
+    reference = None
+    for loaded in (False, True):
+        regime = "loaded" if loaded else "idle"
+        results[regime] = {}
+        with contender(args.cpu, loaded):
+            for mode in drivers:
+                results[regime][mode] = []
+            for round_number in range(args.rounds):
+                order = tuple(drivers)
+                if round_number % 2:
+                    order = order[::-1]
+                for mode in order:
+                    stem = f"{regime}-{round_number+1}-{mode}"
+                    cursor = subprocess.check_output(
+                        ["journalctl", "-k", "-b", "-n", "1", "--show-cursor", "--no-pager"],
+                        text=True).split("-- cursor: ")[-1].strip()
+                    outcome = trial(args, drivers[mode], args.output / f"{stem}.log")
+                    kernel = subprocess.check_output(
+                        ["journalctl", "-k", "-b", "--after-cursor", cursor, "--no-pager"], text=True)
+                    (args.output / f"{stem}.kernel").write_text(kernel)
+                    if re.search(r"Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error",
+                                 kernel, re.I):
+                        raise RuntimeError(f"{stem}: media fault")
+                    reference = reference or outcome["digest"]
+                    if reference != outcome["digest"]:
+                        raise RuntimeError(f"{stem}: video packet payloads differ")
+                    results[regime][mode].append(outcome)
+                    print(f"{stem}: first packet {outcome['first_ms']:.1f} ms", flush=True)
+    (args.output / "samples.json").write_text(json.dumps(results, indent=2) + "\n")
+    for regime, modes in results.items():
+        for mode, trials in modes.items():
+            gaps = [gap for trial_result in trials for gap in trial_result["gaps_ms"]]
+            print(f"{regime} {mode}: n={len(gaps)}, "
+                  f"p50 {percentile(gaps, .50):.2f} ms, p95 {percentile(gaps, .95):.2f} ms, "
+                  f"p99 {percentile(gaps, .99):.2f} ms")
+
+
+if __name__ == "__main__":
+    main()

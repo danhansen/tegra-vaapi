@@ -381,11 +381,13 @@ private:
         std::optional<VicRect> source_region;
         std::optional<Encode> encode;
         VicTransform transform{};
+        std::shared_ptr<GemBuffer> early_vpp_output{};
+        VAStatus early_vpp_status = VA_STATUS_SUCCESS;
     };
     VAStatus queue(Job job);
     VAStatus reserve_field(Picture &picture, decltype(PendingField::data) data);
     void process();
-    TiledSurface decode(const Decode &job);
+    TiledSurface decode(const Decode &job, const H264EarlyDetileSelector &select_detile);
     template<class Data>
     VAStatus enqueue_referenced(Picture &picture, Data data);
     H264Slots::PictureId next_picture_id_ = 0;

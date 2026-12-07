@@ -6639,3 +6639,26 @@ The result qualifies the VIC conversion for this geometry.
 Go-VOD's scaled path still needs explicit output-layout
 negotiation and a test of NVENC consuming the scaled tiled
 buffer before a throughput comparison.
+
+### WAIT_SYNCPT in the stock VA AVC-to-VIC path
+
+`vaapi-worker-syncpoint-20261207/` records a staged
+module using a normal FFmpeg VA decode, 854×480 scale
+and encode. It verified two naturally queued VIC
+absolute waits across 12 decoded AVC frames. The trace
+matches both waits to the accepted NVDEC syncpoint IDs
+and thresholds. The emitted AVC matched the synchronous
+driver byte for byte. All 26 native tests passed.
+
+The latency harness pinned FFmpeg and its worker to one
+Xavier CPU. Three alternated pairs per load condition
+used 336 frames each, comparing each video packet's
+payload through an aggregate digest. On the idle test
+core, packet-gap p95/p99 were 9.33/10.80 ms for control
+and 9.25/10.56 ms for candidate. With a CPU contender on
+that core, they were 14.30/14.96 ms for control and
+13.92/14.86 ms for candidate. Loaded per-pair p99
+changes were mixed. The run supports functional use,
+while the tail difference is small at this queue depth.
+The experiment did not load all CPUs or count early
+submits during the untraced timing runs.

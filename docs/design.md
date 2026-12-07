@@ -181,6 +181,26 @@ For each import, validate plane/object counts, ranges and pitch arithmetic, alig
 
 Map each object into the relevant engine channel with the permissions the job needs. Keep mapping lifetime nested inside channel and storage lifetime. Hold submitted command/config, output and scratch storage until the job retires, including after client cancellation. For CPU access to DMA-BUF storage, use the required begin/end synchronization and honor decoder, processing and encoder fences. Validate actual transfer behavior with checksum tests and record all copies in benchmarks.
 
+### Queued AVC decode to VideoProc
+
+After a successful progressive AVC submission, the display
+worker can prepare its immediate queued NV12 VideoProc
+consumer on the same device. The consumer must read this
+decode destination and write a separate private linear
+surface. Tiled imports, color conversion, transforms and
+field or MVC decode use the regular worker path. The VIC
+gather has an absolute wait on the actual NVDEC threshold.
+Before publishing either result, the worker checks VIC
+retirement and NVDEC firmware status. The prepared output
+is then used by its original FIFO job.
+
+The selector takes a brief look at the queue with the
+display mutex held. Allocation and both engine operations
+run outside that lock. A definite VPP error is owned by its
+queued VPP job when the decoded backing is still healthy.
+After ambiguous submission, the existing VIC poison and
+retention rules apply and the job is not replayed.
+
 ### Encoder-oriented scaling output
 
 VIC can scale tiled NV12 directly into the NVENC input

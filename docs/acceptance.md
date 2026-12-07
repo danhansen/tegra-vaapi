@@ -163,6 +163,18 @@ staged VIC scale and upload. This is a VIC output gate.
 Qualify encoded packets, client negotiation and end-to-end
 throughput separately before selecting the path in VPP.
 
+For the normal VA worker's AVC-to-VIC dependency, trace a
+stock FFmpeg VA decode, scale and encode. Match each
+observed VIC absolute wait to a successfully submitted
+NVDEC syncpoint on that display. Compare coded output with
+the synchronous module. When the consumer is queued too
+late, require the usual synchronous path and identical
+output. Compare packet-delivery gaps with and without
+controlled CPU contention using
+`tools/compare-vaapi-worker-latency`. Report the paired
+results, CPU affinity, and observed use of hardware waits
+separately from display or decode-to-frame latency.
+
 ### Choosing a synchronization and scheduling path
 
 Use the same kernel for both comparison arms. Compare the

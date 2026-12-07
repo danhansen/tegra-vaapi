@@ -201,8 +201,10 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
             };
         }
         bool pending = false;
-        const tegra::H264EarlyDetile early{vic, linear, fixture_layout, &pending};
-        const auto decoded = decoder.decode(streams[index], picture, observer, motion, early_vic ? &early : nullptr);
+        tegra::H264EarlyDetileSelector select_detile;
+        if (early_vic)
+            select_detile = [&] { return tegra::H264EarlyDetile{vic, linear, fixture_layout, &pending, {}}; };
+        const auto decoded = decoder.decode(streams[index], picture, observer, motion, select_detile);
         pending_count += pending;
         std::printf("NVDEC picture %u POC %d completed %u macroblocks with no reported errors\n",
                     index, picture.top_order, decoded.macroblocks);

@@ -1228,7 +1228,7 @@ VAStatus Display::enqueue_vc1(Picture &picture, Vc1DecodeData data)
     return enqueue_referenced(picture, std::move(pair));
 }
 
-TiledSurface Display::decode(const Decode &job)
+TiledSurface Display::decode(const Decode &job, const H264EarlyDetileSelector &select_detile)
 {
     const auto resident = [&](VASurfaceID id) -> const TiledSurface & {
         const auto ref = std::find_if(job.refs.begin(), job.refs.end(),
@@ -1416,7 +1416,9 @@ TiledSurface Display::decode(const Decode &job)
         auto output = data.second_field
             ? session.decoder->decode_fields(data.stream, picture, data.second_field->stream,
                                              prepare_h264(*data.second_field))
-            : session.decoder->decode(data.stream, picture);
+            : session.decoder->decode(data.stream, picture, {}, {},
+                                      picture.controls.frame_mbs_only && !picture.mvc
+                                          ? select_detile : H264EarlyDetileSelector{});
         TiledSurface tiled{std::move(output.pixels), output.layout};
         tiled.h264_field_pair = data.second_field.has_value();
         tiled.h264_progressive = picture.controls.frame_mbs_only && !picture.mvc;
@@ -1491,7 +1493,7 @@ void Display::process()
             return;
         auto job = std::move(jobs_.front());
         jobs_.pop_front();
-        VAStatus result = VA_STATUS_SUCCESS;
+        VAStatus result = job.early_vpp_status;
         const auto check_source = [&](const Surface &surface) {
             if (result == VA_STATUS_SUCCESS)
                 // Any field reservation was made after this read was admitted.
@@ -1516,6 +1518,9 @@ void Display::process()
         unsigned average_qp = 0;
         std::shared_ptr<GemBuffer> output;
         std::optional<BlockLinear420> published_native;
+        Job *early_vpp_job = nullptr;
+        std::shared_ptr<GemBuffer> early_vpp_output;
+        std::exception_ptr early_vpp_error;
         if (result == VA_STATUS_SUCCESS) {
             const auto failed = job.decode ? VA_STATUS_ERROR_DECODING_ERROR :
                 job.encode ? VA_STATUS_ERROR_ENCODING_ERROR : VA_STATUS_ERROR_OPERATION_FAILED;
@@ -1538,7 +1543,44 @@ void Display::process()
                     }
                     session.jpeg_tables = std::move(jpeg.image.tables);
                 } else if (job.decode) {
-                    tiled = decode(*job.decode);
+                    H264EarlyDetileSelector select_detile;
+#ifdef DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT
+                    if (!project && std::holds_alternative<H264DecodeData>(job.decode->data)) {
+                        select_detile = [&]() -> std::optional<H264EarlyDetile> {
+                            Nv12Layout layout{};
+                            std::optional<VicRect> region;
+                            {
+                                std::lock_guard guard(mutex);
+                                if (jobs_.empty())
+                                    return std::nullopt;
+                                auto &next = jobs_.front();
+                                if (next.source != job.destination || !next.destination ||
+                                    next.destination == job.destination || next.decode || next.encode ||
+                                    next.transform || next.transform.color ||
+                                    next.destination->prime_shared() || next.destination->cpu_busy ||
+                                    next.destination->format != SurfaceFormat{Pixel420::nv12})
+                                    return std::nullopt;
+                                layout = next.destination->layout;
+                                if (next.destination->backing && !next.destination->backing->poisoned())
+                                    early_vpp_output = next.destination->backing;
+                                region = next.source_region.value_or(VicRect{
+                                    0, 0, job.destination->layout.width - 1, job.destination->layout.height - 1});
+                                // Only this worker removes jobs. Pushes preserve deque references.
+                                early_vpp_job = &next;
+                            }
+                            try {
+                                if (!early_vpp_output)
+                                    early_vpp_output = allocate(layout);
+                            } catch (const std::bad_alloc &) {
+                                return std::nullopt;
+                            } catch (const std::system_error &) {
+                                return std::nullopt;
+                            }
+                            return H264EarlyDetile{vic_, early_vpp_output, layout, nullptr, region, &early_vpp_error};
+                        };
+                    }
+#endif
+                    tiled = decode(*job.decode, select_detile);
                 } else if (job.encode &&
                            std::holds_alternative<JpegEncodeParameters>(job.encode->parameters)) {
                     auto &params = std::get<JpegEncodeParameters>(job.encode->parameters);
@@ -1690,6 +1732,8 @@ void Display::process()
                     packet = std::move(output.packet);
                     average_qp = output.average_qp;
                     tiled = std::move(reconstructed);
+                } else if (job.early_vpp_output) {
+                    output = std::move(job.early_vpp_output);
                 } else {
                     output = job.destination->backing;
                     const bool native_target = job.destination->native_layout.has_value();
@@ -1810,6 +1854,10 @@ void Display::process()
         }
         lock.lock();
         if (job.destination && result == VA_STATUS_SUCCESS) {
+            if (early_vpp_job && early_vpp_error)
+                early_vpp_job->early_vpp_status = VA_STATUS_ERROR_OPERATION_FAILED;
+            else if (early_vpp_job && early_vpp_output)
+                early_vpp_job->early_vpp_output = std::move(early_vpp_output);
             job.destination->tiled = std::move(tiled);
             job.destination->backing = std::move(output);
             if (published_native)

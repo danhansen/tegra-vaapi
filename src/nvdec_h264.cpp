@@ -274,13 +274,13 @@ void NvdecH264::validate_picture(const H264SliceStream &stream, const H264Pictur
 
 NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Picture &picture,
                                   const H264SetupObserver &observer, const H264MotionObserver &motion,
-                                  const H264EarlyDetile *early_detile)
+                                  const H264EarlyDetileSelector &select_detile)
 {
     validate_picture(stream, picture);
     if (picture.field)
         throw std::invalid_argument("H.264 field pictures must be submitted as a pair");
     std::lock_guard lock(mutex_);
-    return submit_picture(stream, picture, observer, motion, {}, H264Slots::slot_count, false, early_detile).first;
+    return submit_picture(stream, picture, observer, motion, {}, H264Slots::slot_count, false, select_detile).first;
 }
 
 NvdecH264Result NvdecH264::decode_fields(const H264SliceStream &first_stream, const H264Picture &first,
@@ -312,7 +312,7 @@ NvdecH264Result NvdecH264::decode_fields(const H264SliceStream &first_stream, co
 std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     const H264SliceStream &stream, const H264Picture &picture, const H264SetupObserver &observer,
     const H264MotionObserver &motion, std::shared_ptr<GemBuffer> paired_pixels, unsigned paired_slot,
-    bool first_reference, const H264EarlyDetile *early_detile)
+    bool first_reference, const H264EarlyDetileSelector &select_detile)
 {
     if (pending_ || failed_pair_)
         throw std::logic_error("NVDEC session requires reset");
@@ -464,15 +464,19 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     pending_ = std::move(job);
     NvdecStatus report{};
     std::exception_ptr consumer_error;
+    std::exception_ptr *detile_failure = nullptr;
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit NVDEC H.264 picture");
-        if (early_detile) {
+        if (select_detile) {
             try {
-                const VicInputDependency dependency(device_, syncpoint_, submit.syncpt.value,
-                                                    early_detile->pending_after_submit);
-                early_detile->vic.detile_420(pending_->pixels.buffer, layout_, early_detile->destination,
-                                           early_detile->layout, std::nullopt, &dependency);
+                if (const auto detile = select_detile()) {
+                    detile_failure = detile->failure;
+                    const VicInputDependency dependency(device_, syncpoint_, submit.syncpt.value,
+                                                        detile->pending_after_submit);
+                    detile->vic.detile_420(pending_->pixels.buffer, layout_, detile->destination,
+                                          detile->layout, detile->source_region, &dependency);
+                }
             } catch (...) {
                 // Always finish the producer's own wait and status readback.
                 consumer_error = std::current_exception();
@@ -501,8 +505,10 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
                                  " firmware_error=" + std::to_string(report.error) +
                                  " slice_error=" + std::to_string(report.slice_error) +
                                  " cycles=" + std::to_string(report.cycles));
-    if (consumer_error)
+    if (consumer_error && (!detile_failure || pending_->pixels.buffer->poisoned()))
         std::rethrow_exception(consumer_error);
+    if (detile_failure)
+        *detile_failure = consumer_error;
     auto done = std::move(pending_);
     slots_.commit(plan);
     if (picture.mvc) {

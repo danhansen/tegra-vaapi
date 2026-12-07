@@ -98,7 +98,10 @@ struct H264EarlyDetile {
     std::shared_ptr<GemBuffer> destination;
     Nv12Layout layout;
     bool *pending_after_submit = nullptr;
+    std::optional<VicRect> source_region;
+    std::exception_ptr *failure = nullptr;
 };
+using H264EarlyDetileSelector = std::function<std::optional<H264EarlyDetile>()>;
 
 class NvdecH264 {
 public:
@@ -112,7 +115,7 @@ public:
     NvdecH264Result decode(const H264SliceStream &stream, const H264Picture &picture,
                            const H264SetupObserver &observer = {},
                            const H264MotionObserver &motion = {},
-                           const H264EarlyDetile *early_detile = nullptr);
+                           const H264EarlyDetileSelector &select_detile = {});
 
     NvdecH264Result decode_fields(const H264SliceStream &first_stream, const H264Picture &first,
                                   const H264SliceStream &second_stream, const H264Picture &second,
@@ -124,7 +127,7 @@ private:
         const H264SliceStream &stream, const H264Picture &picture,
         const H264SetupObserver &observer, const H264MotionObserver &motion,
         std::shared_ptr<GemBuffer> paired_pixels = {}, unsigned paired_slot = H264Slots::slot_count,
-        bool first_reference = false, const H264EarlyDetile *early_detile = nullptr);
+        bool first_reference = false, const H264EarlyDetileSelector &select_detile = {});
 
     struct Job;
     struct Workspace;
