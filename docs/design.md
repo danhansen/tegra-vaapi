@@ -186,6 +186,19 @@ Represent coded output as a stable segment descriptor and separately owned immut
 
 Validate profile-level limits, frame cadence, format, packed-header negotiation, slice controls, and reference semantics at the VA boundary. Keep SPS and PPS fields consistent with the firmware picture setup. The AVC and HEVC paths support I/P pictures and reordered GOPs for the qualified profiles. The current VA encoder uses one slice per picture. The acceptance matrix records which profiles can use CQP, CBR, VBR and B pictures, together with coded-buffer lifetime, upload, reconstruction and software decode evidence.
 
+The HEVC encoder generates parameter sets for its own programmed
+syntax and emits them at the random-access picture. Packed sequence
+negotiation would require exact coded geometry and matching
+entropy and reconstruction tools. In particular, the CU QP delta
+enable and depth determine when CABAC reads delta symbols, and
+the deblocking flags affect reference samples. Differences in those
+settings require matching firmware behavior. Once the coded-picture
+semantics agree, slice-header translation can address representation
+differences such as POC width and how the same reference set is
+signalled. MP4 muxers that infer their configuration from the first
+packet can use the native output, including delayed fragmented MP4.
+[FFmpeg HEVC header construction](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/hw_base_encode_h265.c)
+
 ### HEVC reconstruction ownership
 
 The encoder owns physical mapping slots and returns an immutable reconstruction facade for each completed picture. The facade retains both GEMs and the native per-plane geometry. It offers synchronous VIC detiling without releasing either backing to its caller. A physical slot is reusable only after its weak reference to the published facade expires. If a client still retains the facade, allocate a new candidate pair and leave the previous pair untouched.

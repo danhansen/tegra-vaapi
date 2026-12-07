@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR ENCODING_FFMPEG NATIVE_FFMPEG NATIVE_FFPROBE DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+native=$(realpath -- "$3")
+ffprobe=$(realpath -- "$4")
+observer=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+frames=48
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$ffprobe" "$observer" "$0" "$tools/check-hevc-mp4-config.py" > "$out/manifest.sha256"
+uname -r > "$out/kernel-release.txt"
+
+for profile in main main10; do
+    format=nv12
+    expected_profile=Main
+    expected_format=yuv420p
+    rate=(-rc_mode CQP -qp 24 -bf 0)
+    if [[ $profile == main10 ]]; then
+        format=p010le
+        expected_profile="Main 10"
+        expected_format=yuv420p10le
+        rate=(-rc_mode VBR -b:v 500k -maxrate 750k -bufsize 1500k -bf 2 -b_depth 1)
+    fi
+    common=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -filter_threads 1
+        -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra
+        -f lavfi -i "testsrc2=size=352x256:rate=24,format=$format" -vf hwupload
+        -c:v hevc_vaapi -profile:v "$profile" -g 12 -refs 1 -async_depth 2
+        "${rate[@]}" -frames:v "$frames")
+    for mode in ts mp4 fragmented; do
+        stem="$out/$profile-$mode"
+        media="$stem.mp4"
+        case $mode in
+            ts)
+                media="$stem.ts"
+                output=(-muxdelay 0 -f mpegts "$media") ;;
+            mp4)
+                output=(-tag:v hvc1 -f mp4 "$media") ;;
+            fragmented)
+                output=(-tag:v hvc1 -movflags +frag_keyframe+delay_moov+default_base_moof -f mp4 pipe:1) ;;
+        esac
+        run=(timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" "${common[@]}" "${output[@]}")
+        printf '%q ' "${run[@]}" > "$stem.command"
+        cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+        test -n "$cursor"
+        status=0
+        if [[ $mode == fragmented ]]; then
+            "${run[@]}" > "$media" 2>"$stem.log" || status=$?
+        else
+            "${run[@]}" > "$stem.log" 2>&1 || status=$?
+        fi
+        journalctl -k -b --after-cursor="$cursor" --no-pager > "$stem.kernel"
+        if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+            exit 1
+        fi
+        if ((status)); then tail -n 30 "$stem.log"; exit "$status"; fi
+        test "$("$tools/count-engine-submits" 0x21 "$stem.drm" --exclude-fence-only)" -eq "$frames"
+        "$native" -nostdin -v error -xerror -err_detect explode -threads 1 -c:v hevc -i "$media" \
+            -fps_mode passthrough -threads:v 1 -f framemd5 "$stem.frames"
+        test "$("$ffprobe" -v error -select_streams v:0 -show_entries stream=profile,pix_fmt \
+            -of csv=p=0 "$media" | sed '/^$/d' | sort -u)" = "$expected_profile,$expected_format"
+        grep -Fxq '#dimensions 0: 352x256' "$stem.frames"
+        grep -Fxq '#tb 0: 1/24' "$stem.frames"
+        awk -F, '!/^#/ {if ($3 != n || $4 != 1) exit 1; ++n} END {if (n != expected) exit 1}' \
+            expected="$frames" "$stem.frames"
+        parameter_sets="$out/$profile.parameter-sets.hevc"
+        if [[ $mode == ts ]]; then
+            "$ffmpeg" -nostdin -v error -xerror -i "$media" -map 0:v:0 -frames:v 1 \
+                -c:v copy -bsf:v 'filter_units=pass_types=32|33|34' -f hevc "$parameter_sets"
+        else
+            grep -q 'No global header will be written' "$stem.log"
+            config_args=()
+            if [[ $mode == fragmented ]]; then config_args=(--fragmented); fi
+            python3 -I -B "$tools/check-hevc-mp4-config.py" "$media" "$parameter_sets" "${config_args[@]}"
+            "$ffprobe" -v error -select_streams v:0 -show_data_hash sha256 -show_streams \
+                -show_entries stream=codec_tag_string,profile,extradata_hash -of json "$media" > "$stem.config"
+            grep -q '"hvc1"' "$stem.config"
+            grep -q 'SHA256:' "$stem.config"
+            cmp <(sed '/^#/d' "$out/$profile-ts.frames") <(sed '/^#/d' "$stem.frames")
+            printf '%s %s: hvc1 extradata and %s exact frames and timestamps\n' "$profile" "$mode" "$frames"
+        fi
+    done
+done

@@ -5578,5 +5578,37 @@ segmentation fault after the Matroska muxer rejected the missing
 headers. The working test uses MPEG-TS, with parameter sets in
 the encoded stream. Stream-copy remuxes from the completed TS
 into Matroska and MP4 both contain HEVC extradata and preserve all
-48 decoded pictures and timestamps. Direct HEVC global-header
-output remains open.
+48 decoded pictures and timestamps. The following check qualifies
+direct MP4 through muxer-generated configuration. Encoder-provided
+global headers and direct Matroska remain open.
+
+### Direct HEVC MP4 and packed-header compatibility
+
+`hevc-global-header-audit-20261207/verified/` qualifies Main CQP
+and Main10 VBR with two B pictures using the combined driver at
+`bce2f91` and stock FFmpeg 9.0.2. Ordinary MP4 and fragmented MP4
+over a nonseekable output both decode all 48 frames per profile
+with the same presentation timestamps and frame hashes as their
+MPEG-TS controls. The gate verifies the profile, bit depth and
+48 NVENC jobs for each run. The actual `hvcC` box in each
+`hvc1` sample entry contains the TS encoder's VPS, SPS and PPS
+byte for byte. Fragmented output places the configuration before
+the first media fragment. An early parameter-set removal
+experiment wrote a file with missing configuration and failed
+native playback despite successful encode. Stock MP4 succeeds
+when its muxer receives the intact first packet.
+[FFmpeg MOV/MP4 first-packet handling](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavformat/movenc.c#L6546-L6564)
+
+The guarded capture records the headers FFmpeg would supply when
+packed sequence support is advertised. It exits before any
+firmware submission. The Main and Main10 captures are 776 and
+792 bits, respectively. Both client SPSes specify 12 POC bits
+and zero SPS short-term reference sets. The native Main10 SPS has
+eight POC bits and one SPS reference set. Both client PPSes omit
+CU QP delta syntax and deblocking control. The native PPS enables
+CU QP deltas at depth zero and explicitly disables deblocking.
+The review verified that these differences affect the CABAC
+payload or reconstruction. The packed capability remains open
+until the hardware mode and parameter sets agree.
+[FFmpeg VA packed sequence path](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vaapi_encode_h265.c#L132-L153)
+· [FFmpeg HEVC SPS/PPS defaults](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/hw_base_encode_h265.c)

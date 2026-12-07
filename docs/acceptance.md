@@ -1655,6 +1655,28 @@ descriptor. Track channel lifetimes by their open and close events
 because the VP9 encoder reopens its channel at each keyframe.
 Use a timestamped in-band header container for the HEVC lane.
 
+
+Run `tools/check-vaapi-hevc-mp4` for Main CQP and Main10 VBR
+with B pictures on the latter. Keep the encoder's in-band
+parameter sets for stock FFmpeg's MP4 muxer. Verify 48
+native-decoded frames and timestamps in each ordinary and
+nonseekable fragmented MP4 against its MPEG-TS control. Require
+an `hvc1` sample entry with an `hvcC` box whose VPS, SPS and PPS
+match the TS control. In the fragmented output, the box must
+arrive in the initial `moov` before media.
+
+For packed-header compatibility investigations, build
+`tools/va-hevc-packed-capture.c` as a shared library with the
+libva headers. Use a single-stream FFmpeg Main or Main10
+encode under `tools/block-tegra-submits.py` with the capture
+library in `LD_PRELOAD`. Set `TEGRA_DRM_BLOCK_SUBMIT=1` and
+`TEGRA_HEVC_PACKED_CAPTURE` to a new disk file. Also preload
+the DRM observer to verify zero submission attempts. The
+capture stops the client during packed data buffer creation.
+Require a nonzero exit with the expected capture diagnostic
+and a complete Annex B VPS/SPS/PPS record. Inspect those
+sets separately from the driver's emitted parameter sets.
+
 ## Kernel DMA-BUF retirement accounting
 
 On one boot, record the kernel inventory before launching the
