@@ -1323,6 +1323,11 @@ For each encode test use a software decoder to confirm independent playback, fra
   mirror and both rotated mirror directions byte for byte through stock
   FFmpeg. Require one VIC job for the transform on linear and tiled
   sources. Run `tests/va_vpp_xavier.c` for the exact cropped NV12 rotation.
+  Reject an unsupported first render and begin a new picture
+  without an intervening EndPicture. Reject a second render after
+  an accepted source and require EndPicture to return an error.
+  Confirm the trace contains only the expected successful VIC
+  jobs and the same context accepts another valid picture.
 - For a rotated Go-VOD request, pass `--transpose vaapi --drm-trace-only`
   and `--expect-width 480 --expect-height 854` on a 90-degree portrait
   fixture. Require explicit `transpose_vaapi` in the actual rendition

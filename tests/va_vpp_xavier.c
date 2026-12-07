@@ -127,8 +127,24 @@ static void check_p010(VADisplay va)
                       &parameters));
     VA(vaBeginPicture(va, ctx, output));
     CHECK(vaRenderPicture(va, ctx, &parameters, 1) == VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
+
+    // The rejected render ends the picture without waiting for EndPicture.
+    VA(vaBeginPicture(va, ctx, output));
+    CHECK(vaRenderPicture(va, ctx, NULL, 0) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    VA(vaDestroyBuffer(va, parameters));
+
+    // A later error discards the already accepted source as well.
+    params.surface = surface;
+    params.surface_region = &region;
+    VA(vaCreateBuffer(va, ctx, VAProcPipelineParameterBufferType, sizeof(params), 1, &params,
+                      &parameters));
+    VA(vaBeginPicture(va, ctx, output));
+    VA(vaRenderPicture(va, ctx, &parameters, 1));
+    CHECK(vaRenderPicture(va, ctx, &parameters, 1) == VA_STATUS_ERROR_INVALID_PARAMETER);
     CHECK(vaEndPicture(va, ctx) == VA_STATUS_ERROR_INVALID_PARAMETER);
     VA(vaDestroyBuffer(va, parameters));
+    queue(va, ctx, surface, output, &region, VA_ROTATION_NONE);
+    VA(vaSyncSurface(va, output));
     unsigned num_filters = 0;
     VAProcPipelineCaps caps;
     VA(vaQueryVideoProcFilters(va, ctx, NULL, &num_filters));

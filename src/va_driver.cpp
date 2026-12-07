@@ -1361,8 +1361,15 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     const auto picture = state.contexts.lookup(id);
     if (!picture)
         return VA_STATUS_ERROR_INVALID_CONTEXT;
-    if (!picture->active || count <= 0 || !ids)
+    if (!picture->active)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const auto reject = [&](VAStatus status) {
+        picture->field.reset();
+        picture->reset();
+        return status;
+    };
+    if (count <= 0 || !ids)
+        return reject(VA_STATUS_ERROR_INVALID_PARAMETER);
     if (picture->h264 || picture->hevc || picture->vp8 || picture->vp9 || picture->mpeg2 || picture->mpeg4 || picture->vc1 ||
         picture->jpeg || picture->h264_encode || picture->hevc_encode || picture->vp9_encode ||
         picture->jpeg_encode) {
@@ -1395,19 +1402,13 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
         try {
             for (int index = 0; index < count; ++index) {
                 const auto buffer = state.buffers.lookup(ids[index]);
-                if (!buffer || buffer->owner.lock() != picture || buffer->maps) {
-                    picture->field.reset();
-                    picture->reset();
-                    return VA_STATUS_ERROR_INVALID_BUFFER;
-                }
+                if (!buffer || buffer->owner.lock() != picture || buffer->maps)
+                    return reject(VA_STATUS_ERROR_INVALID_BUFFER);
                 auto result = append(*buffer);
                 if (result == VA_STATUS_SUCCESS && picture->decode && buffer->type == VAPictureParameterBufferType)
                     result = state.retain_decode_references(*picture);
-                if (result != VA_STATUS_SUCCESS) {
-                    picture->field.reset();
-                    picture->reset();
-                    return result;
-                }
+                if (result != VA_STATUS_SUCCESS)
+                    return reject(result);
             }
         } catch (...) {
             picture->field.reset();
@@ -1416,16 +1417,16 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
         }
         return VA_STATUS_SUCCESS;
     }
-    if (!picture->active || picture->source || count != 1 || !ids)
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    if (picture->source || count != 1)
+        return reject(VA_STATUS_ERROR_INVALID_PARAMETER);
     const auto buffer = state.buffers.lookup(ids[0]);
     if (!buffer || buffer->owner.lock() != picture || buffer->maps)
-        return VA_STATUS_ERROR_INVALID_BUFFER;
+        return reject(VA_STATUS_ERROR_INVALID_BUFFER);
     VAProcPipelineParameterBuffer params{};
     std::memcpy(&params, buffer->bytes.data(), sizeof(params));
     const auto source = state.surfaces.lookup(params.surface);
     if (!source)
-        return VA_STATUS_ERROR_INVALID_SURFACE;
+        return reject(VA_STATUS_ERROR_INVALID_SURFACE);
     const bool full_chroma = source->full_chroma();
     const auto target_format = picture->destination->format;
     const bool to_nv12 = target_format == SurfaceFormat{Pixel420::nv12} &&
@@ -1434,11 +1435,11 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     const bool to_p012 = target_format == SurfaceFormat{Pixel420::p012} &&
         source->format == SurfaceFormat{Pixel444::p412};
     if ((source->format != target_format || full_chroma) && !to_nv12 && !to_p012)
-        return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
+        return reject(VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT);
     const auto &target = picture->destination->layout;
     if (!valid_storage_size(source->layout.width, source->layout.height, source->format) ||
         !valid_size(target.width, target.height))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
+        return reject(VA_STATUS_ERROR_INVALID_PARAMETER);
     if (source == picture->destination || params.num_filters || params.blend_state ||
         params.num_forward_references || params.num_backward_references ||
         params.num_additional_outputs || params.rotation_state > VA_ROTATION_270 ||
@@ -1448,11 +1449,11 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
         params.input_surface_flag || params.output_surface_flag || params.pipeline_flags ||
         !valid_source_region(params.surface_region, source->layout) ||
         !full_region(params.output_region, picture->destination->layout))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
+        return reject(VA_STATUS_ERROR_INVALID_PARAMETER);
     std::optional<VicColor> color;
     const auto color_status = color_transform(params, source->format, picture->destination->format, color);
     if (color_status != VA_STATUS_SUCCESS)
-        return color_status;
+        return reject(color_status);
     // Consume only supported fields now. No pointers into client buffers
     // are held by the queued processing job.
     picture->source = source;

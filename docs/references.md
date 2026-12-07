@@ -4687,3 +4687,18 @@ small 12-picture Y412 import and export test matches packed
 bytes and preserves the exported DMA-BUF through VA surface
 teardown. The installed module passes all 30 capability checks
 and the 12-picture Main12 readback.
+
+### Discard rejected VPP pictures
+
+`vpp-rejection-20261207/` records the original module rejecting
+a new BeginPicture after the preceding render failed. The fixed
+module clears the active picture on a render error. It accepts
+another BeginPicture immediately, discards an earlier accepted
+source when a second render fails, and declines EndPicture for
+the discarded operation. A subsequent valid render on the same
+context completes normally.
+
+The Xavier trace contains six VIC jobs for the six successful
+operations and no new kernel messages. The exact NV12 and P010
+transfers, crop, rotation and queued dependency checks pass.
+All 22 host tests and all 30 installed capability checks pass.
