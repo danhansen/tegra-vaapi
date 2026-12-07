@@ -173,6 +173,11 @@ The host `tegra-transport` test uses a fake DMA-BUF sync ioctl
 to check successful completion and a failed CPU handoff. Require
 the failure to be reported once, poison the backing, and reject
 its channel range. Check the destructor path on a separate buffer.
+Verify that an alias from another DRM file shares the reservation
+and the failure state. After both wrappers release their GEM
+handles, re-import of the still-open DMA-BUF must fail before the
+kernel PRIME import. Verify that the installed module remains
+loaded across libva driver teardown.
 
 The host `tegra-nvdec-faults` test checks a successful reference
 followed by an untouched picture status for AVC, HEVC and VP9.

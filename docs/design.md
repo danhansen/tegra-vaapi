@@ -42,6 +42,15 @@ description. After the last backing reference expires, a concurrent
 import waits for that registry entry to retire and its GEM handle
 to close before importing again.
 
+The per-process DMA-BUF registry also shares the access state
+across separate DRM files by buffer identity. When the last
+wrapper of an unusable DMA-BUF leaves, retain its identity and
+failure state without holding a file descriptor or GEM allocation.
+The driver image stays resident across libva reloads to preserve
+these records. The registry retains up to 256 retired failures.
+At capacity it rejects new external identities while existing
+healthy registrations can still be used.
+
 On Xavier, try the R36 NvMap IOVMM heap first when the process can
 open `/dev/nvmap`. Physically scattered pages receive contiguous engine
 addresses through the IOMMU. Use zeroed write-combined buffers with the

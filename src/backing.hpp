@@ -58,6 +58,7 @@ public:
     }
 
     Reservation reserve() const { return Reservation(state_); }
+    bool shares_state(const BackingAccess &other) const { return state_ == other.state_; }
 
 private:
     std::shared_ptr<State> state_ = std::make_shared<State>();

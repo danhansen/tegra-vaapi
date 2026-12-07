@@ -4702,3 +4702,30 @@ The Xavier trace contains six VIC jobs for the six successful
 operations and no new kernel messages. The exact NV12 and P010
 transfers, crop, rotation and queued dependency checks pass.
 All 22 host tests and all 30 installed capability checks pass.
+
+### DMA-BUF failure state across re-import
+
+`prime-failure-state-20261207/` records a host-only test in which
+two DRM files import the same buffer. An alias respects the
+first wrapper's active CPU reservation and sees the same failure
+after a mocked cache handoff error. Both wrapper GEM handles
+close. Re-import using the still-open DMA-BUF fails before
+either DRM file makes another PRIME import request. A distinct
+DMA-BUF still imports successfully. All 22 host tests pass.
+
+The registry relies on DMA-BUF identity. The target Linux kernel
+assigns a unique inode number when it exports a DMA-BUF. Retired
+failure records hold no DMA-BUF FD or GEM allocation. Capacity is
+256 retired failures, after which new identities fail closed.
+The ELF NODELETE flag keeps the registry through a driver reload.
+The Xavier loader check retains the image across dlclose.
+[Linux DMA-BUF identity implementation](https://raw.githubusercontent.com/torvalds/linux/master/drivers/dma-buf/dma-buf.c)
+[GNU linker NODELETE option](https://sourceware.org/binutils/docs/ld/Options.html)
+
+Normal NV12, P010 and P012 imports on duplicate and independent
+DRM descriptions still pass the two-display test. Stock FFmpeg
+exports match all twelve AVC and all twelve HEVC reference
+frames. All 30 installed capability checks and the Main12 P012
+readback pass. This addresses the final item from the ownership
+review. Board-level retirement after an unresolved job remains
+a separate acceptance requirement.

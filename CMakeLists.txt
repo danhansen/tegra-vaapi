@@ -203,7 +203,9 @@ if(LIBVA_INCLUDE_DIR)
   target_include_directories(tegra_direct_drv_video SYSTEM PRIVATE "${LIBVA_INCLUDE_DIR}")
   target_link_libraries(tegra_direct_drv_video PRIVATE tegra_transport Threads::Threads)
   set(va_driver_exports "${CMAKE_CURRENT_SOURCE_DIR}/src/va_driver.map")
-  target_link_options(tegra_direct_drv_video PRIVATE "LINKER:--version-script,${va_driver_exports}")
+  # Preserve the DMA-BUF failure registry across libva's driver unload and reopen.
+  target_link_options(tegra_direct_drv_video PRIVATE "LINKER:--version-script,${va_driver_exports}"
+    "LINKER:-z,nodelete")
   set_property(TARGET tegra_direct_drv_video APPEND PROPERTY LINK_DEPENDS "${va_driver_exports}")
   target_compile_options(tegra_direct_drv_video PRIVATE -Wall -Wextra -Wpedantic)
   if(BUILD_TESTING)

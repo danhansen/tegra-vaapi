@@ -123,6 +123,61 @@ auto prime_identity(int fd)
     return std::pair{static_cast<std::uint64_t>(info.st_dev), static_cast<std::uint64_t>(info.st_ino)};
 }
 
+using DmaBufIdentity = std::pair<std::uint64_t, std::uint64_t>;
+
+class DmaBufAccessRegistry {
+public:
+    BackingAccess acquire(const DmaBufIdentity &identity, const BackingAccess *preferred = nullptr)
+    {
+        std::lock_guard lock(mutex_);
+        const auto entry = entries_.find(identity);
+        if (entry != entries_.end()) {
+            if (entry->second.access.poisoned())
+                throw std::system_error(std::make_error_code(std::errc::state_not_recoverable),
+                                        "use unresolved Tegra DMA-buf");
+            if (preferred && !preferred->shares_state(entry->second.access))
+                throw std::logic_error("Tegra DMA-buf already has a different access state");
+            ++entry->second.owners;
+            return entry->second.access;
+        }
+        if (retired_failures_ == max_retired_failures)
+            throw std::system_error(std::make_error_code(std::errc::state_not_recoverable),
+                                    "Tegra DMA-buf failure registry is full");
+        auto access = preferred ? *preferred : BackingAccess{};
+        entries_.emplace(identity, Entry{access, 1});
+        return access;
+    }
+
+    void release(const DmaBufIdentity &identity)
+    {
+        std::lock_guard lock(mutex_);
+        const auto entry = entries_.find(identity);
+        if (--entry->second.owners)
+            return;
+        // Retain identity and access state, not the DMA-buf allocation.
+        if (entry->second.access.poisoned() && retired_failures_ < max_retired_failures)
+            ++retired_failures_;
+        else
+            entries_.erase(entry);
+    }
+
+private:
+    struct Entry {
+        BackingAccess access;
+        std::size_t owners;
+    };
+    static constexpr unsigned max_retired_failures = 256;
+    std::mutex mutex_;
+    std::map<DmaBufIdentity, Entry> entries_;
+    unsigned retired_failures_ = 0;
+};
+
+DmaBufAccessRegistry &dma_buf_access()
+{
+    static DmaBufAccessRegistry registry;
+    return registry;
+}
+
 int sync_cpu(int fd, std::uint64_t phase) noexcept
 {
     dma_buf_sync sync{phase | DMA_BUF_SYNC_RW};
@@ -270,12 +325,20 @@ std::shared_ptr<GemBuffer> GemBuffer::import_dma_buf(std::shared_ptr<const DrmDe
         const auto entry = device->prime_buffers_.find(identity);
         if (entry == device->prime_buffers_.end())
             break;
-        if (auto existing = entry->second.lock())
+        if (auto existing = entry->second.lock()) {
+            // Drop the registry lock before testing the referenced backing.
+            lock.unlock();
+            if (existing->poisoned())
+                throw std::system_error(std::make_error_code(std::errc::state_not_recoverable),
+                                        "use unresolved Tegra DMA-buf");
             return existing;
+        }
         // The last owner has started retiring. Keep imports serialized
         // with its GEM close, even after the weak reference expires.
         device->prime_retired_.wait(lock);
     }
+    imported->access_ = dma_buf_access().acquire(identity);
+    imported->prime_identity_ = identity;
     const auto entry = device->prime_buffers_.emplace(identity, imported).first;
     const auto &ioctl = device->ioctl();
     drm_prime_handle prime{};
@@ -296,7 +359,6 @@ std::shared_ptr<GemBuffer> GemBuffer::import_dma_buf(std::shared_ptr<const DrmDe
     imported->mapping_ = mapping;
     imported->handle_ = prime.handle;
     imported->dma_buf_ = std::exchange(owned.value, -1);
-    imported->prime_identity_ = identity;
     return imported;
 }
 
@@ -322,7 +384,15 @@ int GemBuffer::export_dma_buf()
     const auto [entry, inserted] = device_->prime_buffers_.try_emplace(identity, self);
     if (!inserted && (entry->second.owner_before(self) || self.owner_before(entry->second)))
         throw std::logic_error("Tegra GEM DMA-buf already has an alias owner");
-    prime_identity_ = identity;
+    if (inserted) {
+        try {
+            dma_buf_access().acquire(identity, &access_);
+        } catch (...) {
+            device_->prime_buffers_.erase(entry);
+            throw;
+        }
+        prime_identity_ = identity;
+    }
     if (dma_buf_ < 0)
         dma_buf_ = std::exchange(exported.value, -1);
     return std::exchange(caller.value, -1);
@@ -344,6 +414,8 @@ GemBuffer::~GemBuffer()
             close_handle(device_->ioctl(), handle_);
         }
     }
+    if (prime_identity_)
+        dma_buf_access().release(*prime_identity_);
     if (dma_buf_ >= 0)
         close(dma_buf_);
 }

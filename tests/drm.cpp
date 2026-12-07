@@ -44,13 +44,14 @@ void check_cpu_handoff()
 {
     const int fd = memfd_create("tegra-cpu-handoff", MFD_CLOEXEC);
     CHECK(fd >= 0 && ftruncate(fd, 4096) == 0);
-    unsigned closes = 0;
+    unsigned imports = 0, closes = 0;
     const tegra::Ioctl fake = [&](unsigned long request, void *arg) {
         switch (request) {
         case DRM_IOCTL_VERSION:
             std::memcpy(static_cast<drm_version *>(arg)->name, "tegra", 5);
             return 0;
         case DRM_IOCTL_PRIME_FD_TO_HANDLE:
+            ++imports;
             static_cast<drm_prime_handle *>(arg)->handle = 9;
             return 0;
         case DRM_IOCTL_GEM_CLOSE:
@@ -69,12 +70,24 @@ void check_cpu_handoff()
         }
         std::abort();
     };
+    const int peer_fd = memfd_create("tegra-peer-drm-file", MFD_CLOEXEC);
+    CHECK(peer_fd >= 0);
     const auto device = std::make_shared<tegra::DrmDevice>(fd, fake);
+    const auto peer = std::make_shared<tegra::DrmDevice>(peer_fd, fake);
+    close(peer_fd);
     const auto channel = std::make_shared<tegra::EngineChannel>(device, 0x5d);
     {
         const auto buffer = tegra::GemBuffer::import_dma_buf(device, fd);
+        const auto alias = tegra::GemBuffer::import_dma_buf(peer, fd);
+        CHECK(buffer != alias && imports == 2);
         const tegra::ChannelMapping mapping(channel, buffer, DRM_TEGRA_CHANNEL_MAP_READ);
         auto write = buffer->map_cpu();
+        try {
+            alias->map_cpu();
+            std::abort();
+        } catch (const std::system_error &error) {
+            CHECK(error.code() == std::errc::device_or_resource_busy);
+        }
         write.data()[0] = std::byte{1};
         write.finish();
         write.finish();
@@ -89,7 +102,7 @@ void check_cpu_handoff()
         } catch (const std::system_error &error) {
             CHECK(error.code().value() == EIO);
         }
-        CHECK(buffer->poisoned() && sync_starts == 2 && sync_ends == 2);
+        CHECK(buffer->poisoned() && alias->poisoned() && sync_starts == 2 && sync_ends == 2);
         try {
             mapping.range(0, 4096);
             std::abort();
@@ -97,7 +110,16 @@ void check_cpu_handoff()
             CHECK(error.code() == std::errc::state_not_recoverable);
         }
     }
-    CHECK(closes == 1);
+    CHECK(closes == 2);
+    for (const auto &render : {device, peer}) {
+        try {
+            tegra::GemBuffer::import_dma_buf(render, fd);
+            std::abort();
+        } catch (const std::system_error &error) {
+            CHECK(error.code() == std::errc::state_not_recoverable);
+        }
+    }
+    CHECK(imports == 2 && closes == 2);
     const int fallback_fd = memfd_create("tegra-cpu-handoff-raii", MFD_CLOEXEC);
     CHECK(fallback_fd >= 0 && ftruncate(fallback_fd, 4096) == 0);
     {
@@ -108,7 +130,7 @@ void check_cpu_handoff()
         }
         CHECK(buffer->poisoned() && sync_starts == 3 && sync_ends == 3);
     }
-    CHECK(closes == 2);
+    CHECK(imports == 3 && closes == 3);
     close(fallback_fd);
     close(fd);
 }

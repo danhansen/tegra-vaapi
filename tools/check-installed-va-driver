@@ -39,6 +39,7 @@ if grep -Eq '\((RPATH|RUNPATH)\)|Shared library: \[libvpx' "$out/dynamic.txt"; t
     printf 'Unexpected runtime search path or shared libvpx dependency\n' >&2
     exit 1
 fi
+grep -Eq '\(FLAGS_1\).*NODELETE' "$out/dynamic.txt"
 
 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
     env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/bounds.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
