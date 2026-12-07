@@ -871,6 +871,15 @@ The first stream selects at most one SPS entry per picture
 from an eight-entry table. The second stream carries up to 15
 slice-defined long-term entries. Run the same gate in its
 default mode to verify the short-term RPLM cases.
+
+Use `tools/make-hevc-sps-long-term-fixture.py` with the RPS_E
+Annex B input and its FFmpeg `trace_headers` log to move
+the inline references into the SPS. Require the rewritten and
+original prefixes to match all 30 software frames and timestamps
+with decoded-picture checksum verification enabled. The VA gate
+must match the rewritten software reference on pictures selecting
+multiple SPS entries. This requires reconciling the inferred
+SPS entries with the resolved VA reference lists.
 [FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
 
 ## HEVC deblocking and PCM

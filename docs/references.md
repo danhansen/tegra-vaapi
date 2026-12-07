@@ -5382,3 +5382,43 @@ No media faults appear in the kernel windows. Large DRM traces
 were compressed with byte verification. Matching raw outputs
 were hard-linked to the earlier references and retain their
 original evidence paths.
+
+### HEVC conformance on the hardened release
+
+`hevc-conformance-hardened-20261207/` reruns eight existing
+HEVC gates on the clean default module at `9bc1602`. All
+1,955 pictures match native software in output order. The
+runs verify hardware jobs and report no media faults.
+
+| Group | Exact frames |
+|---|---:|
+| Weighted P/B prediction and full-chroma weights | 144 |
+| Reference-list changes, one and two slices | 96 |
+| Short-term RPLM sets | 600 |
+| Long-term SPS and inline reference controls | 800 |
+| Deblocking and PCM | 146 |
+| Scaling lists | 149 |
+| Range Extensions | 20 |
+
+### Multiple SPS-selected HEVC long-term references
+
+`hevc-multi-sps-lt-20261207/` holds a new fixture based on the
+first 30 coded pictures of FATE's RPS_E. The generator moves
+the pre-existing inline POC and use-flag pairs into a 31-entry
+SPS table and rewrites the corresponding selectors. It keeps
+the reference order and the coded slice payload. FFmpeg's
+checksum-verified software decode matches all 30 pictures and
+timestamps across the original and rewritten prefixes.
+Fifteen pictures select multiple SPS entries, with up to 15
+selected entries in one picture.
+[H.265 long-term reference syntax](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.265-202601-I%21%21PDF-E&lang=s&type=items#page=114)
+
+The hardened driver decodes the 30-picture inline prefix
+exactly. It submits eight hardware pictures on the equivalent
+SPS variant, then rejects the first multi-entry picture as
+invalid parameter before submitting that picture. The live
+kernel window contains no media faults. The VA picture metadata
+supplies the resolved DPB and the SPS table count, while the
+effective per-slice lists provide constraints on ordering.
+The multi-entry VA result is open. The saved fixture supplies
+the exact independent comparison needed for qualification.
