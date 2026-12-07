@@ -33,14 +33,15 @@ def read_jobs(path, *, submission_order=False):
     channels = {}
     jobs = {}
     for line in path.read_text().splitlines():
-        _, _, job_id, fd, event, *tokens = line.split()
+        timestamp, _, job_id, fd, event, *tokens = line.split()
         values = dict(token.split("=", 1) for token in tokens if "=" in token)
         if event == "ioctl.end" and "class" in values:
             channels[fd, values["ctx"]] = int(values["class"], 0)
         elif event == "ioctl.end" and "backing_bytes" in values:
             bindings[fd, values["ctx"], values["mapping"]] = int(values["backing_bytes"])
         elif event == "submit.begin":
-            jobs[job_id] = {"context": values["ctx"], "maps": {}, "payload": {}}
+            jobs[job_id] = {"context": values["ctx"], "fd": fd, "started": float(timestamp),
+                            "maps": {}, "payload": {}}
         elif event == "gather":
             words = [int(token, 16) for token in tokens]
             job = jobs[job_id]

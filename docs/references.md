@@ -5230,3 +5230,39 @@ The shared DRM file uses 205–206, confirming that both VA displays
 can share one GEM handle when their lifetimes overlap. The six
 original sequential controls also pass with exact pixels. The
 observed kernel windows contain no new media faults.
+
+### VP9 CBR and VBR on one VA display
+
+`vp9-shared-display-20261207/` qualifies two VP9 rate-controlled
+streams in one stock FFmpeg process using the clean combined
+module. FFmpeg uploads the input once to one VA device and
+splits the hardware frames between two encoder contexts. The
+trace associates each output with its own context by matching
+the emitted Q indices to its fenced firmware setup. The two
+contexts share a DRM descriptor and their submission timelines
+interleave.
+
+Both 320×240 streams deliver 480 decoded frames and match
+separate-process outputs byte for byte. Both 3840×2160 streams
+deliver 240 decoded frames. Their NVENC submission timelines
+overlap for 26.809 seconds. The 4K CBR output averages
+12,610,121 bit/s against 12,000,000, and VBR averages
+5,298,632 bit/s against 6,000,000. Each IVF and decoded frame
+digest matches the corresponding isolated reference. Every
+selected NVENC job passes the observer completion check, and
+the kernel reports no media faults.
+
+On this 4K fixture, the highest one-second packet rates are
+14.205 Mbit/s for CBR and 6.079 Mbit/s for VBR. The 12 Mbit/s
+CBR setting is a target with buffering rather than an
+instantaneous ceiling. The evidence characterizes this clip
+and configuration. Short-window enforcement and rate changes
+within a live context still have separate acceptance scope.
+
+The first 4K encode also matched the archived IVF hashes, but
+the Xavier ran out of disk space while producing the header
+trace. The full rerun passed after verified duplicates were
+reclaimed. The durable 4K IVF copies remain in the prior
+verified `vp9-4k-hardened/` bunnybox archive. The shared
+run retains the decoded digests, VBR and CBR header records,
+and byte-verified compressed hardware traces.

@@ -1587,7 +1587,13 @@ Q indices, and average bitrate within 15% of the target.
 Audit the build without libvpx separately to verify that it
 offers CQP. Pass the 3840×2160 NV12 fixture as the final
 argument for 240 pictures at 30 fps. Test 12 Mbit/s CBR and
-6 Mbit/s VBR with a 12 Mbit/s peak.
+6 Mbit/s VBR with a 12 Mbit/s peak. Repeat with
+`--shared-display` before the positional arguments. Require
+two interleaved NVENC context timelines on one DRM descriptor,
+independent Q index and filter settings for each stream, and
+byte-identical packets and decoded digests against the isolated
+encodes. Record short-window bitrate observations separately
+from the average bitrate gate.
 
 ## Kernel DMA-BUF retirement accounting
 

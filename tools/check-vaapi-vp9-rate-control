@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shared=0
+if [[ ${1-} == --shared-display ]]; then
+    shared=1
+    shift
+fi
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER VP9_SDK_REFERENCE_DIR NEW_DISK_OUTPUT_DIR [4K_INPUT_NV12]\n' "$0" >&2
+    printf 'usage: %s [--shared-display] DRIVER_DIR FFMPEG DRM_OBSERVER VP9_SDK_REFERENCE_DIR NEW_DISK_OUTPUT_DIR [4K_INPUT_NV12]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -30,46 +35,82 @@ fi
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
 sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$input" > "$out/manifest.sha256"
+common=("$ffmpeg" -nostdin -hide_banner -xerror -loglevel verbose
+    -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra
+    -stream_loop "$loops" -f rawvideo -pixel_format nv12 -video_size "$size" -framerate "$fps" -i "$input")
+encode_case() {
+    local mode=$1 target=$2
+    encoding=(-an -c:v vp9_vaapi -rc_mode "$mode" -g 8 -bf 0 -refs 1 -async_depth 1
+        -b:v "$target" -maxrate:v "$peak" -bufsize:v "$((2 * peak))" -rc_init_occupancy "$peak")
+}
+
+run_encode() {
+    local run=$1 cursor rc=0 timeout_seconds=60
+    shift
+    if ((shared)); then timeout_seconds=90; fi
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 "$timeout_seconds" env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/encode.drm" \
+        TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 "$@" > "$run/encode.log" 2>&1 || rc=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$run/kernel.log"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then exit 1; fi
+    if ((rc)); then tail -35 "$run/encode.log" >&2; exit "$rc"; fi
+}
+
 for mode in CBR VBR; do
     run="$out/${mode,,}"
     target=$peak
     if [[ $mode == VBR ]]; then target=$average; fi
     mkdir -m 700 -- "$run"
-    encode=("$ffmpeg" -nostdin -hide_banner -xerror -loglevel verbose
-        -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra
-        -stream_loop "$loops" -f rawvideo -pixel_format nv12 -video_size "$size" -framerate "$fps" -i "$input"
-        -an -vf hwupload -c:v vp9_vaapi -rc_mode "$mode" -g 8 -bf 0 -refs 1 -async_depth 1
-        -b:v "$target" -maxrate:v "$peak" -bufsize:v "$((2 * peak))" -rc_init_occupancy "$peak")
+    encode_case "$mode" "$target"
     if timeout -k 1 15 python3 -I -B "$tools/block-tegra-submits.py" env LD_PRELOAD="$observer" \
-        TEGRA_DRM_TRACE="$run/guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
-        "${encode[@]}" -frames:v 1 -f null - > "$run/guard.log" 2>&1; then exit 1; fi
+        TEGRA_DRM_BLOCK_SUBMIT=1 TEGRA_DRM_TRACE="$run/guard.drm" \
+        "${common[@]}" -vf hwupload "${encoding[@]}" -frames:v 1 -f null - > "$run/guard.log" 2>&1; then exit 1; fi
     grep -q 'submit.return .*blocked=1' "$run/guard.drm" || { tail -35 "$run/guard.log" >&2; exit 1; }
     test "$("$tools/count-engine-submits" 0x21 "$run/guard.drm")" -eq 0
-    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
-    test -n "$cursor"
-    rc=0
-    timeout -k 2 60 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/encode.drm" \
-        TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1 "${encode[@]}" -frames:v "$frames" \
-        -f ivf "$run/output.ivf" > "$run/encode.log" 2>&1 || rc=$?
-    journalctl -k -b --after-cursor="$cursor" --no-pager > "$run/kernel.log"
-    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then exit 1; fi
-    if (( rc )); then tail -35 "$run/encode.log" >&2; exit "$rc"; fi
+    if (( ! shared )); then
+        run_encode "$run" "${common[@]}" -vf hwupload "${encoding[@]}" -frames:v "$frames" -f ivf "$run/output.ivf"
+    fi
+done
+
+if ((shared)); then
+    command=("${common[@]}" -filter_complex '[0:v]hwupload,split=2[cbr][vbr]')
+    for mode in CBR VBR; do
+        run="$out/${mode,,}"
+        target=$peak
+        if [[ $mode == VBR ]]; then target=$average; fi
+        encode_case "$mode" "$target"
+        command+=(-map "[${mode,,}]" "${encoding[@]}" -frames:v "$frames" -f ivf "$run/output.ivf")
+    done
+    printf '%q ' "${command[@]}" > "$out/ffmpeg.command"
+    printf '\n' >> "$out/ffmpeg.command"
+    run_encode "$out" "${command[@]}"
+fi
+
+for mode in CBR VBR; do
+    run="$out/${mode,,}"
+    trace="$run/encode.drm"
+    if ((shared)); then trace="$out/encode.drm"; fi
+    target=$peak
+    if [[ $mode == VBR ]]; then target=$average; fi
     "$ffmpeg" -nostdin -v error -xerror -threads 1 -c:v vp9 -i "$run/output.ivf" \
         -an -fps_mode passthrough -f framemd5 "$run/software.md5"
     test "$(grep -c '^[0-9]' "$run/software.md5")" -eq "$frames"
     grep -Fxq "#dimensions 0: $size" "$run/software.md5"
     "$ffmpeg" -nostdin -hide_banner -v info -xerror -i "$run/output.ivf" -c:v copy -bsf:v trace_headers \
         -f null - > "$run/headers.log" 2>&1
-    python3 -I -B - "$tools" "$run" "$reference/${mode,,}/vendor.drm" "$target" "$frames" <<'PY'
+    python3 -I -B - "$tools" "$run" "$reference/${mode,,}/vendor.drm" "$target" "$frames" "$trace" "$shared" <<'PY'
+from collections import defaultdict
 from pathlib import Path
 import re
 import runpy
 import sys
 
 tools, run, vendor = map(Path, sys.argv[1:4])
-target, frames = map(int, sys.argv[4:])
+target, frames = map(int, sys.argv[4:6])
+trace, shared = Path(sys.argv[6]), sys.argv[7] == "1"
 capture = runpy.run_path(str(tools / 'check-nvenc-vp9-capture.py'))
-jobs = capture['read_jobs'](run / 'encode.drm', submission_order=True)
+jobs = capture['read_jobs'](trace, submission_order=True)
 reference = capture['read_jobs'](vendor)
 _, _, rate, scale, pictures = capture['read_ivf'](run / 'output.ivf')
 headers = (run / 'headers.log').read_text()
@@ -78,12 +119,34 @@ def field(name):
 
 quantizers = field('base_q_idx')
 
+def q_index(job):
+    return job['payload']['config.before', 0x710][0x2e8]
+
+if shared:
+    contexts = defaultdict(list)
+    for job in jobs.values():
+        contexts[job['fd'], job['context']].append(job)
+    groups = list(contexts.values())
+    if (len(groups) != 2 or len({fd for fd, _ in contexts}) != 1
+            or any(len(group) != frames for group in groups)):
+        raise SystemExit("expected two complete NVENC contexts on the shared display")
+    begin = max(group[0]['started'] for group in groups)
+    end = min(group[-1]['started'] for group in groups)
+    if end <= begin or any(sum(begin <= job['started'] <= end for job in group) < 2 for group in groups):
+        raise SystemExit("the two encoder submission timelines did not overlap")
+    matching = [group for group in groups if [q_index(job) for job in group] == quantizers]
+    if len(matching) != 1:
+        raise SystemExit("cannot match output quantizers to exactly one NVENC context")
+    jobs = dict(enumerate(matching[0]))
+    group = matching[0]
+    print(f"{run.name}: NVENC {group[0]['fd']} context {group[0]['context']}, {end-begin:.3f}s overlap")
+
 if set(reference) != set(range(32)) or len(pictures) != frames or set(jobs) != set(range(frames)):
     raise SystemExit("unexpected vendor or driver packet count")
 modes = {job['methods'][0x700] for job in reference.values()}
 if len(modes) != 1 or any(job['methods'][0x700] not in modes for job in jobs.values()):
     raise SystemExit("driver does not use NVIDIA's per-picture quantizer submission mode")
-if quantizers != [jobs[i]['payload']['config.before', 0x710][0x2e8] for i in range(frames)] or len(set(quantizers)) < 2:
+if quantizers != [q_index(jobs[i]) for i in range(frames)] or len(set(quantizers)) < 2:
     raise SystemExit("VP9 rate control did not apply the same varying Q indexes to firmware and stream")
 setup = [jobs[i]['payload']['config.before', 0x710] for i in range(frames)]
 if field('loop_filter_level') != [data[0x2d8] for data in setup] or (
@@ -94,6 +157,8 @@ if [bool(data[0] & 4) for _, data in pictures] != ([False] + [True] * 7) * (fram
 actual = sum(len(packet) for _, packet in pictures) * 8 * rate / (len(pictures) * scale)
 if abs(actual - target) > target * 0.15:
     raise SystemExit(f"{run.name}: {actual:.0f} bit/s outside 15% of target {target}")
+if not all(job.get('completed') for job in jobs.values()):
+    raise SystemExit("missing completed NVENC diagnostic fence")
 print(f"{run.name}: {frames} decoded pictures, {actual:.0f} bit/s against {target}, Q {min(quantizers)}–{max(quantizers)}")
 PY
 done
