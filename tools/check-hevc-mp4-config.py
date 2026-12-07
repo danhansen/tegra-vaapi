@@ -9,7 +9,7 @@ import struct
 import subprocess
 
 
-def boxes(data):
+def box_extents(data):
     offset = 0
     while offset < len(data):
         size, kind = struct.unpack_from(">I4s", data, offset)
@@ -21,8 +21,13 @@ def boxes(data):
             size = len(data) - offset
         if not header_size <= size <= len(data) - offset:
             raise ValueError(f"invalid {kind!r} box size")
-        yield kind, data[offset + header_size:offset + size]
+        yield kind, offset + header_size, offset + size
         offset += size
+
+
+def boxes(data):
+    for kind, start, end in box_extents(data):
+        yield kind, data[start:end]
 
 
 def child(data, kind):
@@ -123,9 +128,12 @@ def main():
     parser.add_argument("container", type=Path)
     parser.add_argument("reference", type=Path, nargs="?")
     parser.add_argument("--fragmented", action="store_true")
+    parser.add_argument("--first-fragment-output", type=Path)
     parser.add_argument("--matroska-ffprobe", type=Path)
     parser.add_argument("--frames", type=int)
     args = parser.parse_args()
+    if args.first_fragment_output and not args.fragmented:
+        parser.error("first-fragment output requires --fragmented")
     if args.matroska_ffprobe:
         if args.fragmented or not args.frames or args.frames < 1:
             parser.error("Matroska verification requires --frames and excludes --fragmented")
@@ -133,7 +141,8 @@ def main():
     else:
         if not args.reference or args.frames:
             parser.error("MP4 verification requires an Annex B reference")
-        actual = parameter_sets(configuration(args.container.read_bytes(), args.fragmented), require_complete=True)
+        mp4 = args.container.read_bytes()
+        actual = parameter_sets(configuration(mp4, args.fragmented), require_complete=True)
     if args.reference:
         prefix, *expected = re.split(rb"\x00\x00(?:\x00)?\x01", args.reference.read_bytes())
         if prefix or sorted((nal[0] >> 1) & 63 for nal in expected if len(nal) >= 2) != [32, 33, 34]:
@@ -141,6 +150,10 @@ def main():
         if sorted(actual) != sorted(expected):
             raise ValueError("configuration parameter sets differ from the reference")
         print("HEVC configuration contains the reference VPS, SPS and PPS")
+    if args.first_fragment_output:
+        # The configuration check already requires the first moov and moof before this mdat.
+        end = next(end for kind, _, end in box_extents(mp4) if kind == b"mdat")
+        args.first_fragment_output.write_bytes(mp4[:end])
 
 
 if __name__ == "__main__":

@@ -7054,3 +7054,22 @@ tracing. The guardian releases explicitly afterward, and
 both VIC fills and the decoded JPEG match their references.
 The separate traced runs preserve the same ordering. The
 kernel journal contains no media-engine faults.
+
+### First-fragment HEVC playback in stock Jellyfin
+
+`hevc-stock-container-20261207/` checks the staged default
+driver from the 3a2b0e4 Runtime archive with the published
+ARM64 image and its unmodified Jellyfin FFmpeg. Main CQP
+I/P and Main10 VBR with B pictures each encode 48 frames
+to MPEG-TS, ordinary MP4 and fragmented MP4 over a pipe.
+All six outputs use 48 NVENC submissions each. The native
+decoder records matching visible frames and timestamps at
+24 fps across the three muxers for each profile. Both MP4
+outputs per profile have an `hvc1` sample entry with the
+MPEG-TS VPS, SPS and PPS in `hvcC`.
+
+For both profiles, the initialization and first media
+fragment alone decode 12 pictures matching the corresponding
+prefix of the full file. The existing Fedora 9.0.2 acceptance
+command also passes the new independent-fragment check.
+No media-engine faults appear in the kernel windows.

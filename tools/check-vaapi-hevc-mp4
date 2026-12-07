@@ -77,13 +77,23 @@ for profile in main main10; do
         else
             grep -q 'No global header will be written' "$stem.log"
             config_args=()
-            if [[ $mode == fragmented ]]; then config_args=(--fragmented); fi
+            if [[ $mode == fragmented ]]; then
+                config_args=(--fragmented --first-fragment-output "$stem.first.mp4")
+            fi
             python3 -I -B "$tools/check-hevc-mp4-config.py" "$media" "$parameter_sets" "${config_args[@]}"
             "$ffprobe" -v error -select_streams v:0 -show_data_hash sha256 -show_streams \
                 -show_entries stream=codec_tag_string,profile,extradata_hash -of json "$media" > "$stem.config"
             grep -q '"hvc1"' "$stem.config"
             grep -q 'SHA256:' "$stem.config"
             cmp <(sed '/^#/d' "$out/$profile-ts.frames") <(sed '/^#/d' "$stem.frames")
+            if [[ $mode == fragmented ]]; then
+                "$native" -nostdin -v error -xerror -err_detect explode -threads 1 -c:v hevc \
+                    -i "$stem.first.mp4" -fps_mode passthrough -threads:v 1 -f framemd5 "$stem.first.frames"
+                prefix_frames=$(grep -c '^[0-9]' "$stem.first.frames")
+                test "$prefix_frames" -gt 0 && test "$prefix_frames" -lt "$frames"
+                cmp <(sed '/^#/d' "$stem.first.frames") <(sed '/^#/d' "$stem.frames" | sed -n "1,${prefix_frames}p")
+                printf '%s first fragment: %s independently decoded frames matching the full output\n'                     "$profile" "$prefix_frames"
+            fi
             printf '%s %s: hvc1 extradata and %s exact frames and timestamps\n' "$profile" "$mode" "$frames"
         fi
     done

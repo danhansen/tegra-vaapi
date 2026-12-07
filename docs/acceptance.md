@@ -1967,7 +1967,10 @@ native-decoded frames and timestamps in each ordinary and
 nonseekable fragmented MP4 against its MPEG-TS control. Require
 an `hvc1` sample entry with an `hvcC` box whose VPS, SPS and PPS
 match the TS control. In the fragmented output, the box must
-arrive in the initial `moov` before media.
+arrive in the initial `moov` before media. Extract initialization
+and the first complete media fragment and decode them on their
+own. Require the decoded pixels and timestamps to match the
+corresponding prefix of the full recording.
 
 
 Run `tools/check-vaapi-hevc-vui` with the updated libva HEVC SDK
