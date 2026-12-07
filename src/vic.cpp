@@ -490,18 +490,14 @@ void Vic42::tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
            linear_planes(std::move(source), source_layout));
 }
 
-void Vic42::retile_nv12(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
+void Vic42::blit_tiled_nv12(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                          std::shared_ptr<GemBuffer> destination, BlockLinear420 destination_layout,
                          VicRect source_region)
 {
     if (source_layout.format != Pixel420::nv12 || destination_layout.format != Pixel420::nv12 ||
         source_layout.vu_order || destination_layout.vu_order ||
         destination_layout.uv_stride() != destination_layout.stride)
-        throw std::invalid_argument("VIC retile requires tiled NV12 and a shared output pitch");
-
-    if (source_region.right - source_region.left + 1 != destination_layout.width ||
-        source_region.bottom - source_region.top + 1 != destination_layout.height)
-        throw std::invalid_argument("VIC NV12 retile requires a one-to-one copy");
+        throw std::invalid_argument("VIC tiled blit requires tiled NV12 and a shared output pitch");
 
     const auto input_luma = source_layout.luma_size();
     const auto input_chroma = source_layout.chroma_size();

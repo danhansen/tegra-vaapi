@@ -6620,3 +6620,22 @@ matched 24 encoded packets and 24 decoded frames, and the
 same-client retry delivered 336 frames with stereo AAC.
 Its worker again recorded 336 NVDEC, 672 VIC and 336 NVENC
 jobs. No media fault was logged during these runs.
+
+### Fused tiled scaling to encoder-shaped NV12
+
+`h264-vic-tiled-scale-20261207/final/` records twelve
+progressive 1280×720 AVC frames scaled to 854×480 on Xavier.
+One VIC pass wrote the NVENC-shaped block-linear allocation.
+The reference used VIC to scale to linear NV12, followed
+by the existing VIC encoder upload. All bytes of both
+allocations matched, including padding. An independently
+detiled readback matched every visible Y and UV byte of
+the staged scale. The same-size control and the original
+decoded software comparison both passed. The invalid-mode
+control submitted zero jobs. All 26 native tests passed,
+and the live windows show no media faults.
+
+The result qualifies the VIC conversion for this geometry.
+Go-VOD's scaled path still needs explicit output-layout
+negotiation and a test of NVENC consuming the scaled tiled
+buffer before a throughput comparison.

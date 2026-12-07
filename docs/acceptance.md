@@ -155,6 +155,14 @@ cropped UHD control and require two VIC jobs and matching
 output. A failed or ambiguous retile uses the ordinary terminal
 error path. Do not retry the job through staging.
 
+For scaled tiled NV12 output, run the same direct AVC fixture
+with `TEGRA_H264_CHECK_RETILE=scale`. Verify the complete
+854×480 encoder-shaped allocation and all visible bytes
+after independent detiling against a 1280×720-to-854×480
+staged VIC scale and upload. This is a VIC output gate.
+Qualify encoded packets, client negotiation and end-to-end
+throughput separately before selecting the path in VPP.
+
 ### Choosing a synchronization and scheduling path
 
 Use the same kernel for both comparison arms. Compare the

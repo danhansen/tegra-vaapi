@@ -181,6 +181,21 @@ For each import, validate plane/object counts, ranges and pitch arithmetic, alig
 
 Map each object into the relevant engine channel with the permissions the job needs. Keep mapping lifetime nested inside channel and storage lifetime. Hold submitted command/config, output and scratch storage until the job retires, including after client cancellation. For CPU access to DMA-BUF storage, use the required begin/end synchronization and honor decoder, processing and encoder fences. Validate actual transfer behavior with checksum tests and record all copies in benchmarks.
 
+### Encoder-oriented scaling output
+
+VIC can scale tiled NV12 directly into the NVENC input
+layout. The 1280×720 to 854×480 probe matches the staged
+VIC scaler and encoder upload across the entire tiled
+allocation. The stock FFmpeg 9.0.2 VA VPP output pool
+carries the VA format and dimensions and supplies no
+encoder usage hint. A client can use the libva
+`VPP_WRITE` and `ENCODER` hints to express that intended
+chain. Before using the result directly in NVENC, check
+visible geometry, modifier layout, plane offsets, pitches,
+extent and initialized padding. Keep VA image transfer and
+PRIME export consistent with the actual backing layout.
+[FFmpeg VPP pool construction](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavfilter/vaapi_vpp.c#L176-L213) · [libva surface usage hints](https://github.com/intel/libva/blob/master/va/va.h#L1746-L1762)
+
 ### R36 ownership across decode and encode
 
 In the ordinary H.264 VA path, NVDEC allocates a private

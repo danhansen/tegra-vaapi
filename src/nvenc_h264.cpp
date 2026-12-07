@@ -653,7 +653,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (full)
         vic.tile_444(std::move(source), *full, memory.tiled, *layout_444_);
     else if (tiled_nv12)
-        vic.retile_nv12(std::move(source), *tiled_nv12, memory.tiled, layout,
+        vic.blit_tiled_nv12(std::move(source), *tiled_nv12, memory.tiled, layout,
                         VicRect{0, 0, layout.width - 1, layout.height - 1});
     else if (cropped_uhd)
         memory.tile_cropped_uhd(vic, device_, source, *subsampled, layout);
