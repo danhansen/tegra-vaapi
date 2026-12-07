@@ -4784,7 +4784,8 @@ observed windows.
 The short encode check used stock Fedora FFmpeg 9.0.2 with a
 320×240, 24 fps synthetic input and twelve pictures per case.
 AVC High and HEVC Main used CQP with QP 24 and two configured
-B pictures. VP9 Profile 0 used CQP at Q index 80, CBR at 500 kbit/s,
+B pictures. Native decode confirmed one I, four P and seven B
+pictures per stream. VP9 Profile 0 used CQP at Q index 80, CBR at 500 kbit/s,
 and VBR at 500 kbit/s with a 750 kbit/s ceiling. MJPEG used
 quality value 4. Each case recorded twelve engine submissions and
 twelve pictures decoded in software. This short run verifies that
@@ -4796,3 +4797,19 @@ The decode evidence also contains the pre- and post-compression
 hashes for the archived synthetic 3840×2160 NV12 encode input.
 Use `zstd -d 3840x2160.nv12.zst` in
 `nvenc-vp9-wide-reference-20261206/` when the raw input is needed.
+
+### Worker lifetime sanitizer checks
+
+`host-sanitizers-hardened-20261207/` contains the initial abort
+and the passing reruns from the pinned native bunnybox build
+image. The VP9 test sometimes checked that a retired surface's
+weak pointer had expired before the worker dropped the last
+job reference. A completed picture wakes waiters before that
+job cleanup. The test now waits for the next submission while
+keeping its original check that the prior job holds the surface
+alive until completion. The driver runtime is unchanged.
+
+Both ASan/UBSan and TSan pass the full 22-test suite and 250
+additional worker-test repetitions per build. The archived
+test patch, source revision, headers, and image identity record
+the exact instrumented test inputs.

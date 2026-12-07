@@ -108,9 +108,15 @@ void check_generations()
         }
         fake.release_wait();
         CHECK(wait(display, next) == VA_STATUS_SUCCESS);
-        CHECK(retired.expired() && fake.nvdec_submits == 2);
+        CHECK(fake.nvdec_submits == 2);
 
+        // Completion can wake waiters before the worker releases the job's
+        // references. Starting the next job proves that cleanup has finished.
+        fake.hold_wait(3);
         queue(display, picture(session, hidden, false, next.id, 0, 1U << 5, false));
+        fake.await_held_wait();
+        CHECK(retired.expired());
+        fake.release_wait();
         CHECK(wait(display, hidden) == VA_STATUS_SUCCESS);
         CHECK(hidden.surface->tiled && hidden.surface->tiled->vp9);
         queue(display, picture(session, shown_later, false, hidden.id, 5));

@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -14,7 +15,12 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#define CHECK(expression) do { if (!(expression)) std::abort(); } while (false)
+#define CHECK(expression) do { \
+    if (!(expression)) { \
+        std::fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #expression); \
+        std::abort(); \
+    } \
+} while (false)
 
 namespace tegra::test {
 
