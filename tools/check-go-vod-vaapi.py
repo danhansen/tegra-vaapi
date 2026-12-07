@@ -797,6 +797,8 @@ def main():
                         help="request explicit rotation and verify the corresponding FFmpeg filter during VA encoding")
     parser.add_argument("--drm-trace-only", action="store_true",
                         help="skip verbose libva buffers while retaining engine submissions")
+    parser.add_argument("--encoder-vpp-output", action="store_true",
+                        help="request encoder usage on AVC VAAPI scale outputs using the patched client")
     args = parser.parse_args()
     guarded = args.blocked_va or args.va_fallback
     interrupt_origin = args.interrupt_progressive_origin or args.interrupt_hls_origin
@@ -816,6 +818,8 @@ def main():
         parser.error("concurrent and cancellation gates require progressive MP4 with hardware decode")
     if args.expect_software_decode and (args.software or guarded):
         parser.error("software-decode evidence requires live hardware encoding")
+    if args.encoder_vpp_output and (args.software or guarded or origin_test):
+        parser.error("encoder-oriented VPP evidence requires live hardware encoding")
     if guarded and (args.delay_progressive_moov or args.progressive_fragment_ms is not None or
                     args.progressive_gop is not None):
         parser.error("guarded modes require unmodified rendition arguments")
@@ -861,6 +865,10 @@ if "-movflags" in argv and "-f" in argv and argv[argv.index("-f") + 1] == "mp4":
 if {bool(origin_test)!r} and "-f" in argv and argv[argv.index("-f") + 1] in ("hls", "mp4"):
     pos = argv.index("-i")
     argv[pos:pos] = ["-user_agent", "GoVOD-Origin-Fault-Fixture/" + argv[argv.index("-f") + 1]]
+if {args.encoder_vpp_output!r} and "h264_vaapi" in argv and "-vf" in argv:
+    vf = argv.index("-vf") + 1
+    argv[vf] = ",".join(stage + ":encoder_output=1" if stage.startswith("scale_vaapi=") else stage
+                        for stage in argv[vf].split(","))
 if {(args.transpose == "fused")!r} and "h264_vaapi" in argv and "-vf" in argv:
     pos = argv.index("-vf") + 1
     stages = argv[pos].split(",")

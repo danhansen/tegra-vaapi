@@ -188,6 +188,16 @@ sees that byte. Reuse the VA surface and require the same
 DMA-BUF identity to receive the new frame. Compare
 startup, throughput and packet-gap percentiles separately.
 
+Apply `tools/patches/ffmpeg-scale-vaapi-encoder-output.patch`
+and clean-build the FFmpeg client before testing
+`--encoder-vpp-output` with the Go-VOD loopback harness.
+Compare encodes using the same staged driver and client
+with and without the switch. Confirm the effective scale
+arguments and actual pool-creation hint. Require one VIC
+job per frame for eligible progressive AVC and matching
+complete MP4 and HLS output against the controls. Check
+the HLS seeks and EOF segments using software decode.
+
 ### Choosing a synchronization and scheduling path
 
 Use the same kernel for both comparison arms. Compare the

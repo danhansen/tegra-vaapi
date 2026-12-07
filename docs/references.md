@@ -6693,3 +6693,27 @@ the hint and 12.99/13.80 ms with it. Median duration from
 launch to the last packet was 3.967 versus 3.558 seconds.
 Median first packet was later at 236 versus 201 ms.
 The test adapter is separate from production Go-VOD.
+
+### Go-VOD using the FFmpeg encoder-output option
+
+`ffmpeg-vpp-encoder-hint-20261207/` records the clean
+full-client build with `scale_vaapi=...:encoder_output=1`.
+The patched client exposes the option with a false
+default. The short VA trace records the combined usage
+attribute value `0x0a` on the NV12 output pool.
+
+The loopback Go-VOD runs use the same patched FFmpeg,
+daemon, driver and AVC/AAC source. The unhinted
+progressive worker uses 336 NVDEC, 672 VIC and 336 NVENC
+jobs. The hinted worker uses 336 jobs on each engine.
+Both responses decode all 336 frames and stereo AAC
+and match byte for byte. Their first media times were
+1.227 and 1.212 seconds, with complete responses at
+6.030 and 5.439 seconds in this pair.
+
+The hinted HLS run passes late, backward, forward and
+EOF playback, and all five checked 48-frame segments
+with stereo AAC match the archived controls byte for
+byte. The live kernel logs record no media faults.
+Hardware traces archived to bunnybox have local
+`drm-archive.location` and `drm-archive.sha256` records.

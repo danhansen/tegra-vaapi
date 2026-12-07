@@ -1,0 +1,46 @@
+diff --git a/libavfilter/vaapi_vpp.h b/libavfilter/vaapi_vpp.h
+--- a/libavfilter/vaapi_vpp.h
++++ b/libavfilter/vaapi_vpp.h
+@@ -52,6 +52,7 @@
+     enum AVPixelFormat output_format;
+     int output_width;   // computed width
+     int output_height;  // computed height
++    int encoder_output; // hint that the output pool feeds a VA encoder
+ 
+     VABufferID         filter_buffers[VAProcFilterCount];
+     int                nb_filter_buffers;
+diff --git a/libavfilter/vaapi_vpp.c b/libavfilter/vaapi_vpp.c
+--- a/libavfilter/vaapi_vpp.c
++++ b/libavfilter/vaapi_vpp.c
+@@ -202,6 +202,19 @@
+     output_frames->sw_format = ctx->output_format;
+     output_frames->width     = ctx->output_width;
+     output_frames->height    = ctx->output_height;
++
++    if (ctx->encoder_output) {
++        static VASurfaceAttrib encoder_usage = {
++            .type = VASurfaceAttribUsageHint,
++            .flags = VA_SURFACE_ATTRIB_SETTABLE,
++            .value = { .type = VAGenericValueTypeInteger,
++                       .value.i = VA_SURFACE_ATTRIB_USAGE_HINT_VPP_WRITE |
++                                  VA_SURFACE_ATTRIB_USAGE_HINT_ENCODER },
++        };
++        AVVAAPIFramesContext *frames = output_frames->hwctx;
++        frames->attributes = &encoder_usage;
++        frames->nb_attributes = 1;
++    }
+ 
+     if (CONFIG_VAAPI_1)
+         output_frames->initial_pool_size = 0;
+diff --git a/libavfilter/vf_scale_vaapi.c b/libavfilter/vf_scale_vaapi.c
+--- a/libavfilter/vf_scale_vaapi.c
++++ b/libavfilter/vf_scale_vaapi.c
+@@ -240,6 +240,8 @@
+       OFFSET(h_expr), AV_OPT_TYPE_STRING, {.str = "ih"}, .flags = FLAGS },
+     { "format", "Output video format (software format of hardware frames)",
+       OFFSET(output_format_string), AV_OPT_TYPE_STRING, .flags = FLAGS },
++    { "encoder_output", "Hint that output surfaces feed a VAAPI encoder",
++      OFFSET(vpp_ctx.encoder_output), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, FLAGS },
+     { "mode", "Scaling mode",
+       OFFSET(mode), AV_OPT_TYPE_INT, { .i64 = VA_FILTER_SCALING_HQ },
+       0, VA_FILTER_SCALING_NL_ANAMORPHIC, FLAGS, .unit = "mode" },
