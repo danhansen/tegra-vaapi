@@ -6192,3 +6192,31 @@ No media faults are logged. The lowest sampled free CMA is
 11,944 KiB and available memory stays above 4,164,404 KiB.
 This is a bounded concurrent playback and encoding check.
 Kernel-backed DMA-BUF retirement remains a separate gate.
+
+### Codec family replay on the combined normal module
+
+`release-cacheable-20261207/` records the normal ARM64 driver
+from `63bb230`, with VP8 and libvpx RTC enabled. The installed
+check verifies the sole public libva init symbol, ELF loading
+constraints, all 31 profile and entrypoint pairs, and all
+advertised context bounds with engine submissions blocked.
+The live Main12 case decodes 12 exact P012 pictures.
+
+| Decode case | Pictures | Pixel comparison |
+|---|---:|---|
+| AVC | 12 | Native decoder |
+| HEVC Main12 | 12 | Native decoder |
+| VP8 | 12 | Stock fixed-resolution software decode |
+| VP9 | 6 | Native decoder |
+| MPEG-2 | 12 | Archived qualified NV12 reference |
+| MPEG-4 Part 2 | 12 | Archived qualified NV12 reference |
+| VC-1 Advanced | 15 | Archived qualified NV12 digest |
+| JPEG | 1 | Archived qualified NV12 reference |
+
+The encoder smoke checks each produce 12 hardware pictures
+for AVC High CQP, HEVC Main CQP, VP9 Profile 0 CQP, CBR and
+VBR, and baseline MJPEG. All six software-decoded frame
+records match the earlier hardened-driver smoke run. No media
+faults appear in the kernel logs. These are representative
+short runs on the combined module. The extended profile and
+geometry results retain their recorded driver versions.
