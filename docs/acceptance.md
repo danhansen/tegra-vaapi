@@ -90,9 +90,13 @@ retirement have separate acceptance requirements.
 
 ### Choosing a synchronization and scheduling path
 
-Use the same patched kernel for both comparison arms. Compare
-the current userspace wait with the same-Host1x hardware wait.
-Keep fixtures, producer and consumer operations, clocks, buffer
+Use the same kernel for both comparison arms. Compare the
+current userspace wait with an absolute Host1x syncpoint wait
+for an internal driver-owned handoff. The producer must have
+submitted successfully, and its syncpoint object must stay
+owned through dependent retirement. Evaluate a patched
+input-syncobj path separately for external fences. Keep
+fixtures, producer and consumer operations, clocks, buffer
 budgets, and queue limits matched. Measure separate changes to
 queue depth separately. A hardware result must prove that a
 naturally pending dependency was translated into a hardware
@@ -1653,6 +1657,10 @@ For each encode test use a software decoder to confirm independent playback, fra
   run with DRM tracing to prove overlapping hardware submissions.
   Pass `--soak-rounds N` to repeat the concurrent test and retain
   the per-frame checksums, timings, and memory samples for each pair.
+  Use `--packet-timing --stream-counts 1 2 4 --scale-rounds 3`
+  for the first scaling sweep. Each worker must match its own
+  isolated decoded checksums. Add more streams while the
+  useful gain continues and report the latency tradeoff.
   The tool discards each soak pair's MP4 files after validating the
   pixels against the isolated references and recording both file hashes.
   Treat device-wide memory samples as observations of the test host.

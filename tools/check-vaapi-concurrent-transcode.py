@@ -52,9 +52,10 @@ def command(args, backend, clip, run, trace):
                 "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi", "-threads", "1",
                 "-c:v", "h264", "-i", str(clip), "-vf", "scale_vaapi=w=854:h=480:format=nv12",
                 "-c:v", "h264_vaapi", "-coder", "cabac", "-rc_mode", "CBR", *encoding, str(run / "video.mp4")], env
+    warm_input = "a" if clip == args.clip_a else "b"
     nvmpi = ["/usr/bin/timeout", "-k", "2", "75", "/usr/bin/jetson-ffmpeg",
              *common, "-c:v", "h264_nvmpi", "-output_format", "nv12", "-resize", "854x480",
-             "-i", f"/input-{run.name}.mp4" if args.warm_container else "/input.mp4",
+             "-i", f"/input-{warm_input}.mp4" if args.warm_container else "/input.mp4",
              "-c:v", "h264_nvmpi", "-cabac", "1", "-rc", "cbr", *encoding]
     if args.warm_container:
         # Vendor libraries may log to stdout. Reserve a descriptor for MP4
@@ -263,17 +264,31 @@ def soak(args, backend, clips, isolated):
         label = f"soak-{index:03d}"
         if batch(args, backend, label, clips, False) != isolated:
             raise RuntimeError(f"{backend} {label} changed decoded output relative to the isolated runs")
-        # Keep commands, measurements and decoded hashes for every round.
-        # Keep the media too if validation fails.
-        root = args.output / f"{backend}-{label}"
-        with (root / "output.sha256").open("w") as manifest:
-            for key, _ in clips:
-                path = root / key / "video.mp4"
-                with path.open("rb") as media:
-                    digest = hashlib.file_digest(media, "sha256").hexdigest()
-                manifest.write(f"{digest}  {path.relative_to(root)}\n")
+        discard_verified_media(args.output / f"{backend}-{label}", clips)
+
+
+def discard_verified_media(root, clips):
+    # Keep commands, timings and decoded hashes even when removing verified output.
+    with (root / "output.sha256").open("w") as manifest:
         for key, _ in clips:
-            (root / key / "video.mp4").unlink()
+            path = root / key / "video.mp4"
+            with path.open("rb") as media:
+                digest = hashlib.file_digest(media, "sha256").hexdigest()
+            manifest.write(f"{digest}  {path.relative_to(root)}\n")
+    for key, _ in clips:
+        (root / key / "video.mp4").unlink()
+
+
+def scale(args, backend, clips, isolated):
+    for index in range(1, args.scale_rounds + 1):
+        for count in args.stream_counts:
+            sources = [clips[i % len(clips)] for i in range(count)]
+            streams = [(f"{key}{i + 1}", clip) for i, (key, clip) in enumerate(sources)]
+            label = f"scale-{count:02d}-{index:03d}"
+            expected = {stream: isolated[source] for (stream, _), (source, _) in zip(streams, sources, strict=True)}
+            if batch(args, backend, label, streams, False) != expected:
+                raise RuntimeError(f"{backend} {label} changed decoded output relative to the isolated runs")
+            discard_verified_media(args.output / f"{backend}-{label}", streams)
 
 
 def main():
@@ -287,7 +302,17 @@ def main():
                         help="time the first complete one-frame MP4 fragment with nvmpi in a warm container")
     parser.add_argument("--soak-rounds", type=int, default=0, metavar="N",
                         help="add N concurrent pairs, retaining decoded hashes and discarding verified media")
+    parser.add_argument("--stream-counts", type=int, nargs="+", default=(), metavar="N",
+                        help="measure a scaling sweep at these stream counts, cycling through the two inputs")
+    parser.add_argument("--scale-rounds", type=int, default=3, metavar="N",
+                        help="repeat each stream count N times when measuring scaling")
     args = parser.parse_args()
+    if any(n < 1 for n in args.stream_counts) or len(set(args.stream_counts)) != len(args.stream_counts):
+        parser.error("--stream-counts must be distinct positive integers")
+    if args.scale_rounds < 1:
+        parser.error("--scale-rounds must be positive")
+    if args.stream_counts and args.soak_rounds:
+        parser.error("choose a scale sweep or a two-stream soak")
     if args.soak_rounds < 0:
         parser.error("--soak-rounds must be nonnegative")
     if args.frames < 2:
@@ -309,6 +334,9 @@ def main():
             isolated = {}
             for case in clips:
                 isolated.update(batch(args, backend, f"single-{case[0]}", [case], False))
+            if args.stream_counts:
+                scale(args, backend, clips, isolated)
+                continue
             cases = (("dual", False),) if args.packet_timing else (("dual", False), ("dual-traced", True))
             for label, trace in cases:
                 observed = batch(args, backend, label, clips, trace)

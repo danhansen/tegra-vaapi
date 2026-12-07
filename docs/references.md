@@ -6380,3 +6380,24 @@ are recorded in `xavier-kernel-tegra-syncobj-20261207/`.
 · [Upstream hardware waits](https://repo.or.cz/drm/drm.git/commit/589e63c53a9a57cd3c14cff2ea42ad606c1e2a24)
 · [CVE-2026-139552](https://www.cve.org/CVERecord/?id=CVE-2026-139552)
 · [CVE-2026-139551](https://www.cve.org/CVERecord/?id=CVE-2026-139551)
+
+### Synchronous VA-API stream scaling on the installed kernel
+
+`image-ownership-stream-scaling-20261207/`,
+`image-ownership-stream-scaling-six-20261207/`, and
+`image-ownership-stream-scaling-eight-20261207/` record
+three rounds per count through the staged `3152315` driver.
+Each session transcodes one of two 336-frame AVC clips to
+854×480 AVC Main CBR. The harness times the first complete
+MP4 media fragment and measures output through process exit.
+
+Median aggregate rates for the 1/2/4 sweep were 122.0,
+242.9, and 460.3 fps. In the matched 4/6 sweep, throughput
+rose from 461.2 to 555.1 fps. In the 6/8 sweep, it fell from
+536.2 to 515.4 fps, while the observed 95th-percentile
+first-fragment time rose from 249 to 392 ms. Thus six was
+the throughput knee among the tested counts for these fixtures.
+All 31,248 measured frames matched their isolated outputs.
+The harness recorded no media faults. These runs establish
+the synchronous baseline for this workload and leave the
+hardware-wait comparison open.

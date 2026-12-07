@@ -33,14 +33,23 @@ retains the submitted mappings. A live VIC probe on Xavier
 observed the PRIME read dependency change from ready to pending
 after attaching the engine's sync-file, for both native GEM
 and NvMap imports. The normal VIC wait and readback then passed.
-The installed Xavier kernel requires its existing userspace
-wait for consumption. Its Tegra input-fence handling predates
-the fixes for wait results and output-fence lifetime. The
-staged kernel series moves compatible producer waits into
-Host1x and still waits on foreign fences in software. Before
-choosing it as the default, qualify actual hardware waits,
-buffer ownership across teardown, and completion error
-signaling at several stream counts. [DMA-BUF CPU access](https://docs.kernel.org/driver-api/dma-buf.html#c.dma_buf_sync) · [AMDGPU reservation fences](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c#L1275)
+The installed Xavier kernel supports absolute syncpoint waits
+as Tegra submit commands. An internal handoff can use a
+driver-owned syncpoint and the threshold returned by a
+successful producer submission on the same Host1x instance.
+It must retain the producer's syncpoint until the consumer
+retires. The patched input-syncobj path is a separate way
+to translate compatible fences for external consumers. A
+numeric wait carries completion ordering. Codec status and
+error propagation still need separate checks. [DMA-BUF CPU access](https://docs.kernel.org/driver-api/dma-buf.html#c.dma_buf_sync) · [AMDGPU reservation fences](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c#L1275)
+
+Intel i915 uses hardware semaphore waits for compatible
+engine dependencies. It keeps software fence handling for
+external chains when hardware waiting would lose failure
+metadata. AMDGPU commonly attaches reservation fences as job
+dependencies for its scheduler. Use a hardware wait only
+where the dependency, its lifetime and its failure policy
+are known. [Tegra syncpoint submit command](https://github.com/torvalds/linux/blob/master/include/uapi/drm/tegra_drm.h#L802-L826) · [Intel i915 semaphore policy](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/i915/i915_request.c#L1123-L1172) · [AMDGPU job dependencies](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_sync.c#L403-L428)
 
 For direct CPU mapping, first qualify a retained derived image
 on a compatible single-object linear surface with its true
