@@ -206,9 +206,9 @@ Display::~Display()
     worker_.join();
 }
 
-std::shared_ptr<GemBuffer> Display::allocate(Nv12Layout layout)
+std::shared_ptr<GemBuffer> Display::allocate(Nv12Layout layout, GemBuffer::Usage usage)
 {
-    return std::make_shared<GemBuffer>(device, layout.size());
+    return std::make_shared<GemBuffer>(device, layout.size(), usage);
 }
 
 std::shared_ptr<GemBuffer> Display::make_prime_projection(const Surface &surface)
@@ -223,7 +223,7 @@ std::shared_ptr<GemBuffer> Display::make_y412_projection(const Surface &surface)
 {
     const auto pitch = 8 * surface.layout.width;
     auto result = std::make_shared<GemBuffer>(device, std::size_t(pitch) * surface.layout.height,
-                                              GemBuffer::Usage::readback);
+                                              GemBuffer::Usage::cpu_read);
     auto map = result->map_cpu();
     download_y412(surface, map.data(), pitch);
     map.finish();
@@ -296,7 +296,7 @@ std::shared_ptr<GemBuffer> Display::linear_pixels(const Surface &surface)
         if (needs_vic_linear_staging(surface)) {
             // HEVC will pad this visible copy before the VIC upload. Avoid
             // an earlier VIC read directly from the imported planes.
-            auto linear = std::make_shared<GemBuffer>(device, surface.layout.size(), GemBuffer::Usage::readback);
+            auto linear = std::make_shared<GemBuffer>(device, surface.layout.size(), GemBuffer::Usage::cpu_read);
             copy_visible_high_depth(view, {surface.layout, linear});
             return linear;
         }
@@ -307,7 +307,7 @@ std::shared_ptr<GemBuffer> Display::linear_pixels(const Surface &surface)
     }
     if (surface.imported_y412) {
         const auto layout = surface.linear_444();
-        auto linear = std::make_shared<GemBuffer>(device, layout.size(), GemBuffer::Usage::readback);
+        auto linear = std::make_shared<GemBuffer>(device, layout.size(), GemBuffer::Usage::cpu_read);
         const auto packed = surface.backing->map_cpu();
         const auto output = linear->map_cpu();
         unpack_y412(packed.data() + surface.imported_y412->offset, surface.imported_y412->pitch,
@@ -527,7 +527,7 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
         if (readback_ && readback_->size() < surface.layout.size())
             readback_.reset();
         if (!readback_)
-            readback_ = std::make_shared<GemBuffer>(device, surface.layout.size(), GemBuffer::Usage::readback);
+            readback_ = std::make_shared<GemBuffer>(device, surface.layout.size(), GemBuffer::Usage::cpu_read);
         const VicRect region{0, 0, surface.layout.width - 1, surface.layout.height - 1};
         if (surface.native_layout && linear)
             detile(TiledSurface{surface.backing, *surface.native_layout}, surface.format, readback_, surface.layout, region);
@@ -1697,7 +1697,7 @@ void Display::process()
                         throw std::invalid_argument("VIC input and output alias the same buffer");
                     auto target_view = destination_view;
                     if (stage_destination)
-                        target_view = padded_vic_backing(device, job.destination->layout, GemBuffer::Usage::readback);
+                        target_view = padded_vic_backing(device, job.destination->layout, GemBuffer::Usage::cpu_read);
                     const auto target_format = std::get<Pixel420>(job.destination->format);
                     if (source.full_chroma()) {
                         if (source.tiled && source.tiled->video_444 && !source.imported_y412)
@@ -1758,7 +1758,7 @@ void Display::process()
                 }
                 if (project && tiled && !published_native && needs_vic_linear_staging(*job.destination)) {
                     const auto &destination = *job.destination;
-                    const auto staging = padded_vic_backing(device, destination.layout, GemBuffer::Usage::readback);
+                    const auto staging = padded_vic_backing(device, destination.layout, GemBuffer::Usage::cpu_read);
                     const auto &layout = destination.layout;
                     detile(*tiled, staging, std::get<Pixel420>(destination.format),
                            VicRect{0, 0, layout.width - 1, layout.height - 1}, {});

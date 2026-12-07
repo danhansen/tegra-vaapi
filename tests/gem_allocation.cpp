@@ -129,7 +129,8 @@ int fake_ioctl(int fd, unsigned long request, void *argument)
     }
 }
 
-void check_allocation(Failure failure, GemFailure gem_failure = GemFailure::none, bool fail_cached = false)
+void check_allocation(Failure failure, GemFailure gem_failure = GemFailure::none,
+                      bool cached = false, bool fail_cached = false)
 {
     fake = {};
     fake.failure = failure;
@@ -141,7 +142,7 @@ void check_allocation(Failure failure, GemFailure gem_failure = GemFailure::none
     CHECK(close(render) == 0);
     using Usage = tegra::GemBuffer::Usage;
     try {
-        const tegra::GemBuffer buffer(device, size, fail_cached ? Usage::readback : Usage::general);
+        const tegra::GemBuffer buffer(device, size, cached ? Usage::cpu_read : Usage::general);
         CHECK(gem_failure == GemFailure::none && buffer.size() == size);
         CHECK(fake.imports - fake.prime_closes == (failure == Failure::none));
     } catch (const std::system_error &error) {
@@ -156,8 +157,10 @@ void check_allocation(Failure failure, GemFailure gem_failure = GemFailure::none
     if (failure != Failure::open && failure != Failure::create)
         CHECK(fake.creates == fake.opens);
     CHECK(fake.imports == (failure == Failure::none || failure == Failure::map));
-    if (fail_cached)
-        CHECK((fake.cache_modes == std::vector<unsigned>{3, 1}));
+    if (cached) {
+        const auto expected = fail_cached ? std::vector<unsigned>{3, 1} : std::vector<unsigned>{3};
+        CHECK(fake.cache_modes == expected);
+    }
     check_closed(fake.allocator_fd);
     check_closed(fake.exported_fd);
 }
@@ -198,4 +201,5 @@ int main()
     for (const auto gem_failure : {GemFailure::create, GemFailure::map_offset, GemFailure::map})
         check_allocation(Failure::allocate, gem_failure);
     check_allocation(Failure::none, GemFailure::none, true);
+    check_allocation(Failure::none, GemFailure::none, true, true);
 }

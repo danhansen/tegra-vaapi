@@ -335,7 +335,7 @@ public:
     std::shared_ptr<GemBuffer> store_native(const Surface &surface, const std::shared_ptr<GemBuffer> &linear);
     static void transfer_linear_image(const Linear420View &view, Buffer &image,
                                       unsigned row_bytes, bool upload);
-    std::shared_ptr<GemBuffer> allocate(Nv12Layout layout);
+    std::shared_ptr<GemBuffer> allocate(Nv12Layout layout, GemBuffer::Usage usage = GemBuffer::Usage::general);
     std::shared_ptr<GemBuffer> make_prime_projection(const Surface &surface);
     std::shared_ptr<GemBuffer> make_y412_projection(const Surface &surface);
     void completed_cpu_access() { ready_.notify_all(); }

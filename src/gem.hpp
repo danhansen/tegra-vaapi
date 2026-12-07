@@ -42,7 +42,7 @@ private:
 
 class GemBuffer : public std::enable_shared_from_this<GemBuffer> {
 public:
-    enum class Usage { general, readback };
+    enum class Usage { general, cpu_read };
     GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, Usage usage = Usage::general);
     ~GemBuffer();
     GemBuffer(const GemBuffer &) = delete;

@@ -12,7 +12,7 @@ using Clock = std::chrono::steady_clock;
 using tegra::GemBuffer;
 using tegra::Nv12Layout;
 
-constexpr Nv12Layout visible{854, 478, 1792};
+constexpr Nv12Layout visible{854, 478, 1792, 0, 0, 480};
 constexpr Nv12Layout coded{864, 480, 1792};
 constexpr unsigned iterations = 64;
 constexpr unsigned packed_pitch = visible.width * 2;
@@ -95,7 +95,7 @@ int main(int argc, char **argv)
     try {
         const auto device = std::make_shared<tegra::DrmDevice>(argv[1]);
         auto ordinary = std::make_shared<GemBuffer>(device, visible.size());
-        auto cached = std::make_shared<GemBuffer>(device, visible.size(), GemBuffer::Usage::readback);
+        auto cached = std::make_shared<GemBuffer>(device, visible.size(), GemBuffer::Usage::cpu_read);
         auto output = std::make_shared<GemBuffer>(device, coded.size());
         std::printf("# %u frames per trial, %ux%u to %ux%u, no media engine jobs\n",
                     iterations, visible.width, visible.height, coded.width, coded.height);

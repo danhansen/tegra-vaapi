@@ -338,7 +338,7 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     const auto chroma_bytes = layout_444_ ? layout_444_->chroma_size() : layout_.chroma_size();
     const auto allocation = layout_.uv_offset + align(chroma_bytes, 128 * 1024);
     const bool cpu_readback = layout_444_ && layout_444_->format == Pixel444::p412;
-    const auto usage = cpu_readback ? GemBuffer::Usage::readback : GemBuffer::Usage::general;
+    const auto usage = cpu_readback ? GemBuffer::Usage::cpu_read : GemBuffer::Usage::general;
     auto output = std::make_unique<Output>(device_, channel_, allocation, usage);
     std::vector<BackingAccess::Reservation> reference_uses;
     reference_uses.reserve(picture.references.size());

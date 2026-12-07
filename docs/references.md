@@ -6153,3 +6153,23 @@ This compares the allocation policy in the cropped encode
 path, with synthetic input and no media file output. The
 combination of cacheable uploads and the new plane-storage
 driver changes remains a separate integration check.
+
+### Cacheable uploads with padded high-depth planes
+
+`cached-padded-live-20261207/` qualifies the cacheable private
+P010 upload policy together with padded driver-owned planes and
+imported-plane staging. All 26 native tests and both ARM64 builds
+pass. On Xavier, P010 VPP frame hashes match the padded-only
+driver, and the trace records successful cacheable allocations.
+P010 and P012 PRIME2 VPP preserve every visible pixel and the
+outside-plane canaries. Stock cropped Main10 Matroska matches the
+earlier qualified decoded frames and carries matching parameter
+sets in both IDRs. A separate split-input and split-reconstruction
+Main10 SDK run matches native software decode for all four
+visible reconstructions. The kernel logs show no media faults.
+
+Four alternating, untraced 96-picture runs per build measure
+a median 45.4 fps for padded-only and 226.7 fps for padded
+plus cacheable upload. Both use the same 854×478 synthetic
+P010 input and stock Main10 CQP I/P path. The test includes
+process startup and audio-free encode to the null muxer.

@@ -1745,7 +1745,11 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
                     if (!linear) {
                         if (surface->prime_shared())
                             throw std::runtime_error("DMA-BUF upload target has no backing");
-                        linear = state.allocate(surface->layout);
+                        // HEVC encoding reads these P010 surfaces on the CPU
+                        // to extend the bottom edge to a full CTU.
+                        const auto usage = surface->format == SurfaceFormat{Pixel420::p010} && height % 32
+                            ? GemBuffer::Usage::cpu_read : GemBuffer::Usage::general;
+                        linear = state.allocate(surface->layout, usage);
                     }
                     state.transfer_linear_image(surface->linear_view(linear), *image->buffer, row_bytes, true);
                 }
