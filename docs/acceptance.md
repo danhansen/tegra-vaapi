@@ -871,8 +871,14 @@ generated geometries. Require one linear object, layer and
 plane with Y412 format. Compare the visible bytes with native
 software and re-read a retained descriptor after destruction
 of the exporting surface. The harness also verifies alternate
-layer flags and rejection of write access. VideoProc and PRIME
-import remain outside the Y412 gate.
+layer flags and rejection of write access for snapshot exports.
+Repeat with `--import` to decode into writable linear Y412
+objects with padded pitch and a 4096-byte offset. Require exact
+visible samples, untouched padding, the original DMA-BUF
+identity on re-export, and clean rejection of invalid pitch,
+extent, modifier and object index. The final image and retained
+FD must remain readable after it leaves the VA context. VideoProc
+remains outside the Y412 gate.
 
 ## Encode inventory
 

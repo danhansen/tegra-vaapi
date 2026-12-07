@@ -88,6 +88,10 @@ struct Surface {
         std::shared_ptr<GemBuffer> chroma;
     };
     std::optional<SplitPlanes> split;
+    struct PackedPlane {
+        unsigned pitch, offset;
+    };
+    std::optional<PackedPlane> imported_y412;
     // Imported block-linear storage keeps its own geometry alongside the
     // pitch-linear staging layout used by codec and image entry points.
     std::optional<BlockLinear420> native_layout;

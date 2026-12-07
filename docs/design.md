@@ -1391,8 +1391,15 @@ one layer and one plane. Its pitch is eight bytes per pixel and
 its dimensions are the VA surface extent. A conformance crop
 can make the client's visible image smaller. The descriptor
 owns the packed storage independently of the VA surface and
-of the decoder's native references. PRIME import and VIC
-processing remain separate.
+of the decoder's native references.
+
+A linear Y412 PRIME2 import owns a reference to one DMA-BUF and
+records its byte pitch and offset independently of the decoder's
+native layout. Image transfers copy the packed rows directly.
+NVDEC reconstructs into its own reference surface, and the queued
+job packs the result into the imported rows before signaling surface
+completion. Re-export returns the original object and layout.
+VIC processing of Y412 remains separate.
 [FFmpeg Y412 mapping](https://github.com/FFmpeg/FFmpeg/blob/master/libavutil/hwcontext_vaapi.c)
 
 The short-term reference path parses unpredicted inline sets

@@ -318,6 +318,20 @@ std::shared_ptr<GemBuffer> Display::pad_444_source(const Surface &source, Linear
 std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &image, bool upload)
 {
     const auto layout = surface.linear_444();
+    if (surface.imported_y412) {
+        const auto map = surface.backing->map_cpu();
+        const auto &external = *surface.imported_y412;
+        auto *data = image.buffer->bytes.data();
+        for (unsigned row = 0; row < layout.height; ++row) {
+            auto *packed = map.data() + external.offset + std::size_t(row) * external.pitch;
+            auto *image_row = data + row * image.layout.pitches[0];
+            if (upload)
+                std::memcpy(packed, image_row, 8 * layout.width);
+            else
+                std::memcpy(image_row, packed, 8 * layout.width);
+        }
+        return surface.backing;
+    }
     if (!upload && layout.format == Pixel444::p412) {
         download_y412(surface, image.buffer->bytes.data(), image.layout.pitches[0]);
         return {};
@@ -1599,6 +1613,15 @@ void Display::process()
                         published_native = layout;
                         output = tiled->pixels;
                     }
+                }
+                if (project && job.destination->imported_y412) {
+                    const auto &destination = *job.destination;
+                    const auto &plane = *destination.imported_y412;
+                    if (!tiled)
+                        throw std::logic_error("missing native picture for Y412 projection");
+                    output = destination.backing;
+                    const auto map = output->map_cpu();
+                    download_tiled_y412(*tiled, destination.linear_444(), map.data() + plane.offset, plane.pitch);
                 }
                 if (project && !published_native && output != job.destination->backing) {
                     const auto &destination = *job.destination;

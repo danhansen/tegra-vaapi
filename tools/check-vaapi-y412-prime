@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER PRIME_TEST_SO MAIN44412_FIXTURE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || $7 != --import ) ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG DRM_OBSERVER PRIME_TEST_SO MAIN44412_FIXTURE NEW_DISK_OUTPUT_DIR [--import]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -15,6 +15,7 @@ node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
 unset VA_PRIME_TEST_TARGETS TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+if [[ $# == 7 ]]; then export VA_PRIME_TEST_TARGETS=y412-import; fi
 sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$probe" "$input" > "$out/manifest.sha256"
 base=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1)
 output=(-an -fps_mode passthrough -c:v rawvideo -threads:v 1)

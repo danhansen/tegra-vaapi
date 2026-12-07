@@ -4126,3 +4126,23 @@ export match all 12 software frames with zero engine jobs.
 A decoded NV12 control matches the existing PRIME2 output on
 12 frames. All 22 host tests pass and the recorded test
 windows contain no media faults.
+
+
+### Y412 PRIME2 import and aliasing
+
+`y412-import-20261207/` records decoder and image writes into
+linear external Y412 storage. The fixture sets a 4096-byte
+offset and 64 bytes of padding per row. All 24 hardware-decoded
+frames match native software at 136×104 and at the visible
+1920×1080 crop of a 1920×1088 VA surface. The offset guard and
+row padding retain their sentinel bytes. Read-only and writable
+re-export return the original DMA-BUF identity and layout,
+and a retained descriptor still reads after VA surface destruction.
+
+The import gate rejects undersized pitches, out-of-bounds
+offsets, unsupported modifiers and invalid object indices.
+CPU image upload into imported storage matches all 12 packed
+frames with zero engine jobs. The original independent snapshot
+export, all 30 advertised capability pairs, P012 readback
+and all 22 host tests pass. The live decode windows record no
+media faults.

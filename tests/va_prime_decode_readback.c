@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <va/va.h>
 #include <va/va_drmcommon.h>
@@ -39,12 +40,93 @@ static int allocated_height(const char *targets)
     return -1;
 }
 
+static struct PackedImport {
+    VASurfaceID surface;
+    dev_t device;
+    ino_t inode;
+} packed_imports[128];
+static unsigned packed_import_count;
+
+static void import_y412(VADisplay va, unsigned width, unsigned height, VASurfaceID *id)
+{
+    // Allocate writable DMA-BUF storage through the existing PRIME fixture.
+    VADRMPRIMESurfaceDescriptor desc = prime_fixture_object(va, VA_RT_FORMAT_YUV420, 2 * width, 3 * height);
+    desc.fourcc = VA_FOURCC_Y412;
+    desc.width = width;
+    desc.height = height;
+    desc.layers[0].drm_format = DRM_FORMAT_Y412;
+    desc.layers[0].num_planes = 1;
+    desc.layers[0].pitch[0] = 8 * width + 64;
+    desc.layers[0].offset[0] = 4096;
+    const unsigned pitch = desc.layers[0].pitch[0];
+    const unsigned offset = desc.layers[0].offset[0];
+    const size_t size = desc.objects[0].size;
+    CHECK(offset + (size_t)pitch * height < size);
+
+    if (!packed_import_count) {
+        VADRMPRIMESurfaceDescriptor invalid = desc;
+        invalid.layers[0].pitch[0] = 8 * width - 1;
+        CHECK(prime_fixture_import(va, VA_RT_FORMAT_YUV444_12, &invalid, id) == VA_STATUS_ERROR_INVALID_PARAMETER);
+        invalid = desc;
+        invalid.layers[0].offset[0] = desc.objects[0].size;
+        CHECK(prime_fixture_import(va, VA_RT_FORMAT_YUV444_12, &invalid, id) == VA_STATUS_ERROR_INVALID_PARAMETER);
+        invalid = desc;
+        invalid.objects[0].drm_format_modifier = DRM_FORMAT_MOD_INVALID;
+        CHECK(prime_fixture_import(va, VA_RT_FORMAT_YUV444_12, &invalid, id) == VA_STATUS_ERROR_INVALID_PARAMETER);
+        invalid = desc;
+        invalid.layers[0].object_index[0] = 1;
+        CHECK(prime_fixture_import(va, VA_RT_FORMAT_YUV444_12, &invalid, id) == VA_STATUS_ERROR_INVALID_PARAMETER);
+    }
+
+    const int fd = desc.objects[0].fd;
+    unsigned char *map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(map != MAP_FAILED);
+    struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE};
+    CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+    map[0] = 0xa5;
+    for (unsigned row = 0; row < height; ++row)
+        map[offset + row * (size_t)pitch + 8 * width] = 0xa5;
+    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE;
+    CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+    CHECK(munmap(map, size) == 0);
+
+    VA(prime_fixture_import(va, VA_RT_FORMAT_YUV444_12, &desc, id));
+    struct stat info;
+    CHECK(fstat(fd, &info) == 0 && packed_import_count < sizeof(packed_imports) / sizeof(packed_imports[0]));
+    packed_imports[packed_import_count++] = (struct PackedImport){*id, info.st_dev, info.st_ino};
+    close(fd);
+}
+
+static int y412_import_mode(void)
+{
+    const char *targets = getenv("VA_PRIME_TEST_TARGETS");
+    return targets && !strcmp(targets, "y412-import");
+}
+
+static void check_import_identity(const VADRMPRIMESurfaceDescriptor *desc, VASurfaceID id)
+{
+    struct stat info;
+    CHECK(fstat(desc->objects[0].fd, &info) == 0);
+    for (unsigned i = 0; i < packed_import_count; ++i)
+        if (packed_imports[i].surface == id) {
+            CHECK(info.st_dev == packed_imports[i].device && info.st_ino == packed_imports[i].inode);
+            return;
+        }
+    CHECK(0 && "missing imported Y412 surface");
+}
+
 VAStatus vaCreateSurfaces(VADisplay va, unsigned format, unsigned width, unsigned height,
                           VASurfaceID *surfaces, unsigned count, VASurfaceAttrib *attrs, unsigned attr_count)
 {
     const char *targets = getenv("VA_PRIME_TEST_TARGETS");
     if (!targets)
         return real_create_surfaces(va, format, width, height, surfaces, count, attrs, attr_count);
+    if (y412_import_mode()) {
+        CHECK(format == VA_RT_FORMAT_YUV444_12 && count);
+        for (unsigned i = 0; i < count; ++i)
+            import_y412(va, width, height, &surfaces[i]);
+        return VA_STATUS_SUCCESS;
+    }
     CHECK((format == VA_RT_FORMAT_YUV420 || format == VA_RT_FORMAT_YUV420_10 || format == VA_RT_FORMAT_YUV420_12) && count);
     const int split = !strcmp(targets, "split");
     const int tiled = !strcmp(targets, "tiled");
@@ -141,12 +223,15 @@ static uint64_t read_y412_export(const VADRMPRIMESurfaceDescriptor *desc, FILE *
     CHECK(desc->fourcc == VA_FOURCC_Y412 && desc->num_objects == 1 && desc->num_layers == 1);
     CHECK(desc->objects[0].drm_format_modifier == DRM_FORMAT_MOD_LINEAR);
     CHECK(desc->layers[0].drm_format == DRM_FORMAT_Y412 && desc->layers[0].num_planes == 1);
-    CHECK(desc->layers[0].object_index[0] == 0 && desc->layers[0].offset[0] == 0);
+    CHECK(desc->layers[0].object_index[0] == 0);
     const unsigned bytes = 8 * desc->width;
     const unsigned pitch = desc->layers[0].pitch[0];
+    const unsigned offset = desc->layers[0].offset[0];
+    const int imported = y412_import_mode();
+    CHECK(imported ? (pitch == bytes + 64 && offset == 4096) : (pitch == bytes && !offset));
     const int fd = desc->objects[0].fd;
     const size_t size = desc->objects[0].size;
-    CHECK(bytes == pitch && (size_t)pitch * desc->height <= size);
+    CHECK(offset + (size_t)pitch * desc->height <= size);
     unsigned visible_width = desc->width, visible_height = desc->height;
     const char *visible = getenv("VA_PRIME_TEST_VISIBLE");
     if (raw && visible) {
@@ -160,7 +245,9 @@ static uint64_t read_y412_export(const VADRMPRIMESurfaceDescriptor *desc, FILE *
     CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
     uint64_t digest = UINT64_C(14695981039346656037);
     for (unsigned row = 0; row < desc->height; ++row) {
-        const unsigned char *line = map + row * (size_t)pitch;
+        const unsigned char *line = map + offset + row * (size_t)pitch;
+        if (imported)
+            CHECK(map[0] == 0xa5 && line[bytes] == 0xa5);
         for (unsigned byte = 0; byte < bytes; ++byte)
             digest = (digest ^ line[byte]) * UINT64_C(1099511628211);
         if (raw && row < visible_height)
@@ -240,8 +327,15 @@ VAStatus vaGetImage(VADisplay va, VASurfaceID id, int x, int y, unsigned width, 
         const uint64_t digest = read_y412_export(&desc, stdout);
         if (!packed_snapshot.desc.num_objects) {
             VADRMPRIMESurfaceDescriptor alternate;
-            CHECK(vaExportSurfaceHandle(va, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-                  VA_EXPORT_SURFACE_WRITE_ONLY, &alternate) == VA_STATUS_ERROR_INVALID_SURFACE);
+            const VAStatus writable = vaExportSurfaceHandle(va, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                                                             VA_EXPORT_SURFACE_WRITE_ONLY, &alternate);
+            if (y412_import_mode()) {
+                VA(writable);
+                check_import_identity(&alternate, id);
+                close(alternate.objects[0].fd);
+            } else {
+                CHECK(writable == VA_STATUS_ERROR_INVALID_SURFACE);
+            }
             VA(vaExportSurfaceHandle(va, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
                VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS, &alternate));
             CHECK(read_y412_export(&alternate, NULL) == digest);
@@ -249,6 +343,11 @@ VAStatus vaGetImage(VADisplay va, VASurfaceID id, int x, int y, unsigned width, 
             packed_snapshot = (struct Snapshot){id, desc, digest};
             packed_snapshot.desc.objects[0].fd = dup(desc.objects[0].fd);
             CHECK(packed_snapshot.desc.objects[0].fd >= 0);
+        }
+        if (y412_import_mode()) {
+            check_import_identity(&desc, id);
+            if (packed_snapshot.surface == id)
+                packed_snapshot.digest = digest;
         }
         close(desc.objects[0].fd);
         return real_get_image(va, id, x, y, width, height, image);

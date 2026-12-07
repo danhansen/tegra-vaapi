@@ -586,7 +586,8 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
     const bool prime_layouts = config->formats & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV420_12);
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA |
-            (prime_layouts ? VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 : 0)),
+            ((prime_layouts || (config->formats & VA_RT_FORMAT_YUV444_12))
+                ? VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 : 0)),
         attribute(VASurfaceAttribMinWidth, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_width : encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg4 ? NvdecMpeg2::mpeg4_min_width : mpeg2 ? NvdecMpeg2::min_width : vp9 ? NvdecVp9::min_width : vp8 ? NvdecVp8::min_width : vc1 ? vc1_min_width : decode ? h264_min_width : 16),
         attribute(VASurfaceAttribMinHeight, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_height : encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg4 ? NvdecMpeg2::mpeg4_min_height : mpeg2 ? NvdecMpeg2::min_height : vp9 ? NvdecVp9::min_height : vp8 ? NvdecVp8::min_height : vc1 ? vc1_min_height : decode ? h264_min_height : 16),
         attribute(VASurfaceAttribMaxWidth, get, jpeg ? jpeg_max_extent : vp9_encode ? NvencVp9::max_width : encode && hevc ? NvencHevc::max_width(hevc_444) : encode ? NvencH264::max_width(h264_lossless) : hevc ? (hevc_uhd ? NvdecHevc::max_width : NvdecHevc::narrow_max_width) : vp9 ? NvdecVp9::max_width : vp8 ? NvdecVp8::max_width : mpeg4 || mpeg2 ? NvdecMpeg2::max_width : vc1 ? vc1_max_width : decode ? (mvc ? h264_narrow_max_width : h264_max_width) : max_extent),
@@ -635,6 +636,28 @@ void import_prime_surface(Surface &surface, const std::shared_ptr<const DrmDevic
     const auto format = surface.format;
     const auto width = surface.layout.width;
     const auto height = surface.layout.height;
+    if (format == SurfaceFormat{Pixel444::p412}) {
+        const auto &object = metadata.objects[0];
+        const auto &plane = metadata.layers[0];
+        if (metadata.fourcc != VA_FOURCC_Y412 || metadata.width != width || metadata.height != height ||
+            metadata.num_objects != 1 || metadata.num_layers != 1 ||
+            plane.drm_format != DRM_FORMAT_Y412 || plane.num_planes != 1 || plane.object_index[0] ||
+            object.drm_format_modifier != DRM_FORMAT_MOD_LINEAR)
+            throw std::invalid_argument("unsupported Y412 PRIME2 descriptor");
+        const auto row_bytes = 8 * width;
+        const auto pitch = plane.pitch[0];
+        const auto offset = plane.offset[0];
+        const auto end = std::uint64_t(offset) + std::uint64_t(pitch) * (height - 1) + row_bytes;
+        if (pitch < row_bytes || end > object.size)
+            throw std::invalid_argument("Y412 PRIME2 plane exceeds its declared object");
+        auto buffer = GemBuffer::import_dma_buf(device, object.fd, object.size);
+        if (end > buffer->size())
+            throw std::invalid_argument("Y412 PRIME2 plane exceeds its GEM mapping");
+        surface.backing = std::move(buffer);
+        surface.imported_y412 = Surface::PackedPlane{pitch, offset};
+        surface.sharing = Surface::Sharing::imported;
+        return;
+    }
     const bool nv12 = format == SurfaceFormat{Pixel420::nv12};
     if (!prime_420_format(format) || metadata.fourcc != fourcc(format) ||
         metadata.width != width || metadata.height != height ||
@@ -841,8 +864,8 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         if (status != VA_STATUS_SUCCESS)
             return status;
         const bool native_allocation = surface->sharing == Surface::Sharing::native_allocation;
-        const bool projection = y412 || native_allocation ||
-                                surface->sharing == Surface::Sharing::exported_projection || surface->tiled.has_value();
+        const bool projection = y412 ? !surface->imported_y412 :
+            native_allocation || surface->sharing == Surface::Sharing::exported_projection || surface->tiled.has_value();
         if (projection && (flags & VA_EXPORT_SURFACE_READ_WRITE) != VA_EXPORT_SURFACE_READ_ONLY)
             return VA_STATUS_ERROR_INVALID_SURFACE;
 
@@ -873,7 +896,7 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         for (unsigned i = 0; i < result.num_objects; ++i)
             result.objects[i].fd = -1;
         try {
-            if (y412)
+            if (y412 && projection)
                 backing = state.make_y412_projection(*surface);
             else if (!backing)
                 backing = surface->tiled ? state.make_prime_projection(*surface) : state.allocate(layout);
@@ -903,7 +926,8 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
             result.num_layers = 1;
             result.layers[0].drm_format = DRM_FORMAT_Y412;
             result.layers[0].num_planes = 1;
-            result.layers[0].pitch[0] = 8 * layout.width;
+            result.layers[0].pitch[0] = surface->imported_y412 ? surface->imported_y412->pitch : 8 * layout.width;
+            result.layers[0].offset[0] = surface->imported_y412 ? surface->imported_y412->offset : 0;
             std::memcpy(description, &result, sizeof(result));
             return VA_STATUS_SUCCESS;
         }
