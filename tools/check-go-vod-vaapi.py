@@ -2,7 +2,7 @@
 """Exercise a pinned Go-VOD daemon against a synthetic loopback origin."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import errno
 import http.server
 from http.client import IncompleteRead
@@ -300,14 +300,42 @@ def fetch_concurrent_progressive(args, base, quality, profile, height, width):
         mp4.write_bytes(data)
         return out, mp4
 
+    samples = []
+    begun = time.monotonic()
+
+    def sample_memory():
+        meminfo = Path("/proc/meminfo").read_text()
+        vmstat = Path("/proc/vmstat").read_text()
+        samples.append({
+            "seconds": time.monotonic() - begun,
+            "memory_kib": {name: int(value) for name, value in re.findall(
+                r"^(MemAvailable|SwapFree|CmaFree|NvMapMemUsed):\s+(\d+)", meminfo, re.M)},
+            "swap_pages": {name: int(value) for name, value in re.findall(r"^(pswpin|pswpout) (\d+)", vmstat, re.M)},
+        })
+
+    sample_memory()
     with ThreadPoolExecutor(max_workers=2) as pool:
         workers = [pool.submit(rendition, client) for client in ("1123456789abcdef", "2123456789abcdef")]
+        pending = workers
+        while pending:
+            _, pending = wait(pending, timeout=0.25)
+            sample_memory()
+        (args.output / "progressive-memory.json").write_text(json.dumps(samples, indent=2))
         videos = [worker.result() for worker in workers]
+
+    digests = []
     for out, mp4 in videos:
         check_media(args.ffmpeg, args.ffprobe, mp4, height, 336, profile,
                     hdr10=args.expect_hdr10_tonemap, expected_width=width)
         verify_initial_avc_sample(args.ffprobe, mp4, out)
-    print("Both simultaneous progressive responses decoded all 336 frames and stereo AAC")
+        digest = out / "video.framemd5"
+        subprocess.run([args.ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1",
+                        "-i", mp4, "-map", "0:v:0", "-an", "-fps_mode", "passthrough",
+                        "-c:v", "rawvideo", "-threads:v", "1", "-f", "framemd5", digest], check=True)
+        digests.append(digest.read_bytes())
+    if digests[0] != digests[1]:
+        raise RuntimeError("simultaneous progressive responses have different video frames or timestamps")
+    print("Both simultaneous progressive responses decoded all 336 matching video frames and stereo AAC")
 
 
 def effective_worker_args(args_path):

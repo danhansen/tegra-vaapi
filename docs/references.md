@@ -4506,3 +4506,47 @@ No new kernel messages appear in the 8K live test window.
 The ordinary linear PRIME2 path also matches 12 AVC NV12 and 12
 HEVC P012 software frames. All 30 installed capability checks
 and all 22 host tests pass.
+
+### Concurrent 8K progressive Go-VOD transcodes
+
+`govod-dual-8k-20261207/` runs two cold progressive clients against
+one Go-VOD daemon and the 14-second 8K Main10 source. With the
+default five-second keyframe fragment, both clients returned HTTP
+500 before receiving media. The traced workers completed 120 and
+116 NVENC jobs before stopping, with no media engine fault in the
+kernel log. The fallback implementation reserves up to 12 seconds
+of the overall 30-second startup deadline for another attempt, so
+the first hardware path can time out before closing its first
+fragment. Minimum host available memory was 1,061 MiB and the
+sampled interval included 877 MiB of swap-outs.
+
+The one-second muxer override delivered first media at 5.644 s
+and 6.009 s, completed both responses, and overlapped hardware work
+for 21.44 s. Both produced 336 matching video frames with stereo
+AAC. Host available memory started at 4,126 MiB, reached 1,050 MiB,
+and the interval included 530 MiB of swap-outs.
+
+A separate Go-VOD worktree on bunnybox,
+`danhansen/progressive-fragment-duration`, records two fixes.
+`3586220` applies the one-second cap to progressive transcodes in
+the application. `21a1abe` gives the frame probe 20 seconds for
+sources with an axis above 4096 pixels instead of 12 seconds.
+The latter follows a source-built attempt that exhausted its
+per-mode probe deadlines before launching any progressive worker.
+The overall progressive startup budget is still 30 seconds.
+All Go package tests pass.
+
+The committed build applying both fixes completed two cold 8K
+requests with first media at 7.293 s and 7.618 s. Its frame hashes
+and timestamps match the separately validated muxer-override run.
+The traces show 24.46 seconds of overlapping hardware submissions
+and 336 NVDEC, 672 VIC and 336 NVENC jobs per stream. The kernel
+window contains no media engine faults. Host available memory
+started at 4,652 MiB, reached 1,046 MiB and the interval included
+349 MiB of swap-outs. These are host-wide observations from runs
+with different initial memory states.
+
+The same binary passes the 720p-source regression. All five
+480p HLS seeks return 48 frames each with stereo AAC. Progressive
+MP4 returns all 336 frames with first media at 1.152 s. The worker
+arguments confirm the cap is applied to progressive MP4.

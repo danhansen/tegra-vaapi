@@ -1428,8 +1428,11 @@ For each encode test use a software decoder to confirm independent playback, fra
 - Run `tools/check-go-vod-vaapi.py --concurrent-progressive --kind mp4`
   with two independent clients on one loopback daemon. Verify the
   initial AVC headers and decode each complete MP4, including audio.
-  Require two progressive workers with overlapping hardware requests,
-  and exactly 336 NVDEC, 672 VIC and 336 NVENC jobs per worker.
+  Require identical decoded video hashes and timestamps, overlapping
+  hardware requests, and exactly 336 NVDEC, 672 VIC and 336 NVENC jobs
+  per worker. Repeat on the 8K Main10 fixture with Go-VOD applying its
+  progressive fragment bound directly. Record first-media times and
+  host memory and swap samples during the requests.
 - Verify every required combination with tool output and a results manifest. Any uncovered cases remain in the matrix until exercised or classified with evidence.
 
 Classify each unavailable case by the lowest proven limiting layer. Distinguish silicon or firmware limitations, kernel exposure, VA-API representation, FFmpeg negotiation, incomplete driver translation and missing fixtures. A row that is absent from the driver's advertised capabilities proves only what this driver exposes.
