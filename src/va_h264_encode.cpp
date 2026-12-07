@@ -145,8 +145,6 @@ NvencIdrParameters H264EncodeInput::finish(const VAEncSequenceParameterBufferH26
         width -= crop_unit * seq.frame_crop_right_offset;
         height -= crop_unit * seq.frame_crop_bottom_offset;
     }
-    if (lossless && !NvencH264::valid_extent(width, height, true))
-        throw std::invalid_argument("unsupported lossless H.264 encode extent");
     const auto layout = NvencH264::input_layout(width, height);
     const bool ip = seq.intra_period > 1;
     const bool reordered = seq.ip_period > 1;

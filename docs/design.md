@@ -811,7 +811,8 @@ input is copied into an initialized pitch-linear NV12 surface at
 its complete macroblock extent. The VIC then uploads that complete
 extent using a single block-linear copy. The coded padding uses
 limited-range black, while the H.264 SPS signals the visible crop.
-The lossless 4:4:4 configuration uses the 1920×1088 coded limit.
+The lossless 4:4:4 configuration uses the same 3840×2160
+geometry limit as the ordinary AVC encoder.
 
 ## H.264 Constrained Baseline encoding
 

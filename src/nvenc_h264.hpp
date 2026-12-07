@@ -49,12 +49,11 @@ public:
 
     static constexpr unsigned min_width = 320, min_height = 240;
     static constexpr unsigned narrow_max_width = 1920, narrow_max_height = 1080;
-    static constexpr unsigned max_width(bool lossless) { return lossless ? narrow_max_width : 3840; }
-    static constexpr unsigned max_height(bool lossless) { return lossless ? narrow_max_height : 2160; }
-    static constexpr unsigned max_coded_height(bool lossless) { return (max_height(lossless) + 15U) & ~15U; }
+    static constexpr unsigned max_width = 3840, max_height = 2160;
+    static constexpr unsigned max_coded_height = (max_height + 15U) & ~15U;
     // Keep frame_num and doubled type-0 POC within their qualified 8-bit fields.
     static constexpr unsigned max_ip_frames = 128;
-    static bool valid_extent(unsigned width, unsigned height, bool lossless = false);
+    static bool valid_extent(unsigned width, unsigned height);
     static BlockLinear420 input_layout(unsigned width = 320, unsigned height = 240);
     static BlockLinear444 lossless_layout(unsigned width, unsigned height);
     static std::size_t reconstruction_size(const BlockLinear420 &layout);

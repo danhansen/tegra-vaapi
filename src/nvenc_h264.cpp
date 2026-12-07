@@ -443,10 +443,10 @@ NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, un
 
 NvencH264::~NvencH264() = default;
 
-bool NvencH264::valid_extent(unsigned width, unsigned height, bool lossless)
+bool NvencH264::valid_extent(unsigned width, unsigned height)
 {
-    return width >= min_width && width <= max_width(lossless) &&
-           height >= min_height && height <= max_height(lossless) && (width | height) % 2 == 0;
+    return width >= min_width && width <= max_width &&
+           height >= min_height && height <= max_height && (width | height) % 2 == 0;
 }
 
 BlockLinear420 NvencH264::input_layout(unsigned width, unsigned height)
@@ -464,7 +464,7 @@ std::size_t NvencH264::reconstruction_size(const BlockLinear420 &layout)
 
 BlockLinear444 NvencH264::lossless_layout(unsigned width, unsigned height)
 {
-    if (!valid_extent(width, height, true))
+    if (!valid_extent(width, height))
         throw std::invalid_argument("unsupported lossless Xavier NVENC dimensions");
     const auto coded_width = align(width, 16), coded_height = align(height, 16);
     const auto pitch = align(coded_width, 64);

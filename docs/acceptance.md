@@ -25,7 +25,7 @@ families** and all four listed encode families.
 | VP8 decode | Experimental | Exact NV12 pixels through 4096×4096. Keyframe resize qualification also uses a patched FFmpeg client. |
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 7680×4320, including 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Default | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
-| AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. Main and High CQP B pictures pass at cropped and full 4K. High also passes 4K60 CBR and VBR with B pictures. Lossless 4:4:4 has a separate geometry and codec gate. |
+| AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. Main and High CQP B pictures pass at cropped and full 4K. High also passes 4K60 CBR and VBR with B pictures. Lossless 4:4:4 I/P matches the source through 3840×2160. |
 | HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. Main 4:4:4 and Main 4:4:4 10 pass CQP, CBR and VBR at 3840×2160 and 24 fps, including B-picture GOPs. |
 | JPEG encode | Default | Baseline NV12 from 16×16 through 4096×4096, with quality and packed-header checks and MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. CBR and VBR through 4K30 pass in builds linked with libvpx RTC. |
@@ -1157,9 +1157,11 @@ Run `tools/check-nvenc-h264-lossless` for direct AVC High 4:4:4
 Predictive. Verify one I and seven P pictures, profile 244, CAVLC,
 QP zero and transform bypass at 320×240 and cropped 854×480. The
 NV24 source, NVENC reconstruction and independent software decode
-must match byte for byte. Pass the driver directory as the final
-argument and use the `va_h264_lossless_xavier` client in place of the
-direct probe to run the same gate through VA-API. The client negotiates
+must match byte for byte. Add `--4k` for three-picture I/P streams at
+3840×2160 and cropped 3838×2158. Check Level 5.1, the coded extent
+and the SPS crop. Supply the driver directory and use the
+`va_h264_lossless_xavier` client in place of the direct probe to
+run the same gate through VA-API. The client negotiates
 High 4:4:4 Predictive with 444P images and CQP, checks rejection of
 nonzero QP, and reads every reconstruction after context teardown.
 Stock FFmpeg 9.0.2 can decode these streams. Its `h264_vaapi` encoder

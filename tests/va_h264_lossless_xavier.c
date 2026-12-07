@@ -11,11 +11,11 @@
 #define VA(x) do { VAStatus s_ = (x); if (s_ != VA_STATUS_SUCCESS) { \
     fprintf(stderr, "%s: %s\n", #x, vaErrorStr(s_)); exit(1); } } while (0)
 
-enum { frames = 8 };
+enum { max_frames = 8 };
 static const VAProfile high444_predictive = (VAProfile)41;
 
 struct geometry {
-    unsigned width, height, coded_width, coded_height;
+    unsigned width, height, coded_width, coded_height, level;
 };
 
 static VAPictureH264 reference(VASurfaceID id, unsigned frame)
@@ -31,7 +31,7 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
                        VASurfaceID previous, VABufferID coded, struct geometry g, unsigned frame, int qp)
 {
     VAEncSequenceParameterBufferH264 sequence = {
-        .level_idc = 40, .intra_period = frames, .intra_idr_period = frames, .ip_period = 1,
+        .level_idc = g.level, .intra_period = max_frames, .intra_idr_period = max_frames, .ip_period = 1,
         .max_num_ref_frames = 1, .picture_width_in_mbs = g.coded_width / 16,
         .picture_height_in_mbs = g.coded_height / 16, .frame_cropping_flag = 1,
         .frame_crop_right_offset = g.coded_width - g.width,
@@ -103,10 +103,14 @@ static void copy_pixels(const VAImage *image, struct geometry g, unsigned char *
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 7);
+    CHECK(argc == 7 || argc == 8);
+    const unsigned frames = argc == 8 ? atoi(argv[7]) : max_frames;
+    CHECK(frames >= 2 && frames <= max_frames);
     const unsigned width = atoi(argv[2]), height = atoi(argv[3]);
-    CHECK((width == 320 && height == 240) || (width == 854 && height == 480));
-    const struct geometry g = {width, height, (width + 15) & ~15U, (height + 15) & ~15U};
+    const int uhd = (width == 3840 && height == 2160) ||
+                    (width == 3838 && height == 2158);
+    CHECK(uhd || (width == 320 && height == 240) || (width == 854 && height == 480));
+    const struct geometry g = {width, height, (width + 15) & ~15U, (height + 15) & ~15U, uhd ? 51 : 40};
     FILE *input = fopen(argv[4], "rb"), *coded_out = fopen(argv[5], "wb"), *raw = fopen(argv[6], "wb");
     const size_t bytes = 3 * width * height;
     unsigned char *pixels = malloc(bytes);
@@ -124,7 +128,7 @@ int main(int argc, char **argv)
     VAConfigID cfg;
     VA(vaCreateConfig(va, high444_predictive, VAEntrypointEncSlice, attrs, 2, &cfg));
 
-    VASurfaceID source, recon[frames];
+    VASurfaceID source, recon[max_frames];
     VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV444, width, height, &source, 1, NULL, 0));
     VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV444, g.coded_width, g.coded_height, recon, frames, NULL, 0));
     VAContextID ctx;
@@ -135,7 +139,7 @@ int main(int argc, char **argv)
     VAImage in, out;
     VA(vaCreateImage(va, &format, width, height, &in));
     VA(vaCreateImage(va, &format, g.coded_width, g.coded_height, &out));
-    VABufferID coded[frames];
+    VABufferID coded[max_frames];
     for (unsigned frame = 0; frame < frames; ++frame) {
         VA(vaCreateBuffer(va, ctx, VAEncCodedBufferType, 3 * g.coded_width * g.coded_height + 65536,
                           1, NULL, &coded[frame]));

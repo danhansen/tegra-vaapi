@@ -4430,3 +4430,27 @@ only to progressive MP4 renditions.
 
 A repeat of the one-second limit on the final harness produces
 the same AVC packet hashes and timestamps and first media at 4.137 s.
+
+### 4K lossless AVC High 4:4:4 encode
+
+`avc444-lossless-4k-20261207/` records three 3840×2160 lossless
+pictures from the NVIDIA SDK. The native software decode matches
+the NV24 input byte for byte. The vendor trace has 3840-sample luma
+and 7680-sample chroma pitches, with a 24,883,200-byte bitstream
+capacity. These match the driver's geometry and capacity formulas.
+[NVIDIA Xavier lossless AVC example](https://forums.developer.nvidia.com/t/lossless-h264-hevc/191399)
+
+Both the direct encoder and the public VA-API client produce three
+exact lossless I/P pictures at 3840×2160 and 3838×2158. The
+reconstructions remain readable after VA context teardown and match
+the independently decoded frames and original pixels. The SPS
+signals the coded extent, Level 5.1 and the conformance crop.
+The PPS uses CAVLC and the verified slice quantizer is zero. All
+runs have one NVENC and two VIC jobs per frame and no media engine
+faults. Raw 4K inputs and reconstructions are retained with lossless
+compression.
+
+The 320×240 and 854×480 VA regressions each reproduce eight
+original frames. All 30 installed capability checks, including the
+High 4:4:4 Predictive 4K extent and CQP-only mode, and all 22 host
+tests pass.

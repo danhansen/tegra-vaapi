@@ -59,7 +59,12 @@ awk -F '\t' '
         if ($2 == "VAProfileHEVCMain444_10" && ($8 != "0x400" || $12 != "Y410")) exit 1
         encode444++
     }
-    END { if (found != 3 || main12 != 1 || vp9 != 2 || encode444 != 2) exit 1 }
+    $2 == "VAProfileH264High444Predictive" {
+        if ($3 != "VAEntrypointEncSlice" || $4 != 320 || $5 != 240 ||
+            $6 != 3840 || $7 != 2160 || $8 != "0x4" || $9 != "0x10" || $12 != "444P") exit 1
+        avc444++
+    }
+    END { if (found != 3 || main12 != 1 || vp9 != 2 || encode444 != 2 || avc444 != 1) exit 1 }
 ' "$out/bounds.tsv"
 rate_mask=0x10
 if [[ ${7:-} == --rtc ]]; then rate_mask=0x16; fi
