@@ -13,6 +13,7 @@ struct HevcEncodeParameters {
     std::optional<NvencRateControl> rate{};
     bool reset_rate = false;
     std::optional<NvencHevcOrder> order{};
+    std::optional<NvencHevcVui> vui{};
 };
 
 struct HevcEncodeInput {
@@ -28,6 +29,7 @@ struct HevcEncodeInput {
                                 unsigned width, unsigned height, unsigned previous_rate) const;
 };
 
+std::optional<NvencHevcVui> hevc_encode_vui(const VAEncSequenceParameterBufferHEVC &seq);
 NvencRateControl hevc_rate_control(unsigned mode, const VAEncSequenceParameterBufferHEVC &sequence,
                                   unsigned frame_rate, const VAEncMiscParameterRateControl &rate,
                                   const std::optional<VAEncMiscParameterHRD> &hrd);

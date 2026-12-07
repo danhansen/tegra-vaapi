@@ -1665,6 +1665,18 @@ an `hvc1` sample entry with an `hvcC` box whose VPS, SPS and PPS
 match the TS control. In the fragmented output, the box must
 arrive in the initial `moov` before media.
 
+
+Run `tools/check-vaapi-hevc-vui` with the updated libva HEVC SDK
+client. Check Main and Main10 across two IDR/P groups. Require
+the first SPS to preserve Extended_SAR and the exact
+`60000/2002` timing pair. Include the valid zero-SAR and
+neutral-chroma Main10 input. The next IDR uses a table SAR
+without VUI timing. Reject out-of-range SAR, zero timing ticks,
+and a mid-GOP VUI change before submission. The same P picture
+must succeed with inherited sequence data. For the CBR case,
+the firmware must still use the configured 24 fps. Compare all
+fenced reconstruction pixels with native software.
+
 For packed-header compatibility investigations, build
 `tools/va-hevc-packed-capture.c` as a shared library with the
 libva headers. Use a single-stream FFmpeg Main or Main10

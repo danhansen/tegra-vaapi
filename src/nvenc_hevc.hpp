@@ -53,6 +53,21 @@ struct NvencHevcResult {
     std::shared_ptr<const NvencHevcSurface> reconstruction;
 };
 
+struct NvencHevcVui {
+    std::optional<unsigned> aspect_idc;
+    unsigned sar_width = 0, sar_height = 0;
+    unsigned units_in_tick = 0, time_scale = 0;
+    bool neutral_chroma = false;
+
+    void validate() const;
+    bool operator==(const NvencHevcVui &other) const
+    {
+        return aspect_idc == other.aspect_idc && sar_width == other.sar_width &&
+               sar_height == other.sar_height && units_in_tick == other.units_in_tick &&
+               time_scale == other.time_scale && neutral_chroma == other.neutral_chroma;
+    }
+};
+
 struct NvencHevcOrder {
     unsigned poc;
     unsigned ip_period;
@@ -76,7 +91,8 @@ public:
     // Set order on every picture of a reordered GOP, starting with zero at IDR.
     NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
-                               unsigned frame_rate = 0, std::optional<NvencHevcOrder> order = std::nullopt);
+                               unsigned frame_rate = 0, std::optional<NvencHevcOrder> order = std::nullopt,
+                               std::optional<NvencHevcVui> vui = std::nullopt);
     NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
                                std::optional<NvencHevcOrder> order = std::nullopt);
@@ -91,7 +107,8 @@ private:
     enum class PictureType : unsigned { p = 0, b = 1, idr = 3 };
     NvencHevcResult encode(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp, PictureType type,
                            const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
-                           std::optional<NvencHevcOrder> order);
+                           std::optional<NvencHevcOrder> order,
+                           std::optional<NvencHevcVui> vui = std::nullopt);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;

@@ -685,6 +685,9 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     const auto frame_rate = input.frame_rate.value_or(picture.encode_frame_rate.value_or(0));
     auto parameters = input.finish(*sequence, source.hevc_format(), source.layout.width,
                                    source.layout.height, frame_rate);
+    if (parameters.poc && input.sequence &&
+        (!picture.hevc_encode_sequence || !(parameters.vui == hevc_encode_vui(*picture.hevc_encode_sequence))))
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
 #ifndef TEGRA_EXPERIMENTAL_HEVC_B
     if (parameters.order)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -1532,7 +1535,7 @@ void Display::process()
                         : encoded.reference
                             ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate, params.order)
                             : encoder.encode_idr(vic_, linear, params.qp, params.rate, params.reset_rate,
-                                                 params.frame_rate, params.order);
+                                                 params.frame_rate, params.order, params.vui);
                     packet = std::move(picture.packet);
                     average_qp = picture.average_qp;
                     if (!encoded.past_anchor) {

@@ -186,6 +186,18 @@ Represent coded output as a stable segment descriptor and separately owned immut
 
 Validate profile-level limits, frame cadence, format, packed-header negotiation, slice controls, and reference semantics at the VA boundary. Keep SPS and PPS fields consistent with the firmware picture setup. The AVC and HEVC paths support I/P pictures and reordered GOPs for the qualified profiles. The current VA encoder uses one slice per picture. The acceptance matrix records which profiles can use CQP, CBR, VBR and B pictures, together with coded-buffer lifetime, upload, reconstruction and software decode evidence.
 
+
+The native HEVC SPS carries sample aspect ratio, neutral chroma
+and optional timing supplied in the VA sequence buffer. The VA
+frontend validates Extended_SAR and timing and copies normalized
+metadata into the queued job. A context can carry its last
+sequence across pictures. An IDR may publish new VUI. An inter
+picture supplying a sequence must match its current VUI. Explicit
+VUI timing is independent of the VA misc frame-rate parameter
+that drives firmware rate control. When VUI is omitted, the
+encoder derives timing from its configured rate.
+[VA HEVC sequence parameters](https://intel.github.io/libva/va__enc__hevc_8h_source.html)
+
 The HEVC encoder generates parameter sets for its own programmed
 syntax and emits them at the random-access picture. Packed sequence
 negotiation would require exact coded geometry and matching

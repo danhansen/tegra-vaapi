@@ -5673,3 +5673,29 @@ fast has an observable effect on the samples that matched the
 hardware reconstruction. Fast and medium still differ in
 several firmware words, so the independent encoder control
 for deblocking remains unverified.
+
+### HEVC sequence VUI through libva
+
+`hevc-va-vui-20261207/verified/` qualifies Main CQP, Main10 CBR,
+and Main10 CQP with neutral chroma and unspecified Extended_SAR.
+The earlier stage rejected the valid VUI case before any NVENC
+submission. Each revised run rejects the malformed SAR and tick
+values plus a metadata change on a P picture. It then encodes
+two IDR/P groups, including a P picture that inherits the last
+VA sequence. All 12 reconstructed pictures match software byte
+for byte, with exactly four NVENC jobs in each run.
+
+The first SPS records Extended_SAR and the exact 60000/2002
+timing values. The neutral Main10 case records SAR 0:5 and sets
+the neutral-chroma flag. The second SPS in each run switches
+to aspect-ratio IDC 14 and omits timing. The Main10 CBR setup
+keeps the requested 24 fps on all four pictures. All 23 native
+CTest cases pass.
+
+The certified stock FFmpeg MP4 and mixed-encode pipelines were
+rerun with the revised driver. Their previous sequence headers,
+decoded frame records and mixed-codec packet hashes match.
+FFmpeg 9.0.2 initializes the libva VUI-present field to zero,
+so clients supplying explicit VA sequence metadata exercise the
+new behaviour.
+[FFmpeg HEVC VA sequence initialization](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vaapi_encode_h265.c#L312-L361)

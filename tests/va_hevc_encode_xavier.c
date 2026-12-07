@@ -20,10 +20,14 @@
 #include "va_prime_fixture.h"
 
 enum { frames = 4 };
+enum vui_mode {
+    vui_none, vui_extended, vui_unspecified, vui_table, vui_inherit, vui_bad_sar, vui_bad_timing,
+};
 
 struct geometry {
     unsigned width, height, coded_width, coded_height;
     unsigned depth, full_chroma;
+    enum vui_mode vui;
 };
 
 static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VASurfaceID recon,
@@ -44,6 +48,19 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
     sequence.seq_fields.bits.bit_depth_chroma_minus8 = g.depth - 8;
     sequence.seq_fields.bits.amp_enabled_flag = 1;
     sequence.seq_fields.bits.sample_adaptive_offset_enabled_flag = 1;
+    if (g.vui != vui_none) {
+        sequence.vui_parameters_present_flag = 1;
+        sequence.vui_fields.bits.aspect_ratio_info_present_flag = 1;
+        sequence.vui_fields.bits.neutral_chroma_indication_flag = g.vui == vui_unspecified;
+        sequence.aspect_ratio_idc = g.vui == vui_table ? 14 : 255;
+        if (g.vui != vui_table) {
+            sequence.sar_width = g.vui == vui_bad_sar ? 65536 : g.vui == vui_unspecified ? 0 : 7;
+            sequence.sar_height = 5;
+            sequence.vui_fields.bits.vui_timing_info_present_flag = 1;
+            sequence.vui_num_units_in_tick = g.vui == vui_bad_timing ? 0 : 2002;
+            sequence.vui_time_scale = 60000;
+        }
+    }
     VAEncPictureParameterBufferHEVC picture = {
         .decoded_curr_pic = {.picture_id = recon, .pic_order_cnt = (int)frame},
         .coded_buf = coded, .pic_init_qp = 26, .nal_unit_type = frame ? 1 : 19,
@@ -76,11 +93,12 @@ static VAStatus submit(VADisplay va, VAContextID context, VASurfaceID source, VA
         VAEncMiscParameterFrameRate value;
     } misc = {VAEncMiscParameterTypeFrameRate, {.framerate = rate}};
     VABufferID params[6];
-    unsigned count = 4;
-    VA(vaCreateBuffer(va, context, VAEncSequenceParameterBufferType, sizeof(sequence), 1, &sequence, &params[0]));
-    VA(vaCreateBuffer(va, context, VAEncPictureParameterBufferType, sizeof(picture), 1, &picture, &params[1]));
-    VA(vaCreateBuffer(va, context, VAEncSliceParameterBufferType, sizeof(slice), 1, &slice, &params[2]));
-    VA(vaCreateBuffer(va, context, VAEncMiscParameterBufferType, sizeof(misc), 1, &misc, &params[3]));
+    unsigned count = 0;
+    if (g.vui != vui_inherit)
+        VA(vaCreateBuffer(va, context, VAEncSequenceParameterBufferType, sizeof(sequence), 1, &sequence, &params[count++]));
+    VA(vaCreateBuffer(va, context, VAEncPictureParameterBufferType, sizeof(picture), 1, &picture, &params[count++]));
+    VA(vaCreateBuffer(va, context, VAEncSliceParameterBufferType, sizeof(slice), 1, &slice, &params[count++]));
+    VA(vaCreateBuffer(va, context, VAEncMiscParameterBufferType, sizeof(misc), 1, &misc, &params[count++]));
     if (rate_update && frame != 1) {
         struct {
             VAEncMiscParameterType type;
@@ -266,7 +284,10 @@ static void write_prime_reconstruction(FILE *raw, const VADRMPRIMESurfaceDescrip
 
 int main(int argc, char **argv)
 {
-    const int update = argc == 6 && !strcmp(argv[5], "--rate-reset");
+    const int vui_rate = argc == 6 && !strcmp(argv[5], "--vui-rate");
+    const int vui_zero_sar = argc == 6 && !strcmp(argv[5], "--vui-zero-sar");
+    const int update = vui_rate || (argc == 6 && !strcmp(argv[5], "--rate-reset"));
+    const int vui = vui_rate || vui_zero_sar || (argc == 6 && !strcmp(argv[5], "--vui"));
     const int fractional = argc == 6 && !strcmp(argv[5], "--fractional");
     const int split = argc == 6 && !strcmp(argv[5], "--prime-split");
     const int tiled = argc == 6 && !strcmp(argv[5], "--prime-tiled");
@@ -275,14 +296,15 @@ int main(int argc, char **argv)
     const int split_target = argc == 6 && !strcmp(argv[5], "--prime-split-target");
     const int tiled_target = argc == 6 && !strcmp(argv[5], "--prime-tiled-target");
     const int prime_target = split_target || tiled_target || (argc == 6 && !strcmp(argv[5], "--prime-target"));
-    CHECK(argc == 5 || argc == 7 || fractional || update || prime || prime_recon || prime_target);
+    CHECK(argc == 5 || argc == 7 || fractional || update || prime || prime_recon || prime_target || vui);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
     CHECK((depth == 8 || depth == 10) && (!(prime || prime_recon || prime_target) || !full));
+    CHECK(!vui_zero_sar || depth == 10);
     const unsigned width = argc == 7 ? atoi(argv[5]) : 320;
     const unsigned height = argc == 7 ? atoi(argv[6]) : 240;
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
-    const struct geometry g = {width, height, coded_width, coded_height, depth, full};
+    const struct geometry g = {width, height, coded_width, coded_height, depth, full, vui_none};
     const unsigned sample = depth == 10 ? 2 : 1;
     const unsigned rate = fractional ? (1001U << 16) | 30000U : 24U;
     const unsigned rt = full ? (depth == 10 ? VA_RT_FORMAT_YUV444_10 : VA_RT_FORMAT_YUV444)
@@ -354,6 +376,15 @@ int main(int argc, char **argv)
           VA_STATUS_ERROR_INVALID_PARAMETER);
     CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, g, 60, 1, 24, update) ==
           VA_STATUS_ERROR_INVALID_PARAMETER);
+    if (vui) {
+        struct geometry invalid = g;
+        invalid.vui = vui_bad_sar;
+        CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, invalid, 120, 0, rate, update) ==
+              VA_STATUS_ERROR_INVALID_PARAMETER);
+        invalid.vui = vui_bad_timing;
+        CHECK(submit(va, ctx, source, recon[0], VA_INVALID_SURFACE, coded[0], 0, invalid, 120, 0, rate, update) ==
+              VA_STATUS_ERROR_INVALID_PARAMETER);
+    }
     CHECK(vaSyncBuffer(va, coded[0], 0) == VA_STATUS_ERROR_INVALID_BUFFER);
     for (unsigned frame = 0; frame < frames; ++frame) {
         void *mapped;
@@ -366,8 +397,10 @@ int main(int argc, char **argv)
                 for (unsigned x = 0; x < width; ++x) {
                     const unsigned base = y < height ? 80 : (x % 2 ? 160 : 120);
                     const unsigned marker = x > 32 + frame * 4 && x < 96 + frame * 4 && y < 96;
-                    const unsigned value = depth == 10 ? ((base * 4 + (x + y) % 4 + 120 * marker) << 6)
-                                                       : base + 30 * marker;
+                    unsigned value = depth == 10 ? ((base * 4 + (x + y) % 4 + 120 * marker) << 6)
+                                                 : base + 30 * marker;
+                    if (vui_zero_sar && y >= height)
+                        value = 512U << 6;
                     const unsigned i = (y * width + x) * sample;
                     data[i] = value;
                     if (sample == 2)
@@ -376,8 +409,21 @@ int main(int argc, char **argv)
         }
         VA(vaUnmapBuffer(va, input.buf));
         VA(vaPutImage(va, source, input.image_id, 0, 0, width, height, 0, 0, width, height));
-        VA(submit(va, ctx, source, recon[frame], frame ? recon[frame - 1] : VA_INVALID_SURFACE,
-                  coded[frame], frame, g, 120, 0, rate, update));
+        struct geometry active = g;
+        const unsigned poc = vui ? frame % 2 : frame;
+        const VASurfaceID reference = poc ? recon[frame - 1] : VA_INVALID_SURFACE;
+        if (vui) {
+            active.vui = frame < 2 ? (vui_zero_sar ? vui_unspecified : vui_extended) : vui_table;
+            if (frame == 1) {
+                struct geometry changed = active;
+                changed.vui = vui_table;
+                CHECK(submit(va, ctx, source, recon[frame], reference, coded[frame], poc,
+                             changed, 120, 0, rate, update) == VA_STATUS_ERROR_INVALID_PARAMETER);
+                CHECK(vaSyncBuffer(va, coded[frame], 0) == VA_STATUS_ERROR_INVALID_BUFFER);
+                active.vui = vui_inherit;
+            }
+        }
+        VA(submit(va, ctx, source, recon[frame], reference, coded[frame], poc, active, 120, 0, rate, update));
     }
     VA(vaDestroyContext(va, ctx));
 

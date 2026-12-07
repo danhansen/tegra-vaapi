@@ -131,7 +131,7 @@ void ordering(Rbsp &out, unsigned reorder_frames)
 }
 
 std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsigned height, unsigned level,
-                                      unsigned time_scale, unsigned tick, unsigned reorder_frames)
+                                      const std::optional<NvencHevcVui> &vui, unsigned reorder_frames)
 {
     const auto depth_offset = layout.depth_offset();
     const auto profile = layout.full_chroma() ? 4U : depth_offset ? 2U : 1U;
@@ -187,13 +187,26 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
         sps.bit(i == 0);
     }
     sps.bits(0, 3); // No long-term RPS, temporal MVP or smoothing.
-    sps.bit(time_scale != 0); // VUI.
-    if (time_scale) {
-        sps.bits(0, 8); // Optional VUI fields preceding timing.
-        sps.bit(true);
-        sps.bits(tick, 32);
-        sps.bits(time_scale, 32);
-        sps.bits(0, 3); // POC timing relation, HRD and bitstream restrictions absent.
+    sps.bit(vui.has_value());
+    if (vui) {
+        sps.bit(vui->aspect_idc.has_value());
+        if (vui->aspect_idc) {
+            sps.bits(*vui->aspect_idc, 8);
+            if (*vui->aspect_idc == 255) {
+                sps.bits(vui->sar_width, 16);
+                sps.bits(vui->sar_height, 16);
+            }
+        }
+        sps.bits(0, 3); // No overscan, video signal type or chroma location.
+        sps.bit(vui->neutral_chroma);
+        sps.bits(0, 3); // Progressive sequence, no field info or default display window.
+        sps.bit(vui->time_scale != 0);
+        if (vui->time_scale) {
+            sps.bits(vui->units_in_tick, 32);
+            sps.bits(vui->time_scale, 32);
+            sps.bits(0, 2); // No POC timing relation or HRD.
+        }
+        sps.bit(false); // No bitstream restriction.
     }
     sps.bit(false); // No SPS extension.
     sps.finish(output, {0x42, 1});
@@ -492,6 +505,16 @@ bool NvencHevc::valid_extent(unsigned width, unsigned height)
            height >= min_height && height <= max_height && (width | height) % 2 == 0;
 }
 
+void NvencHevcVui::validate() const
+{
+    if (aspect_idc && *aspect_idc > 16 && *aspect_idc != 255)
+        throw std::invalid_argument("reserved HEVC aspect ratio");
+    if (aspect_idc == 255 && (sar_width > 0xffff || sar_height > 0xffff))
+        throw std::invalid_argument("invalid extended HEVC sample aspect ratio");
+    if (bool(units_in_tick) != bool(time_scale))
+        throw std::invalid_argument("invalid HEVC VUI timing");
+}
+
 bool NvencHevc::valid_level(unsigned level, unsigned width, unsigned height, unsigned frame_rate)
 {
     // HEVC Annex A dimensions and luma rate. The Main and Main10 DPB
@@ -613,9 +636,11 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
 
 NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
                                      const std::optional<NvencRateControl> &rate, bool reset_rate, unsigned frame_rate,
-                                     std::optional<NvencHevcOrder> order)
+                                     std::optional<NvencHevcOrder> order, std::optional<NvencHevcVui> vui)
 {
-    return encode(vic, std::move(source), qp, PictureType::idr, rate, reset_rate, frame_rate, order);
+    if (vui)
+        vui->validate();
+    return encode(vic, std::move(source), qp, PictureType::idr, rate, reset_rate, frame_rate, order, vui);
 }
 
 NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, unsigned qp,
@@ -634,7 +659,7 @@ NvencHevcResult NvencHevc::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> sourc
 NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                         unsigned qp, PictureType type,
                                const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
-                               std::optional<NvencHevcOrder> order)
+                               std::optional<NvencHevcOrder> order, std::optional<NvencHevcVui> vui)
 {
     const bool predicted = type != PictureType::idr;
     const bool bidirectional = type == PictureType::b;
@@ -699,9 +724,12 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     std::vector<std::byte> result;
     if (!predicted) {
         const unsigned scale = frame_rate ? frame_rate & 0xffffU : rate ? rate->fps_256 : 0;
-        const unsigned tick = frame_rate ? std::max(1U, frame_rate >> 16) : 256U;
-        const unsigned divisor = std::gcd(scale, tick);
-        result = parameter_sets(layout, width_, height_, level_, scale / divisor, tick / divisor, ip_period - 1);
+        if (!vui && scale) {
+            const unsigned tick = frame_rate ? std::max(1U, frame_rate >> 16) : 256U;
+            const unsigned divisor = std::gcd(scale, tick);
+            vui = NvencHevcVui{std::nullopt, 0, 0, tick / divisor, scale / divisor};
+        }
+        result = parameter_sets(layout, width_, height_, level_, vui, ip_period - 1);
     }
     if (layout.full_chroma()) {
         vic.tile_444(std::move(source), source_layout_444(), work.input.backing, layout.tiled_444(false));

@@ -86,7 +86,7 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     const auto blocks = [](unsigned size) { return (size + 31) / 32; };
     if (!NvencHevc::valid_extent(width, height) || seq.general_profile_idc != (full ? 4U : depth ? 2U : 1U) ||
         !NvencHevc::valid_level(seq.general_level_idc, width, height, frame_rate.value_or(previous_rate)) ||
-        seq.general_tier_flag || seq.vui_parameters_present_flag ||
+        seq.general_tier_flag ||
         seq.pic_width_in_luma_samples < width || seq.pic_height_in_luma_samples < height ||
         blocks(seq.pic_width_in_luma_samples) != blocks(width) ||
         blocks(seq.pic_height_in_luma_samples) != blocks(height) ||
@@ -137,9 +137,36 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
             throw std::invalid_argument("unsupported HEVC reference picture lists");
     }
     HevcEncodeParameters result{width, height, seq.general_level_idc, unsigned(qp), unsigned(poc)};
+    result.vui = hevc_encode_vui(seq);
     if (reordered)
         result.order = NvencHevcOrder{result.poc, seq.ip_period};
     return result;
+}
+
+std::optional<NvencHevcVui> hevc_encode_vui(const VAEncSequenceParameterBufferHEVC &seq)
+{
+    if (!seq.vui_parameters_present_flag)
+        return std::nullopt;
+    const auto &fields = seq.vui_fields.bits;
+    if (seq.vui_parameters_present_flag != 1 || fields.field_seq_flag || fields.bitstream_restriction_flag)
+        throw std::invalid_argument("unsupported HEVC VUI fields");
+    NvencHevcVui vui{};
+    vui.neutral_chroma = fields.neutral_chroma_indication_flag;
+    if (fields.aspect_ratio_info_present_flag) {
+        vui.aspect_idc = seq.aspect_ratio_idc;
+        if (seq.aspect_ratio_idc == 255) {
+            vui.sar_width = seq.sar_width;
+            vui.sar_height = seq.sar_height;
+        }
+    }
+    if (fields.vui_timing_info_present_flag) {
+        if (!seq.vui_num_units_in_tick && !seq.vui_time_scale)
+            throw std::invalid_argument("invalid HEVC VUI timing");
+        vui.units_in_tick = seq.vui_num_units_in_tick;
+        vui.time_scale = seq.vui_time_scale;
+    }
+    vui.validate();
+    return vui;
 }
 
 NvencRateControl hevc_rate_control(unsigned mode, const VAEncSequenceParameterBufferHEVC &sequence,
