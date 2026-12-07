@@ -6220,3 +6220,25 @@ records match the earlier hardened-driver smoke run. No media
 faults appear in the kernel logs. These are representative
 short runs on the combined module. The extended profile and
 geometry results retain their recorded driver versions.
+
+### Integrated Go-VOD and ARM64 runtime staging
+
+`release-cacheable-20261207/loopback-progressive/` runs the
+normal `63bb230` module through the pinned Go-VOD binary with
+the 4K Main10 fixture. The 854×480 progressive response decodes
+all 336 pictures with stereo AAC. Its initial AVC configuration
+matches its first encoded sample. The trace records 336 NVDEC,
+672 VIC and 336 NVENC submissions. The first complete media
+fragment arrives in 3.890 seconds and the traced response ends
+in 9.420 seconds. No media faults are logged. These timings
+include the DRM observer.
+
+`release-cacheable-20261207/runtime-stage.log` records the
+CMake Runtime installs from the two qualified ARM64 build
+trees. The staged libraries match the tested modules byte for
+byte. Both archives contain the driver, libvpx license, and
+patent notice. The normal archive keeps the native-header
+configuration. The packed archive enables experimental
+Main/Main10 packed CQP. The archives and original build trees
+are retained under
+`bunnybox.lan:Projects/build-scratch/tegra-vaapi-p010-cacheable-qualified-20261207/`.
