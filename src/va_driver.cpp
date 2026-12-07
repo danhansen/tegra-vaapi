@@ -1493,11 +1493,13 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     if (!valid_storage_size(source->layout.width, source->layout.height, source->format) ||
         !valid_size(target.width, target.height))
         return reject(VA_STATUS_ERROR_INVALID_PARAMETER);
+    // VIC uses the same scaler for the default, fast, and high-quality hints.
     if (source == picture->destination || params.num_filters || params.blend_state ||
         params.num_forward_references || params.num_backward_references ||
         params.num_additional_outputs || params.rotation_state > VA_ROTATION_270 ||
         params.mirror_state > VA_MIRROR_VERTICAL || params.output_hdr_metadata ||
         (params.filter_flags != VA_FILTER_SCALING_DEFAULT &&
+         params.filter_flags != VA_FILTER_SCALING_FAST &&
          params.filter_flags != VA_FILTER_SCALING_HQ) ||
         params.input_surface_flag || params.output_surface_flag || params.pipeline_flags ||
         !valid_source_region(params.surface_region, source->layout) ||

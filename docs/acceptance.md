@@ -1564,6 +1564,17 @@ For each encode test use a software decoder to confirm independent playback, fra
   default module and software input decode. Compare all 336 frames
   across the two renditions. Run the 4K VP9 CBR and VBR gate with
   the same combined module.
+- Run the Go-VOD HLS and progressive gate with the unmodified Jellyfin
+  FFmpeg and ffprobe from the published ARM64 Go-VOD image. Record the
+  image digest and package version. Install the VA driver in a
+  directory searched by Jellyfin's bundled libva, such as
+  `/usr/local/lib/dri`, and set `LIBVA_DRIVER_NAME_JELLYFIN=tegra_direct`.
+  Run the scaler with both fast and high-quality hints on the same AVC
+  fixture and compare visible output samples. For each worker that
+  produces a requested HLS segment or progressive response, check
+  that the recorded FFmpeg arguments use VA decode, `scale_vaapi` and
+  `h264_vaapi`, and that its trace contains NVDEC, VIC and NVENC jobs.
+  Keep the optional encoder-output hint disabled for this gate.
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
 - For HDR10, generate the Main10 fixtures with `tools/generate-hevc-hdr-fixtures` and build the unmodified FFmpeg sources with `tools/build-go-vod-test-ffmpeg CROSS_WORKSPACE ZIMG_SOURCE`. Run `tools/check-vaapi-hdr-transcode` for all four decode/encode combinations. Require NVDEC and NVENC submissions on their selected axes, CPU tone mapping with P010 readback, independent BT.709 playback, and matching decoded sample digests between the VA and software input decoders for each output encoder.
 - Run `tools/check-vaapi-color` on NV12. Exercise both range directions,
