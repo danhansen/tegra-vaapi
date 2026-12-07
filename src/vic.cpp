@@ -568,14 +568,21 @@ void Vic42::blit_tiled_420(std::shared_ptr<GemBuffer> source, std::shared_ptr<Ge
 
 static unsigned vic_444_format(Pixel444 format)
 {
-    if (format == Pixel444::p412)
-        throw std::invalid_argument("12-bit 4:4:4 VIC format has not been qualified");
-    return format == Pixel444::nv24 ? 62 : 76;
+    switch (format) {
+    case Pixel444::nv24: return 62;
+    case Pixel444::p410: return 76;
+    case Pixel444::p412: return 93;
+    }
+    throw std::invalid_argument("invalid VIC 4:4:4 pixel format");
 }
 
-static Vic42Config config_444_to_nv12(Linear444 source, const Linear420View &destination,
-                                       VicRect crop, unsigned input_flags, VicTransform transform)
+static Vic42Config config_444_to_420(Linear444 source, const Linear420View &destination,
+                                    Pixel420 format, VicRect crop, unsigned input_flags, VicTransform transform)
 {
+    if (format != Pixel420::nv12 &&
+        (format != Pixel420::p012 || source.format != Pixel444::p412 || transform.color))
+        throw std::invalid_argument("unsupported VIC 4:4:4 conversion target");
+    const auto target_bytes = format == Pixel420::p012 ? 2U : 1U;
     if (crop.left > crop.right || crop.top > crop.bottom ||
         crop.right >= source.width || crop.bottom >= source.height ||
         (crop.left | crop.top | (crop.right + 1) | (crop.bottom + 1)) % 2)
@@ -586,38 +593,42 @@ static Vic42Config config_444_to_nv12(Linear444 source, const Linear420View &des
     const auto width = transform.transpose ? target.height : target.width;
     const auto height = transform.transpose ? target.width : target.height;
     auto config = copy_config(crop, width, height, transform);
-    // NVIDIA uses the alternate lane order for NV12 and vertical chroma centering for flips.
-    const auto siting = transform ? vertical_centered_chroma : 0;
-    write_le(config, 0x20, surface_geometry(nv21 | siting, width, height));
-    write_le(config, 0x28, output_planes(target.stride, target.height, chroma_pitch / 2, transform));
+    // For 4:4:4 input NVIDIA selects NV21 lanes for NV12 output.
+    // The P412 reference also centers output chroma vertically at identity.
+    const auto siting = transform || source.format == Pixel444::p412 ? vertical_centered_chroma : 0;
+    const auto output_format = format == Pixel420::nv12 ? nv21 : vic_format(format);
+    write_le(config, 0x20, surface_geometry(output_format | siting, width, height));
+    write_le(config, 0x28, output_planes(target.stride / target_bytes, target.height,
+                                         chroma_pitch / (2 * target_bytes), transform));
     write_le(config, 0xd0, surface_geometry(vic_444_format(source.format) | input_flags | siting,
                                             source.width, source.height));
     write_le(config, 0xd8, plane_geometry(source.stride / bytes, source.height,
                                          source.chroma_stride / (2 * bytes), source.height));
     // The 4:4:4 selectors and NV21 output route Y, Cb, Cr in that order.
     if (transform.color)
-        write_color_matrix(config, *transform.color, source.format == Pixel444::p410 ? 1023 : 4 * 255,
+        write_color_matrix(config, *transform.color, source.format == Pixel444::nv24 ? 4 * 255 : 1023,
                            /*cb_lane=*/1);
     return config;
 }
 
-void Vic42::blit_444_to_nv12(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
-                             Linear420View destination, VicRect source_region, VicTransform transform)
+void Vic42::blit_444_to_420(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
+                             Linear420View destination, Pixel420 format, VicRect source_region, VicTransform transform)
 {
-    const auto target = linear_planes(destination, Pixel420::nv12);
-    const auto config = config_444_to_nv12(source_layout, destination, source_region, 2U << 19, transform);
+    const auto target = linear_planes(destination, format);
+    const auto config = config_444_to_420(source_layout, destination, format, source_region, 2U << 19, transform);
     submit(config, target, {std::move(source), source_layout.luma_size(), source_layout.chroma_size()});
 }
 
-void Vic42::blit_444_to_nv12(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
-                             BlockLinear444 source_layout, Linear420View destination, VicRect source_region, VicTransform transform)
+void Vic42::blit_444_to_420(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
+                             BlockLinear444 source_layout, Linear420View destination, Pixel420 format,
+                             VicRect source_region, VicTransform transform)
 {
-    const auto target = linear_planes(destination, Pixel420::nv12);
+    const auto target = linear_planes(destination, format);
     const auto luma_size = source_layout.luma_size();
     const auto chroma_size = source_layout.chroma_size(bool(chroma));
     const Linear444 geometry{source_layout.width, source_layout.height, source_layout.stride,
                               source_layout.chroma_stride, source_layout.format};
-    const auto config = config_444_to_nv12(geometry, destination, source_region,
+    const auto config = config_444_to_420(geometry, destination, format, source_region,
                                            block_linear | (source_layout.block_height << 15) | (2U << 19), transform);
     submit(config, target, {std::move(luma), luma_size, chroma_size, source_layout.uv_offset,
                              DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT, std::move(chroma)});

@@ -102,6 +102,22 @@ void download_y412(const Surface &surface, std::byte *data, unsigned pitch)
     }
 }
 
+void unpack_y412(const std::byte *data, unsigned pitch, std::byte *destination, Linear444 layout)
+{
+    auto *chroma = destination + layout.luma_size();
+    for (unsigned row = 0; row < layout.height; ++row) {
+        const auto *packed = data + row * std::size_t(pitch);
+        auto *y = destination + row * layout.stride;
+        auto *uv = chroma + row * layout.chroma_stride;
+        for (unsigned x = 0; x < layout.width; ++x) {
+            const auto *pixel = packed + 8 * x;
+            std::memcpy(y + 2 * x, pixel + 2, 2);
+            std::memcpy(uv + 4 * x, pixel, 2);
+            std::memcpy(uv + 4 * x + 2, pixel + 4, 2);
+        }
+    }
+}
+
 bool engine_available(const std::shared_ptr<DrmDevice> &device, unsigned engine)
 {
     try {
@@ -220,6 +236,15 @@ std::shared_ptr<GemBuffer> Display::linear_pixels(const Surface &surface)
         auto linear = allocate(surface.layout);
         const auto pixels = std::get<Pixel420>(surface.format);
         vic_.blit_linear_420(surface.linear_view(surface.backing), {surface.layout, linear}, pixels, pixels);
+        return linear;
+    }
+    if (surface.imported_y412) {
+        const auto layout = surface.linear_444();
+        auto linear = std::make_shared<GemBuffer>(device, layout.size(), GemBuffer::Usage::readback);
+        const auto packed = surface.backing->map_cpu();
+        const auto output = linear->map_cpu();
+        unpack_y412(packed.data() + surface.imported_y412->offset, surface.imported_y412->pitch,
+                    output.data(), layout);
         return linear;
     }
     if (surface.backing && !surface.native_layout)
@@ -357,6 +382,10 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
     auto *data = image.buffer->bytes.data();
     const auto uv_offset = layout.luma_size();
     const auto &va = image.layout;
+    if (layout.format == Pixel444::p412) {
+        unpack_y412(data, va.pitches[0], map.data(), layout);
+        return linear;
+    }
     for (unsigned row = 0; row < layout.height; ++row) {
         auto *y = map.data() + row * layout.stride;
         auto *uv = map.data() + uv_offset + row * layout.chroma_stride;
@@ -376,13 +405,6 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
                     u[x] = uv[2 * x];
                     v[x] = uv[2 * x + 1];
                 }
-            }
-        } else if (layout.format == Pixel444::p412) {
-            for (unsigned x = 0; x < layout.width; ++x) {
-                auto *pixel = packed + 8 * x;
-                std::memcpy(y + 2 * x, pixel + 2, 2);
-                std::memcpy(uv + 4 * x, pixel, 2);
-                std::memcpy(uv + 4 * x + 2, pixel + 4, 2);
             }
         } else {
             // Y410 stores U, Y, V and opaque A in a little-endian 32-bit word.
@@ -1581,12 +1603,12 @@ void Display::process()
                     const auto target_view = job.destination->linear_view(output);
                     const auto target_format = std::get<Pixel420>(job.destination->format);
                     if (source.full_chroma()) {
-                        if (source.tiled && source.tiled->video_444)
-                            vic_.blit_444_to_nv12(source.tiled->pixels, {}, *source.tiled->video_444,
-                                                 target_view, region, job.transform);
+                        if (source.tiled && source.tiled->video_444 && !source.imported_y412)
+                            vic_.blit_444_to_420(source.tiled->pixels, {}, *source.tiled->video_444,
+                                                target_view, target_format, region, job.transform);
                         else
-                            vic_.blit_444_to_nv12(linear_pixels(source), source.linear_444(),
-                                                 target_view, region, job.transform);
+                            vic_.blit_444_to_420(linear_pixels(source), source.linear_444(),
+                                                target_view, target_format, region, job.transform);
                     } else if (source.native_layout) {
                         vic_.blit_tiled_420(source.backing, {}, *source.native_layout, target_view,
                                             target_format, region, job.transform);

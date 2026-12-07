@@ -1399,7 +1399,15 @@ native layout. Image transfers copy the packed rows directly.
 NVDEC reconstructs into its own reference surface, and the queued
 job packs the result into the imported rows before signaling surface
 completion. Re-export returns the original object and layout.
-VIC processing of Y412 remains separate.
+
+For video processing, VIC selector 93 consumes the 12-bit
+semi-planar P412 data directly from a native reconstruction or
+a private uploaded surface. Imported Y412 is packed, so the
+worker unpacks it to temporary semi-planar storage before
+submitting the VIC job. The same geometry and scaling path
+can produce NV12 or native P012. The P012 path retains matrix
+and range and preserves the low sample bits in the reference
+conversion.
 [FFmpeg Y412 mapping](https://github.com/FFmpeg/FFmpeg/blob/master/libavutil/hwcontext_vaapi.c)
 
 The short-term reference path parses unpredicted inline sets

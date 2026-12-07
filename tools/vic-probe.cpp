@@ -192,7 +192,7 @@ void check_tiled_444(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic
     for (const auto transform : transforms) {
         const tegra::Nv12Layout scaled = transform.transpose ? tegra::Nv12Layout{96, 128, 256}
                                                            : tegra::Nv12Layout{128, 96, 256};
-        vic.blit_444_to_nv12(source, input_layout, {scaled, reference}, crop, transform);
+        vic.blit_444_to_420(source, input_layout, {scaled, reference}, tegra::Pixel420::nv12, crop, transform);
         const auto equal = [&] {
             const auto linear = reference->map_cpu();
             const auto converted = output->map_cpu();
@@ -206,9 +206,9 @@ void check_tiled_444(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic
                 }
             }
         };
-        vic.blit_444_to_nv12(tiled, {}, layout, {scaled, output}, crop, transform);
+        vic.blit_444_to_420(tiled, {}, layout, {scaled, output}, tegra::Pixel420::nv12, crop, transform);
         equal();
-        vic.blit_444_to_nv12(tiled, chroma, separate_layout, {scaled, output}, crop, transform);
+        vic.blit_444_to_420(tiled, chroma, separate_layout, {scaled, output}, tegra::Pixel420::nv12, crop, transform);
         equal();
     }
     std::printf("VIC4.2 verified all seven %s transforms across linear and tiled plane arrangements\n",

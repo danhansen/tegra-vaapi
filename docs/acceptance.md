@@ -877,8 +877,20 @@ objects with padded pitch and a 4096-byte offset. Require exact
 visible samples, untouched padding, the original DMA-BUF
 identity on re-export, and clean rejection of invalid pitch,
 extent, modifier and object index. The final image and retained
-FD must remain readable after it leaves the VA context. VideoProc
-remains outside the Y412 gate.
+FD must remain readable after it leaves the VA context. The separate P412 VideoProc gate covers
+conversion to NV12 and P012.
+
+## P412 video processing
+
+Build the SDK reference `tools/nvbuf-vic-444-conversion.c` and
+run depth 12 to save `vendor.nv12`. Run depth 12 with the
+`p012` argument to save `vendor-precise.p012`. Use
+`tools/check-vaapi-p412-vpp` with those files and the 12-picture
+Main 4:4:4 12 stream. Require the full output buffers to match
+NVIDIA, including low P012 sample bits. The guarded trace must
+select VIC input 93 and output 68 or 99. Require 12 matching
+scaled frames from tiled decoder output, image upload, and
+imported Y412 backing for each output format.
 
 ## Encode inventory
 

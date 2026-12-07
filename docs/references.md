@@ -4146,3 +4146,26 @@ frames with zero engine jobs. The original independent snapshot
 export, all 30 advertised capability pairs, P012 readback
 and all 22 host tests pass. The live decode windows record no
 media faults.
+
+
+### P412 video processing through VIC
+
+`vic-p412-20261207/` holds the NVIDIA NvBufSurface reference
+and the direct VA results. NVIDIA submits P412 as VIC4.2
+format 93 and programs NV12 output as format 68 and P012 output
+as format 99. The direct guarded setup selects the same formats.
+Both full output buffers match NVIDIA, including P012 reference
+markers Y=1537, Cb=771 and Cr=2821.
+[NVIDIA NvBufSurface formats](https://docs.nvidia.com/jetson/archives/r35.4.1/ApiReference/group__ds__aaa.html)
+
+For each target, all 12 scaled pictures match across tiled
+NVDEC output, private uploads and imported Y412 backing.
+The tested decode paths record 12 NVDEC jobs, and each path
+records 12 VIC jobs. The 8- and 10-bit 4:4:4 conversion gate
+also matches NVIDIA. All 22 host tests pass, and the live test
+windows contain no new media faults.
+
+Six large raw outputs from the completed 4K HEVC rate-control
+run were moved to Bunnybox after SHA-256 verification at both
+ends. The local run retains its traces and bitstreams and
+records the restore command in `native/ARCHIVED-RAW.txt`.

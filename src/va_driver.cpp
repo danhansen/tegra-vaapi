@@ -1415,13 +1415,14 @@ VAStatus render_picture(VADriverContextP ctx, VAContextID id, VABufferID *ids, i
     const auto source = state.surfaces.lookup(params.surface);
     if (!source)
         return VA_STATUS_ERROR_INVALID_SURFACE;
-    if (source->format == SurfaceFormat{Pixel444::p412})
-        return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     const bool full_chroma = source->full_chroma();
-    if ((source->format != picture->destination->format || full_chroma) &&
-        !(picture->destination->format == SurfaceFormat{Pixel420::nv12} &&
-          (full_chroma || source->format == SurfaceFormat{Pixel420::p010} ||
-           source->format == SurfaceFormat{Pixel420::p012})))
+    const auto target_format = picture->destination->format;
+    const bool to_nv12 = target_format == SurfaceFormat{Pixel420::nv12} &&
+        (full_chroma || source->format == SurfaceFormat{Pixel420::p010} ||
+         source->format == SurfaceFormat{Pixel420::p012});
+    const bool to_p012 = target_format == SurfaceFormat{Pixel420::p012} &&
+        source->format == SurfaceFormat{Pixel444::p412};
+    if ((source->format != target_format || full_chroma) && !to_nv12 && !to_p012)
         return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
     const auto &target = picture->destination->layout;
     if (!valid_size(source->layout.width, source->layout.height) ||

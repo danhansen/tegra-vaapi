@@ -15,7 +15,7 @@ static void check(int ok, const char *step)
     }
 }
 
-static void fill(NvBufSurface *surface, unsigned bytes, int subsampled)
+static void fill(NvBufSurface *surface, unsigned bytes, int subsampled, int precision12)
 {
     surface->numFilled = 1;
     check(NvBufSurfaceMap(surface, 0, -1, NVBUF_MAP_WRITE) == 0, "map source");
@@ -36,7 +36,7 @@ static void fill(NvBufSurface *surface, unsigned bytes, int subsampled)
                     if (bytes == 1)
                         *pixel = value;
                     else {
-                        const uint16_t sample = value << 8;
+                        const uint16_t sample = (value << 8) | (precision12 ? (1 + 2 * plane + 2 * c) << 4 : 0);
                         memcpy(pixel, &sample, sizeof(sample));
                     }
                 }
@@ -50,9 +50,11 @@ static void fill(NvBufSurface *surface, unsigned bytes, int subsampled)
 int main(int argc, char **argv)
 {
     const int subsampled = argc == 5 && !strcmp(argv[4], "420");
+    const int output_p012 = argc == 4 && !strcmp(argv[1], "12") && !strcmp(argv[3], "p012");
     if ((argc != 3 && argc != 4 && !subsampled) ||
-        (strcmp(argv[1], "8") && strcmp(argv[1], "10") && (!subsampled || strcmp(argv[1], "12")))) {
-        fprintf(stderr, "usage: %s 8|10|12 OUTPUT_NV12 [90|180|270|flipx|flipy|transpose|invtranspose|pc-tv|tv-pc|601-709|709-601|pc-709-tv-601|tv-601-pc-709 [420]]\n", argv[0]);
+        (strcmp(argv[1], "8") && strcmp(argv[1], "10") && strcmp(argv[1], "12")) ||
+        (!subsampled && !output_p012 && argc == 4 && !strcmp(argv[1], "12"))) {
+        fprintf(stderr, "usage: %s 8|10|12 OUTPUT [p012|90|180|270|flipx|flipy|transpose|invtranspose|pc-tv|tv-pc|601-709|709-601|pc-709-tv-601|tv-601-pc-709 [420]]\n", argv[0]);
         return 2;
     }
     static const struct {
@@ -82,7 +84,7 @@ int main(int argc, char **argv)
     };
     unsigned color = sizeof(colors) / sizeof(colors[0]);
     int transpose = 0;
-    if (argc >= 4) {
+    if (argc >= 4 && !output_p012) {
         for (unsigned i = 0; i < sizeof(operations) / sizeof(operations[0]); ++i) {
             if (!strcmp(argv[3], operations[i].name)) {
                 operation = operations[i].operation;
@@ -111,6 +113,10 @@ int main(int argc, char **argv)
     output.width = transpose ? 120 : 160;
     output.height = transpose ? 160 : 120;
     output.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    if (twelve_bit && !subsampled) {
+        input.colorFormat = NVBUF_COLOR_FORMAT_NV24_12LE_2020;
+        output.colorFormat = output_p012 ? NVBUF_COLOR_FORMAT_NV12_12LE_2020 : NVBUF_COLOR_FORMAT_NV12_2020;
+    }
     if (color < sizeof(colors) / sizeof(colors[0])) {
         if (colors[color].input_709) {
             if (ten_bit)
@@ -147,7 +153,7 @@ int main(int argc, char **argv)
     }
     check(NvBufSurfaceCreate(&source, 1, &input) == 0, "allocate source");
     check(NvBufSurfaceCreate(&destination, 1, &output) == 0, "allocate destination");
-    fill(source, ten_bit || twelve_bit ? 2 : 1, subsampled);
+    fill(source, ten_bit || twelve_bit ? 2 : 1, subsampled, output_p012);
 
     NvBufSurfTransformConfigParams session = {.compute_mode = NvBufSurfTransformCompute_VIC};
     check(NvBufSurfTransformSetSessionParams(&session) == NvBufSurfTransformError_Success, "select VIC");
@@ -171,8 +177,9 @@ int main(int argc, char **argv)
         const unsigned char *base = image->mappedAddr.addr[plane];
         const unsigned pitch = image->planeParams.pitch[plane];
         check(base && pitch >= output.width, "destination plane geometry");
+        const unsigned width_bytes = output.width * (output_p012 ? 2 : 1);
         for (unsigned y = 0; y < output.height / (plane + 1); ++y)
-            check(fwrite(base + y * pitch, 1, output.width, raw) == output.width, "write destination");
+            check(fwrite(base + y * pitch, 1, width_bytes, raw) == width_bytes, "write destination");
     }
     check(fclose(raw) == 0, "close output");
     check(NvBufSurfaceUnMap(destination, 0, -1) == 0, "unmap destination");

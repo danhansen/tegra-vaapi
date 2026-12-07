@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 ]]; then
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER PRIME_TEST_SO HEVC44412_FIXTURE VENDOR_RESULTS NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+observer=$(realpath -- "$3")
+prime=$(realpath -- "$4")
+fixture=$(realpath -- "$5")
+vendor=$(realpath -- "$6")
+out=$(realpath -m -- "$7")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS VA_PRIME_TEST_TARGETS
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$prime" "$fixture" \
+    "$vendor/vendor.nv12" "$vendor/vendor-precise.p012" > "$out/manifest.sha256"
+
+python3 -I -B - "$out" <<'PY'
+from array import array
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+y = bytes(96 if x < 160 else 144 for x in range(320)) * 240
+u = bytes([48]) * 38400 + bytes([60]) * 38400
+v = bytes([176]) * 38400 + bytes([188]) * 38400
+for name, low in (("nv12", (0, 0, 0)), ("p012", (1, 3, 5))):
+    (out / f"{name}.planar").write_bytes(array("H", (16 * value + remainder
+        for plane, remainder in zip((y, u, v), low) for value in plane)).tobytes())
+PY
+
+run_traced() {
+    local stem=$1 preload=$2 cursor status=0
+    shift 2
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 30 env LD_PRELOAD="$preload" TEGRA_DRM_TRACE="$stem.drm" \
+        "$@" > "$stem.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        return 1
+    fi
+    if (( status != 0 )); then tail -35 "$stem.log" >&2; fi
+    return "$status"
+}
+
+base=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1
+    -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra)
+for mode in nv12 p012; do
+    format=$mode
+    oracle="$vendor/vendor.nv12"
+    if [[ $mode == p012 ]]; then format=p012le; oracle="$vendor/vendor-precise.p012"; fi
+    scale="scale_vaapi=w=160:h=120:format=$format,hwdownload,format=$format"
+    cmd=("${base[@]}" -f rawvideo -pixel_format yuv444p12le -video_size 320x240 -i "$out/$mode.planar"
+         -an -frames:v 1 -vf "format=xv36le,hwupload,$scale")
+    if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.py" \
+        env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/$mode.guard.drm" TEGRA_DRM_BUFFERS=1 TEGRA_DRM_BLOCK_SUBMIT=1 \
+        "${cmd[@]}" -f null - > "$out/$mode.guard.log" 2>&1; then exit 1; fi
+    grep -q 'submit.return .*blocked=1' "$out/$mode.guard.drm" || { tail -30 "$out/$mode.guard.log" >&2; exit 1; }
+    test "$("$tools/count-engine-submits" 0x5d "$out/$mode.guard.drm")" -eq 0
+    python3 -I -B - "$out/$mode.guard.drm" "$mode" <<'PY'
+from pathlib import Path
+import sys
+row, = (line for line in Path(sys.argv[1]).read_text().splitlines()
+        if " config.before " in line and "method=0x708 " in line)
+config = bytes.fromhex(row.split(" data ", 1)[1])
+expected = 68 if sys.argv[2] == "nv12" else 99
+assert (config[0xd0] & 127, config[0x20] & 127) == (93, expected)
+PY
+    run_traced "$out/$mode.pattern" "$observer" "${cmd[@]}" -c:v rawvideo -threads:v 1 -f rawvideo "$out/$mode.raw"
+    test "$("$tools/count-engine-submits" 0x5d "$out/$mode.pattern.drm")" -eq 1
+    cmp "$oracle" "$out/$mode.raw"
+
+    for storage in tiled linear imported; do
+        input=(-hwaccel vaapi -hwaccel_device tegra -hwaccel_output_format vaapi)
+        filters=$scale
+        nvdec=12
+        preload=$observer
+        if [[ $storage == linear ]]; then
+            input=(-hwaccel none)
+            filters="format=xv36le,hwupload,$scale"
+            nvdec=0
+        elif [[ $storage == imported ]]; then
+            preload="$prime:$observer"
+            export VA_PRIME_TEST_TARGETS=y412-import VA_PRIME_TEST_VPP=1
+        fi
+        stem="$out/$mode.$storage"
+        run_traced "$stem" "$preload" "${base[@]}" "${input[@]}" -c:v hevc -i "$fixture" \
+            -an -vf "$filters" -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5 "$stem.frames"
+        unset VA_PRIME_TEST_TARGETS VA_PRIME_TEST_VPP
+        test "$(grep -c '^[0-9]' "$stem.frames")" -eq 12
+        test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq "$nvdec"
+        test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 12
+    done
+    cmp "$out/$mode.tiled.frames" "$out/$mode.linear.frames"
+    cmp "$out/$mode.tiled.frames" "$out/$mode.imported.frames"
+    printf 'P412 to %s matches NVIDIA; all 12 decoded frames agree across tiled, uploaded and imported input.\n' "$mode"
+done

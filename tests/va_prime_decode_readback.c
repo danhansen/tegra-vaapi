@@ -122,7 +122,9 @@ VAStatus vaCreateSurfaces(VADisplay va, unsigned format, unsigned width, unsigne
     if (!targets)
         return real_create_surfaces(va, format, width, height, surfaces, count, attrs, attr_count);
     if (y412_import_mode()) {
-        CHECK(format == VA_RT_FORMAT_YUV444_12 && count);
+        if (format != VA_RT_FORMAT_YUV444_12)
+            return real_create_surfaces(va, format, width, height, surfaces, count, attrs, attr_count);
+        CHECK(count);
         for (unsigned i = 0; i < count; ++i)
             import_y412(va, width, height, &surfaces[i]);
         return VA_STATUS_SUCCESS;
@@ -314,6 +316,13 @@ static VAStatus real_get_image(VADisplay va, VASurfaceID id, int x, int y,
 
 VAStatus vaGetImage(VADisplay va, VASurfaceID id, int x, int y, unsigned width, unsigned height, VAImageID image)
 {
+    if (y412_import_mode()) {
+        // A VPP destination can be an ordinary 4:2:0 surface. This
+        // mode only overrides source allocation, not image downloads.
+        const char *transform = getenv("VA_PRIME_TEST_VPP");
+        if (transform)
+            return real_get_image(va, id, x, y, width, height, image);
+    }
     VADRMPRIMESurfaceDescriptor desc;
     VAStatus status = vaSyncSurface(va, id);
     if (status != VA_STATUS_SUCCESS)
@@ -350,6 +359,12 @@ VAStatus vaGetImage(VADisplay va, VASurfaceID id, int x, int y, unsigned width, 
                 packed_snapshot.digest = digest;
         }
         close(desc.objects[0].fd);
+        return real_get_image(va, id, x, y, width, height, image);
+    }
+
+    if (y412_import_mode()) {
+        for (unsigned i = 0; i < desc.num_objects; ++i)
+            close(desc.objects[i].fd);
         return real_get_image(va, id, x, y, width, height, image);
     }
 
