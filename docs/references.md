@@ -6124,3 +6124,32 @@ It verifies that the original backing and private tiled
 reconstruction survive and that caller padding remains intact.
 All 26 native tests and both ARM64 builds pass. Live validation
 still requires a fresh boot.
+
+### Fresh-boot high-depth scaling and PRIME2 hardware acceptance
+
+`vic-fresh-boot-20261207/` records the normal module from the
+imported codec staging candidate on a fresh Xavier boot. Four
+P010 pictures pass each 320×240 to 160×120 and 322×242 to
+160×122 scale with four VIC jobs per lane. The second geometry
+also passes P012 scaling. The readbacks preserve the expected
+luma and chroma plateaus and the low precision bits. A separate
+P010 test at the earlier affected visible geometry yields four
+output pictures and five VIC jobs with no new kernel messages.
+
+The live PRIME2 test uploads and reimports P010 and P012 and
+runs one VIC copy per depth to a split-plane caller-owned target.
+Every visible sample matches and every caller-owned byte outside
+the visible plane regions retains its nonzero sentinel. The
+cropped split Main10 SDK case encodes four 854×478 pictures and
+compares all 4,898,544 visible reconstruction bytes against
+native software decode. It uses four NVENC jobs and eight VIC
+jobs. These runs log no media-engine faults.
+
+The separate `p010-cache-throughput/` comparison on the same
+boot uses the previously qualified packed driver and the
+cacheable-upload candidate. Three untraced 96-picture runs per
+policy at 854×478 reach median throughputs of 42.6 and 228.6 fps.
+This compares the allocation policy in the cropped encode
+path, with synthetic input and no media file output. The
+combination of cacheable uploads and the new plane-storage
+driver changes remains a separate integration check.

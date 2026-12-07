@@ -90,7 +90,7 @@ static void check_blank_image(VADisplay va, VASurfaceID surface, const VAImage *
     VA(vaUnmapBuffer(va, image->buf));
 }
 
-static void test_linear_padding(VADisplay va, unsigned format, unsigned depth)
+static void test_linear_padding(VADisplay va, unsigned format, unsigned depth, int vpp)
 {
     enum { w = 318, h = 242, backed_rows = 248 };
     CHECK(depth == 10 || depth == 12);
@@ -139,6 +139,56 @@ static void test_linear_padding(VADisplay va, unsigned format, unsigned depth)
     for (unsigned plane = 0; plane < 2; ++plane)
         pixels_rect((unsigned char *)data + image.offsets[plane], image.pitches[plane], plane, depth, w, h, 0);
     VA(vaUnmapBuffer(va, image.buf));
+    if (vpp) {
+        VADRMPRIMESurfaceDescriptor target = prime_fixture_split(va, format, w, h);
+        const unsigned char sentinel = 0xa5;
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            const size_t size = target.objects[plane].size;
+            const int fd = target.objects[plane].fd;
+            unsigned char *map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            CHECK(map != MAP_FAILED);
+            cpu_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
+            memset(map, sentinel, size);
+            cpu_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+            CHECK(munmap(map, size) == 0);
+        }
+        VASurfaceID dest;
+        VA(prime_fixture_import(va, format, &target, &dest));
+        VAConfigID config;
+        VAContextID context;
+        VA(vaCreateConfig(va, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &config));
+        VA(vaCreateContext(va, config, w, h, VA_PROGRESSIVE, &dest, 1, &context));
+        VAProcPipelineParameterBuffer params = {.surface = imported};
+        VABufferID job;
+        VA(vaCreateBuffer(va, context, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &job));
+        VA(vaBeginPicture(va, context, dest));
+        VA(vaRenderPicture(va, context, &job, 1));
+        VA(vaEndPicture(va, context));
+        VA(vaSyncSurface(va, dest));
+        VA(vaDestroyBuffer(va, job));
+        VA(vaDestroyContext(va, context));
+        VA(vaDestroyConfig(va, config));
+        VA(vaDestroySurfaces(va, &dest, 1));
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            const size_t plane_size = target.objects[plane].size;
+            const int plane_fd = target.objects[plane].fd;
+            unsigned char *plane_map = mmap(NULL, plane_size, PROT_READ, MAP_SHARED, plane_fd, 0);
+            CHECK(plane_map != MAP_FAILED);
+            cpu_sync(plane_fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+            const unsigned offset = target.layers[0].offset[plane];
+            const unsigned stride = target.layers[0].pitch[plane];
+            pixels_rect(plane_map + offset, stride, plane, depth, w, h, 0);
+            for (size_t byte = 0; byte < plane_size; ++byte) {
+                if (byte < offset || (byte - offset) / stride >= ((unsigned)h >> plane) ||
+                    (byte - offset) % stride >= 2 * w)
+                    CHECK(plane_map[byte] == sentinel);
+            }
+            cpu_sync(plane_fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+            CHECK(munmap(plane_map, plane_size) == 0);
+            CHECK(close(plane_fd) == 0);
+        }
+        puts("VIC re-import to split PRIME2 preserved visible pixels and caller padding.");
+    }
     VA(vaDestroyImage(va, image.image_id));
     VA(vaDestroySurfaces(va, &imported, 1));
     VA(vaTerminate(va));
@@ -375,7 +425,8 @@ static void test_display_alias_race(VADisplay first, int fd, const char *node, u
 int main(int argc, char **argv)
 {
     const int allocated = argc == 4 && !strcmp(argv[3], "--allocated");
-    const int linear_padding = argc == 4 && !strcmp(argv[3], "--linear-padding");
+    const int linear_padding_vpp = argc == 4 && !strcmp(argv[3], "--linear-padding-vpp");
+    const int linear_padding = linear_padding_vpp || (argc == 4 && !strcmp(argv[3], "--linear-padding"));
     const int race_shared = argc == 4 && !strcmp(argv[3], "--race-shared-file");
     const int race_separate = argc == 4 && !strcmp(argv[3], "--race-separate-file");
     const int shared_file = argc == 4 && !strcmp(argv[3], "--shared-file");
@@ -396,7 +447,7 @@ int main(int argc, char **argv)
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
     if (linear_padding) {
-        test_linear_padding(va, format, depth);
+        test_linear_padding(va, format, depth, linear_padding_vpp);
         close(fd);
         return 0;
     }

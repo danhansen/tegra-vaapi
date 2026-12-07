@@ -348,21 +348,23 @@ int main(int argc, char **argv)
     const int update = cu16_vbr || vui_rate || (argc == 6 && !strcmp(argv[5], "--rate-reset"));
     const int vui = vui_rate || vui_zero_sar || (argc == 6 && !strcmp(argv[5], "--vui"));
     const int fractional = argc == 6 && !strcmp(argv[5], "--fractional");
-    const int split = argc == 6 && !strcmp(argv[5], "--prime-split");
+    const int cropped_target = argc == 8 && !strcmp(argv[5], "--prime-split-cropped-target");
+    const int split = cropped_target || (argc == 6 && !strcmp(argv[5], "--prime-split"));
     const int tiled = argc == 6 && !strcmp(argv[5], "--prime-tiled");
     const int prime = split || tiled || (argc == 6 && !strcmp(argv[5], "--prime"));
     const int prime_recon = argc == 6 && !strcmp(argv[5], "--prime-recon");
-    const int split_target = argc == 6 && !strcmp(argv[5], "--prime-split-target");
+    const int split_target = cropped_target || (argc == 6 && !strcmp(argv[5], "--prime-split-target"));
     const int tiled_target = argc == 6 && !strcmp(argv[5], "--prime-tiled-target");
     const int prime_target = split_target || tiled_target || (argc == 6 && !strcmp(argv[5], "--prime-target"));
     CHECK(argc == 5 || argc == 7 || fractional || update || prime || prime_recon || prime_target || vui || packed || cu16);
     const unsigned full = !strcmp(argv[2], "444") || !strcmp(argv[2], "444-10");
     const unsigned depth = full ? (!strcmp(argv[2], "444-10") ? 10 : 8) : atoi(argv[2]);
     CHECK((depth == 8 || depth == 10) && (!(prime || prime_recon || prime_target) || !full));
-    CHECK(!vui_zero_sar || depth == 10);
+    CHECK((!vui_zero_sar && !cropped_target) || depth == 10);
     CHECK((!cu16_vbr || !full) && (!lossless || full));
     const unsigned width = argc == 9 ? atoi(argv[7]) : argc == 8 ? atoi(argv[6]) : argc == 7 && !lossless ? atoi(argv[5]) : 320;
     const unsigned height = argc == 9 ? atoi(argv[8]) : argc == 8 ? atoi(argv[7]) : argc == 7 && !lossless ? atoi(argv[6]) : 240;
+    CHECK(!cropped_target || height % 8);
     const unsigned coded_width = (width + 31) & ~31U, coded_height = (height + 31) & ~31U;
     const struct geometry g = {width, height, coded_width, coded_height, depth, full, vui_none, prefix_none, cu16, cu16_cqp, cqp_transition, frames, lossless, 0};
     const unsigned sample = depth == 10 ? 2 : 1;
@@ -416,6 +418,7 @@ int main(int argc, char **argv)
     if (prime_target) {
         for (unsigned i = 0; i < frames; ++i) {
             targets[i] = tiled_target ? prime_fixture_tiled(va, rt, coded_width, coded_height)
+                : cropped_target ? prime_fixture_split(va, rt, width, height)
                 : split_target ? prime_fixture_split(va, rt, coded_width, coded_height)
                                : prime_fixture_object(va, rt, coded_width, coded_height);
             VA(prime_fixture_import(va, rt, &targets[i], &recon[i]));
@@ -424,8 +427,10 @@ int main(int argc, char **argv)
         VA(vaCreateSurfaces(va, rt, coded_width, coded_height, recon, frames, NULL, 0));
     }
     VAContextID ctx;
-    // The visible-sized lossless context supplies each coded reconstruction in its picture buffer.
-    VA(vaCreateContext(va, cfg, lossless ? width : coded_width, lossless ? height : coded_height,
+    // Cropped PRIME targets only have the visible extent. Lossless targets
+    // are supplied by each picture rather than registered with the context.
+    const int visible_context = lossless || cropped_target;
+    VA(vaCreateContext(va, cfg, visible_context ? width : coded_width, visible_context ? height : coded_height,
                        VA_PROGRESSIVE, lossless ? NULL : recon, lossless ? 0 : frames, &ctx));
     VA(vaDestroyConfig(va, cfg));
 
@@ -559,7 +564,12 @@ int main(int argc, char **argv)
         VA(vaDestroyBuffer(va, coded[frame]));
         if (prime_target) {
             VA(vaSyncSurface(va, recon[frame]));
-            write_prime_reconstruction(raw, &targets[frame], g);
+            struct geometry projected = g;
+            if (cropped_target) {
+                projected.coded_width = width;
+                projected.coded_height = height;
+            }
+            write_prime_reconstruction(raw, &targets[frame], projected);
             for (unsigned i = 0; i < targets[frame].num_objects; ++i)
                 close(targets[frame].objects[i].fd);
             continue;
