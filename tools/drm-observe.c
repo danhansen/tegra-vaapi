@@ -46,6 +46,7 @@ static int nvmap_exports_only;
 static dev_t nvmap_device;
 static unsigned vic_guard_stride, vic_guard_height, vic_guard_coded_height;
 static atomic_int fail_first_gem;
+static atomic_int fail_after_first_wait;
 
 static int forward(int fd, unsigned long request, uintptr_t arg);
 
@@ -115,6 +116,7 @@ static void initialize(void)
         vic_guard_coded_height = coded_height;
     }
     atomic_store(&fail_first_gem, getenv("TEGRA_DRM_FAIL_FIRST_GEM") != NULL);
+    atomic_store(&fail_after_first_wait, getenv("TEGRA_DRM_FAIL_AFTER_FIRST_WAIT") != NULL);
     if (!path)
         return;
 
@@ -855,6 +857,14 @@ static int is_tegra(int fd)
            strcmp(name, "tegra") == 0;
 }
 
+// Withhold one already successful completion from the caller. The real
+// kernel wait is always issued and its result is logged separately.
+static int take_completed_wait_fault(unsigned long request, int result)
+{
+    return request == DRM_IOCTL_TEGRA_SYNCPOINT_WAIT && result == 0 &&
+           atomic_load(&fail_after_first_wait) && atomic_exchange(&fail_after_first_wait, 0);
+}
+
 static int observes(unsigned long request, int fd)
 {
     switch (request) {
@@ -1048,6 +1058,12 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         record_after(number, fd, "segment.output.after", &status.vp9_segment_output, waited);
         for (size_t i = 0; i < sizeof(status.vp9_encode) / sizeof(status.vp9_encode[0]); ++i)
             record_after(number, fd, "vp9.encode.after", &status.vp9_encode[i], waited);
+        if (take_completed_wait_fault(request, result)) {
+            prefix(number, fd, "wait.inject");
+            fprintf(log_file, " kernel_rc=0 reported_errno=%d\n", EIO);
+            result = -1;
+            result_errno = EIO;
+        }
         fflush(log_file);
         funlockfile(log_file);
     }

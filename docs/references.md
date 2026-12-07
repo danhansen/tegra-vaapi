@@ -6255,3 +6255,20 @@ DMA-BUFs are absent after exit. The kernel log records no
 media faults. This verifies normal-exit retirement for that
 workload. Retirement after unresolved media work is a separate
 case.
+
+### Userspace error after a completed hardware fence
+
+`dmabuf-completion-error-20261207/verified/` uses the normal
+`63bb230` module and an observer that forwards the real VIC
+wait unchanged. The kernel reports success. The observer logs
+that result and returns one EIO to the caller. The trace
+matches the wait descriptor, syncpoint and threshold to the
+single successful VIC submission. FFmpeg exits with its expected
+I/O error. The driver attempts no NVENC submission and emits
+no packet. The recorded mappings and channels close.
+
+A fresh worker reproduces the four control packets byte for
+byte, and all four decode in software. The kernel journal
+contains no media faults. This test exercises the driver's
+completion-error path after a real, completed job. Kernel
+retirement while DMA remains outstanding is a separate case.

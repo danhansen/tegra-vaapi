@@ -1890,6 +1890,17 @@ makes the result incomplete. Preserve the successful traced workload
 status along with both logs. Agreement on the records in two logs
 cannot establish that a truncated workload finished.
 
+## Userspace completion-error recovery
+
+Run `tools/check-vaapi-completion-error` with the test observer
+and a normal driver build. Exercise a four-picture AVC control,
+then repeat with the first successful VIC wait reported to the
+caller as EIO. Check that the original kernel wait succeeds,
+the caller exits with its expected I/O error, no NVENC job is
+attempted, and all traced channel mappings close. A fresh worker
+must reproduce and decode the four control pictures. This gate
+checks handling of an error at the userspace completion boundary.
+
 ## Standalone fault reproducers for hardening
 
 After functional acceptance, isolate each credible mechanism from a

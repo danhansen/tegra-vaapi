@@ -71,5 +71,10 @@ int main(void)
     nvmap_exports_only = 1;
     block_submit = 1;
     CHECK(observe_ioctl(-1, DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, 0) == -1 && errno == ECANCELED);
+    atomic_store(&fail_after_first_wait, 1);
+    CHECK(!take_completed_wait_fault(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, 0));
+    CHECK(!take_completed_wait_fault(DRM_IOCTL_TEGRA_SYNCPOINT_WAIT, -1));
+    CHECK(take_completed_wait_fault(DRM_IOCTL_TEGRA_SYNCPOINT_WAIT, 0));
+    CHECK(!take_completed_wait_fault(DRM_IOCTL_TEGRA_SYNCPOINT_WAIT, 0));
     return 0;
 }

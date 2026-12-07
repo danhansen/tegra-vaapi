@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    printf 'Usage: %s DRIVER_DIR ENCODING_FFMPEG NATIVE_FFMPEG OBSERVER NEW_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -e -- "$1")
+ffmpeg=$(realpath -e -- "$2")
+native=$(realpath -e -- "$3")
+observer=$(realpath -e -- "$4")
+out=$(realpath -m -- "$5")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS TEGRA_DRM_NVMAP_EXPORTS_ONLY
+unset TEGRA_DRM_FAIL_AFTER_FIRST_WAIT TEGRA_DRM_FAIL_FIRST_GEM
+sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$observer" "$0" > "$out/inputs.sha256"
+
+run() {
+    local name="$1" stem="$out/$1"
+    local cursor status=0
+    local -a fault=()
+    if [[ $name == injected ]]; then fault=(TEGRA_DRM_FAIL_AFTER_FIRST_WAIT=1); fi
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    local -a cmd=(timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm" "${fault[@]}"
+        "$ffmpeg" -nostdin -hide_banner -v error -xerror -filter_threads 1
+        -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra
+        -f lavfi -i testsrc2=size=320x240:rate=24,format=nv12 -an -vf hwupload
+        -c:v h264_vaapi -profile:v main -rc_mode CQP -qp 24 -g 4 -bf 0 -refs 1 -async_depth 1
+        -frames:v 4 -f h264 "$stem.h264")
+    printf '%q ' "${cmd[@]}" > "$stem.command"
+    printf '\n' >> "$stem.command"
+    "${cmd[@]}" > "$stem.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
+    if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then
+        cat "$stem.kernel" >&2
+        exit 2
+    fi
+    printf '%s\n' "$status" > "$stem.status"
+}
+
+run control
+test "$(cat "$out/control.status")" -eq 0
+test "$("$tools/count-engine-submits" 0x21 "$out/control.drm")" -eq 4
+
+run injected
+test "$(cat "$out/injected.status")" -eq 251 # FFmpeg reports AVERROR(EIO), or -5.
+grep -Fq 'Failed to sync to output buffer completion' "$out/injected.log"
+test ! -s "$out/injected.h264"
+
+python3 -I -B - "$out/injected.drm" <<'PYTRACE'
+from pathlib import Path
+import sys
+
+channels, waits, mappings = {}, {}, set()
+submits, injected = [], []
+attempts = 0
+for line in Path(sys.argv[1]).read_text().splitlines():
+    _, _, job, fd, event, *fields = line.split()
+    values = dict(field.split("=", 1) for field in fields if "=" in field)
+    if event == "submit.begin":
+        attempts += 1
+    if event == "wait.inject":
+        assert values == {"kernel_rc": "0", "reported_errno": "5"}, line
+        injected.append(waits.pop((job, fd)))
+    if event != "ioctl.end" or values.get("rc") != "0":
+        continue
+    request = values["request"]
+    if request == "0xc0186450":
+        channels[fd, values["ctx"]] = values["class"]
+    elif request == "0xc0086451":
+        assert not any(key[:2] == (fd, values["ctx"]) for key in mappings), line
+        del channels[fd, values["ctx"]]
+    elif request == "0xc0106452":
+        mappings.add((fd, values["ctx"], values["mapping"]))
+    elif request == "0xc0086453":
+        mappings.remove((fd, values["ctx"], values["mapping"]))
+    elif request in ("0xc0406454", "0xc0486454"):
+        submits.append((channels[fd, values["ctx"]], fd, values["sync"], values["value"]))
+    elif request == "0xc0186462":
+        waits[job, fd] = ("0x5d", fd, values["sync"], values["threshold"])
+assert attempts == 1 and len(submits) == len(injected) == 1 and submits == injected
+assert not channels and not mappings
+PYTRACE
+
+printf 'Withheld one successful VIC fence result. The driver made no NVENC submission and emitted no packets.\n'
+
+run recovered
+test "$(cat "$out/recovered.status")" -eq 0
+test "$("$tools/count-engine-submits" 0x21 "$out/recovered.drm")" -eq 4
+cmp "$out/control.h264" "$out/recovered.h264"
+timeout -k 2 15 "$native" -nostdin -v error -xerror -threads 1 -hwaccel none -c:v h264 \
+    -i "$out/recovered.h264" -an -f framemd5 "$out/recovered.frames"
+test "$(grep -c '^0,' "$out/recovered.frames")" -eq 4
+printf 'Fresh worker reproduced and decoded all four control packets.\n'
