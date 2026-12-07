@@ -356,7 +356,18 @@ run `tools/check-vaapi-session-retirement TRACE ROUNDS` to
 balance successful resource ioctls per session and across
 display teardown. A measured session ends after its idle
 interval. Net ioctl counts complement the separate kernel
-DMA-BUF inventory and do not establish backing identity.
+DMA-BUF inventory. To check individual DRM object lifetimes,
+run the same fixture with the DRM observer and its stderr
+both appending to the observer trace. After successful
+fixture exit, run `tools/check-vaapi-session-identities
+OBSERVER_TRACE ROUNDS --raw-ioctls STRACE_TRACE`. Require
+the same live GEM, mapping, channel and syncpoint generations
+at both measured boundaries, and an empty ledger after
+display teardown. Reconcile the observer and strace events
+by thread and request. The checker is for this fixture's
+one retained DRM file and verifies userspace-visible
+identities. A separate DMA-BUF inventory checks kernel
+backing lifetime.
 
 ## Decode inventory
 

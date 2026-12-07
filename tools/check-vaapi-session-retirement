@@ -27,6 +27,7 @@ def trace_sessions(path):
     session = None
     after_return = None
     total = Counter()
+    by_thread = Counter()
     with path.open() as trace:
         for line in trace:
             if marker := MARKER.search(line):
@@ -53,7 +54,8 @@ def trace_sessions(path):
                     pending[thread] = request
                     continue
             elif (call := RESUMED.match(line)) and int(call[1]) in pending:
-                request = pending.pop(int(call[1]))
+                thread = int(call[1])
+                request = pending.pop(thread)
             else:
                 continue
             result = RESULT.search(line)
@@ -61,13 +63,14 @@ def trace_sessions(path):
                 raise ValueError(f"unrecognized resource ioctl result: {line.strip()}")
             if int(result[1], 0) == 0:
                 total[request] += 1
+                by_thread[thread, request] += 1
                 if session is not None:
                     session[request] += 1
                 if after_return is not None:
                     after_return[request] += 1
     if session is not None or pending:
         raise ValueError("trace ended before sessions or resource ioctls closed")
-    return sessions, total
+    return sessions, total, by_thread
 
 
 def verify(label, counts):
@@ -86,7 +89,7 @@ def main():
     parser.add_argument("rounds", type=int, help="number of measured rounds after warmup")
     args = parser.parse_args()
     try:
-        sessions, total = trace_sessions(args.trace)
+        sessions, total, _ = trace_sessions(args.trace)
         if args.rounds < 1 or len(sessions) != args.rounds + 1:
             raise ValueError(f"expected warmup and {args.rounds} measured sessions")
         for index, (counts, _) in enumerate(sessions[1:], start=1):

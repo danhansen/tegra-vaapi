@@ -771,6 +771,18 @@ static void record_result(unsigned long number, int fd, unsigned long request,
             fprintf(log_file, " dmafd=%d handle=%u", op.fd, op.handle);
             break;
         }
+        case DRM_IOCTL_TEGRA_GEM_CREATE: {
+            struct drm_tegra_gem_create op;
+            memcpy(&op, arg, sizeof(op));
+            fprintf(log_file, " handle=%u", op.handle);
+            break;
+        }
+        case DRM_IOCTL_GEM_CLOSE: {
+            struct drm_gem_close op;
+            memcpy(&op, arg, sizeof(op));
+            fprintf(log_file, " handle=%u", op.handle);
+            break;
+        }
         case DRM_IOCTL_TEGRA_CHANNEL_CLOSE: {
             struct drm_tegra_channel_close op;
             memcpy(&op, arg, sizeof(op));
@@ -869,6 +881,8 @@ static int observes(unsigned long request, int fd)
 {
     switch (request) {
     case DRM_IOCTL_PRIME_FD_TO_HANDLE:
+    case DRM_IOCTL_TEGRA_GEM_CREATE:
+    case DRM_IOCTL_GEM_CLOSE:
     case DRM_IOCTL_TEGRA_CHANNEL_OPEN:
     case DRM_IOCTL_TEGRA_CHANNEL_CLOSE:
     case DRM_IOCTL_TEGRA_CHANNEL_MAP:

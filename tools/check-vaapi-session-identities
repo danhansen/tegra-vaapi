@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Pair Tegra resource identities within a retained-VA-display test trace."""
+
+import argparse
+from collections import Counter
+from itertools import count
+from pathlib import Path
+import re
+import runpy
+
+
+RESULT = re.compile(r"\bioctl\.end request=(0x[\da-f]+) rc=(-?\d+) ")
+MARKER = re.compile(r"tegra-session-(begin|return|end) (\d+)")
+FIELD = re.compile(r"\b(tid|fd|handle|ctx|mapping|sync)=(\d+)\b")
+# The fixture retains one render-file description. IDs are scoped to its ioctl FD.
+EVENTS = {
+    0xC00C642E: ("import", "GEM", ("fd", "handle")),
+    0xC0106440: ("add", "GEM", ("fd", "handle")),
+    0x40086409: ("drop", "GEM", ("fd", "handle")),
+    0xC0186450: ("add", "channels", ("fd", "ctx")),
+    0xC0086451: ("drop", "channels", ("fd", "ctx")),
+    0xC0106452: ("add", "mappings", ("fd", "ctx", "mapping")),
+    0xC0086453: ("drop", "mappings", ("fd", "ctx", "mapping")),
+    0xC0086460: ("add", "syncpoints", ("fd", "sync")),
+    0xC0086461: ("drop", "syncpoints", ("fd", "sync")),
+}
+
+
+def audit(path, rounds, raw_trace):
+    live = {}
+    generation = count()
+    expected_number = 0
+    expected_marker = "begin"
+    baseline = None
+    drm_fd = None
+    mapped_buffers = {}
+    opens = Counter()
+    observed = Counter()
+    with path.open() as stream:
+        for line_number, line in enumerate(stream, start=1):
+            if marker := MARKER.fullmatch(line.strip()):
+                kind, number = marker[1], int(marker[2])
+                if kind != expected_marker or number != expected_number:
+                    raise ValueError(f"line {line_number}: out-of-order session marker")
+                if kind == "begin":
+                    if baseline is not None and baseline != live:
+                        raise ValueError(f"session {number}: retained identities changed before begin")
+                    opens.clear()
+                    expected_marker = "return"
+                elif kind == "return":
+                    expected_marker = "end"
+                else:
+                    if not all(opens[name] for name in ("GEM", "mappings", "channels", "syncpoints")):
+                        raise ValueError(f"session {number}: incomplete resource coverage")
+                    if baseline is None:
+                        baseline = live.copy()
+                    elif baseline != live:
+                        changed = sorted(key for key in baseline.keys() | live.keys()
+                                         if baseline.get(key) != live.get(key))
+                        raise ValueError(f"session {number}: changed live resource generations: {changed}")
+                    print(f"session {number}: same retained identities, " +
+                          ", ".join(f"{name} {opens[name]}" for name in sorted(opens)))
+                    expected_number += 1
+                    expected_marker = "begin"
+                continue
+
+            if not (match := RESULT.search(line)) or int(match[2]) != 0:
+                continue
+            request = int(match[1], 16)
+            event = EVENTS.get(request)
+            if not event:
+                continue
+            operation, name, keys = event
+            fields = dict(FIELD.findall(line))
+            observed[int(fields["tid"]), request] += 1
+            fd = int(fields["fd"])
+            if drm_fd is None:
+                drm_fd = fd
+            elif fd != drm_fd:
+                raise ValueError(f"line {line_number}: more than one tracked DRM fd")
+            key = (name, *(int(fields[k]) for k in keys))
+            if operation == "drop":
+                if key not in live:
+                    raise ValueError(f"line {line_number}: release of unknown {key}")
+                if name == "mappings":
+                    del mapped_buffers[key]
+                elif name == "GEM" and key in mapped_buffers.values():
+                    raise ValueError(f"line {line_number}: GEM closed while still channel-mapped")
+                elif name == "channels" and any(mapped[1:3] == key[1:3] for mapped in mapped_buffers):
+                    raise ValueError(f"line {line_number}: channel closed while still mapped")
+                del live[key]
+            elif key in live:
+                if operation != "import":
+                    raise ValueError(f"line {line_number}: reused live {key}")
+            else:
+                if name == "mappings":
+                    backing = ("GEM", fd, int(fields["handle"]))
+                    if backing not in live or ("channels", fd, int(fields["ctx"])) not in live:
+                        raise ValueError(f"line {line_number}: mapping of an unknown GEM or channel")
+                    mapped_buffers[key] = backing
+                live[key] = next(generation)
+                opens[name] += 1
+
+    if expected_number != rounds + 1 or expected_marker != "begin":
+        raise ValueError(f"expected warmup and {rounds} complete measured sessions")
+    if live:
+        raise ValueError(f"live identities after display teardown: {sorted(live)}")
+    # Reuse the strace parser to detect even a missing allocation/release pair.
+    raw_parser = runpy.run_path(str(Path(__file__).with_name("check-vaapi-session-retirement")))
+    _, _, raw = raw_parser["trace_sessions"](raw_trace)
+    expected = Counter({key: events for key, events in raw.items() if key[1] in EVENTS})
+    if observed != expected:
+        raise ValueError("observer and strace successful resource ioctl counts differ by thread or request")
+    print("display teardown: no tracked identities remain, all successful events agree with strace")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path)
+    parser.add_argument("rounds", type=int, help="number of measured rounds after warmup")
+    parser.add_argument("--raw-ioctls", type=Path, required=True, help="independent raw strace log")
+    args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("rounds must be positive")
+    try:
+        audit(args.trace, args.rounds, args.raw_ioctls)
+    except (KeyError, OSError, ValueError) as error:
+        parser.exit(2, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

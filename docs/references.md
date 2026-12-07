@@ -6504,3 +6504,26 @@ any completions in that interval. Its net ioctl counts
 qualify ordinary fixed-workload teardown in a live process.
 Backing-object identity and cleanup after unresolved work
 require separate evidence.
+
+### Identity-checked VA session teardown
+
+`vaapi-session-churn-identities-20261207/` repeats the
+12-round same-display AVC transcode. The live observer records
+GEM handle creation, PRIME imports, GEM close, channel map
+and unmap, channel open and close, and syncpoint allocation and
+free. The checker pairs identities on the fixture's single
+DRM file, distinguishes numeric ID reuse by generation, and
+verifies that each map refers to a live GEM and channel.
+Every measured session began and ended with the exact
+warmup identities. After display teardown no tracked
+identities remained. The independent raw ioctl trace
+agreed with the successful event counts for every thread
+and request. The encoded output digest stayed constant and
+the kernel logged no media faults.
+
+Offline controls rejected both a replacement of a retained
+syncpoint under the same numeric ID and an observer trace
+missing a balanced channel open and close pair. This run
+checks the normal userspace-visible lifetimes. In-kernel
+references after unresolved work and physical DMA-BUF
+reclamation need separate evidence.
