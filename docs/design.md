@@ -208,12 +208,16 @@ layout. The 1280×720 to 854×480 probe matches the staged
 VIC scaler and encoder upload across the entire tiled
 allocation. The stock FFmpeg 9.0.2 VA VPP output pool
 carries the VA format and dimensions and supplies no
-encoder usage hint. A client can use the libva
-`VPP_WRITE` and `ENCODER` hints to express that intended
-chain. Before using the result directly in NVENC, check
-visible geometry, modifier layout, plane offsets, pitches,
-extent and initialized padding. Keep VA image transfer and
-PRIME export consistent with the actual backing layout.
+encoder usage hint. A client can request the prepared
+layout with exactly `VPP_WRITE | ENCODER` on a private NV12
+destination. Explicit modifiers, imported surfaces and
+unsupported transforms use their existing paths. The
+driver uses ordinary linear storage for a PRIME export of
+this prepared surface, and that exported storage becomes
+authoritative for future reads and writes. Reusing an
+unexported prepared surface keeps its initialized padding.
+NVENC checks the visible geometry, layout, plane offsets,
+pitches and extent before using the allocation directly.
 [FFmpeg VPP pool construction](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavfilter/vaapi_vpp.c#L176-L213) · [libva surface usage hints](https://github.com/intel/libva/blob/master/va/va.h#L1746-L1762)
 
 ### R36 ownership across decode and encode

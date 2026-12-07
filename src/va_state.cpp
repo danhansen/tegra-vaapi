@@ -1473,6 +1473,29 @@ VAStatus Display::wait(Surface &surface, std::unique_lock<std::mutex> &lock,
     return surface.completed_status();
 }
 
+std::optional<TiledSurface> Display::prepare_vpp_encoder_input(const Job &job)
+{
+    const auto &source = *job.source;
+    const auto &target = *job.destination;
+    if (!target.encoder_vpp_output || target.prime_shared() || target.backing ||
+        target.format != SurfaceFormat{Pixel420::nv12} || job.transform || job.transform.color ||
+        !source.tiled || !source.tiled->h264_progressive || source.backing ||
+        !NvencH264::valid_extent(target.layout.width, target.layout.height))
+        return std::nullopt;
+    const auto layout = NvencH264::input_layout(target.layout.width, target.layout.height);
+    if (!NvencH264::can_retile_nv12(layout, layout))
+        return std::nullopt;
+
+    auto pixels = target.tiled && target.tiled->h264_prepared && !target.poisoned()
+        ? target.tiled->pixels : NvencH264::allocate_prepared_input(device, layout);
+    const auto region = job.source_region.value_or(
+        VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
+    vic_.blit_tiled_nv12(source.tiled->pixels, source.tiled->layout, pixels, layout, region);
+    TiledSurface output{std::move(pixels), layout};
+    output.h264_prepared = true;
+    return output;
+}
+
 void Display::process()
 {
     std::unique_lock lock(mutex);
@@ -1558,6 +1581,7 @@ void Display::process()
                                     next.destination == job.destination || next.decode || next.encode ||
                                     next.transform || next.transform.color ||
                                     next.destination->prime_shared() || next.destination->cpu_busy ||
+                                    next.destination->encoder_vpp_output ||
                                     next.destination->format != SurfaceFormat{Pixel420::nv12})
                                     return std::nullopt;
                                 layout = next.destination->layout;
@@ -1712,7 +1736,11 @@ void Display::process()
                         reconstructed.layout.height = encoded.session->coded_height;
                         reconstructed.pixels = std::make_shared<GemBuffer>(
                             device, NvencH264::reconstruction_size(layout));
-                        if (!source.backing && source.tiled && source.tiled->h264_progressive &&
+                        if (!source.backing && source.tiled && source.tiled->h264_prepared &&
+                            source.tiled->layout.width == layout.width && source.tiled->layout.height == layout.height) {
+                            pixels = source.tiled->pixels;
+                            input_layout = NvencH264PreparedInput{source.tiled->layout};
+                        } else if (!source.backing && source.tiled && source.tiled->h264_progressive &&
                             source.layout.width >= layout.width && source.layout.height >= layout.height &&
                             source.layout.width <= reconstructed.layout.width &&
                             source.layout.height <= reconstructed.layout.height &&
@@ -1734,6 +1762,8 @@ void Display::process()
                     tiled = std::move(reconstructed);
                 } else if (job.early_vpp_output) {
                     output = std::move(job.early_vpp_output);
+                } else if (auto prepared = prepare_vpp_encoder_input(job)) {
+                    tiled = std::move(prepared);
                 } else {
                     output = job.destination->backing;
                     const bool native_target = job.destination->native_layout.has_value();

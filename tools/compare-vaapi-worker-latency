@@ -31,10 +31,12 @@ def contender(cpu, enabled):
         process.wait(timeout=5)
 
 
-def trial(args, driver, log):
+def trial(args, driver, log, preload=None):
     env = dict(os.environ, LIBVA_DRIVER_NAME="tegra_direct", LIBVA_DRIVERS_PATH=str(driver),
                TMPDIR=str(args.output / "tmp"))
     env.pop("LD_PRELOAD", None)
+    if preload:
+        env["LD_PRELOAD"] = str(preload)
     env.pop("TEGRA_DRM_BLOCK_SUBMIT", None)
     command = ["timeout", "-k", "2", "70", "taskset", "-c", str(args.cpu), args.ffmpeg,
                "-nostdin", "-v", "error", "-xerror", "-init_hw_device", "vaapi=v:/dev/dri/renderD128",
@@ -85,6 +87,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("ffmpeg", "input", "control", "candidate", "output"):
         parser.add_argument(field, type=Path)
+    parser.add_argument("--candidate-preload", type=Path, help="optional candidate-side client test adapter")
     parser.add_argument("--cpu", type=int, required=True)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--frames", type=int, default=336)
@@ -111,7 +114,8 @@ def main():
                     cursor = subprocess.check_output(
                         ["journalctl", "-k", "-b", "-n", "1", "--show-cursor", "--no-pager"],
                         text=True).split("-- cursor: ")[-1].strip()
-                    outcome = trial(args, drivers[mode], args.output / f"{stem}.log")
+                    preload = args.candidate_preload if mode == "candidate" else None
+                    outcome = trial(args, drivers[mode], args.output / f"{stem}.log", preload)
                     kernel = subprocess.check_output(
                         ["journalctl", "-k", "-b", "--after-cursor", cursor, "--no-pager"], text=True)
                     (args.output / f"{stem}.kernel").write_text(kernel)

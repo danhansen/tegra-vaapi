@@ -365,6 +365,24 @@ std::array<std::byte, 0xa8> pack_nvenc_h264_references(
     return block;
 }
 
+static std::shared_ptr<GemBuffer> allocate_tiled_input(const std::shared_ptr<const DrmDevice> &device,
+                                                       std::size_t capacity, std::size_t uv_offset)
+{
+    auto input = std::make_shared<GemBuffer>(device, capacity);
+    auto cpu = input->map_cpu(GemBuffer::CpuAccess::write);
+    // VIC writes the visible rectangle. Initialize the coded padding once.
+    std::fill_n(cpu.data(), uv_offset, std::byte{16});
+    std::fill_n(cpu.data() + uv_offset, capacity - uv_offset, std::byte{128});
+    cpu.finish();
+    return input;
+}
+
+std::shared_ptr<GemBuffer> NvencH264::allocate_prepared_input(const std::shared_ptr<const DrmDevice> &device,
+                                                              const BlockLinear420 &layout)
+{
+    return allocate_tiled_input(device, reconstruction_size(layout), layout.uv_offset);
+}
+
 struct NvencH264::Workspace {
     Sizes sizes;
     Buffer config, status, packet, history, rate_control, colocated;
@@ -386,14 +404,7 @@ struct NvencH264::Workspace {
           history(device, channel, align(sizes.history, page), write),
           rate_control(device, channel, page, write),
           colocated(device, channel, sizes.colocated, write),
-          tiled(std::make_shared<GemBuffer>(device, capacity))
-    {
-        // VIC writes the visible rectangle. Initialize coded padding once
-        // so the encoder can also read the last partial macroblocks.
-        const auto cpu = tiled->map_cpu();
-        std::fill_n(cpu.data(), uv_offset, std::byte{16});
-        std::fill_n(cpu.data() + uv_offset, tiled->size() - uv_offset, std::byte{128});
-    }
+          tiled(allocate_tiled_input(device, capacity, uv_offset)) {}
 
     void tile_cropped_uhd(Vic42 &vic, const std::shared_ptr<const DrmDevice> &device,
                          const std::shared_ptr<GemBuffer> &source, Nv12Layout source_layout,
@@ -528,6 +539,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto *full = std::get_if<Linear444>(&source_layout);
     const auto *subsampled = std::get_if<Nv12Layout>(&source_layout);
     const auto *tiled_nv12 = std::get_if<BlockLinear420>(&source_layout);
+    const auto *prepared = std::get_if<NvencH264PreparedInput>(&source_layout);
     const bool cropped_uhd = needs_coded_upload_padding(layout);
     if (!source || headers.lossless_444() != bool(layout_444_) || bool(full) != bool(layout_444_) ||
         (full && (full->width != layout_444_->width || full->height != layout_444_->height ||
@@ -540,6 +552,15 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
         throw std::invalid_argument("picture is outside the qualified H.264 encode configuration");
     const auto extent = layout_444_ ? reconstruction_size(*layout_444_) : reconstruction_size(layout);
+    if (prepared) {
+        const auto &input = prepared->layout;
+        if (!can_retile_nv12(input, layout) || input.width != layout.width ||
+            input.height != layout.height || input.stride != layout.stride ||
+            input.uv_stride() != layout.uv_stride() || input.block_height != layout.block_height ||
+            input.uv_offset != layout.uv_offset || source->size() < extent ||
+            !parameters.qp || parameters.qp > 51)
+            throw std::invalid_argument("invalid prepared H.264 input layout");
+    }
     const auto y_bytes = layout_444_ ? layout_444_->luma_size() : layout.luma_size();
     const auto uv_bytes = layout_444_ ? layout_444_->chroma_size() : layout.chroma_size();
     const auto uv_offset = layout_444_ ? layout_444_->uv_offset : layout.uv_offset;
@@ -648,20 +669,23 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         if (gop_frame_ == 0)
             memory.me[0]->fill(std::byte{0});
     }
-    if (memory.tiled->poisoned())
-        throw std::logic_error("NVENC upload backing has an unresolved operation");
-    if (full)
-        vic.tile_444(std::move(source), *full, memory.tiled, *layout_444_);
-    else if (tiled_nv12)
-        vic.blit_tiled_nv12(std::move(source), *tiled_nv12, memory.tiled, layout,
-                        VicRect{0, 0, layout.width - 1, layout.height - 1});
-    else if (cropped_uhd)
-        memory.tile_cropped_uhd(vic, device_, source, *subsampled, layout);
-    else
-        vic.tile_420(std::move(source), *subsampled, memory.tiled, layout,
-                     VicRect{0, 0, layout.width - 1, layout.height - 1});
-    auto input_use = memory.tiled->access_.reserve();
-    auto input = std::make_unique<ChannelMapping>(channel_, memory.tiled, read);
+    auto input_pixels = prepared ? source : memory.tiled;
+    if (input_pixels->poisoned())
+        throw std::logic_error("NVENC input backing has an unresolved operation");
+    if (!prepared) {
+        if (full)
+            vic.tile_444(std::move(source), *full, memory.tiled, *layout_444_);
+        else if (tiled_nv12)
+            vic.blit_tiled_nv12(std::move(source), *tiled_nv12, memory.tiled, layout,
+                                VicRect{0, 0, layout.width - 1, layout.height - 1});
+        else if (cropped_uhd)
+            memory.tile_cropped_uhd(vic, device_, source, *subsampled, layout);
+        else
+            vic.tile_420(std::move(source), *subsampled, memory.tiled, layout,
+                         VicRect{0, 0, layout.width - 1, layout.height - 1});
+    }
+    auto input_use = input_pixels->access_.reserve();
+    auto input = std::make_unique<ChannelMapping>(channel_, std::move(input_pixels), read);
     memory.status.fill(std::byte{0});
     make_setup(memory.config, layout, sizes, uv_pitch, parameters, idr, frame, poc,
                static_cast<unsigned>(type), l0, l1, rate);

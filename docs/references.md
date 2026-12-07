@@ -6662,3 +6662,34 @@ changes were mixed. The run supports functional use,
 while the tail difference is small at this queue depth.
 The experiment did not load all CPUs or count early
 submits during the untraced timing runs.
+
+### Explicit encoder usage hints for scaled AVC
+
+`vaapi-encoder-vpp-hint-20261207/` records the same
+FFmpeg VA hardware decode, 854×480 scale and AVC encode
+with and without a test adapter supplying
+`VPP_WRITE | ENCODER`. The 12-frame unhinted run used
+12 NVDEC, 24 VIC and 12 NVENC jobs. The hinted run
+used 12 jobs on each engine and emitted byte-identical
+encoded AVC. A simultaneous explicit linear modifier
+kept 24 VIC jobs and the same packets. The live kernel
+journals record no media faults, and all 26 native
+tests passed.
+
+Read/write PRIME exports succeeded and matched the
+unhinted scaled pixels. The writable control used one
+VA surface and the same exported DMA-BUF inode over
+four measured frames. In each frame the expected first
+luma byte was present before the write, and the next
+readback differed only by the one-byte modification.
+This verifies new VPP contents and client writes through
+the same exported object.
+
+Three 336-frame 720p-to-480p timing pairs used the same
+driver and client, changing only whether the pool received
+the usage hint. With FFmpeg and a competing task pinned
+to one core, packet-gap p95/p99 were 14.30/16.01 ms without
+the hint and 12.99/13.80 ms with it. Median duration from
+launch to the last packet was 3.967 versus 3.558 seconds.
+Median first packet was later at 236 versus 201 ms.
+The test adapter is separate from production Go-VOD.

@@ -175,6 +175,19 @@ controlled CPU contention using
 results, CPU affinity, and observed use of hardware waits
 separately from display or decode-to-frame latency.
 
+For an encoder-oriented VPP pool, supply the standard VA
+usage hints `VPP_WRITE | ENCODER` on the 854×480 scaled
+NV12 output. A test-only FFmpeg adapter can supply the
+attributes when exercising the stock decoder, scaler and
+encoder. Require identical packets, with one VIC job per
+frame for the hinted pool and two for the unhinted pool.
+An explicit linear modifier must retain the two-job path.
+Separately request writable PRIME export, modify one luma
+byte via the exported FD, and verify that the next reader
+sees that byte. Reuse the VA surface and require the same
+DMA-BUF identity to receive the new frame. Compare
+startup, throughput and packet-gap percentiles separately.
+
 ### Choosing a synchronization and scheduling path
 
 Use the same kernel for both comparison arms. Compare the

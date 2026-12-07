@@ -612,6 +612,7 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA |
             ((prime_layouts || (config->formats & VA_RT_FORMAT_YUV444_12))
                 ? VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 : 0)),
+        attribute(VASurfaceAttribUsageHint, set, VA_SURFACE_ATTRIB_USAGE_HINT_GENERIC),
         attribute(VASurfaceAttribMinWidth, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_width : encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg4 ? NvdecMpeg2::mpeg4_min_width : mpeg2 ? NvdecMpeg2::min_width : vp9 ? NvdecVp9::min_width : vp8 ? NvdecVp8::min_width : vc1 ? vc1_min_width : decode ? h264_min_width : 16),
         attribute(VASurfaceAttribMinHeight, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_height : encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg4 ? NvdecMpeg2::mpeg4_min_height : mpeg2 ? NvdecMpeg2::min_height : vp9 ? NvdecVp9::min_height : vp8 ? NvdecVp8::min_height : vc1 ? vc1_min_height : decode ? h264_min_height : 16),
         attribute(VASurfaceAttribMaxWidth, get, jpeg ? jpeg_max_extent : vp9_encode ? NvencVp9::max_width : encode && hevc ? NvencHevc::max_width : encode ? NvencH264::max_width : hevc ? hevc_maximum.width : vp9 ? NvdecVp9::max_width : vp8 ? NvdecVp8::max_width : mpeg4 || mpeg2 ? NvdecMpeg2::max_width : vc1 ? vc1_max_width : decode ? (mvc ? h264_narrow_max_width : h264_max_width) : max_extent),
@@ -787,6 +788,7 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     unsigned memory = VA_SURFACE_ATTRIB_MEM_TYPE_VA;
     bool memory_set = false;
+    unsigned usage = 0;
     const VADRMPRIMESurfaceDescriptor *external = nullptr;
     const VADRMFormatModifierList *modifiers = nullptr;
     for (unsigned index = 0; index < attr_count; ++index) {
@@ -821,8 +823,10 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
             memory_set = true;
             continue;
         }
-        if (attr.type == VASurfaceAttribUsageHint)
+        if (attr.type == VASurfaceAttribUsageHint) {
+            usage |= attr.value.value.i;
             continue;
+        }
         return VA_STATUS_ERROR_ATTR_NOT_SUPPORTED;
     }
     const bool import = memory == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
@@ -842,6 +846,8 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
                 auto surface = std::make_shared<Surface>();
                 surface->layout = layout;
                 surface->format = pixels;
+                surface->encoder_vpp_output = !modifiers && usage == (VA_SURFACE_ATTRIB_USAGE_HINT_ENCODER |
+                                                        VA_SURFACE_ATTRIB_USAGE_HINT_VPP_WRITE);
                 if (import)
                     import_prime_surface(*surface, state.device, external[created]);
                 if (modifiers) {
@@ -899,8 +905,12 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
         if (status != VA_STATUS_SUCCESS)
             return status;
         const bool native_allocation = surface->sharing == Surface::Sharing::native_allocation;
+        // A prepared VPP image has no prediction references. A PRIME export
+        // makes its linear backing authoritative, including for writable exports.
+        const bool prepared_vpp = surface->tiled && surface->tiled->h264_prepared;
         const bool projection = y412 ? !surface->imported_y412 :
-            native_allocation || surface->sharing == Surface::Sharing::exported_projection || surface->tiled.has_value();
+            native_allocation || surface->sharing == Surface::Sharing::exported_projection ||
+            (surface->tiled && !prepared_vpp);
         if (projection && (flags & VA_EXPORT_SURFACE_READ_WRITE) != VA_EXPORT_SURFACE_READ_ONLY)
             return VA_STATUS_ERROR_INVALID_SURFACE;
 
@@ -953,8 +963,11 @@ VAStatus export_surface(VADriverContextP ctx, VASurfaceID id, uint32_t memory, u
             throw;
         }
         lock.lock();
-        if (!y412)
+        if (!y412) {
             surface->backing = std::move(backing);
+            if (prepared_vpp)
+                surface->tiled.reset();
+        }
         surface->cpu_busy = false;
         state.completed_cpu_access();
 

@@ -38,7 +38,11 @@ struct NvencH264Result {
     unsigned intra_macroblocks, inter_macroblocks, average_qp;
 };
 
-using NvencH264Source = std::variant<Nv12Layout, Linear444, BlockLinear420>;
+struct NvencH264PreparedInput {
+    BlockLinear420 layout;
+};
+
+using NvencH264Source = std::variant<Nv12Layout, Linear444, BlockLinear420, NvencH264PreparedInput>;
 
 class NvencH264 {
 public:
@@ -56,6 +60,8 @@ public:
     static bool valid_extent(unsigned width, unsigned height);
     static bool can_retile_nv12(const BlockLinear420 &source, const BlockLinear420 &visible);
     static BlockLinear420 input_layout(unsigned width = 320, unsigned height = 240);
+    static std::shared_ptr<GemBuffer> allocate_prepared_input(const std::shared_ptr<const DrmDevice> &device,
+                                                              const BlockLinear420 &layout);
     static BlockLinear444 lossless_layout(unsigned width, unsigned height);
     static std::size_t reconstruction_size(const BlockLinear420 &layout);
     static std::size_t reconstruction_size(const BlockLinear444 &layout);

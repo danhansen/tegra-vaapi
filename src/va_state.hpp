@@ -50,6 +50,7 @@ struct TiledSurface {
     std::shared_ptr<const NvjpgDecoded> jpeg{};
     bool h264_field_pair = false;
     bool h264_progressive = false;
+    bool h264_prepared = false;
     std::optional<unsigned> h264_view{};
 
     bool poisoned() const
@@ -91,6 +92,7 @@ struct Surface {
     std::optional<SplitPlanes> split;
     // Provenance is independent of later PRIME export policy.
     bool imported_linear = false;
+    bool encoder_vpp_output = false;
     struct PackedPlane {
         unsigned pitch, offset;
     };
@@ -387,6 +389,7 @@ private:
     VAStatus queue(Job job);
     VAStatus reserve_field(Picture &picture, decltype(PendingField::data) data);
     void process();
+    std::optional<TiledSurface> prepare_vpp_encoder_input(const Job &job);
     TiledSurface decode(const Decode &job, const H264EarlyDetileSelector &select_detile);
     template<class Data>
     VAStatus enqueue_referenced(Picture &picture, Data data);
