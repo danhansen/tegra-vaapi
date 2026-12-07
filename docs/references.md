@@ -6898,3 +6898,10 @@ successful resource events agree with strace by thread and
 request. The kernel windows show no media faults. These are
 userspace ownership checks. A fresh kernel-wide DMA-BUF
 inventory requires privileged access.
+
+The same driver revision passed the pinned Bunnybox
+AddressSanitizer/UndefinedBehaviorSanitizer and ThreadSanitizer
+runs. Each configuration passed all 26 host tests and 100
+repetitions of the VP9 worker test. Full logs are available under
+`current-driver-retirement-20261207/sanitizers/` and in
+`bunnybox.lan:Projects/build-scratch/tegra-sanitizers-d519530/`.
