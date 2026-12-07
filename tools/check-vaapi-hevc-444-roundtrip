@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 5 ]]; then
-    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+if [[ $# != 5 && ( $# != 6 || $6 != --4k ) ]]; then
+    printf 'usage: %s DRIVER_DIR STOCK_FFMPEG NATIVE_FFMPEG DRM_OBSERVER NEW_DISK_OUTPUT_DIR [--4k]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -14,6 +14,9 @@ node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 mkdir -m 700 -- "$out" "$out/tmp"
 export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
 unset TEGRA_DRM_BLOCK_SUBMIT TEGRA_DRM_BUFFERS
+width=1920 height=1080 level=4
+if [[ ${6:-} == --4k ]]; then width=3840 height=2160 level=5; fi
+coded_height=$(((height + 31) & ~31))
 {
     uname -r
     "$ffmpeg" -version
@@ -61,8 +64,8 @@ for format in yuv444p xv30le; do
             VBR) firmware_rate=11; rate=(-b:v 4M -maxrate:v 8M -bufsize:v 16M -rc_init_occupancy 1600000) ;;
         esac
         encode=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror -init_hw_device "vaapi=tegra:$node"
-            -filter_hw_device tegra -f lavfi -i "testsrc2=size=1920x1080:rate=24,format=$format"
-            -an -vf hwupload -c:v hevc_vaapi -profile:v rext -level:v 4 -g 8 -bf 2 -b_depth 1
+            -filter_hw_device tegra -f lavfi -i "testsrc2=size=${width}x${height}:rate=24,format=$format"
+            -an -vf hwupload -c:v hevc_vaapi -profile:v rext -level:v "$level" -g 8 -bf 2 -b_depth 1
             -refs 1 -rc_mode "$mode" "${rate[@]}" -async_depth 1)
         guarded "$stem.guard-encode" 0x21 "${encode[@]}"
         live "$stem.encode" "${encode[@]}" -frames:v 8 -f hevc "$stem.hevc"
@@ -71,8 +74,9 @@ for format in yuv444p xv30le; do
         test "$(grep -Ec " gather .*10100002 000001c0 ${firmware_rate}[[:xdigit:]]{6}( |$)" "$stem.encode.drm")" -eq 8
         "$ffmpeg" -nostdin -hide_banner -v info -xerror -i "$stem.hevc" -c copy -bsf:v trace_headers \
             -f null - > "$stem.headers" 2>&1
-        for field in general_profile_idc=4 general_level_idc=120 chroma_format_idc=3 \
-            pic_width_in_luma_samples=1920 pic_height_in_luma_samples=1088 conf_win_bottom_offset=8 \
+        for field in general_profile_idc=4 "general_level_idc=$((30 * level))" chroma_format_idc=3 \
+            "pic_width_in_luma_samples=$width" "pic_height_in_luma_samples=$coded_height" \
+            "conf_win_bottom_offset=$((coded_height - height))" \
             "bit_depth_luma_minus8=$depth_offset" "bit_depth_chroma_minus8=$depth_offset"; do
             grep -Eq " ${field%=*} +[01]+ = ${field#*=}$" "$stem.headers"
         done
@@ -88,11 +92,11 @@ for format in yuv444p xv30le; do
         test "$("$tools/count-engine-submits" 0x5d "$stem.decode.drm")" -eq 8
         "$native" -nostdin -v error -xerror -threads 1 -c:v hevc -i "$stem.hevc" -pix_fmt "$format" \
             -fps_mode passthrough -f framemd5 "$stem.software.frames"
-        grep -Fxq '#dimensions 0: 1920x1080' "$stem.va.frames"
+        grep -Fxq "#dimensions 0: ${width}x${height}" "$stem.va.frames"
         test "$(grep -c '^[0-9]' "$stem.va.frames")" -eq 8
         cmp "$stem.software.frames" "$stem.va.frames"
         sha256sum "$stem.hevc" "$stem.headers" "$stem.va.frames" "$stem.software.frames" \
             "$stem.encode.drm" "$stem.decode.drm" >> "$out/manifest.txt"
-        printf '1920x1080 %s %s: eight exact decoded pictures, including four B pictures\n' "$format" "$mode"
+        printf '%sx%s %s %s: eight exact decoded pictures, including four B pictures\n' "$width" "$height" "$format" "$mode"
     done
 done

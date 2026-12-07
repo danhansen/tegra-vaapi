@@ -64,7 +64,7 @@ struct Layout {
 
 Layout make_layout(unsigned width, unsigned height, NvencHevcFormat format)
 {
-    if (!NvencHevc::valid_extent(width, height, std::holds_alternative<Pixel444>(format)))
+    if (!NvencHevc::valid_extent(width, height))
         throw std::invalid_argument("unsupported Xavier HEVC encode dimensions");
     const auto w = align(width, 32), h = align(height, 32), samples = align(w, 64);
     const auto *full = std::get_if<Pixel444>(&format);
@@ -486,10 +486,10 @@ struct NvencHevc::Workspace {
     const Reconstruction &latest() const { return *recon[output_slot]; }
 };
 
-bool NvencHevc::valid_extent(unsigned width, unsigned height, bool full_chroma)
+bool NvencHevc::valid_extent(unsigned width, unsigned height)
 {
-    return width >= min_width && width <= max_width(full_chroma) &&
-           height >= min_height && height <= max_height(full_chroma) && (width | height) % 2 == 0;
+    return width >= min_width && width <= max_width &&
+           height >= min_height && height <= max_height && (width | height) % 2 == 0;
 }
 
 bool NvencHevc::valid_level(unsigned level, unsigned width, unsigned height, unsigned frame_rate)

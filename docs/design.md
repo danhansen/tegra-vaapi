@@ -1086,6 +1086,7 @@ bound both source chroma methods to the same interleaved plane.
 |---|---|---:|---:|---:|
 | 320×240 | 320×256 | 320 | 640 | 640 |
 | 854×480 | 864×480 | 896 | 1728 | 1792 |
+| 3840×2160 | 3840×2176 | 3840 | 7680 | 7680 |
 
 These are firmware pitch fields. Buffer extents count bytes. For
 example, at 854×480 the observed NV24 chroma allocation was 917504

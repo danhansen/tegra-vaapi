@@ -53,7 +53,13 @@ awk -F '\t' '
         if ($2 == "VAProfileVP9Profile2" && ($8 != "0x1100" || $12 != "P010,P012")) exit 1
         vp9++
     }
-    END { if (found != 3 || main12 != 1 || vp9 != 2) exit 1 }
+    $2 ~ /^VAProfileHEVCMain444(_10)?$/ && $3 == "VAEntrypointEncSlice" {
+        if ($4 != 320 || $5 != 240 || $6 != 3840 || $7 != 2176) exit 1
+        if ($2 == "VAProfileHEVCMain444" && ($8 != "0x4" || $12 != "444P")) exit 1
+        if ($2 == "VAProfileHEVCMain444_10" && ($8 != "0x400" || $12 != "Y410")) exit 1
+        encode444++
+    }
+    END { if (found != 3 || main12 != 1 || vp9 != 2 || encode444 != 2) exit 1 }
 ' "$out/bounds.tsv"
 rate_mask=0x10
 if [[ ${7:-} == --rtc ]]; then rate_mask=0x16; fi

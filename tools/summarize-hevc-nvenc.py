@@ -53,10 +53,10 @@ def read_capture(path):
                    for i in range(len(job["gather"]) - 2))]
 
 
-def analyze(path):
+def analyze(path, frames):
     jobs = read_capture(path)
-    if len(jobs) != 8:
-        raise ValueError(f"{path}: expected eight HEVC submissions, got {len(jobs)}")
+    if len(jobs) != frames:
+        raise ValueError(f"{path}: expected {frames} HEVC submissions, got {len(jobs)}")
     pictures = []
     for index, job in enumerate(jobs):
         if not job.get("completed") or "config.before" not in job or "status.after" not in job:
@@ -92,6 +92,9 @@ def analyze(path):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--frames", type=int, default=8, help="expected submissions per capture")
 parser.add_argument("captures", type=Path, nargs="+")
 args = parser.parse_args()
-print(json.dumps({str(path): analyze(path) for path in args.captures}, indent=2))
+if args.frames < 1:
+    parser.error("--frames must be positive")
+print(json.dumps({str(path): analyze(path, args.frames) for path in args.captures}, indent=2))

@@ -26,7 +26,7 @@ families** and all four listed encode families.
 | VP9 decode | Default Profile 0 and Profile 2, including P012 | Profile 0 and Profile 2 through 7680×4320, including 8-, 10- and 12-bit cases. |
 | MPEG-4 Part 2 decode | Default | Simple and Advanced Simple through 1920×1080, with separate packet and interlace cases. |
 | AVC encode | Default | 4K Constrained Baseline, Main and High CQP. Main CBR and VBR at 4K60 settings for I/P. Main and High CQP B pictures pass at cropped and full 4K. High also passes 4K60 CBR and VBR with B pictures. Lossless 4:4:4 has a separate geometry and codec gate. |
-| HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. Main 4:4:4 and Main 4:4:4 10 pass CQP, CBR and VBR through 1080p, including B-picture GOPs. |
+| HEVC encode | Default I/P and B pictures | Main and Main10 I/P through 4K, including tested CQP, CBR and VBR cases. Main and Main10 B pictures pass at 4K60 in CBR and VBR, with separate native cropped Main10 CQP qualification. Main 4:4:4 and Main 4:4:4 10 pass CQP, CBR and VBR at 3840×2160 and 24 fps, including B-picture GOPs. |
 | JPEG encode | Default | Baseline NV12 from 16×16 through 4096×4096, with quality and packed-header checks and MJPEG table reuse. |
 | VP9 encode | Default | Profile 0 NV12 I/P in CQP through 3840×2160, with per-picture Q index. Coded height can reach 2176. CBR and VBR through 4K30 pass in builds linked with libvpx RTC. |
 
@@ -1200,11 +1200,12 @@ state continuity and average bitrate within 15%.
 
 Run `tools/check-vaapi-hevc-444-roundtrip` at 1920×1080 for both
 4:4:4 depths and all three rate modes. Level 4 must signal 1920×1088
-coded luma and crop eight lines. Each eight-picture GOP must contain
-four B pictures, use the requested firmware rate mode, and decode
-with one NVDEC job and one VIC readback per picture. The complete
-visible-frame hashes must match software in display order. Check
-1920×1088 context bounds under the submit guard.
+coded luma and crop eight lines. Run again with `--4k` for Level 5
+at 3840×2160, which must signal 3840×2176 and crop sixteen lines.
+Each eight-picture GOP must contain four B pictures, use the requested
+firmware rate mode, and decode with one NVDEC job and one VIC readback
+per picture. The complete visible-frame hashes must match software in
+display order. Check the 3840×2176 context bounds under the submit guard.
 
 Run `tools/capture-nvenc-vp9` with the instrumented SDK sample,
 the matching Xavier userspace libraries, and the observer. Run

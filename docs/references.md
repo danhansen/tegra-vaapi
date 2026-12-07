@@ -4278,3 +4278,27 @@ The final module repeats the three 8K cases in `final-qualified/`
 and the three 4K depth regressions in `regression-4k/`. Each
 matches six software frame hashes and timestamps. All 22 host
 tests and the installed-driver bounds and P012 readback checks pass.
+
+### 4K HEVC 4:4:4 encode
+
+`hevc444-2160-20261207/` records three NVIDIA SDK pictures per
+depth with complete NVENC status and software decode. At coded
+3840×2176, source, reference and reconstruction pitch fields are
+3840 luma and 7680 chroma samples. The trace verifier confirms the
+6,312,960-byte history and 25,067,520-byte bitstream bounds.
+[Jetson Xavier NX encoder table](https://openzeka.com/en/wp-content/uploads/2025/02/Jetson-Xavier-NX-Series-Data-Sheet_DS10184001v1.8.pdf#page=16)
+
+The VA round-trip matrix at 3840×2160 and 24 fps passes CQP, CBR
+and VBR at both depths. All 48 pictures, including 24 B pictures,
+match software frame hashes in display order. The six streams
+signal Level 5, coded 3840×2176, and a sixteen-line conformance
+crop. Each run confirms the chosen firmware rate mode and the
+NVENC, NVDEC and VIC job counts. The page-backed allocation path
+recovers when contiguous DRM allocations fail. The kernel
+windows show no media engine faults.
+
+The staged driver passes all 30 profile and entrypoint checks,
+including the new 3840×2176 limits at both 4:4:4 encode depths,
+and all 22 host tests.
+The six 1080p regression cases also reproduce all 48 software
+frame hashes and the expected rate modes and job counts.
