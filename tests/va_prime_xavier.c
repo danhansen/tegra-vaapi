@@ -32,10 +32,11 @@ static uint16_t sample(unsigned x, unsigned y, unsigned plane, unsigned depth)
     return (base * factor + (x + y) % factor) << (16 - depth);
 }
 
-static void pixels(unsigned char *base, unsigned pitch, unsigned plane, unsigned depth, int write_pixels)
+static void pixels_rect(unsigned char *base, unsigned pitch, unsigned plane, unsigned depth,
+                        unsigned w, unsigned h, int write_pixels)
 {
-    for (unsigned y = 0; y < ((unsigned)height >> plane); ++y)
-        for (unsigned x = 0; x < width; ++x) {
+    for (unsigned y = 0; y < (h >> plane); ++y)
+        for (unsigned x = 0; x < w; ++x) {
             const uint16_t expected = sample(x, y, plane, depth);
             unsigned char *p = base + y * pitch + x * (depth == 8 ? 1 : 2);
             if (write_pixels) {
@@ -48,6 +49,11 @@ static void pixels(unsigned char *base, unsigned pitch, unsigned plane, unsigned
                     CHECK(p[1] == expected >> 8);
             }
         }
+}
+
+static void pixels(unsigned char *base, unsigned pitch, unsigned plane, unsigned depth, int write_pixels)
+{
+    pixels_rect(base, pitch, plane, depth, width, height, write_pixels);
 }
 
 static void check_tiled(const unsigned char *base, unsigned pitch, unsigned plane, unsigned depth, unsigned bh)
@@ -82,6 +88,62 @@ static void check_blank_image(VADisplay va, VASurfaceID surface, const VAImage *
             for (unsigned x = 0; x < width * bytes; ++x)
                 CHECK(data[image->offsets[plane] + y * image->pitches[plane] + x] == 0);
     VA(vaUnmapBuffer(va, image->buf));
+}
+
+static void test_linear_padding(VADisplay va, unsigned format, unsigned depth)
+{
+    enum { w = 318, h = 242, backed_rows = 248 };
+    CHECK(depth == 10 || depth == 12);
+    VASurfaceID original, imported;
+    VA(vaCreateSurfaces(va, format, w, h, &original, 1, NULL, 0));
+    VAImageFormat image_format = {.fourcc = depth == 10 ? VA_FOURCC_P010 : VA_FOURCC_P012};
+    VAImage image;
+    VA(vaCreateImage(va, &image_format, w, h, &image));
+    CHECK(image.width == w && image.height == h && image.num_planes == 2);
+    void *data;
+    VA(vaMapBuffer(va, image.buf, &data));
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels_rect((unsigned char *)data + image.offsets[plane], image.pitches[plane], plane, depth, w, h, 1);
+    VA(vaUnmapBuffer(va, image.buf));
+    VA(vaPutImage(va, original, image.image_id, 0, 0, w, h, 0, 0, w, h));
+
+    VADRMPRIMESurfaceDescriptor desc;
+    VA(vaExportSurfaceHandle(va, original, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                             VA_EXPORT_SURFACE_COMPOSED_LAYERS | VA_EXPORT_SURFACE_READ_WRITE, &desc));
+    CHECK(desc.width == w && desc.height == h && desc.fourcc == image_format.fourcc);
+    CHECK(desc.num_objects == 1 && desc.num_layers == 1 && desc.layers[0].num_planes == 2);
+    CHECK(desc.objects[0].drm_format_modifier == DRM_FORMAT_MOD_LINEAR);
+    const unsigned pitch = desc.layers[0].pitch[0];
+    CHECK(pitch == 768 && desc.layers[0].pitch[1] == pitch);
+    CHECK(desc.layers[0].offset[0] == 0 && desc.layers[0].offset[1] == pitch * backed_rows);
+    const size_t size = desc.objects[0].size;
+    CHECK(size >= pitch * (backed_rows + backed_rows / 2));
+    VA(vaDestroySurfaces(va, &original, 1));
+
+    const int fd = desc.objects[0].fd;
+    unsigned char *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    CHECK(map != MAP_FAILED);
+    cpu_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels_rect(map + desc.layers[0].offset[plane], pitch, plane, depth, w, h, 0);
+    cpu_sync(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+    CHECK(munmap(map, size) == 0);
+
+    VA(prime_fixture_import(va, format, &desc, &imported));
+    CHECK(close(fd) == 0);
+    VA(vaMapBuffer(va, image.buf, &data));
+    memset(data, 0, image.data_size);
+    VA(vaUnmapBuffer(va, image.buf));
+    VA(vaGetImage(va, imported, 0, 0, w, h, image.image_id));
+    VA(vaMapBuffer(va, image.buf, &data));
+    for (unsigned plane = 0; plane < 2; ++plane)
+        pixels_rect((unsigned char *)data + image.offsets[plane], image.pitches[plane], plane, depth, w, h, 0);
+    VA(vaUnmapBuffer(va, image.buf));
+    VA(vaDestroyImage(va, image.image_id));
+    VA(vaDestroySurfaces(va, &imported, 1));
+    VA(vaTerminate(va));
+    printf("%s visible %ux%u, backing %u rows, exact PRIME2 and VA image samples.\n",
+           depth == 10 ? "P010" : "P012", w, h, backed_rows);
 }
 
 static void test_allocated(VADisplay va, unsigned format, unsigned depth)
@@ -313,6 +375,7 @@ static void test_display_alias_race(VADisplay first, int fd, const char *node, u
 int main(int argc, char **argv)
 {
     const int allocated = argc == 4 && !strcmp(argv[3], "--allocated");
+    const int linear_padding = argc == 4 && !strcmp(argv[3], "--linear-padding");
     const int race_shared = argc == 4 && !strcmp(argv[3], "--race-shared-file");
     const int race_separate = argc == 4 && !strcmp(argv[3], "--race-separate-file");
     const int shared_file = argc == 4 && !strcmp(argv[3], "--shared-file");
@@ -322,7 +385,7 @@ int main(int argc, char **argv)
     const int tiled = seed_tiled || (argc >= 4 && !strcmp(argv[3], "--tiled"));
     const unsigned block_height = argc == 5 ? strtoul(argv[4], NULL, 10) : 2;
     CHECK(argc <= 5 && (argc != 5 || tiled));
-    CHECK(argc == 3 || allocated || split || tiled || shared_file || separate_file || race_shared || race_separate);
+    CHECK(argc == 3 || allocated || linear_padding || split || tiled || shared_file || separate_file || race_shared || race_separate);
     const unsigned depth = strtoul(argv[2], NULL, 10);
     CHECK(depth == 8 || depth == 10 || depth == 12);
     const unsigned format = depth == 8 ? VA_RT_FORMAT_YUV420
@@ -332,6 +395,11 @@ int main(int argc, char **argv)
     VADisplay va = vaGetDisplayDRM(fd);
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
+    if (linear_padding) {
+        test_linear_padding(va, format, depth);
+        close(fd);
+        return 0;
+    }
     if (race_shared || race_separate) {
         test_display_alias_race(va, fd, argv[1], format, depth, race_separate);
         close(fd);

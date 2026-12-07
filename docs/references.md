@@ -6078,3 +6078,17 @@ submissions were made for this candidate.
 
 `vic-plane-rows-final-20261207/` records all 26 native tests passing
 and the checksums of both ARM64 candidate builds.
+
+`vic-plane-rows-prime-20261207/` exercises the actual libva
+allocation path using `va-prime-xavier --linear-padding` for
+P010 and P012. Both exports report a visible 318×242 image and
+a chroma offset after 248 backing rows. The test destroys the
+original VA surface before checking visible bytes directly
+through the exported DMA-BUF. It reimports the descriptor,
+closes the exported fd, and reads back an independently cleared
+VA image. Every visible luma and chroma sample matches. The
+old module reaches the expected offset assertion at both
+depths. All four guarded runs record zero media submissions.
+This verifies the public plane offsets and CPU lifetime. Live
+VIC behavior of newly allocated and re-imported surfaces
+remains open.
