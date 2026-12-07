@@ -6401,3 +6401,23 @@ All 31,248 measured frames matched their isolated outputs.
 The harness recorded no media faults. These runs establish
 the synchronous baseline for this workload and leave the
 hardware-wait comparison open.
+
+### Direct Host1x wait on the installed Xavier kernel
+
+`vic-direct-syncpoint-20261207/` records the ordinary
+two-channel VIC probe on the installed external Tegra module.
+The traced run recorded 16 accepted fills and showed the
+consumer's command list begin with the producer's actual
+absolute syncpoint ID and threshold, followed by the ordinary
+fill gather. Tracing was slow enough that its eight consumer
+submissions all saw the producer complete by the first poll.
+
+Without tracing, all six runs observed the producer still
+pending after the consumer's submit returned, on the first
+attempt. The producer had reached its threshold by consumer
+retirement. The 1024×1024 and 64×32 outputs matched every
+expected ARGB pixel, and the kernel logs recorded no media
+faults. The fills use distinct buffers, so the result
+establishes early enqueue on two channels. Production
+handoff still requires genuine dependent pixel verification,
+codec status propagation, and lifetime checks under load.

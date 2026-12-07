@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <linux/dma-buf.h>
 #if __has_include(<linux/sync_file.h>)
 #include <linux/sync_file.h>
@@ -24,8 +25,6 @@
 
 namespace {
 
-#if defined(DMA_BUF_IOCTL_IMPORT_SYNC_FILE) && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE) && \
-    defined(SYNC_IOC_FILE_INFO) && defined(DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD)
 struct File {
     explicit File(int descriptor) : fd(descriptor) {}
     File(const File &) = delete;
@@ -34,6 +33,14 @@ struct File {
     const int fd;
 };
 
+void check_ioctl(int status, const char *operation)
+{
+    if (status < 0)
+        throw std::system_error(errno, std::generic_category(), operation);
+}
+
+#if defined(DMA_BUF_IOCTL_IMPORT_SYNC_FILE) && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE) && \
+    defined(SYNC_IOC_FILE_INFO) && defined(DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD)
 struct Syncobj {
     const tegra::Ioctl &ioctl;
     std::uint32_t handle;
@@ -44,12 +51,6 @@ struct Syncobj {
         ioctl(DRM_IOCTL_SYNCOBJ_DESTROY, &request);
     }
 };
-
-void check_ioctl(int status, const char *operation)
-{
-    if (status < 0)
-        throw std::system_error(errno, std::generic_category(), operation);
-}
 
 void check_signaled_sync_file(int fd)
 {
@@ -207,6 +208,124 @@ void check_sync_file(const char *node, bool require_pending)
 void check_sync_file(const char *, bool)
 {
     throw std::runtime_error("VIC sync-file probe requires DRM syncobj and DMA-BUF sync-file headers");
+}
+#endif
+
+#ifdef DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT
+bool syncpoint_pending(const tegra::Ioctl &ioctl, const drm_tegra_submit_syncpt &dependency)
+{
+    drm_tegra_syncpoint_wait request{};
+    request.id = dependency.id;
+    request.threshold = dependency.value;
+    const auto status = ioctl(DRM_IOCTL_TEGRA_SYNCPOINT_WAIT, &request);
+    if (status < 0 && (errno == EAGAIN || errno == ETIMEDOUT))
+        return true;
+    check_ioctl(status, "poll producer syncpoint");
+    return false;
+}
+
+void check_solid_argb(const std::shared_ptr<tegra::GemBuffer> &buffer, tegra::ArgbLayout layout,
+                      const std::array<std::byte, 4> &color)
+{
+    auto pixels = buffer->map_cpu(tegra::GemBuffer::CpuAccess::read);
+    for (unsigned y = 0; y < layout.height; ++y)
+        for (unsigned x = 0; x < layout.width; ++x)
+            if (!std::equal(color.begin(), color.end(), pixels.data() + (y * layout.stride + x) * color.size()))
+                throw std::runtime_error("VIC syncpoint test pixel mismatch");
+    pixels.finish();
+}
+
+bool try_syncpoint_wait(int fd)
+{
+    using namespace std::chrono_literals;
+    const auto system = tegra::system_ioctl(fd);
+    std::promise<drm_tegra_submit_syncpt> producer_submission;
+    auto dependency = producer_submission.get_future();
+    std::promise<void> consumer_ready;
+    auto prepared = consumer_ready.get_future();
+    bool pending_after_submit = false;
+    std::exception_ptr poll_error;
+    std::optional<drm_tegra_submit_syncpt> consumed_dependency;
+
+    auto producer_device = std::make_shared<tegra::DrmDevice>(fd, [&](unsigned long request, void *value) {
+        const auto result = system(request, value);
+        if (request == DRM_IOCTL_TEGRA_CHANNEL_SUBMIT && result == 0)
+            producer_submission.set_value(static_cast<drm_tegra_channel_submit *>(value)->syncpt);
+        return result;
+    });
+    auto consumer_device = std::make_shared<tegra::DrmDevice>(fd, [&](unsigned long request, void *value) {
+        if (request != DRM_IOCTL_TEGRA_CHANNEL_SUBMIT)
+            return system(request, value);
+        auto &original = *static_cast<drm_tegra_channel_submit *>(value);
+        if (original.num_cmds != 1)
+            throw std::runtime_error("VIC syncpoint test needs one ordinary consumer gather");
+        consumer_ready.set_value();
+        if (dependency.wait_for(2s) != std::future_status::ready)
+            throw std::runtime_error("VIC syncpoint test producer did not submit in time");
+        const auto wait = dependency.get();
+        consumed_dependency = wait;
+        auto submit = original;
+        std::array<drm_tegra_submit_cmd, 2> commands{};
+        commands[0].type = DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT;
+        commands[0].wait_syncpt.id = wait.id;
+        commands[0].wait_syncpt.value = wait.value;
+        commands[1] = *reinterpret_cast<const drm_tegra_submit_cmd *>(original.cmds_ptr);
+        submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(commands.data());
+        submit.num_cmds = commands.size();
+        const auto result = system(request, &submit);
+        if (result == 0) {
+            original.syncpt = submit.syncpt;
+            try {
+                pending_after_submit = syncpoint_pending(system, wait);
+            } catch (...) {
+                // The consumer still performs its normal wait before reporting this.
+                poll_error = std::current_exception();
+            }
+        }
+        return result;
+    });
+
+    constexpr tegra::ArgbLayout producer_layout{1024, 1024, 1024};
+    constexpr tegra::ArgbLayout consumer_layout{64, 32, 256};
+    auto source = std::make_shared<tegra::GemBuffer>(producer_device, producer_layout.size());
+    auto target = std::make_shared<tegra::GemBuffer>(consumer_device, consumer_layout.size());
+    tegra::Vic42 producer(producer_device), consumer(consumer_device);
+    auto consumer_done = std::async(std::launch::async, [&] {
+        consumer.fill(target, consumer_layout, {0, 0, 63, 31}, 0xff00ff00);
+        if (!consumed_dependency || syncpoint_pending(system, *consumed_dependency))
+            throw std::runtime_error("VIC consumer completed before its producer syncpoint");
+    });
+    if (prepared.wait_for(2s) != std::future_status::ready) {
+        consumer_done.get();
+        throw std::runtime_error("VIC syncpoint test consumer did not prepare its submit");
+    }
+    producer.fill(source, producer_layout, {0, 0, 1023, 1023}, 0xffff0000);
+    consumer_done.get();
+    if (poll_error)
+        std::rethrow_exception(poll_error);
+    // Both jobs have retired before releasing either channel or syncpoint.
+    check_solid_argb(source, producer_layout, {std::byte{0}, std::byte{0}, std::byte{0xff}, std::byte{0xff}});
+    check_solid_argb(target, consumer_layout, {std::byte{0}, std::byte{0xff}, std::byte{0}, std::byte{0xff}});
+    return pending_after_submit;
+}
+
+void check_syncpoint_wait(const char *node)
+{
+    const File render{open(node, O_RDWR | O_CLOEXEC)};
+    check_ioctl(render.fd, "open render node for VIC syncpoint test");
+    for (unsigned attempt = 1; attempt <= 8; ++attempt) {
+        if (try_syncpoint_wait(render.fd)) {
+            std::printf("VIC consumer submitted with the producer syncpoint still pending on attempt %u. "
+                        "Both fills matched every pixel.\n", attempt);
+            return;
+        }
+    }
+    throw std::runtime_error("producer finished before every post-submit syncpoint poll");
+}
+#else
+void check_syncpoint_wait(const char *)
+{
+    throw std::runtime_error("VIC syncpoint probe requires the DRM Tegra absolute-wait command");
 }
 #endif
 
@@ -477,8 +596,10 @@ int main(int argc, char **argv)
     const std::string_view last = argc > 1 ? argv[argc - 1] : "";
     const bool pending = last == "--pending-sync-file";
     const bool sync_file = pending || last == "--sync-file";
-    if (argc > (sync_file ? 3 : 2)) {
-        std::fprintf(stderr, "usage: %s [DRM_NODE] [--sync-file|--pending-sync-file]\n", argv[0]);
+    const bool syncpoint = last == "--syncpoint-wait";
+    const bool has_mode = sync_file || syncpoint;
+    if (argc > (has_mode ? 3 : 2)) {
+        std::fprintf(stderr, "usage: %s [DRM_NODE] [--sync-file|--pending-sync-file|--syncpoint-wait]\n", argv[0]);
         return 2;
     }
     std::ifstream soc_id("/sys/devices/soc0/soc_id");
@@ -488,10 +609,14 @@ int main(int argc, char **argv)
         return 1;
     }
     try {
-        const bool explicit_node = argc == (sync_file ? 3 : 2);
+        const bool explicit_node = argc == (has_mode ? 3 : 2);
         const char *node = explicit_node ? argv[1] : "/dev/dri/renderD128";
         if (sync_file) {
             check_sync_file(node, pending);
+            return 0;
+        }
+        if (syncpoint) {
+            check_syncpoint_wait(node);
             return 0;
         }
         auto device = std::make_shared<tegra::DrmDevice>(node);

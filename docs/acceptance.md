@@ -88,6 +88,19 @@ The probe isolates explicit attachment and checks the consumer
 readiness interface. A hardware consumer and failed-job
 retirement have separate acceptance requirements.
 
+For the direct wait command, run
+`tegra-vic-probe DRM_RENDER_NODE --syncpoint-wait` on the
+installed kernel. Use two channels with distinct output
+buffers on one DRM file and the actual threshold returned
+by the successfully submitted producer. Require the
+consumer submit to return while the producer is still
+pending, then require the producer threshold to be reached
+by consumer retirement and both fills to match their
+references. Trace the command list separately, as its
+overhead can hide the pending observation. This probe
+establishes enqueue behavior. Verify ordering with dependent
+pixels in a separate shared-buffer gate.
+
 ### Choosing a synchronization and scheduling path
 
 Use the same kernel for both comparison arms. Compare the
