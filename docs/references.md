@@ -5359,3 +5359,26 @@ as described in the earlier qualification.
 Large hardware traces were compressed and byte-verified.
 Raw results matching earlier artifacts were hard-linked
 after comparison so both evidence paths remain available.
+
+### H.264 fields and multiview on the hardened release
+
+`h264-fields-mvc-hardened-20261207/` reruns the guarded
+and live H.264 tests using the clean default module at
+`9bc1602`. All five gates pass. The stored picture digests
+match the earlier qualification artifacts as well as the
+independent native FFmpeg, JM, and ITU references.
+
+| Gate | Result |
+|---|---|
+| MBAFF, both field orders and weighted/unweighted B prediction | 72 exact output frames across six fixtures |
+| PAFF, JM and three conformance streams | 182 exact output frames from 286 NVDEC jobs |
+| Bottom-first I/P field pair followed by MBAFF | Four frames match native software and the ITU reconstruction |
+| Stereo High MVC, I/P and B-picture fixtures | Both-view, base-only, and dependent-only cases pass on both fixtures, with 96 exact view readbacks across the six runs |
+
+The Stereo High tests use the repository's libva client for
+explicit view selection. The dependent-only case uses the
+base view for prediction and returns only the requested view.
+No media faults appear in the kernel windows. Large DRM traces
+were compressed with byte verification. Matching raw outputs
+were hard-linked to the earlier references and retain their
+original evidence paths.
