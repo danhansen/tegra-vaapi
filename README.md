@@ -57,6 +57,17 @@ layout. Image builds can set `DESTDIR` when installing with a target
 prefix such as `/usr`. The module exports its libva initialization
 symbol and keeps its statically linked libvpx RTC symbols local.
 
+### Build with VP9 bitrate control
+
+Set `-DTEGRA_VPX_SOURCE_DIR=/path/to/libvpx` to build the static VP9
+rate controller alongside the driver. Use the libvpx v1.17.0 checkout
+at commit `6df3ec34557879fff673706f4a1d9fbd0f3a6f0e`. CMake uses
+the selected C and C++ compilers and builds the PIC archives in the
+build directory. The source checkout can be read-only. The `Runtime`
+install includes the module and the libvpx license and patent notice.
+For existing matching PIC archives, set `TEGRA_VPX_BUILD_DIR` as well.
+A build without libvpx exposes VP9 CQP only.
+
 Run `tools/check-h264-direct BUILD/tegra-nvdec-idr FIXTURE_DIR VENDOR_TRACE_DIR NEW_DISK_OUTPUT_DIR`
 for the direct H.264 decode comparison. Use the pinned native software
 decoder as the oracle, including for reordered frames.

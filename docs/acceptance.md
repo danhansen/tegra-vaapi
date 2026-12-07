@@ -1267,9 +1267,13 @@ For each encode test use a software decoder to confirm independent playback, fra
   libvpx RTC builds with `tools/check-installed-va-driver` on the
   installed directories. Require only the libva initialization
   symbol, 30 capability pairs, no hardware submits during the
-  bounds check and 12 exact Main12 P012 pictures. The installed
-  RTC module must also pass CBR and VBR in the stock FFmpeg
-  process with its shared libvpx loaded.
+  bounds check and 12 exact Main12 P012 pictures. Build the RTC
+  module from a read-only pinned libvpx checkout with only
+  `TEGRA_VPX_SOURCE_DIR` set. Confirm the module uses static RTC
+  symbols and ships the dependency's license and patent notice.
+  The installed RTC module must pass CBR and VBR in the stock
+  FFmpeg process with its shared libvpx loaded. Verify the
+  separate prebuilt-archive configuration as a build control.
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
 - For HDR10, generate the Main10 fixtures with `tools/generate-hevc-hdr-fixtures` and build the unmodified FFmpeg sources with `tools/build-go-vod-test-ffmpeg CROSS_WORKSPACE ZIMG_SOURCE`. Run `tools/check-vaapi-hdr-transcode` for all four decode/encode combinations. Require NVDEC and NVENC submissions on their selected axes, CPU tone mapping with P010 readback, independent BT.709 playback, and matching decoded sample digests between the VA and software input decoders for each output encoder.
 - Run `tools/check-vaapi-color` on NV12. Exercise both range directions,

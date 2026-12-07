@@ -12,11 +12,40 @@ target_compile_options(tegra_transport PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(tegra_transport PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 set(TEGRA_VPX_SOURCE_DIR "" CACHE PATH "libvpx source with vp9/ratectrl_rtc.h")
-set(TEGRA_VPX_BUILD_DIR "" CACHE PATH "Matching PIC libvpxrc.a and libvpx.a build")
+set(TEGRA_VPX_BUILD_DIR "" CACHE PATH "Optional directory with matching PIC libvpxrc.a and libvpx.a")
 if(TEGRA_VPX_SOURCE_DIR OR TEGRA_VPX_BUILD_DIR)
-  if(NOT EXISTS "${TEGRA_VPX_SOURCE_DIR}/vp9/ratectrl_rtc.h" OR
-     NOT EXISTS "${TEGRA_VPX_BUILD_DIR}/libvpxrc.a" OR NOT EXISTS "${TEGRA_VPX_BUILD_DIR}/libvpx.a")
-    message(FATAL_ERROR "Set both TEGRA_VPX_SOURCE_DIR and TEGRA_VPX_BUILD_DIR for VP9 rate control")
+  if(NOT EXISTS "${TEGRA_VPX_SOURCE_DIR}/vp9/ratectrl_rtc.h")
+    message(FATAL_ERROR "Set TEGRA_VPX_SOURCE_DIR to the matching libvpx source for VP9 rate control")
+  endif()
+  if(TEGRA_VPX_BUILD_DIR)
+    if(NOT EXISTS "${TEGRA_VPX_BUILD_DIR}/libvpxrc.a" OR NOT EXISTS "${TEGRA_VPX_BUILD_DIR}/libvpx.a")
+      message(FATAL_ERROR "TEGRA_VPX_BUILD_DIR must contain PIC libvpxrc.a and libvpx.a")
+    endif()
+  else()
+    include(ExternalProject)
+    find_program(TEGRA_VPX_MAKE NAMES gmake make REQUIRED)
+    set(TEGRA_VPX_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/libvpx-rtc")
+    set(vpx_target generic-gnu)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+      set(vpx_target arm64-linux-gcc)
+    endif()
+    execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-prog-name=as
+      OUTPUT_VARIABLE vpx_assembler OUTPUT_STRIP_TRAILING_WHITESPACE
+      COMMAND_ERROR_IS_FATAL ANY)
+    ExternalProject_Add(tegra_vpx_rtc
+      SOURCE_DIR "${TEGRA_VPX_SOURCE_DIR}"
+      BINARY_DIR "${TEGRA_VPX_BUILD_DIR}"
+      CONFIGURE_COMMAND "${CMAKE_COMMAND}" -E env
+        "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
+        "LD=${CMAKE_CXX_COMPILER}" "AS=${vpx_assembler}"
+        "AR=${CMAKE_AR}" "STRIP=${CMAKE_STRIP}"
+        <SOURCE_DIR>/configure --target=${vpx_target}
+        --enable-pic --enable-static --disable-shared --disable-vp8 --disable-vp9-decoder
+        --disable-examples --disable-tools --disable-docs --disable-unit-tests
+      BUILD_COMMAND "${TEGRA_VPX_MAKE}" libvpx.a libvpxrc.a
+      BUILD_BYPRODUCTS <BINARY_DIR>/libvpx.a <BINARY_DIR>/libvpxrc.a
+      INSTALL_COMMAND "")
+    add_dependencies(tegra_transport tegra_vpx_rtc)
   endif()
   target_compile_definitions(tegra_transport PRIVATE TEGRA_VPX_RTC)
   target_include_directories(tegra_transport SYSTEM PRIVATE "${TEGRA_VPX_SOURCE_DIR}")
@@ -218,4 +247,8 @@ if(LIBVA_INCLUDE_DIR)
   set_target_properties(tegra_direct_drv_video PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)
   install(TARGETS tegra_direct_drv_video
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/dri" COMPONENT Runtime)
+  if(TEGRA_VPX_SOURCE_DIR)
+    install(FILES "${TEGRA_VPX_SOURCE_DIR}/LICENSE" "${TEGRA_VPX_SOURCE_DIR}/PATENTS"
+      DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/licenses/tegra-vaapi/libvpx" COMPONENT Runtime)
+  endif()
 endif()

@@ -4454,3 +4454,27 @@ The 320×240 and 854×480 VA regressions each reproduce eight
 original frames. All 30 installed capability checks, including the
 High 4:4:4 Predictive 4K extent and CQP-only mode, and all 22 host
 tests pass.
+
+### Source-only CMake build for VP9 rate control
+
+`vp9-rtc-install-20261207/` records clean Ninja host and GNU Make
+ARM64 builds from libvpx v1.17.0 at
+`6df3ec34557879fff673706f4a1d9fbd0f3a6f0e`.
+Setting only `TEGRA_VPX_SOURCE_DIR` builds both PIC archives in
+the CMake build tree. The ARM64 build uses a read-only source mount
+and stages the driver and libvpx notices with the Runtime component.
+The host build passes all 22 tests. The CQP-only control passes all
+22 tests, and the separate prebuilt-archive configuration links.
+[CMake external build support](https://cmake.org/cmake/help/latest/module/ExternalProject.html)
+[libvpx real-time VP9 controller](https://github.com/webmproject/libvpx/blob/v1.17.0/vp9/ratectrl_rtc.cc)
+
+The installed module exports one libva initialization symbol and
+keeps the statically linked RTC symbols local. All 30 installed
+capability pairs and the 12-picture Main12 readback pass, with the
+VP9 rate mask exposing CQP, CBR and VBR. The stock FFmpeg process
+uses its system shared libvpx while loading the staged module.
+The CBR and VBR gates decode 480 frames each at 320×240 and
+240 frames each at 3840×2160. The measured 4K rates are
+12,610,121 bit/s against 12,000,000 for CBR and 5,298,632 bit/s
+against 6,000,000 for VBR, within the 15% acceptance tolerance.
+Programmed and signalled quantizers and loop filter settings match.
