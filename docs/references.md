@@ -6905,3 +6905,30 @@ runs. Each configuration passed all 26 host tests and 100
 repetitions of the VP9 worker test. Full logs are available under
 `current-driver-retirement-20261207/sanitizers/` and in
 `bunnybox.lan:Projects/build-scratch/tegra-sanitizers-d519530/`.
+
+### Recovery after both allocation paths fail
+
+`vpp-allocation-retry-20261207/` injects `ENOMEM` at the NvMap
+allocation and native GEM creation calls for one VPP destination.
+Surface synchronization and readback both return an allocation
+error. No job is submitted while the test fault is armed. The same
+VA context, source and destination subsequently produce an exact
+NV12 image with one VIC submission. The raw trace balances five
+NvMap handles, four GEM handles, four mappings, four channels and
+one syncpoint through exit.
+
+In `go-vod-upstream-package-20261207/container-allocation-fallback/`
+the stock Jellyfin FFmpeg receives 12 test-local allocation failures
+across the three accelerated frame-probe combinations per rendition.
+Go-VOD selects software decode and encode for HLS and progressive
+MP4. All HLS seeks produce 48 decodable video frames with stereo
+AAC per segment, and the progressive response produces all 336
+video frames with stereo AAC. The engine trace contains no
+submissions during the fallback test.
+
+The existing blocked-submission test still passes. The separate
+`container-allocation-recovered/` run restores hardware scaling and
+encode in every worker, with 336 NVDEC, 672 VIC and 336 NVENC
+submissions in the progressive worker. No media faults appear in
+the journal windows. The allocation failures are synthetic and
+confined to the fixture processes.

@@ -1,4 +1,5 @@
 // Run against the development driver through system libva on Tegra194.
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -249,6 +250,51 @@ static void check_nv12_padding(VADisplay va)
     puts("NV12 padding overwrote every visible border sample in both ranges");
 }
 
+static void check_allocation_retry(VADisplay va)
+{
+    void (*fail_allocations)(int) = dlsym(RTLD_DEFAULT, "tegra_observe_fail_allocations");
+    CHECK(fail_allocations != NULL);
+
+    enum { width = 64, height = 32 };
+    VAImageFormat format = {.fourcc = VA_FOURCC_NV12};
+    VAImage image;
+    VASurfaceID surfaces[2];
+    VAConfigID config;
+    VAContextID ctx;
+    VA(vaCreateImage(va, &format, width, height, &image));
+    VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, width, height, surfaces, 2, NULL, 0));
+    VA(vaCreateConfig(va, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &config));
+    VA(vaCreateContext(va, config, 0, 0, 0, NULL, 0, &ctx));
+    VA(vaDestroyConfig(va, config));
+
+    void *pixels;
+    VA(vaMapBuffer(va, image.buf, &pixels));
+    memset(pixels, 91, image.data_size);
+    VA(vaUnmapBuffer(va, image.buf));
+    VA(vaPutImage(va, surfaces[0], image.image_id, 0, 0, width, height, 0, 0, width, height));
+
+    fail_allocations(1);
+    queue(va, ctx, surfaces[0], surfaces[1], NULL, VA_ROTATION_NONE);
+    CHECK(vaSyncSurface(va, surfaces[1]) == VA_STATUS_ERROR_ALLOCATION_FAILED);
+    CHECK(vaGetImage(va, surfaces[1], 0, 0, width, height, image.image_id) == VA_STATUS_ERROR_ALLOCATION_FAILED);
+    fail_allocations(0);
+
+    queue(va, ctx, surfaces[0], surfaces[1], NULL, VA_ROTATION_NONE);
+    VA(vaSyncSurface(va, surfaces[1]));
+    VA(vaMapBuffer(va, image.buf, &pixels));
+    memset(pixels, 0, image.data_size);
+    VA(vaUnmapBuffer(va, image.buf));
+    VA(vaGetImage(va, surfaces[1], 0, 0, width, height, image.image_id));
+    VA(vaMapBuffer(va, image.buf, &pixels));
+    for (unsigned i = 0; i < image.data_size; ++i)
+        CHECK(((const unsigned char *)pixels)[i] == 91);
+    VA(vaUnmapBuffer(va, image.buf));
+    VA(vaDestroyContext(va, ctx));
+    VA(vaDestroySurfaces(va, surfaces, 2));
+    VA(vaDestroyImage(va, image.image_id));
+    puts("Retried the same VA context and destination after allocation failure with exact NV12 output");
+}
+
 int main(int argc, char **argv)
 {
     const char *node = argc > 1 ? argv[1] : "/dev/dri/renderD128";
@@ -259,6 +305,13 @@ int main(int argc, char **argv)
     int major, minor;
     VA(vaInitialize(va, &major, &minor));
     CHECK(strstr(vaQueryVendorString(va), "Tegra194 Direct VIC") != NULL);
+    if (argc > 2) {
+        CHECK(argc == 3 && strcmp(argv[2], "--allocation-retry") == 0);
+        check_allocation_retry(va);
+        VA(vaTerminate(va));
+        close(fd);
+        return 0;
+    }
     const int profile_capacity = vaMaxNumProfiles(va);
     CHECK(profile_capacity >= 1 && profile_capacity <= 32);
     VAProfile profiles[32];

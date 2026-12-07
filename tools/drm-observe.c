@@ -47,6 +47,7 @@ static dev_t nvmap_device;
 static unsigned vic_guard_stride, vic_guard_height, vic_guard_coded_height;
 static atomic_int fail_first_gem;
 static atomic_int fail_after_first_wait;
+static atomic_int fail_allocations;
 
 // A fixture can ask for the threshold of its next successfully submitted
 // job. The fixture arms again only after finishing its polls and teardown.
@@ -124,6 +125,7 @@ static void initialize(void)
     }
     atomic_store(&fail_first_gem, getenv("TEGRA_DRM_FAIL_FIRST_GEM") != NULL);
     atomic_store(&fail_after_first_wait, getenv("TEGRA_DRM_FAIL_AFTER_FIRST_WAIT") != NULL);
+    atomic_store(&fail_allocations, getenv("TEGRA_DRM_FAIL_ALLOCATIONS") != NULL);
     if (!path)
         return;
 
@@ -865,6 +867,18 @@ static int forward(int fd, unsigned long request, uintptr_t arg)
     return real_ioctl ? real_ioctl(fd, request, arg) : (int)syscall(SYS_ioctl, fd, request, arg);
 }
 
+void tegra_observe_fail_allocations(int enabled)
+{
+    pthread_once(&initialize_once, initialize);
+    atomic_store(&fail_allocations, enabled != 0);
+    if (log_file) {
+        flockfile(log_file);
+        fputs(enabled ? "tegra-allocation-fault-begin\n" : "tegra-allocation-fault-end\n", log_file);
+        fflush(log_file);
+        funlockfile(log_file);
+    }
+}
+
 void tegra_observe_arm_submit_poll(void)
 {
     atomic_store(&pending_probe_state, 1);
@@ -895,6 +909,13 @@ static int is_tegra(int fd)
     struct drm_version version = {.name_len = sizeof(name) - 1, .name = name};
     return forward(fd, DRM_IOCTL_VERSION, (uintptr_t)&version) == 0 &&
            strcmp(name, "tegra") == 0;
+}
+
+static int is_nvmap(int fd)
+{
+    struct stat node, file;
+    return stat("/dev/nvmap", &node) == 0 && S_ISCHR(node.st_mode) &&
+           fstat(fd, &file) == 0 && S_ISCHR(file.st_mode) && node.st_rdev == file.st_rdev;
 }
 
 // Withhold one already successful completion from the caller. The real
@@ -967,6 +988,19 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
 {
     int incoming_errno = errno;
     pthread_once(&initialize_once, initialize);
+    if (atomic_load(&fail_allocations) &&
+        ((request == DRM_IOCTL_TEGRA_GEM_CREATE && is_tegra(fd)) ||
+         (request == _IOW('N', 3, uint32_t[5]) && is_nvmap(fd)))) {
+        if (log_file) {
+            flockfile(log_file);
+            prefix(atomic_fetch_add(&sequence, 1) + 1, fd, "allocation.inject");
+            fprintf(log_file, " request=%#lx errno=%d\n", request, ENOMEM);
+            fflush(log_file);
+            funlockfile(log_file);
+        }
+        errno = ENOMEM;
+        return -1;
+    }
     if (nvmap_exports_only && request == _IOWR('N', 15, uint32_t[2]))
         return observe_nvmap_export(fd, request, arg, incoming_errno);
     // R36 NvMap ALLOC includes a fifth word for the NUMA node.

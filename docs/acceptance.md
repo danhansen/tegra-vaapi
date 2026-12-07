@@ -2148,6 +2148,25 @@ makes the result incomplete. Preserve the successful traced workload
 status along with both logs. Agreement on the records in two logs
 cannot establish that a truncated workload finished.
 
+## Allocation failure and recovery
+
+Run `tests/va_vpp_xavier.c` as `va-vpp DRM_NODE --allocation-retry`
+with the test DRM observer preloaded. The fixture uploads an NV12
+source, denies both the NvMap allocation and native GEM creation
+for a fresh destination, and checks the allocation error through
+both surface synchronization and readback. Require no engine
+submit while the fault is armed. Clear the fault and require one
+successful VIC job and exact pixels from the same VA context and
+destination. Use the raw ioctl accounting to confirm that the
+failed allocation attempts and the successful retry release their
+acquired resources.
+
+Run `check-go-vod-vaapi.py --allocation-fallback` inside the pinned
+stock image with the same observer and the AVC/AAC fixture.
+Require both allocation paths to fail during each accelerated
+probe, zero hardware submissions, independently decodable HLS
+seek segments and all 336 progressive frames with stereo AAC.
+
 ## Userspace completion-error recovery
 
 Run `tools/check-vaapi-completion-error` with the test observer
