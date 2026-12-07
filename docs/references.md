@@ -6290,3 +6290,22 @@ This probe establishes completed-fence interoperability. The
 pending-fence ordering of an asynchronous PRIME handoff and
 integration with implicit client synchronization require
 separate qualification.
+
+### Cross-driver cache synchronization and VIC fence export
+
+`vic-sync-file-20261207/` verifies that the Xavier kernel can export
+a completed VIC job as a DRM sync-file, import it as a DMA-BUF write
+dependency, and export a signaled read dependency. The probe checks
+the visible ARGB pixels. This covers completed jobs. Pending PRIME
+handoff and engine status reporting require separate qualification.
+
+`directional-sync-20261207/` records the build, module digests,
+kernel journals, submit traces and reconstructed frame checksums for
+directional DMA-BUF CPU access. All 26 native tests passed, including
+the matching START and END flags for each access mode. The eight
+Main10 frames at each of 854×478 and 854×480 matched the saved output
+in `hevc-cqp-packed-live-20261207/reviewed-live-20261207/`. The traces
+showed eight and sixteen VIC jobs, respectively, and eight NVENC jobs
+per run. The imported split P010 and P012 cases matched all visible
+bytes and preserved caller padding, with one VIC job each. The
+kernel journals show no media fault during these checks.

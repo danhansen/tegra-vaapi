@@ -43,6 +43,7 @@ private:
 class GemBuffer : public std::enable_shared_from_this<GemBuffer> {
 public:
     enum class Usage { general, cpu_read };
+    enum class CpuAccess { read, write, read_write };
     GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, Usage usage = Usage::general);
     ~GemBuffer();
     GemBuffer(const GemBuffer &) = delete;
@@ -59,15 +60,16 @@ public:
 
     private:
         friend class GemBuffer;
-        explicit CpuMap(std::shared_ptr<GemBuffer> buffer);
+        CpuMap(std::shared_ptr<GemBuffer> buffer, CpuAccess access);
         int end() noexcept;
 
         std::shared_ptr<GemBuffer> buffer_;
         std::optional<BackingAccess::Reservation> reservation_;
+        std::uint64_t sync_direction_;
     };
 
     bool poisoned() const { return access_.poisoned(); }
-    CpuMap map_cpu() { return CpuMap(shared_from_this()); }
+    CpuMap map_cpu(CpuAccess access = CpuAccess::read_write) { return CpuMap(shared_from_this(), access); }
     std::size_t size() const { return size_; }
     static std::shared_ptr<GemBuffer> import_dma_buf(std::shared_ptr<const DrmDevice> device, int fd,
                                                        std::size_t minimum_size = 0);

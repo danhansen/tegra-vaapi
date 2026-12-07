@@ -36,7 +36,7 @@ std::vector<std::byte> input_pixels(unsigned seed)
 
 void verify(GemBuffer &buffer, unsigned seed)
 {
-    auto pixels = buffer.map_cpu();
+    auto pixels = buffer.map_cpu(GemBuffer::CpuAccess::read);
     for (unsigned plane = 0; plane < 2; ++plane) {
         const auto offset = plane ? coded.uv_offset() : coded.luma_offset;
         const auto group = 2U << plane;
@@ -58,7 +58,7 @@ void measure(const char *label, GemBuffer &input, GemBuffer &output, unsigned se
     Clock::duration upload{}, padding{};
     for (unsigned frame = 0; frame < iterations; ++frame) {
         const auto start = Clock::now();
-        auto upload_map = input.map_cpu();
+        auto upload_map = input.map_cpu(GemBuffer::CpuAccess::write);
         for (unsigned plane = 0; plane < 2; ++plane) {
             auto *dest = upload_map.data() + (plane ? visible.uv_offset() : visible.luma_offset);
             const auto *source = pixels.data() + plane * packed_pitch * visible.height;
@@ -68,8 +68,8 @@ void measure(const char *label, GemBuffer &input, GemBuffer &output, unsigned se
         upload_map.finish();
 
         const auto uploaded = Clock::now();
-        auto from = input.map_cpu();
-        auto to = output.map_cpu();
+        auto from = input.map_cpu(GemBuffer::CpuAccess::read);
+        auto to = output.map_cpu(GemBuffer::CpuAccess::write);
         tegra::copy_hevc_420_edges(from.data(), input.size(), visible,
                                   to.data(), output.size(), coded, true, true);
         to.finish();

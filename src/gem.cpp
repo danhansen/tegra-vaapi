@@ -178,9 +178,9 @@ DmaBufAccessRegistry &dma_buf_access()
     return registry;
 }
 
-int sync_cpu(int fd, std::uint64_t phase) noexcept
+int sync_cpu(int fd, std::uint64_t flags) noexcept
 {
-    dma_buf_sync sync{phase | DMA_BUF_SYNC_RW};
+    dma_buf_sync sync{flags};
     int result;
     do {
         result = ::ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
@@ -420,10 +420,12 @@ GemBuffer::~GemBuffer()
         close(dma_buf_);
 }
 
-GemBuffer::CpuMap::CpuMap(std::shared_ptr<GemBuffer> buffer)
-    : buffer_(std::move(buffer)), reservation_(buffer_->access_.reserve())
+GemBuffer::CpuMap::CpuMap(std::shared_ptr<GemBuffer> buffer, CpuAccess access)
+    : buffer_(std::move(buffer)), reservation_(buffer_->access_.reserve()),
+      sync_direction_(access == CpuAccess::read ? DMA_BUF_SYNC_READ :
+                      access == CpuAccess::write ? DMA_BUF_SYNC_WRITE : DMA_BUF_SYNC_RW)
 {
-    if (buffer_->dma_buf_ >= 0 && sync_cpu(buffer_->dma_buf_, DMA_BUF_SYNC_START) < 0)
+    if (buffer_->dma_buf_ >= 0 && sync_cpu(buffer_->dma_buf_, DMA_BUF_SYNC_START | sync_direction_) < 0)
         fail("begin Tegra DMA-buf CPU access");
 }
 
@@ -432,7 +434,7 @@ int GemBuffer::CpuMap::end() noexcept
     if (!buffer_)
         return 0;
     int error = 0;
-    if (buffer_->dma_buf_ >= 0 && sync_cpu(buffer_->dma_buf_, DMA_BUF_SYNC_END) < 0) {
+    if (buffer_->dma_buf_ >= 0 && sync_cpu(buffer_->dma_buf_, DMA_BUF_SYNC_END | sync_direction_) < 0) {
         error = errno;
         reservation_->poison();
     }

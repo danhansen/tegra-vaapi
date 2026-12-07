@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <linux/dma-buf.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -43,6 +44,7 @@ struct {
     unsigned imports = 0, prime_closes = 0;
     unsigned gem_creates = 0, gem_closes = 0;
     std::vector<unsigned> cache_modes;
+    std::vector<std::uint64_t> sync_flags;
 } fake;
 
 int error(int value)
@@ -61,6 +63,10 @@ int fake_ioctl(int fd, unsigned long request, void *argument)
 {
     auto *words = static_cast<std::uint32_t *>(argument);
     switch (request) {
+    case DMA_BUF_IOCTL_SYNC:
+        CHECK(fd == fake.exported_fd);
+        fake.sync_flags.push_back(static_cast<dma_buf_sync *>(argument)->flags);
+        return 0;
     case DRM_IOCTL_VERSION:
         std::memcpy(static_cast<drm_version *>(argument)->name, "tegra", 5);
         return 0;
@@ -164,6 +170,30 @@ void check_allocation(Failure failure, GemFailure gem_failure = GemFailure::none
     check_closed(fake.allocator_fd);
     check_closed(fake.exported_fd);
 }
+
+void check_cpu_sync_directions()
+{
+    fake = {};
+    const int render = memfd_create("tegra-cpu-sync-test", MFD_CLOEXEC);
+    CHECK(render >= 0 && ftruncate(render, size) == 0);
+    auto device = std::make_shared<tegra::DrmDevice>(render, tegra::Ioctl{});
+    CHECK(close(render) == 0);
+    auto buffer = std::make_shared<tegra::GemBuffer>(device, size);
+    using Access = tegra::GemBuffer::CpuAccess;
+    for (auto access : {Access::read, Access::write, Access::read_write}) {
+        auto mapped = buffer->map_cpu(access);
+        mapped.finish();
+    }
+    {
+        const auto mapped = buffer->map_cpu();
+    }
+    CHECK((fake.sync_flags == std::vector<std::uint64_t>{
+        DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ,
+        DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE,
+        DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW,
+        DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW,
+    }));
+}
 }
 
 extern "C" int __wrap_open(const char *path, int flags, ...)
@@ -202,4 +232,5 @@ int main()
         check_allocation(Failure::allocate, gem_failure);
     check_allocation(Failure::none, GemFailure::none, true);
     check_allocation(Failure::none, GemFailure::none, true, true);
+    check_cpu_sync_directions();
 }

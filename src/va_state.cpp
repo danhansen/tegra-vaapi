@@ -42,13 +42,13 @@ bool aliases_linear_storage(const Linear420View &source, const Linear420View &ta
 // addition to the two image planes described by the caller.
 void copy_visible_high_depth(const Linear420View &source, const Linear420View &destination)
 {
-    auto source_y = source.luma->map_cpu();
-    auto target_y = destination.luma->map_cpu();
+    auto source_y = source.luma->map_cpu(GemBuffer::CpuAccess::read);
+    auto target_y = destination.luma->map_cpu(GemBuffer::CpuAccess::write);
     std::optional<GemBuffer::CpuMap> source_uv, target_uv;
     if (source.chroma)
-        source_uv.emplace(source.chroma->map_cpu());
+        source_uv.emplace(source.chroma->map_cpu(GemBuffer::CpuAccess::read));
     if (destination.chroma)
-        target_uv.emplace(destination.chroma->map_cpu());
+        target_uv.emplace(destination.chroma->map_cpu(GemBuffer::CpuAccess::write));
     const auto &layout = source.layout;
     const auto &target = destination.layout;
     for (unsigned plane = 0; plane < 2; ++plane) {
@@ -356,8 +356,10 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
             return staging;
     }
 
-    auto input = linear->map_cpu();
-    auto output = staging->map_cpu();
+    auto input = linear->map_cpu(GemBuffer::CpuAccess::read);
+    // The right-edge-only update can share a cache line with VIC output.
+    const auto access = copy_visible ? GemBuffer::CpuAccess::write : GemBuffer::CpuAccess::read_write;
+    auto output = staging->map_cpu(access);
     copy_hevc_420_edges(input.data(), linear->size(), visible, output.data(), staging->size(),
                         coded, high_depth, copy_visible);
     output.finish();
@@ -542,10 +544,11 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
 
 void Display::transfer_linear_image(const Linear420View &view, Buffer &image, unsigned row_bytes, bool upload)
 {
-    auto y = view.luma->map_cpu();
+    const auto access = upload ? GemBuffer::CpuAccess::write : GemBuffer::CpuAccess::read;
+    auto y = view.luma->map_cpu(access);
     std::optional<GemBuffer::CpuMap> uv;
     if (view.chroma)
-        uv.emplace(view.chroma->map_cpu());
+        uv.emplace(view.chroma->map_cpu(access));
     const auto &layout = view.layout;
     for (unsigned plane = 0; plane < 2; ++plane) {
         const bool split_uv = plane && uv.has_value();

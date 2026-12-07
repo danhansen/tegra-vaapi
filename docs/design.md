@@ -14,6 +14,36 @@ Use C++17 and CMake. Keep one in-flight hardware job per session initially, with
 - **Engine sessions** own the channel-local scratch space, codec reference state and firmware selection. NVDEC selects the correct method and picture structure for each codec. VIC implements VA processing with negotiated formats and color semantics. NVENC owns encoded output and hardware status, with client-facing coded-buffer management in libva.
 - **Capabilities** use one set of profile and entry-point records for discovery and validation. Distinguish hardware detection, an implemented translation and a hardware-qualified combination. Expose only combinations satisfying all three.
 
+## Client compatibility and kernel synchronization
+
+Keep picture submission asynchronous at the VA boundary and
+hold job references independently of the public object IDs.
+FFmpeg releases its parameter buffers immediately after
+submission. Mesa's surface wait retains the codec and releases
+the driver lock before waiting. The coded buffer and the
+surface have separate synchronization purposes, including
+when several encodes read one input surface. [FFmpeg parameter buffer lifetime](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/vaapi_encode.c#L568) · [Mesa surface synchronization](https://github.com/chaotic-cx/mesa-mirror/blob/main/src/gallium/frontends/va/surface.c#L115)
+
+Use the DMA-BUF read or write access flags for a CPU mapping
+when its direction is known. Keep the backing reservation and
+fence checks separate from cache synchronization. AMDGPU
+publishes per-object completion fences through DMA reservations.
+The running Xavier submit path supports explicit syncobjs and
+retains the submitted mappings. Completed VIC sync-file export
+and attachment pass on Xavier. Before removing userspace waits,
+verify the pending dependency path, buffer ownership across
+teardown, and completion error signaling. [DMA-BUF CPU access](https://docs.kernel.org/driver-api/dma-buf.html#c.dma_buf_sync) · [AMDGPU reservation fences](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c#L1275)
+
+For direct CPU mapping, first qualify a retained derived image
+on a compatible single-object linear surface with its true
+offsets and pitches. Confirm the buffer remains valid for the
+mapped interval and that image destruction releases the
+reservation. FFmpeg probes the mapping per frames pool.
+Keep the image-copy path available for layouts that need it.
+For direct PRIME export, keep the existing projection for
+incompatible modifiers and verify the consumer's synchronization
+before changing export timing. [Mesa derived images](https://github.com/chaotic-cx/mesa-mirror/blob/main/src/gallium/frontends/va/image.c#L252) · [FFmpeg mapping probe](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavutil/hwcontext_vaapi.c#L627) · [libva PRIME export contract](https://github.com/intel/libva/blob/master/va/va.h#L3962)
+
 ## VA object model and lifetimes
 
 | Object | Owns | Strong references during use | When to release |
