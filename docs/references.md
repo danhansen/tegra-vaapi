@@ -4302,3 +4302,54 @@ including the new 3840×2176 limits at both 4:4:4 encode depths,
 and all 22 host tests.
 The six 1080p regression cases also reproduce all 48 software
 frame hashes and the expected rate modes and job counts.
+
+### NvMap heap selection and native GEM fallback
+
+The Xavier kernel sets `CONFIG_CMA_SIZE_MBYTES=256` and reserves one
+256 MiB CMA region at boot. `CmaFree` reports pages immediately free
+in the region. A large contiguous allocation also depends on their
+placement and whether the other pages in the range can be migrated.
+The 8K HEVC filter workspace alone can request 141,529,088 bytes
+in one object. The engine can address a page-backed allocation
+through the IOMMU.
+[Linux CMA implementation](https://github.com/torvalds/linux/blob/master/kernel/dma/contiguous.c)
+
+`va-allocation-latency-20261207/vendor-allocation/` records successful
+NvMap allocation calls from NVIDIA's MMAPI workloads on Fedora. HEVC
+decode requested IOVMM for 181 calls and the generic carveout for 18.
+Baseline H.264 encode requested IOVMM for 62 calls and the generic
+carveout for 10. Main10 encode used those masks for 57 and 10 calls,
+respectively. The requested heap is observable at the ioctl boundary.
+The earlier V4L2 and syscall traces show encoder MMAP queues with
+DMA-Buf exports, decoder USERPTR input and DMA-Buf capture, and
+NvMap allocation and export on both paths. Here the NVIDIA userspace
+plugin imports the buffers into Tegra DRM and submits through Host1x.
+[Linux V4L2 DMA-Buf importing](https://docs.kernel.org/userspace-api/media/v4l/dmabuf.html)
+[NvMap UAPI heap constants](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328552.html)
+
+The alternating startup tests compare fresh processes and exact
+first-frame hashes. Trying NvMap first from 8 MiB up eliminated
+the failed GEM allocation in each of the three trials per workload
+where the original driver hit ENOMEM. Median 8K VP9 cold decode and
+readback went from 3.76 s to 2.48 s. The 4K HEVC 4:4:4 median went
+from 2.90 s to 2.10 s. The 8K HEVC median was 2.68 s and 2.74 s.
+
+Trying NvMap first for every size eliminates the threshold and
+reuses GEM when NvMap cannot allocate or import. Relative to the
+8 MiB candidate, median first-frame times were 0.21 s and 0.22 s
+for small AVC, 1.79 s and 1.85 s for tiny JPEG, and 2.38 s and
+2.32 s for 8K VP9. Each pair emits the same frame hash. These are
+wall times that include FFmpeg startup, hardware processing, and
+readback. The ioctl timings and memory snapshots are stored next
+to each run.
+
+Four alternating pairs of two concurrent 336-frame AVC transcodes
+produced identical software-decoded frames across both policies.
+Median aggregate throughput was 234.5 fps with the original
+allocation order and 251.1 fps with NvMap first. The runs used
+ordinary 720p inputs with VA-API decode, 854×480 scaling and AVC
+encoding. The page-backed candidate also passes the complete
+8K VP9 and HEVC Main12 checks and the 4K HEVC 4:4:4 encode matrix.
+The final build preserves the original GEM error on fallback
+failure and passes 22 host tests and all 30 installed capability
+checks.

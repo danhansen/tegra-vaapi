@@ -183,20 +183,14 @@ GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, 
     if (usage == Usage::readback && device_->allow_nvmap_ &&
         import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_, nvmap_cacheable))
         return;
-    const bool prefer_nvmap = device_->prefer_nvmap_.load(std::memory_order_relaxed);
-    if (prefer_nvmap && import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_))
+    // The IOMMU gives page-backed buffers a contiguous engine address.
+    // Use native GEM when NvMap is unavailable on this device.
+    if (device_->allow_nvmap_ && import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_))
         return;
     drm_tegra_gem_create create{};
     create.size = size_;
     if (ioctl(DRM_IOCTL_TEGRA_GEM_CREATE, &create) < 0) {
         const int error = errno;
-        if (error == ENOMEM && device_->allow_nvmap_ && !prefer_nvmap &&
-            import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_)) {
-            // Avoid repeated contiguous allocations and compaction on this
-            // display once its page-backed path is in use.
-            device_->prefer_nvmap_.store(true, std::memory_order_relaxed);
-            return;
-        }
         throw std::system_error(error, std::generic_category(),
                                 "create Tegra GEM buffer (" + std::to_string(size_) + " bytes)");
     }

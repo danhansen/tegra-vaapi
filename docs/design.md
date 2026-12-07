@@ -33,17 +33,15 @@ A context is idle between pictures. BeginPicture validates and retains its targe
 
 Store one layout with fourcc, DRM modifier, visible and allocation geometry, plane pitches and offsets, and object sizes. Surface IDs reference storage through this description. Keep creation attributes, export descriptors, derived images and command relocations consistent with it. File descriptors, GEM handles, CPU mappings, channel mappings and fences have distinct owners. An exported descriptor transfers its own close-on-exec FD to the caller and keeps the allocation alive through the kernel's reference. VA clients must synchronize before external reads and before returning control after writes. Export alone does not transfer readiness. A successful import takes its own allocation reference without closing the caller's descriptor.
 
-Native GEM creation is the first allocation path. When it returns
-ENOMEM, try the R36 NvMap IOVMM heap if the caller can open
-`/dev/nvmap`. Allocate zeroed write-combined pages with the NVIDIA
-video-conversion tag, export the DMA-buf, and import it into the same
-Tegra DRM file. The NvMap allocator handle is transient. The GEM
-handle, CPU mapping, and close-on-exec DMA-buf descriptor stay with
-the buffer. PRIME and its channel mappings retain their own kernel
-references. After one successful fallback, prefer the page-backed
-allocator on that DRM display to avoid repeated CMA compaction.
-If fallback is unavailable, the caller receives the original
-allocation error.
+On Xavier, try the R36 NvMap IOVMM heap first when the process can
+open `/dev/nvmap`. Physically scattered pages receive contiguous engine
+addresses through the IOMMU. Use zeroed write-combined buffers with the
+NVIDIA video-conversion tag for ordinary allocations and prefer a
+cacheable buffer for CPU readback. Export the DMA-Buf and import it into
+the same Tegra DRM file. Keep the GEM handle, CPU mapping, and descriptor
+alive with the buffer. The NvMap allocator handle is transient, and
+PRIME and channel mappings retain their own kernel references. Native
+GEM creation covers unavailable or failed NvMap allocation or import.
 
 Imported buffers use the same backing reservations and fence
 lifetimes as native GEM buffers. A CPU mapping begins and ends

@@ -3,7 +3,6 @@
 #include "backing.hpp"
 #include "drm.hpp"
 
-#include <atomic>
 #include <cstddef>
 #include <map>
 #include <memory>
@@ -32,7 +31,6 @@ private:
     int fd_ = -1;
     Ioctl ioctl_;
     const bool allow_nvmap_ = true;
-    mutable std::atomic<bool> prefer_nvmap_{false};
 
     using PrimeIdentity = std::pair<std::uint64_t, std::uint64_t>;
     struct PrimeEntry {

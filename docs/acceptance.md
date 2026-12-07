@@ -51,6 +51,13 @@ limit cases and the integrated, concurrency and failure tests.
 
 ## Direct capture and unit tests
 
+Use `tools/measure-vaapi-decode-startup` to compare two installed
+modules with alternating fresh FFmpeg processes on the same clip.
+Require identical first-frame hashes and record wall time and the
+time in GEM and NvMap allocation ioctls. Test small and large cases.
+Repeat full decode, readback, and encode checks to qualify a policy
+across the video engines.
+
 | Area | Required cases and assertions |
 |---|---|
 | Vendor reference | One baseline and one forced-IDR H.264 encode, HEVC Main10 encode, and known-good H.264 and HEVC decode. Record V4L2 queues, DRM channel classes, exact gather words and relocation descriptors, completion status and timestamps. Capture bounded initialized config bytes immediately before submission and status bytes after completion. Map buffer lifetime and reference reuse across multiple pictures. |

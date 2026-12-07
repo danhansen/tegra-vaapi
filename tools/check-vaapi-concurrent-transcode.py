@@ -167,6 +167,7 @@ def main():
     for arg in ("driver", "ffmpeg", "ffprobe", "va_observer", "nv_observer", "clip_a", "clip_b", "output"):
         parser.add_argument(arg, type=lambda value: Path(value).resolve())
     parser.add_argument("--image", required=True)
+    parser.add_argument("--backend", choices=("both", "vaapi", "nvmpi"), default="both")
     parser.add_argument("--frames", type=int, default=336)
     args = parser.parse_args()
     if args.frames < 2:
@@ -181,7 +182,8 @@ def main():
         subprocess.run(["podman", "image", "inspect", "--format", "{{.Id}} {{.Digest}}", args.image],
                        stdout=manifest, check=True)
     clips = [("a", args.clip_a), ("b", args.clip_b)]
-    for backend in ("vaapi", "nvmpi"):
+    backends = ("vaapi", "nvmpi") if args.backend == "both" else (args.backend,)
+    for backend in backends:
         isolated = {}
         for case in clips:
             isolated.update(batch(args, backend, f"single-{case[0]}", [case], False))

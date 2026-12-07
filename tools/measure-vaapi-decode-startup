@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 7 && $# != 8 ]]; then
+    printf 'usage: %s BASELINE_DRIVER CANDIDATE_DRIVER FFMPEG CODEC PIXEL_FORMAT INPUT NEW_DISK_OUTPUT_DIR [PAIRS]\n' "$0" >&2
+    exit 2
+fi
+baseline=$(realpath -- "$1")
+candidate=$(realpath -- "$2")
+ffmpeg=$(realpath -- "$3")
+codec=$4
+format=$5
+input=$(realpath -- "$6")
+out=$(realpath -m -- "$7")
+pairs=${8:-3}
+if [[ ! $pairs =~ ^[1-9][0-9]*$ ]]; then
+    printf 'PAIRS must be positive\n' >&2
+    exit 2
+fi
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct
+sha256sum "$baseline/tegra_direct_drv_video.so" "$candidate/tegra_direct_drv_video.so" "$ffmpeg" "$input" \
+    > "$out/manifest.sha256"
+
+for ((pair=1; pair<=pairs; ++pair)); do
+    order=(baseline candidate)
+    if ((pair % 2 == 0)); then order=(candidate baseline); fi
+    for variant in "${order[@]}"; do
+        stem="$out/$pair-$variant"
+        driver=$baseline
+        if [[ $variant == candidate ]]; then driver=$candidate; fi
+        awk '/MemAvailable|CmaFree/ {print}' /proc/meminfo > "$stem.meminfo"
+        LIBVA_DRIVERS_PATH="$driver" /usr/bin/time -f '%e' -o "$stem.elapsed" \
+            timeout -k 2 60 strace -f -q -ttt -T -e trace=ioctl -e raw=ioctl -o "$stem.ioctl" \
+            "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -threads 1 \
+            -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -c:v "$codec" \
+            -i "$input" -an -vf "hwdownload,format=$format" -frames:v 1 -c:v rawvideo -threads:v 1 \
+            -f framemd5 "$stem.frames" > "$stem.log" 2>&1
+        grep -Fq "Trying to open $driver/tegra_direct_drv_video.so" "$stem.log"
+        test "$(grep -c '^[0-9]' "$stem.frames")" -eq 1
+        cmp "$out/1-baseline.frames" "$stem.frames"
+    done
+done
+
+python3 -I -B - "$out" "$pairs" <<'PYTHON'
+from pathlib import Path
+import re
+import statistics
+import sys
+
+root, pairs = Path(sys.argv[1]), int(sys.argv[2])
+results = {"baseline": [], "candidate": []}
+print("pair\tvariant\telapsed_seconds\tgem_create_seconds\tgem_enomem\tnvmap_allocate_seconds")
+for pair in range(1, pairs + 1):
+    for variant, totals in results.items():
+        stem = root / f"{pair}-{variant}"
+        elapsed = float(stem.with_suffix(".elapsed").read_text())
+        totals.append(elapsed)
+        pending, durations = {}, {0xc0106440: [], 0x40144e03: []}
+        failed = 0
+        for line in stem.with_suffix(".ioctl").read_text().splitlines():
+            pid = line.split()[0]
+            call = re.search(r"\bioctl\(0x[0-9a-f]+, (0x[0-9a-f]+),", line)
+            if call:
+                request = int(call[1], 16)
+                if "<unfinished ...>" in line:
+                    pending[pid] = request
+            elif "<... ioctl resumed>" in line:
+                request = pending.pop(pid, None)
+            else:
+                continue
+            done = re.search(r"<([0-9.]+)>$", line)
+            if request in durations and done:
+                durations[request].append(float(done[1]))
+                failed += request == 0xc0106440 and " ENOMEM " in line
+        print(f"{pair}\t{variant}\t{elapsed:.2f}\t{sum(durations[0xc0106440]):.6f}\t{failed}"
+              f"\t{sum(durations[0x40144e03]):.6f}")
+for variant, totals in results.items():
+    print(f"{variant} median cold decode and readback: {statistics.median(totals):.2f} s")
+PYTHON
