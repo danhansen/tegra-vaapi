@@ -6022,3 +6022,26 @@ qualified module before the cacheable upload candidate entered VPP
 testing. It leaves the scope of the pitch-linear P010 VIC issue
 open beyond HEVC encoder staging. Media testing stopped at the
 fault. The production Go-VOD health check still passed.
+
+### CPU cost of P010 staging with cacheable source memory
+
+`cpu-copy-final-20261207/` measures the 854×478 to 864×480
+staging copy on Xavier using `tegra-measure-p010-staging` under
+the media-submit guard. It uploads a tightly packed image to a
+1792-byte-pitch source, then runs the driver padding copy with
+a write-combined destination. Both timers include DMA-BUF CPU
+access synchronization. Each of four paired trials per policy
+averages 64 frames and verifies every visible and padded output
+byte using a different input pattern per trial. The trace
+confirms two write-combined and one cacheable NvMap allocation
+and no media-engine submissions.
+
+| Source mapping | Median upload per frame | Median padding copy per frame |
+|---|---:|---:|
+| Write-combined | 1.21 ms | 19.35 ms |
+| Cacheable | 0.34 ms | 1.55 ms |
+
+This accounts for a substantial part of the observed CPU staging
+cost. The benchmark measures immediate CPU upload followed by CPU
+copy. VPP validation and end-to-end performance for the cacheable
+upload branch remain open.
