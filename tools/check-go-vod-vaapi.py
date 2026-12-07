@@ -4,6 +4,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, wait
 import errno
+from fractions import Fraction
 import http.server
 from http.client import IncompleteRead
 import json
@@ -338,6 +339,60 @@ def video_digest(ffmpeg, video, destination):
                     "-i", video, "-map", "0:v:0", "-an", "-fps_mode", "passthrough",
                     "-c:v", "rawvideo", "-threads:v", "1", "-f", "framemd5", destination], check=True)
     return destination.read_bytes()
+
+
+def video_packets(ffprobe, path):
+    data = subprocess.check_output([ffprobe, "-v", "error", "-select_streams", "v:0",
+                                    "-show_packets", "-show_entries",
+                                    "stream=time_base:packet=pts,dts,duration,size,data_hash",
+                                    "-show_data_hash", "sha256", "-of", "json", path])
+    result = json.loads(data)
+    packets = result.get("packets", [])
+    streams = result.get("streams", [])
+    if len(streams) != 1 or any(not re.fullmatch(r"SHA256:[0-9a-f]{64}", packet.get("data_hash", ""))
+                                or "pts" not in packet for packet in packets):
+        raise RuntimeError("missing video packet hashes, timestamps or time base")
+    return Fraction(streams[0]["time_base"]), packets
+
+
+def frames_by_pts(digest):
+    frames = {}
+    time_base = None
+    for row in digest.splitlines():
+        if row.startswith(b"#tb 0:"):
+            time_base = Fraction(row.partition(b":")[2].strip().decode("ascii"))
+        if row.startswith(b"#"):
+            continue
+        columns = [column.strip() for column in row.split(b",")]
+        if len(columns) != 6:
+            raise RuntimeError("invalid video frame digest")
+        pts = int(columns[2])
+        if pts in frames:
+            raise RuntimeError("duplicate video presentation timestamp")
+        frames[pts] = (columns[3], columns[4], columns[5])
+    if not time_base:
+        raise RuntimeError("missing decoded video time base")
+    return time_base, frames
+
+
+def verify_cancelled_prefixes(ffmpeg, ffprobe, mp4, out, cancelled):
+    packet_time_base, packets = video_packets(ffprobe, mp4)
+    frame_time_base, frames = frames_by_pts(video_digest(ffmpeg, mp4, out / "video.framemd5"))
+    for attempt in cancelled:
+        prefix = attempt / "first-fragment.mp4"
+        received_time_base, received = video_packets(ffprobe, prefix)
+        if (received_time_base != packet_time_base or not 0 < len(received) < len(packets) or
+                received != packets[:len(received)]):
+            raise RuntimeError("cancelled fragment's encoded packets differ from the retried rendition")
+        decoded_time_base, decoded = frames_by_pts(video_digest(ffmpeg, prefix, attempt / "video.framemd5"))
+        # A fragment ends in decode order. A reference picture in that fragment
+        # can be displayed after a B picture carried by the next fragment.
+        packet_times = {packet["pts"] * packet_time_base for packet in received}
+        if (decoded_time_base != frame_time_base or len(decoded) != len(received) or
+                {pts * decoded_time_base for pts in decoded} != packet_times or
+                any(frames.get(pts) != row for pts, row in decoded.items())):
+            raise RuntimeError("cancelled fragment's decoded frames differ from the retried rendition")
+        print(f"{attempt.name}: {len(received)} encoded packets and {len(decoded)} decoded frames match the retry")
 
 
 def cancel_progressive(args, base, quality, client, out):
@@ -959,14 +1014,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         if vaapi and not args.va_fallback:
                             verify_initial_avc_sample(args.ffprobe, mp4, out)
                         if cancelled:
-                            digest = video_digest(args.ffmpeg, mp4, out / "video.framemd5")
-                            frames = [line for line in digest.splitlines() if not line.startswith(b"#")]
-                            for attempt in cancelled:
-                                digest = video_digest(args.ffmpeg, attempt / "first-fragment.mp4",
-                                                      attempt / "video.framemd5")
-                                prefix = [line for line in digest.splitlines() if not line.startswith(b"#")]
-                                if not 0 < len(prefix) < len(frames) or prefix != frames[:len(prefix)]:
-                                    raise RuntimeError("cancelled fragment differs from the retried rendition")
+                            verify_cancelled_prefixes(args.ffmpeg, args.ffprobe, mp4, out, cancelled)
                         completed.append("mp4")
                         print("Progressive MP4 decoded all 336 frames with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:

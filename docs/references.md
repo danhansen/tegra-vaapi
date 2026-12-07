@@ -6591,3 +6591,32 @@ jobs per frame because the encoder requires explicit coded
 padding. It also matches the prior encoded digest. NVDEC
 and NVENC job counts match in all cases, the kernel logs
 record no media faults, and all 26 host tests pass.
+
+### Latest staged Go-VOD regression and B-picture disconnects
+
+`govod-cropped-retile-regression-20261207/` records the
+`028f5bc` driver paired with a pinned Go-VOD daemon and FFmpeg.
+The combined module passes boundary checks for 31 exposed
+profile and entrypoint pairs under the submission guard.
+
+In `run/`, five 480p HLS requests covered late, backward,
+forward and end-of-file playback. Each produced 48 AVC
+frames and stereo AAC. Progressive playback gave all
+336 frames and stereo AAC with matching initial AVC
+parameter sets. First media arrived at 1.098 seconds. The
+scaled progressive path completed 336 NVDEC, 672 VIC and
+336 NVENC jobs.
+
+The first disconnect run found that its first MP4 fragment
+included the reference at presentation timestamp 25 before
+a B picture at timestamp 24 carried by a later fragment.
+The archived frame at timestamp 25 matched the retry
+exactly. The corrected verifier compares encoded packet
+prefixes in decode order and compares the complete decoded
+frame set at matching presentation times. Both archived
+series pass that verifier. In the live rerun, each worker
+exited about 51 ms after disconnect. All three prefixes
+matched 24 encoded packets and 24 decoded frames, and the
+same-client retry delivered 336 frames with stereo AAC.
+Its worker again recorded 336 NVDEC, 672 VIC and 336 NVENC
+jobs. No media fault was logged during these runs.

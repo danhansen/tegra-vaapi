@@ -1779,8 +1779,12 @@ For each encode test use a software decoder to confirm independent playback, fra
   on the 8K fixture. Close each HTTP connection after its first
   complete fragment while the FFmpeg worker is alive. Require the
   worker to exit through normal request cancellation before trying
-  the same client again. Match each captured prefix to the final
-  complete response and verify the retried worker's engine counts.
+  the same client again. Match each fragment's encoded AVC
+  packets in decode order against the complete response.
+  Verify a decoded frame for every received video packet
+  and compare pixels at the same presentation timestamp.
+  A B picture in a later fragment can fill a gap in display
+  order. Verify the retried worker's engine counts separately.
   Sample available host memory before disconnect and after reaping.
 - Verify every required combination with tool output and a results manifest. Any uncovered cases remain in the matrix until exercised or classified with evidence.
 
