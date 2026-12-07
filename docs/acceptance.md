@@ -88,6 +88,45 @@ The probe isolates explicit attachment and checks the consumer
 readiness interface. A hardware consumer and failed-job
 retirement have separate acceptance requirements.
 
+### Choosing a synchronization and scheduling path
+
+Use the same patched kernel for both comparison arms. Compare
+the current userspace wait with the same-Host1x hardware wait.
+Keep fixtures, producer and consumer operations, clocks, buffer
+budgets, and queue limits matched. Measure separate changes to
+queue depth separately. A hardware result must prove that a
+naturally pending dependency was translated into a hardware
+wait, or that the consumer's submit returned while that exact
+producer fence remained pending. Require ordered retirement
+and matching output for each stream.
+
+Run at one, two and four simultaneous streams, then increase
+concurrency while the board has headroom and the gain continues.
+Include both matching streams and a mixed workload with a slow
+consumer. Record startup latency and frame latency percentiles,
+per-stream and aggregate throughput, CPU time, and peak and
+retained memory. Check whether an independent stream continues
+to make progress while another stream waits. Repeat measurements
+without tracing and record which fraction of dependencies used
+the intended hardware path in the traced runs.
+
+Require correct producer and consumer status, bounded queue
+admission, ownership through retirement, and clean cancellation
+and restart. Compare idle and saturated memory, retained
+DMA-BUFs and descriptors, kernel logs, and behavior with older
+kernels and foreign fences. Use the existing host fault tests
+for ambiguous submits and withheld completions. The supported
+synchronous path remains the fallback for a new session
+when the faster path cannot qualify, or when its dependency
+type is unknown. Never replay an ambiguous submission.
+
+Check the kernel fix provenance, module ABI compatibility,
+and userspace maintenance cost when selecting a default. A
+Host1x threshold establishes completion order. Verify codec
+status separately before publishing the dependent output.
+Select the path that meets these requirements and yields a
+reproducible benefit on the workloads it will serve.
+
 For the GEM PRIME lifetime gate, run `tegra-prime-nv12 DRM_RENDER_NODE`
 under the submit guard and then live on Xavier. Require duplicate
 descriptors to resolve to one backing with a shared CPU reservation.

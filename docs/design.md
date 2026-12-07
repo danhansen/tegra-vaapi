@@ -33,9 +33,14 @@ retains the submitted mappings. A live VIC probe on Xavier
 observed the PRIME read dependency change from ready to pending
 after attaching the engine's sync-file, for both native GEM
 and NvMap imports. The normal VIC wait and readback then passed.
-Before removing userspace waits, qualify a downstream hardware
-consumer, buffer ownership across teardown, and completion
-error signaling. [DMA-BUF CPU access](https://docs.kernel.org/driver-api/dma-buf.html#c.dma_buf_sync) · [AMDGPU reservation fences](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c#L1275)
+The installed Xavier kernel requires its existing userspace
+wait for consumption. Its Tegra input-fence handling predates
+the fixes for wait results and output-fence lifetime. The
+staged kernel series moves compatible producer waits into
+Host1x and still waits on foreign fences in software. Before
+choosing it as the default, qualify actual hardware waits,
+buffer ownership across teardown, and completion error
+signaling at several stream counts. [DMA-BUF CPU access](https://docs.kernel.org/driver-api/dma-buf.html#c.dma_buf_sync) · [AMDGPU reservation fences](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c#L1275)
 
 For direct CPU mapping, first qualify a retained derived image
 on a compatible single-object linear surface with its true

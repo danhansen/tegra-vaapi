@@ -6351,3 +6351,32 @@ and invalidates both IDs when the image is destroyed. P010
 and P012 pass with submissions blocked. Both cases also
 pass with one live VIC job, preserving visible bytes and
 caller padding.
+
+### Xavier kernel candidate for Host1x dependency waits
+
+The installed Fedora source RPM and the isolated build's starting
+Tegra submit file have the same SHA-256
+`fed2d79c1647e68e366587b078df105f6ff2071a22197dd319b36f43f4eeb6a7`.
+That source predates the upstream correction to Tegra input-fence
+wait results and the two postfence fixes, CVE-2026-139552 and
+CVE-2026-139551.
+
+The six-patch NVIDIA series is staged on bunnybox in the
+`xavier-tegra-syncobj` branch at `68d3b503659ea94894dff3b7485d0d187e6dd800`.
+It includes the upstream same-Host1x hardware wait and preserves
+the older three-argument helper used by Xavier nvgpu. The new
+helper supplies the Host1x instance to the Tegra submit path.
+The isolated build compiled the ARM64 submission, fence and
+KUnit objects and linked both Tegra DRM and Host1x composite
+objects. The symbol manifest confirms both helper signatures
+are represented by distinct symbols. Both Host1x metadata
+KUnit cases passed in a minimal ARM64 QEMU kernel. This covers
+metadata extraction and rejection of invalid or foreign fences.
+Tegra hardware execution needs a board running the candidate.
+The build output, upstream patch hashes and QEMU serial log
+are recorded in `xavier-kernel-tegra-syncobj-20261207/`.
+
+[Upstream input-fence correction](https://repo.or.cz/drm/drm.git/commit/27836c46a3db5a7869a9f7e181136f0c4d8bc0d1)
+· [Upstream hardware waits](https://repo.or.cz/drm/drm.git/commit/589e63c53a9a57cd3c14cff2ea42ad606c1e2a24)
+· [CVE-2026-139552](https://www.cve.org/CVERecord/?id=CVE-2026-139552)
+· [CVE-2026-139551](https://www.cve.org/CVERecord/?id=CVE-2026-139551)
