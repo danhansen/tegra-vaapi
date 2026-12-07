@@ -10,7 +10,7 @@ namespace tegra {
 
 using NvencHevcFormat = std::variant<Pixel420, Pixel444>;
 
-enum class NvencHevcCoding { cu8, cu16 };
+enum class NvencHevcCoding { cu8, cu16_vbr, cu16_cqp };
 
 struct NvencHevcReconstruction {
     std::vector<std::byte> luma, chroma;
@@ -82,7 +82,7 @@ class NvencHevc {
 public:
     NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, NvencHevcFormat format,
               unsigned level = 153, std::optional<NvencRateControl> rate = std::nullopt,
-              NvencHevcCoding coding = NvencHevcCoding::cu8);
+              NvencHevcCoding coding = NvencHevcCoding::cu8, unsigned intra_period = 0);
     ~NvencHevc();
 
     static constexpr unsigned min_width = 320, min_height = 240;
@@ -119,7 +119,7 @@ private:
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
     Syncpoint sync_;
-    const unsigned width_, height_, level_;
+    const unsigned width_, height_, level_, intra_period_;
     const NvencHevcCoding coding_;
     std::optional<NvencRateControl> rate_;
     std::unique_ptr<Workspace> work_;

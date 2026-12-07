@@ -112,10 +112,12 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
         throw std::invalid_argument("packed HEVC AUD disagrees with the picture type");
     const bool reordered = seq.ip_period > 1;
     const bool cu16 = seq.log2_min_luma_coding_block_size_minus3 == 1;
-    if (cu16 && (full || reordered || s.slice_fields.bits.slice_deblocking_filter_disabled_flag ||
+    const bool fixed_rps = cu16 && !p.pic_fields.bits.cu_qp_delta_enabled_flag;
+    if (cu16 && ((full && !fixed_rps) || reordered || s.slice_fields.bits.slice_deblocking_filter_disabled_flag ||
                  !s.slice_fields.bits.slice_loop_filter_across_slices_enabled_flag ||
                  !p.pic_fields.bits.pps_loop_filter_across_slices_enabled_flag ||
-                 !p.pic_fields.bits.cu_qp_delta_enabled_flag || p.diff_cu_qp_delta_depth ||
+                 (!fixed_rps && p.diff_cu_qp_delta_depth) ||
+                 (fixed_rps && (p.num_ref_idx_l0_default_active_minus1 || p.num_ref_idx_l1_default_active_minus1)) ||
                  s.slice_beta_offset_div2 || s.slice_tc_offset_div2))
         throw std::invalid_argument("unsupported deblocking or picture tools for 16x16 minimum HEVC CU");
     const auto poc = p.decoded_curr_pic.pic_order_cnt;
@@ -177,7 +179,8 @@ HevcEncodeParameters HevcEncodeInput::finish(const VAEncSequenceParameterBufferH
     HevcEncodeParameters result{width, height, seq.general_level_idc, unsigned(qp), unsigned(poc)};
     result.vui = hevc_encode_vui(seq);
     result.prefix = prefix;
-    result.coding = cu16 ? NvencHevcCoding::cu16 : NvencHevcCoding::cu8;
+    result.coding = !cu16 ? NvencHevcCoding::cu8 : fixed_rps ? NvencHevcCoding::cu16_cqp : NvencHevcCoding::cu16_vbr;
+    result.intra_period = seq.intra_period;
     if (reordered)
         result.order = NvencHevcOrder{result.poc, seq.ip_period};
     return result;

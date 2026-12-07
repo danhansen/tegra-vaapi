@@ -122,10 +122,10 @@ void profile_tier_level(Rbsp &out, unsigned profile, unsigned level, unsigned de
     out.bits(level, 8);
 }
 
-void ordering(Rbsp &out, unsigned reorder_frames)
+void ordering(Rbsp &out, unsigned dpb_minus_one, unsigned reorder_frames)
 {
     out.bit(true); // Sub-layer ordering information.
-    out.ue(4);    // Decode picture buffer minus one.
+    out.ue(dpb_minus_one);
     out.ue(reorder_frames);
     out.ue(0);    // Unspecified maximum latency.
 }
@@ -135,6 +135,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
                                       NvencHevcCoding coding)
 {
     const auto depth_offset = layout.depth_offset();
+    const bool fixed_rps = coding == NvencHevcCoding::cu16_cqp;
     const auto profile = layout.full_chroma() ? 4U : depth_offset ? 2U : 1U;
     std::vector<std::byte> output;
     Rbsp vps;
@@ -144,7 +145,7 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     vps.bit(true);
     vps.bits(0xffff, 16);
     profile_tier_level(vps, profile, level, depth_offset);
-    ordering(vps, reorder_frames);
+    ordering(vps, fixed_rps ? 1 : 4, reorder_frames);
     vps.bits(0, 6); // Maximum layer ID.
     vps.ue(0);     // One layer set.
     vps.bits(0, 2); // Timing and extension absent.
@@ -172,8 +173,8 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     sps.ue(depth_offset);
     sps.ue(depth_offset);
     sps.ue(4); // Eight POC bits.
-    ordering(sps, reorder_frames);
-    const unsigned min_cu = coding == NvencHevcCoding::cu16 ? 1 : 0;
+    ordering(sps, fixed_rps ? 1 : 4, reorder_frames);
+    const unsigned min_cu = coding == NvencHevcCoding::cu8 ? 0 : 1;
     sps.ue(min_cu);
     sps.ue(2 - min_cu); // 32×32 maximum CU.
     sps.ue(0); // 4×4 minimum transform.
@@ -182,9 +183,10 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     sps.ue(3);
     sps.bits(6, 4); // Scaling list off, AMP on, SAO on, PCM off.
     sps.ue(1); // One short-term RPS in the matched firmware policy.
-    sps.ue(4);
+    const unsigned negative = fixed_rps ? 1 : 4;
+    sps.ue(negative);
     sps.ue(0);
-    for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned i = 0; i < negative; ++i) {
         sps.ue(0);
         sps.bit(i == 0);
     }
@@ -216,22 +218,23 @@ std::vector<std::byte> parameter_sets(const Layout &layout, unsigned width, unsi
     Rbsp pps;
     pps.ue(0);
     pps.ue(0);
-    pps.bits(1, 7); // No dependent slices, output flag, extra bits or sign hiding. CABAC init present.
-    pps.ue(3);
+    pps.bits(fixed_rps ? 0 : 1, 7); // CABAC init present only in the explicit-reference modes.
+    pps.ue(fixed_rps ? 0 : 3);
     pps.ue(0);
     pps.se(0);     // Default QP 26.
-    pps.bits(3, 3); // Transform skip and CU QP deltas.
-    pps.ue(0);     // CU QP delta depth.
+    pps.bits(fixed_rps ? 2 : 3, 3); // Transform skip and optional CU QP deltas.
+    if (!fixed_rps)
+        pps.ue(0); // CU QP delta depth.
     pps.se(0);
     pps.se(0);
     pps.bits(0, 6); // No chroma QP offsets in slice, weighting, bypass, tile or WPP.
-    const bool deblock = coding == NvencHevcCoding::cu16;
+    const bool deblock = coding != NvencHevcCoding::cu8;
     pps.bits(deblock ? 0xc : 0xd, 4); // Slice loop filter, PPS deblocking control and no slice override.
     if (deblock) {
         pps.se(0); // Beta offset.
         pps.se(0); // Tc offset.
     }
-    pps.bits(1, 2); // No scaling list, list modification present.
+    pps.bits(fixed_rps ? 0 : 1, 2); // No scaling list and optional list modification.
     pps.ue(0);      // Parallel merge level minus two.
     pps.bits(0, 2);
     pps.finish(output, {0x44, 1});
@@ -298,7 +301,8 @@ void setup_rate(std::byte *data, const Layout &layout, const NvencRateControl &r
 void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsigned qp, unsigned poc, unsigned type,
                    const std::optional<NvencHevcReference> &past,
                    const std::optional<NvencHevcReference> &future,
-                   const std::optional<NvencRateControl> &rate, unsigned ip_period, NvencHevcCoding coding)
+                   const std::optional<NvencRateControl> &rate, unsigned ip_period, NvencHevcCoding coding,
+                   unsigned intra_period)
 {
     const bool predicted = type != 3;
     const bool bidirectional = type == 1;
@@ -310,11 +314,12 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
         put(data, offset + 4, layout.luma_pitch | (chroma_pitch << 16));
         put(data, offset + 28, layout.full_chroma() ? 0x302 : 2);
     }
-    const bool cu16 = coding == NvencHevcCoding::cu16;
+    const bool cu16 = coding != NvencHevcCoding::cu8;
+    const bool fixed_rps = coding == NvencHevcCoding::cu16_cqp;
     // Chroma IDC, eight POC bits, CU and TU sizes, AMP, one short-term RPS.
     put(data, 0x64, 0x028f6420 | (cu16 ? 0x80 : 0) | (layout.full_chroma() ? 3 : 1));
     put(data, 0x68, 0x200 | (layout.depth_offset() << 5)); // SAO and bit depth.
-    put(data, 0x6c, 0x05d00300); // PPS tool flags and four default L0 entries.
+    put(data, 0x6c, fixed_rps ? 0x00500000 : 0x05d00300); // PPS tools and default reference count.
 
     // Firmware's CQP comes from the slice table. Retain the measured
     // sequence-level constants for the auxiliary rate-control workspace.
@@ -324,12 +329,21 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
         {0x98, 1000000}, {0x9c, 2560000}, {0xa0, 1000000}, {0xa4, 8}, {0xa8, 7},
         {0xbc, 0x01000000}, {0xc0, 0x10200},
     };
-    for (const auto &field : rc)
-        put(data, field.first, field.second);
-    put(data, 0xac, 64000 / layout.ctbs);
-    put(data, 0xb4, 10416 / layout.ctbs);
-    if (rate)
-        setup_rate(data, layout, *rate, ip_period);
+    if (fixed_rps) {
+        put(data, 0x74, 2 | (qp * 0x01010100U));
+        put(data, 0x78, 0x33000000);
+        put(data, 0x7c, 0x03063333);
+        put(data, 0xa4, intra_period);
+        put(data, 0xbc, 0x01000000);
+        put(data, 0xc0, 0x10200);
+    } else {
+        for (const auto &field : rc)
+            put(data, field.first, field.second);
+        put(data, 0xac, 64000 / layout.ctbs);
+        put(data, 0xb4, 10416 / layout.ctbs);
+        if (rate)
+            setup_rate(data, layout, *rate, ip_period);
+    }
     const auto refs = pack_nvenc_hevc_references(poc, past, future);
     std::copy(refs.temporal.begin(), refs.temporal.end(), data + 0xd4);
     put(data, 0x17c, layout.ctbs);
@@ -342,21 +356,24 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
     put(data, 0x1a0, layout.capacity);
     put(data, 0x1a8, (0x00ffc0a0 | type | (bidirectional ? 0 : 4)) | (ceil_log2(layout.ctbs) << 8));
     put(data, 0x1b0, 128); // Slice status follows HEVC picture status.
-    put(data, 0x1bc, bidirectional ? 0x100000 : predicted ? 0x100100 : 0x101301); // VCL NAL type, layer zero.
+    const unsigned nal = bidirectional ? 0x100000 : predicted ? 0x100100 : 0x101301;
+    put(data, 0x1bc, nal | (predicted && fixed_rps ? 1U : 0U)); // VCL NAL type and SPS RPS choice.
     put(data, 0x2b0, 0xf00);
     put(data, 0x2c8, 8);
     std::copy(refs.relocation_indices.begin(), refs.relocation_indices.end(), data + 0x2cc);
     put(data, 0x400, layout.ctbs | (qp << 19));
     put(data, 0x404, (cu16 ? 0x18cc0200 : 0x18cc0300) | (bidirectional ? 2U : predicted ? 0U : 4U));
     if (predicted) {
-        put(data, 0x1c8, bidirectional ? 0x00010001 : 1);
-        put(data, 0x1cc, refs.negative_delta_minus1);
-        put(data, 0x1ec, 1 | (refs.positive_delta_minus1 << 16));
-        if (bidirectional)
-            put(data, 0x20c, 1U << 16); // The positive anchor is used by this picture.
+        if (!fixed_rps) {
+            put(data, 0x1c8, bidirectional ? 0x00010001 : 1);
+            put(data, 0x1cc, refs.negative_delta_minus1);
+            put(data, 0x1ec, 1 | (refs.positive_delta_minus1 << 16));
+            if (bidirectional)
+                put(data, 0x20c, 1U << 16); // The positive anchor is used by this picture.
+            put(data, 0x40c, 1); // Override the PPS default to one active reference.
+        }
         put(data, 0x288, bidirectional ? 2 : 1); // NumPocTotalCurr.
         put(data, 0x2dc, bidirectional ? 0x201 : 1);
-        put(data, 0x40c, 1); // Override the PPS default to one active reference.
     }
 
     // One set of mode decision, quant and ME controls, measured for the
@@ -370,6 +387,18 @@ void setup_picture(std::byte *data, std::size_t size, const Layout &layout, unsi
     };
     for (const auto &field : tables)
         put(data, field.first, field.second);
+    if (fixed_rps) {
+        // These coding and filter tables accompany the vendor no-delta CQP mode.
+        constexpr std::pair<unsigned, unsigned> constant_qp[] = {
+            {0xc1c, 0x0e00070f}, {0xc20, 0x0001701f}, {0xc5c, 0x01111000},
+            {0xe0c, 0x00000280}, {0xe14, 0xa9000000}, {0xe2c, 0x3c3c0089},
+            {0xe30, 0x89003c3c}, {0xe34, 3}, {0xe5c, 0x1c080800},
+            {0xe60, 0x00000808}, {0xe90, 0x07fe0000}, {0xe94, 0x06005649},
+        };
+        for (const auto &field : constant_qp)
+            put(data, field.first, field.second);
+        return;
+    }
     if (cu16) {
         // Use the vendor fast preset's paired mode-decision and filter settings.
         constexpr std::pair<unsigned, unsigned> fast[] = {
@@ -559,9 +588,10 @@ bool NvencHevc::valid_level(unsigned level, unsigned width, unsigned height, uns
 }
 
 NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, NvencHevcFormat format,
-                     unsigned level, std::optional<NvencRateControl> rate, NvencHevcCoding coding)
+                     unsigned level, std::optional<NvencRateControl> rate, NvencHevcCoding coding, unsigned intra_period)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0x21)),
-      sync_(device_->ioctl()), width_(width), height_(height), level_(level), coding_(coding), rate_(std::move(rate))
+      sync_(device_->ioctl()), width_(width), height_(height), level_(level), intra_period_(intra_period),
+      coding_(coding), rate_(std::move(rate))
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
@@ -569,9 +599,11 @@ NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, un
         throw std::invalid_argument("NVENC channel does not match the qualified Xavier ABI");
     if (!valid_level(level, width, height))
         throw std::invalid_argument("unsupported HEVC Main tier level");
-    if (coding_ == NvencHevcCoding::cu16 &&
+    if (coding_ == NvencHevcCoding::cu16_vbr &&
         (!std::holds_alternative<Pixel420>(format) || (rate_ && rate_->mode != NvencRateMode::vbr)))
         throw std::invalid_argument("16x16 minimum HEVC CU mode requires 4:2:0 VBR");
+    if (coding_ == NvencHevcCoding::cu16_cqp && (rate_ || !intra_period_ || intra_period_ > 256))
+        throw std::invalid_argument("no-delta HEVC CQP requires a valid intra period");
     if (rate_)
         rate_->validate(256);
     work_ = std::make_unique<Workspace>(device_, channel_, make_layout(width, height, format));
@@ -718,8 +750,10 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (update)
         update->validate(256);
     const auto &rate = update ? update : rate_;
-    if (coding_ == NvencHevcCoding::cu16 && (reordered || !rate || rate->mode != NvencRateMode::vbr))
+    if (coding_ == NvencHevcCoding::cu16_vbr && (reordered || !rate || rate->mode != NvencRateMode::vbr))
         throw std::invalid_argument("16x16 minimum HEVC CU mode requires I/P VBR");
+    if (coding_ == NvencHevcCoding::cu16_cqp && (reordered || rate || poc >= intra_period_))
+        throw std::invalid_argument("no-delta HEVC CQP requires an I/P GOP with an SPS reference");
     auto &slot = work.recon[target];
     std::unique_ptr<Workspace::Reconstruction> replacement;
     // Weak expiry prevents an old picture from being locked after we decide
@@ -775,7 +809,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     {
         const auto mapped = work.setup.backing->map_cpu();
         setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, poc,
-                      static_cast<unsigned>(type), past, future, rate, ip_period, coding_);
+                      static_cast<unsigned>(type), past, future, rate, ip_period, coding_, intra_period_);
         const auto status = work.status.backing->map_cpu();
         std::fill_n(status.data(), 144, std::byte{0});
     }

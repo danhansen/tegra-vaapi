@@ -688,9 +688,11 @@ VAStatus Display::enqueue_hevc_encode(Picture &picture)
     const auto &previous_sequence = picture.hevc_encode_sequence;
     if (parameters.poc && input.sequence &&
         (!previous_sequence || !(parameters.vui == hevc_encode_vui(*previous_sequence)) ||
-         sequence->log2_min_luma_coding_block_size_minus3 != previous_sequence->log2_min_luma_coding_block_size_minus3))
+         sequence->log2_min_luma_coding_block_size_minus3 != previous_sequence->log2_min_luma_coding_block_size_minus3 ||
+         (parameters.coding == NvencHevcCoding::cu16_cqp && parameters.intra_period != previous_sequence->intra_period)))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
-    if (parameters.coding == NvencHevcCoding::cu16 && session.rc_mode != VA_RC_VBR)
+    if ((parameters.coding == NvencHevcCoding::cu16_vbr && session.rc_mode != VA_RC_VBR) ||
+        (parameters.coding == NvencHevcCoding::cu16_cqp && session.rc_mode != VA_RC_CQP))
         return VA_STATUS_ERROR_INVALID_PARAMETER;
 #ifndef TEGRA_EXPERIMENTAL_HEVC_B
     if (parameters.order)
@@ -1511,18 +1513,21 @@ void Display::process()
                     const auto &source = *job.source;
                     const bool refresh = !session.hevc_encoder || session.needs_idr ||
                         params.width != session.encoder_width || params.height != session.encoder_height ||
-                        params.level != session.hevc_level || params.coding != session.hevc_coding;
+                        params.level != session.hevc_level || params.coding != session.hevc_coding ||
+                        (params.coding == NvencHevcCoding::cu16_cqp && params.intra_period != session.hevc_intra_period);
                     if (refresh && encoded.reference)
                         throw std::invalid_argument("HEVC encode session requires an IDR");
                     if (refresh) {
                         session.encode_upload.reset();
                         session.hevc_encoder.reset();
                         session.hevc_encoder = std::make_unique<NvencHevc>(
-                            device, params.width, params.height, source.hevc_format(), params.level, std::nullopt, params.coding);
+                            device, params.width, params.height, source.hevc_format(), params.level,
+                            std::nullopt, params.coding, params.intra_period);
                         session.encoder_width = params.width;
                         session.encoder_height = params.height;
                         session.hevc_level = params.level;
                         session.hevc_coding = params.coding;
+                        session.hevc_intra_period = params.intra_period;
                     }
                     const auto matches = [](const auto &surface, const auto &anchor) {
                         return surface->tiled && surface->tiled->hevc_reconstruction &&

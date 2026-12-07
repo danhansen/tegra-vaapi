@@ -1700,6 +1700,19 @@ including padded rows and columns at 854×480. Reject a
 mode change on a P picture. Verify that the next IDR can
 switch mode while earlier reconstructions remain readable.
 
+For the CQP vendor reference, use the pinned SDK
+`video_encode_sp` with `--econstqp -qpi 24 24 24 -ifi 4
+-idri 4`, the appropriate `--sp -cf -bd` input settings, and
+four 24 fps frames. Run the same gate with `--cqp` and the
+constant-QP captures. Check Main and Main10 at both sizes and the two
+4:4:4 profiles at 320×240. Require disabled CU QP deltas,
+a two-slot DPB, one used negative reference in the SPS, and
+SPS-indexed P slices with one active reference. Match QP
+and firmware fields, then compare the hardware reconstruction
+with the native decoder. For the IDR transition case, require
+slice and firmware QPs of 20 and 28 and an intra period
+change from four to eight pictures on the second IDR.
+
 For packed-header compatibility investigations, build
 `tools/va-hevc-packed-capture.c` as a shared library with the
 libva headers. Use a single-stream FFmpeg Main or Main10

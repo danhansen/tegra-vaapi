@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 8 ]]; then
+mode=vbr
+expected_args=8
+if [[ ${1-} == --cqp ]]; then
+    shift
+    mode=cqp
+    expected_args=7
+fi
+if [[ $# != "$expected_args" ]]; then
     printf 'usage: %s DRIVER TRACE_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_PROBE SMALL_VENDOR_CAPTURE WIDE_VENDOR_CAPTURE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    printf '       %s --cqp DRIVER TRACE_FFMPEG NATIVE_FFMPEG DRM_OBSERVER VA_PROBE VENDOR_CQP_CAPTURE NEW_DISK_OUTPUT_DIR\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -9,9 +17,14 @@ ffmpeg=$(realpath -- "$2")
 native=$(realpath -- "$3")
 observer=$(realpath -- "$4")
 probe=$(realpath -- "$5")
-small=$(realpath -- "$6")
-wide=$(realpath -- "$7")
-out=$(realpath -m -- "$8")
+if [[ $mode == cqp ]]; then
+    reference_root=$(realpath -- "$6")
+    out=$(realpath -m -- "$7")
+else
+    small=$(realpath -- "$6")
+    wide=$(realpath -- "$7")
+    out=$(realpath -m -- "$8")
+fi
 tools=$(dirname "$(realpath -- "$0")")
 node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
 mkdir -m 700 -- "$out" "$out/tmp"
@@ -20,17 +33,23 @@ sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$observer" "$
 uname -r > "$out/kernel-release.txt"
 
 encode() {
-    local run=$1 depth=$2 width=$3 height=$4 format=$5
+    local run=$1 profile=$2 width=$3 height=$4 format=$5
     shift 5
-    local -a options=("$@") command
+    local -a options=("$@") command crop=(-apply_cropping 0)
     local coded_width=$(((width + 31) / 32 * 32)) coded_height=$(((height + 31) / 32 * 32))
-    local sample=$((depth == 10 ? 2 : 1)) cursor rc
+    local sample=1 cursor rc bytes_per_frame
+    if [[ $profile == 10 || $profile == 444-10 ]]; then sample=2; fi
+    bytes_per_frame=$((coded_width * coded_height * 3 / 2 * sample))
+    if [[ $profile == 444* ]]; then
+        crop=()
+        bytes_per_frame=$((width * height * 3 * sample))
+    fi
     mkdir -m 700 "$run"
     cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
     test -n "$cursor"
     command=(timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/encode.drm"
         TEGRA_DRM_BUFFERS=1 TEGRA_DRM_NVENC_SETUP=1
-        "$probe" "$node" "$depth" "$run/output.hevc" "$run/hardware.raw" "${options[@]}")
+        "$probe" "$node" "$profile" "$run/output.hevc" "$run/hardware.raw" "${options[@]}")
     printf '%q ' "${command[@]}" > "$run/encode.command"
     rc=0
     "${command[@]}" > "$run/encode.log" 2>&1 || rc=$?
@@ -39,10 +58,10 @@ encode() {
         exit 1
     fi
     if ((rc)); then tail -n 25 "$run/encode.log"; exit "$rc"; fi
-    "$native" -nostdin -v error -xerror -err_detect explode -threads 1 -apply_cropping 0 -c:v hevc \
+    "$native" -nostdin -v error -xerror -err_detect explode -threads 1 "${crop[@]}" -c:v hevc \
         -i "$run/output.hevc" -fps_mode passthrough -threads:v 1 -pix_fmt "$format" -f rawvideo "$run/software.raw"
     cmp "$run/hardware.raw" "$run/software.raw"
-    test "$(stat -c %s "$run/software.raw")" -eq "$((coded_width * coded_height * 3 / 2 * sample * 4))"
+    test "$(stat -c %s "$run/software.raw")" -eq "$((bytes_per_frame * 4))"
     "$ffmpeg" -nostdin -v info -xerror -i "$run/output.hevc" -c:v copy -bsf:v trace_headers \
         -f null - > "$run/headers.log" 2>&1
 }
@@ -50,38 +69,64 @@ encode() {
 for size in 320x240 854x480; do
     width=${size%x*}
     height=${size#*x}
-    for depth in 8 10; do
-        format=nv12
-        reference="$small/main-fast/vendor.drm"
-        if [[ $depth == 10 ]]; then
-            format=p010le
-            reference="$small/main10-fast/vendor.drm"
+    profiles=(8 10)
+    if [[ $mode == cqp && $size == 320x240 ]]; then profiles+=(444 444-10); fi
+    for profile in "${profiles[@]}"; do
+        case "$profile" in
+            8) format=nv12 ;;
+            10) format=p010le ;;
+            444) format=yuv444p ;;
+            444-10) format=yuv444p10le ;;
+        esac
+        if [[ $mode == cqp ]]; then
+            option=--cu16-cqp
+            case $profile in
+                8|10) reference="$reference_root/cqp-$size-$profile/vendor.drm" ;;
+                444) reference="$reference_root/8-cqp/vendor.drm" ;;
+                444-10) reference="$reference_root/10-cqp/vendor.drm" ;;
+            esac
+        else
+            option=--cu16
+            reference="$small/main-fast/vendor.drm"
+            if [[ $profile == 10 ]]; then reference="$small/main10-fast/vendor.drm"; fi
+            if [[ $size == 854x480 ]]; then reference="$wide/vendor-854x480-$profile/vendor.drm"; fi
         fi
-        if [[ $size == 854x480 ]]; then reference="$wide/vendor-854x480-$depth/vendor.drm"; fi
-        run="$out/$size-$depth"
+        run="$out/$size-$profile"
         sha256sum "$reference" >> "$out/manifest.sha256"
-        encode "$run" "$depth" "$width" "$height" "$format" --cu16 "$width" "$height"
-        python3 -I -B - "$tools" "$run" "$reference" <<'PY'
+        encode "$run" "$profile" "$width" "$height" "$format" "$option" "$width" "$height"
+        python3 -I -B - "$tools" "$run" "$reference" "$mode" <<'PY'
 from pathlib import Path
 import runpy
 import struct
 import sys
 
-tools, run, reference = map(Path, sys.argv[1:])
+tools, run, reference = map(Path, sys.argv[1:4])
+fixed_rps = sys.argv[4] == "cqp"
 syntax = runpy.run_path(tools / "make-hevc-sps-long-term-fixture.py")
 seqs, pictures, slices = syntax["trace_sections"]((run / "headers.log").read_text())
-expected = (
-    (seqs, {"log2_min_luma_coding_block_size_minus3": 1, "log2_diff_max_min_luma_coding_block_size": 1}),
-    (pictures, {"cu_qp_delta_enabled_flag": 1, "diff_cu_qp_delta_depth": 0,
-                "deblocking_filter_control_present_flag": 1, "deblocking_filter_override_enabled_flag": 0,
-                "pps_deblocking_filter_disabled_flag": 0, "pps_beta_offset_div2": 0, "pps_tc_offset_div2": 0}),
-)
+sequence_fields = {"log2_min_luma_coding_block_size_minus3": 1, "log2_diff_max_min_luma_coding_block_size": 1}
+picture_fields = {"cu_qp_delta_enabled_flag": int(not fixed_rps),
+                  "deblocking_filter_control_present_flag": 1, "deblocking_filter_override_enabled_flag": 0,
+                  "pps_deblocking_filter_disabled_flag": 0, "pps_beta_offset_div2": 0, "pps_tc_offset_div2": 0}
+if fixed_rps:
+    sequence_fields.update(num_short_term_ref_pic_sets=1, num_negative_pics=1)
+    sequence_fields["sps_max_dec_pic_buffering_minus1[0]"] = 1
+    picture_fields.update(num_ref_idx_l0_default_active_minus1=0, lists_modification_present_flag=0,
+                          cabac_init_present_flag=0, init_qp_minus26=0)
+else:
+    picture_fields["diff_cu_qp_delta_depth"] = 0
+expected = ((seqs, sequence_fields), (pictures, picture_fields))
 for records, fields in expected:
     if not records or any(record.get(name, (0, "", None))[2] != value
                           for record in records for name, value in fields.items()):
         raise SystemExit(f"unexpected SPS or PPS fields in {run}")
 if [entry["slice_type"][2] for entry in slices] != [2, 1, 1, 1]:
     raise SystemExit(f"unexpected I/P picture order in {run}")
+if fixed_rps and (any("diff_cu_qp_delta_depth" in record for record in pictures)
+                  or any(record["slice_qp_delta"][2] != -2 for record in slices)
+                  or any(record["short_term_ref_pic_set_sps_flag"][2] != 1
+                         or record["num_ref_idx_active_override_flag"][2] != 0 for record in slices[1:])):
+    raise SystemExit(f"unexpected CQP or SPS reference syntax in {run}")
 
 read_capture = runpy.run_path(tools / "summarize-hevc-nvenc.py")["read_capture"]
 jobs = read_capture(run / "encode.drm")
@@ -89,15 +134,47 @@ vendor = read_capture(reference)
 if len(jobs) != 4 or not all(job.get("completed") for job in jobs) or len(vendor) < 4:
     raise SystemExit("expected four completed jobs and no submission for the rejected mode change")
 offsets = (0x64, 0x68, 0x6c, 0x404, 0xc1c, 0xc5c, 0xe18, 0xe5c, 0xe60, 0xe64, 0xe90, 0xe94)
+if fixed_rps:
+    offsets += (*range(0x74, 0xc4, 4), 0x1bc, 0x1c8, 0x1cc, 0x1ec, 0x288, 0x2dc, 0x400, 0x40c,
+                0xc20, 0xe0c, 0xe14, *range(0xe2c, 0xe64, 4))
 for job, expected_job in zip(jobs, vendor[:4], strict=True):
-    for offset in offsets:
+    for offset in dict.fromkeys(offsets):
         values = [struct.unpack_from("<I", entry["config.before"], offset)[0] for entry in (job, expected_job)]
         if values[0] != values[1]:
-            raise SystemExit(f"{run}: firmware word {offset:#x} differs from the vendor fast preset: {values}")
+            raise SystemExit(f"{run}: firmware word {offset:#x} differs from the vendor control: {values}")
 print(f"{run.name}: exact SPS/PPS tools, four matching reconstructions and vendor-matched setup words")
 PY
     done
 done
+
+if [[ $mode == cqp ]]; then
+    run="$out/cqp-idr-transition"
+    encode "$run" 10 320 240 p010le --cu16-cqp-transition
+    python3 -I -B - "$tools" "$run" <<'PY'
+from pathlib import Path
+import runpy
+import struct
+import sys
+
+tools, run = map(Path, sys.argv[1:])
+syntax = runpy.run_path(tools / "make-hevc-sps-long-term-fixture.py")
+_, _, slices = syntax["trace_sections"]((run / "headers.log").read_text())
+if [item["slice_type"][2] for item in slices] != [2, 1, 2, 1]:
+    raise SystemExit("period change did not preserve the IDR/P groups")
+quantizers = [20, 28, 20, 28]
+if [26 + item["slice_qp_delta"][2] for item in slices] != quantizers:
+    raise SystemExit("unexpected CQP after changing the period")
+jobs = runpy.run_path(tools / "summarize-hevc-nvenc.py")["read_capture"](run / "encode.drm")
+if len(jobs) != 4 or not all(job.get("completed") for job in jobs):
+    raise SystemExit("unexpected submits during CQP transition")
+for job, period, qp in zip(jobs, (4, 4, 8, 8), quantizers, strict=True):
+    setup = job["config.before"]
+    if struct.unpack_from("<I", setup, 0xa4)[0] != period or struct.unpack_from("<I", setup, 0x400)[0] >> 19 != qp:
+        raise SystemExit("CQP firmware period or per-picture quantizer differs")
+print("CQP IDR transition: firmware and slice QPs 20/28, periods 4 and 8, four exact reconstructions")
+PY
+    exit 0
+fi
 
 run="$out/idr-switch"
 encode "$run" 10 320 240 p010le --cu16-switch

@@ -183,7 +183,7 @@ struct EncodeSession {
     std::unique_ptr<Vp9RateControl> vp9_rate_control;
     std::weak_ptr<GemBuffer> vp9_encode_reference;
     std::shared_ptr<GemBuffer> encode_upload;
-    unsigned hevc_level = 0;
+    unsigned hevc_level = 0, hevc_intra_period = 0;
     NvencHevcCoding hevc_coding = NvencHevcCoding::cu8;
     std::weak_ptr<const NvencHevcSurface> hevc_reference, hevc_past_reference;
     bool needs_idr = false;

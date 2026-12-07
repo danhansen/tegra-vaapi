@@ -5752,3 +5752,34 @@ and the mixed-encode packets reproduce the previous results.
 This qualifies the paired vendor mode. Independent filter
 programming and stock packed VPS/SPS/PPS still require
 matching the rest of the client's coding syntax.
+
+### No-delta HEVC CQP with a single SPS reference
+
+`hevc-lossless-vendor-20261207/` records the NVIDIA SDK
+constant-QP setting separately from its lossless option.
+The ordinary QP24 captures cover Main and Main10 at
+320×240 and 854×480, plus both 4:4:4 depths at 320×240.
+The matched driver mode enables deblocking, uses a 16×16
+minimum CU, and disables CU QP deltas. The SPS signals two
+DPB slots and one used negative reference. The P slices
+select it without overriding the default L0 count.
+
+The six CQP cases match the relevant vendor firmware words
+and the software-decoded reconstruction across all 24
+pictures. An extra Main10 run uses QPs 20 and 28 and changes
+the intra period from four to eight at the second IDR. The
+mid-GOP period change is rejected before submission. All four
+reconstructions remain readable and match software. The
+VBR matrix and existing IDR mode switch pass, and the stock
+MP4 control reproduces the prior parameter sets and frame
+records. All 24 native CTest cases pass.
+
+The SDK's separate 10-bit 4:4:4 lossless run matches every
+input sample across four pictures. The 8-bit run signals
+transform/quantization bypass and returns valid pictures,
+but 71,676 samples differ from the input across the four
+frames. CPU round-trip checks confirm that both source formats
+repack exactly. The driver CQP mode qualified here uses
+ordinary quantization. Lossless driver encoding and packed
+VPS/SPS/PPS from stock clients remain open.
+[NVIDIA Xavier-era lossless control](https://docs.nvidia.com/jetson/archives/r35.1/ApiReference/group__V4L2Enc.html)

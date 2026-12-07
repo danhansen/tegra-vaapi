@@ -222,6 +222,16 @@ create a new encoder after a mode change. Existing queued jobs
 and retained reconstructions keep their own geometry and
 backing allocations.
 
+
+The 16×16-minimum-CU CQP mode uses the vendor constant-QP
+sequence with deblocking enabled and CU QP deltas disabled.
+The SPS signals two decoded picture slots and an RPS with one
+used picture at POC −1. Each P picture uses that SPS RPS with
+one active L0 reference. The VA frontend checks that the
+requested reference is the immediately preceding picture.
+The configured intra period is fixed until the next IDR, and
+the slice QP is programmed for each picture.
+
 The HEVC encoder generates parameter sets for its own programmed
 syntax and emits them at the random-access picture. Packed sequence
 negotiation would require exact coded geometry and matching
