@@ -163,12 +163,18 @@ derives the VA device from the render node's DRM context, forces
 frame digests, presentation timestamps, and engine counts.
 
 The host `tegra-nvdec-faults` test checks a successful reference
-followed by an untouched picture status for all three NVDEC codecs.
-It also covers submit failure after possible acceptance, wait timeout,
-a written macroblock error, and a report with statistics but no valid
-block counts. The fake ioctl transport uses shared CPU mappings and
-checks that an ambiguous job's mappings stay live, its references
-are poisoned, and a later attempt submits no new work.
+followed by an untouched picture status for AVC, HEVC and VP9.
+VP9 also covers an ambiguous submit result, a wait timeout, a
+reported macroblock error and a report with statistics but no valid
+block counts. The HEVC cases include a reported macroblock error.
+The fake ioctl transport uses shared CPU mappings and checks what
+overlapping storage and later submissions do in each case.
+
+The host `tegra-va-worker-vp9` test covers HEVC encode with an
+undersized coded destination and an imported reconstruction target.
+Require the coded buffer and surface to report insufficient capacity,
+with no partial packet and no reconstruction projection. A fresh
+IDR with a sufficient coded buffer must complete.
 
 The host `tegra-va-worker-vp9` test runs the display worker
 against controlled waits. It checks zero-time polling while two

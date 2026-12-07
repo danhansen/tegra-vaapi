@@ -278,11 +278,11 @@ void check_hevc_past_anchor_readback()
         seq.log2_diff_max_min_transform_block_size = 3;
         seq.max_transform_hierarchy_depth_intra = seq.max_transform_hierarchy_depth_inter = 3;
 
-        const auto submit = [&](const Target &dest, unsigned poc, bool bidirectional) {
+        const auto submit = [&](const Target &dest, unsigned poc, bool bidirectional, std::size_t capacity = 1024) {
             auto coded = std::make_shared<Buffer>();
             coded->type = VAEncCodedBufferType;
             coded->owner = context;
-            coded->bytes.resize(1024);
+            coded->bytes.resize(capacity);
             auto &input = context->hevc_encode.emplace();
             auto &pic = input.picture.emplace();
             pic.decoded_curr_pic = {dest.id, static_cast<int>(poc), 0, {}};
@@ -309,7 +309,9 @@ void check_hevc_past_anchor_readback()
             return coded;
         };
         std::unique_lock lock(display.mutex);
+        const auto first_vic = fake.vic_submits.load();
         CHECK(display.wait_coded(*submit(past, 0, false), lock, wait_ns) == VA_STATUS_SUCCESS);
+        const auto idr_vic_jobs = fake.vic_submits.load() - first_vic;
         CHECK(display.wait_coded(*submit(future, 3, false), lock, wait_ns) == VA_STATUS_SUCCESS);
         const auto anchor_jobs = fake.submits.load();
         past.surface->cpu_busy = true;
@@ -324,6 +326,27 @@ void check_hevc_past_anchor_readback()
         display.completed_cpu_access();
         CHECK(display.wait_coded(*output, lock, wait_ns) == VA_STATUS_SUCCESS);
         CHECK(fake.submits > anchor_jobs && output->segment.size == 7);
+
+        const auto overflow = target(display);
+        overflow.surface->layout.height = coded_height;
+        overflow.surface->sharing = Surface::Sharing::imported;
+        const auto external = display.allocate(overflow.surface->layout);
+        overflow.surface->backing = external;
+        external->map_cpu().data()[0] = std::byte{0x5a};
+        const auto before_overflow = fake.vic_submits.load();
+        const auto short_buffer = submit(overflow, 0, false, 1);
+        CHECK(display.wait_coded(*short_buffer, lock, wait_ns) == VA_STATUS_ERROR_NOT_ENOUGH_BUFFER);
+        const auto reconstruction_result = display.wait(*overflow.surface, lock, wait_ns);
+        if (reconstruction_result != VA_STATUS_ERROR_NOT_ENOUGH_BUFFER) {
+            std::fprintf(stderr, "coded overflow reconstruction returned status %d\n", reconstruction_result);
+            std::abort();
+        }
+        CHECK(!short_buffer->segment.size && !short_buffer->segment.buf);
+        CHECK(short_buffer->segment.status == VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW);
+        CHECK(!overflow.surface->tiled && overflow.surface->backing == external);
+        CHECK(external->map_cpu().data()[0] == std::byte{0x5a});
+        CHECK(fake.vic_submits == before_overflow + idr_vic_jobs);
+        CHECK(display.wait_coded(*submit(past, 0, false), lock, wait_ns) == VA_STATUS_SUCCESS);
     }
     CHECK(fake.empty());
 }

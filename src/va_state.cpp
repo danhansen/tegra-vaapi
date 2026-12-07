@@ -8,6 +8,8 @@
 namespace tegra::va {
 
 namespace {
+struct CodedBufferOverflow {};
+
 P010Layout p010_layout(Nv12Layout layout)
 {
     return {layout.width, layout.height, layout.stride, layout.luma_offset, layout.chroma_offset};
@@ -1621,6 +1623,10 @@ void Display::process()
                         throw std::invalid_argument("uninitialized VPP source");
                     }
                 }
+                // A reconstruction is only publishable with its complete coded packet.
+                if (job.encode && packet.size() > job.encode->coded->bytes.size())
+                    throw CodedBufferOverflow{};
+
                 // AVC and HEVC decode give each picture its own GEM. Keep
                 // that allocation immutable while an exported FD can own it.
                 if (tiled && job.decode && job.destination->sharing == Surface::Sharing::native_allocation &&
@@ -1664,6 +1670,8 @@ void Display::process()
                 }
                 if (job.destination && job.destination->native_layout && !published_native)
                     output = store_native(*job.destination, output);
+            } catch (const CodedBufferOverflow &) {
+                result = VA_STATUS_ERROR_NOT_ENOUGH_BUFFER;
             } catch (const std::bad_alloc &) {
                 result = VA_STATUS_ERROR_ALLOCATION_FAILED;
             } catch (const std::system_error &error) {
@@ -1701,16 +1709,12 @@ void Display::process()
             auto &coded = *job.encode->coded;
             job.encode->session->needs_idr = result != VA_STATUS_SUCCESS;
             if (result == VA_STATUS_SUCCESS) {
-                if (packet.size() <= coded.bytes.size()) {
-                    std::copy(packet.begin(), packet.end(), coded.bytes.data());
-                    coded.segment.size = packet.size();
-                    coded.segment.buf = coded.bytes.data();
-                    coded.segment.status = average_qp;
-                } else {
-                    coded.segment.status = VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW;
-                    result = VA_STATUS_ERROR_NOT_ENOUGH_BUFFER;
-                    job.encode->session->needs_idr = true;
-                }
+                std::copy(packet.begin(), packet.end(), coded.bytes.data());
+                coded.segment.size = packet.size();
+                coded.segment.buf = coded.bytes.data();
+                coded.segment.status = average_qp;
+            } else if (result == VA_STATUS_ERROR_NOT_ENOUGH_BUFFER) {
+                coded.segment.status = VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW;
             }
             coded.coded_result = result;
             coded.queued = false;

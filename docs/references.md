@@ -4612,3 +4612,31 @@ playback media and RTC traces archived at
 `bunnybox.lan:Projects/build-scratch/tegra-vaapi-archive-20261207/combined-codec/`.
 The corresponding remote checksum checks succeeded before local
 duplicates were removed.
+
+### Adversarial ownership review and encode publication
+
+The GPT-6.2 Astra medium review at driver revision `6817641`
+identified six correctness issues in publication, object ownership
+and CPU handoff. The first correction validates coded capacity
+before projecting any imported reconstruction or publishing the
+new surface state. An undersized coded destination reports the
+same insufficient-capacity result on both objects and requires
+a fresh IDR for the encode session.
+
+`encode-publication-20261207/` records the new host regression
+failing on the original worker and all 22 host tests passing with
+the fix. The fake transport verifies no projection job for the
+rejected output, consistent error reporting, no coded payload,
+and recovery with a fresh IDR. On Xavier, the normal Go-VOD AVC
+run decodes all 336 frames and stereo AAC. Both HEVC 4:4:4 depths
+pass the six 1080p CQP, CBR and VBR round trips. The ordinary
+progressive worker trace balances ten channel opens and closes
+and all 3,936 map and unmap calls before exit.
+
+The remaining review items are shared GEM handle ownership for
+multiple displays over duplicated descriptors, exactly-once
+PRIME handle retirement, persistence of backing failure state
+across re-import, checking CPU cache handoff before submission,
+and clearing active VPP state on validation failure. The normal
+teardown trace verifies DRM channel operations. Direct inspection
+of retained kernel DMA-BUFs requires privileged accounting.
