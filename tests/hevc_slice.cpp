@@ -87,6 +87,24 @@ int main()
     long_term.long_term_dpb.front().poc += 256; // Same LSB, wrong MSB cycle.
     invalid(wrapped_long_term, long_term);
 
+    // Two SPS entries with different explicit MSB cycles, followed by
+    // an inline entry. The VA DPB deliberately lists the SPS entries
+    // in the opposite order.
+    const std::vector mixed_long_term{
+        std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}, std::byte{2}, std::byte{1},
+        std::byte{0xd0}, std::byte{0x2b}, std::byte{0x69}, std::byte{0x5a}, std::byte{0x01}, std::byte{0xa0}, std::byte{0x80},
+    };
+    tegra::HevcRpsSyntax multiple_sps;
+    multiple_sps.long_term_sps_count = 2;
+    multiple_sps.current_poc = 517;
+    multiple_sps.long_term_dpb = {{17, true}, {513, true}, {261, true}};
+    multiple_sps.active_sps_long_term_order = {261, std::nullopt};
+    const auto ordered = tegra::parse_hevc_slice(mixed_long_term, multiple_sps);
+    CHECK(ordered.active_sps_long_term == 2 && ordered.long_term.size() == 3 &&
+          ordered.long_term[0].poc == 261 && ordered.long_term[1].poc == 17 && ordered.long_term[2].poc == 513);
+    multiple_sps.active_sps_long_term_order = {17, std::nullopt};
+    invalid(mixed_long_term, multiple_sps);
+
     auto embedded_nal = predictive;
     embedded_nal.insert(embedded_nal.end(), {std::byte{0}, std::byte{0}, std::byte{1}, std::byte{2}});
     invalid(embedded_nal);

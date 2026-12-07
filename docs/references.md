@@ -3954,9 +3954,10 @@ in the short-term RPLM regression also match software. All
 22 host tests pass, including the long-term POC wrap test.
 The recorded kernel windows contain no new media faults.
 
-The driver covers slice-defined long-term references and at
-most one selected SPS long-term entry in a picture. Multiple
-simultaneously selected SPS entries remain open.
+That staged driver covered slice-defined long-term references and at
+most one selected SPS long-term entry per picture. The later
+[ordering gate](#hevc-sps-long-term-ordering-through-va-api) covers
+multiple SPS-selected entries.
 
 
 ### HEVC deblocking and PCM conformance
@@ -5413,12 +5414,41 @@ Fifteen pictures select multiple SPS entries, with up to 15
 selected entries in one picture.
 [H.265 long-term reference syntax](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-H.265-202601-I%21%21PDF-E&lang=s&type=items#page=114)
 
-The hardened driver decodes the 30-picture inline prefix
-exactly. It submits eight hardware pictures on the equivalent
-SPS variant, then rejects the first multi-entry picture as
-invalid parameter before submitting that picture. The live
-kernel window contains no media faults. The VA picture metadata
-supplies the resolved DPB and the SPS table count, while the
-effective per-slice lists provide constraints on ordering.
-The multi-entry VA result is open. The saved fixture supplies
-the exact independent comparison needed for qualification.
+The original hardened driver decoded the 30-picture inline
+prefix exactly. It submitted eight pictures on the equivalent
+SPS variant, then rejected the first multi-entry picture as
+invalid parameter before submission. The live kernel window
+contained no media faults. The saved fixture supplies the
+independent comparison for the later
+[ordering gate](#hevc-sps-long-term-ordering-through-va-api).
+
+### HEVC SPS long-term ordering through VA-API
+
+The driver resolves inline references first and uses the effective
+VA lists to constrain the order of active SPS-selected references.
+The same assignment checks the signaled POC cycles, including
+positions absent from the effective lists. A host test uses reversed
+VA DPB order, two distinct MSB cycles, and one inline reference. It
+also checks that a contradictory effective order is rejected.
+
+The fixture generator's `--mixed-lists` variant mixes SPS and inline
+entries, reverses some SPS selectors, and writes explicit L0 and L1
+modifiers to preserve the original effective references. Both
+rewrites match the unchanged inline prefix over all 30 software
+frames and timestamps with checksum verification enabled.
+
+The `candidate/` results under `hevc-multi-sps-lt-20261207/`
+record the inline, SPS-only, and mixed-list fixtures on both the
+default and combined VP8/VP9 RTC packages. Each run matches the
+software output on all 90 frames, with one NVDEC job and one VIC
+readback per frame. The installed-module checks report 30
+profile/entrypoint pairs for the default package and 31 for the
+combined package, with 12 exact P012 frames on each.
+
+The revised default driver also matches all 1,955 frames from the
+earlier HEVC conformance sweep, including the separate two-slice
+list-modification fixture. Main12 readback matches six frames each
+at 3840×2160, 7680×4352, and cropped 7680×4320. The full 23-test
+host suite passed under ASan/UBSan and TSan, followed by 100 worker
+test iterations under each sanitizer. An independent Astra 6.2
+medium review prompted the joint cycle and effective-order check.

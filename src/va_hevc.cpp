@@ -331,15 +331,33 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
         l1.insert(l1.end(), before.begin(), before.end());
         l0.insert(l0.end(), long_term.begin(), long_term.end());
         l1.insert(l1.end(), long_term.begin(), long_term.end());
-        const auto check_list = [](const auto &slice, const HevcSlice &coded, unsigned list,
+        // The VA DPB has no required ordering. It also omits the SPS
+        // table, but each VA slice gives the actual references selected
+        // from the default lists or by the coded list modifiers.
+        const auto sps_begin = before.size() + after.size();
+        const auto sps_count = nal.active_sps_long_term > 1 ? nal.active_sps_long_term : 0;
+        const auto sps_refs_end = long_term.begin() + sps_count;
+        std::vector<std::optional<unsigned>> sps_order(sps_count);
+        const auto check_list = [&](const auto &slice, const HevcSlice &coded, unsigned list,
                                    unsigned active, const std::vector<unsigned> &expected) {
-            if (active > 15 || expected.empty() || (coded.active[list] && coded.active[list] != active))
-                throw std::invalid_argument("invalid HEVC active reference list extent");
             const auto &entries = coded.list_entries[list];
+            if (active > 15 || expected.empty() || (coded.active[list] && coded.active[list] != active) ||
+                (!entries.empty() && entries.size() != active))
+                throw std::invalid_argument("invalid HEVC active reference list extent");
             for (unsigned n = 0; n < active; ++n) {
                 const auto index = entries.empty() ? n % expected.size() : entries[n];
-                if (slice.RefPicList[list][n] != expected[index])
+                const unsigned actual = slice.RefPicList[list][n];
+                if (index >= sps_begin && index < sps_begin + sps_count) {
+                    auto &slot = sps_order[index - sps_begin];
+                    if (slot == actual)
+                        continue;
+                    if (slot || std::find(long_term.begin(), sps_refs_end, actual) == sps_refs_end ||
+                        std::find(sps_order.begin(), sps_order.end(), actual) != sps_order.end())
+                        throw std::invalid_argument("conflicting HEVC SPS long-term reference order");
+                    slot = actual;
+                } else if (index >= expected.size() || actual != expected[index]) {
                     throw std::invalid_argument("HEVC VA reference ordering differs from the coded slice");
+                }
             }
         };
         for (std::size_t i = 0; i < slices.size(); ++i) {
@@ -351,6 +369,11 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
             if (nal.type == HevcSliceType::b)
                 check_list(slice, coded, 1, 1U + slice.num_ref_idx_l1_active_minus1, l1);
         }
+        // Unselected positions still have to fit the SPS POC cycles.
+        // Leave them unconstrained for the decoder's joint assignment.
+        for (const auto slot : sps_order)
+            seq.rps.active_sps_long_term_order.emplace_back(
+                slot ? std::optional{p.ReferenceFrames[*slot].pic_order_cnt} : std::nullopt);
     }
     result.stream = stream;
     return result;

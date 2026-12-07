@@ -268,6 +268,9 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
                                               sequence.dependent_segments,
                                               sequence.list_modification ? &list_syntax : nullptr);
     const auto &slice = slices.front();
+    if (slice.type != HevcSliceType::i && slice.active_sps_long_term > 1 &&
+        sequence.rps.active_sps_long_term_order.empty())
+        throw std::invalid_argument("HEVC SPS long-term order requires resolved slice references");
     validate(sequence, picture, slice);
     if (sequence.depth != depth_ || sequence.width != layout_.width || sequence.height != layout_.height ||
         sequence.chroma_format != (layout_444_ ? 3U : 1U))

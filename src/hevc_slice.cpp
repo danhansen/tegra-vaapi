@@ -110,7 +110,59 @@ void parse_lists(Rbsp &bits, HevcSlice &slice, const HevcListSyntax &syntax)
     }
 }
 
-std::vector<HevcLongRef> parse_long_refs(Rbsp &bits, const HevcRpsSyntax &rps, unsigned poc_bits)
+std::vector<HevcLongRef> order_sps_long_refs(
+    const std::vector<HevcLongRef> &available, const std::vector<std::optional<std::int64_t>> &bases,
+    unsigned max_lsb, const std::vector<std::optional<int>> &active_order)
+{
+    if (available.size() > bases.size())
+        throw std::invalid_argument("HEVC SPS long-term set exceeds selected entries");
+
+    // At most fifteen candidates. Cache a failed state by SPS position
+    // and remaining references. The active-list position depends only
+    // on which active references have already been assigned.
+    const unsigned combinations = 1U << available.size();
+    std::vector<bool> failed(bases.size() * combinations);
+    std::vector<HevcLongRef> ordered;
+    ordered.reserve(available.size());
+    const auto assign = [&](const auto &self, unsigned slot, unsigned remaining,
+                            unsigned count, unsigned active) -> bool {
+        if (!remaining)
+            return true;
+        if (count > bases.size() - slot)
+            return false;
+        const auto state = slot * combinations + remaining;
+        if (failed[state])
+            return false;
+
+        const auto base = bases[slot];
+        for (unsigned i = 0; i < available.size(); ++i) {
+            const unsigned bit = 1U << i;
+            if (!(remaining & bit))
+                continue;
+            const auto &ref = available[i];
+            if (base && (ref.poc < *base || ref.poc >= *base + max_lsb))
+                continue;
+            if (ref.used && !active_order.empty() && active_order[active] &&
+                *active_order[active] != ref.poc)
+                continue;
+
+            ordered.push_back(ref);
+            if (self(self, slot + 1, remaining & ~bit, count - 1, active + ref.used))
+                return true;
+            ordered.pop_back();
+        }
+        // VA may omit an unneeded SPS picture from its retained DPB.
+        if (self(self, slot + 1, remaining, count, active))
+            return true;
+        failed[state] = true;
+        return false;
+    };
+    if (!assign(assign, 0, combinations - 1, available.size(), 0))
+        throw std::invalid_argument("HEVC SPS long-term references disagree with slice order or POC cycles");
+    return ordered;
+}
+
+void parse_long_refs(Rbsp &bits, const HevcRpsSyntax &rps, unsigned poc_bits, HevcSlice &slice)
 {
     const auto sps_count = *rps.long_term_sps_count;
     if (sps_count > 32 || rps.long_term_dpb.size() > 15)
@@ -122,7 +174,7 @@ std::vector<HevcLongRef> parse_long_refs(Rbsp &bits, const HevcRpsSyntax &rps, u
     const auto poc_base = std::int64_t(rps.current_poc) - (static_cast<unsigned>(rps.current_poc) & lsb_mask);
     auto available = rps.long_term_dpb;
     std::vector<HevcLongRef> in_slice;
-    std::optional<std::int64_t> sps_base;
+    std::vector<std::optional<std::int64_t>> sps_bases;
     std::int64_t cycle = 0;
     for (unsigned i = 0; i < from_sps + inline_count; ++i) {
         const bool sps_entry = i < from_sps;
@@ -137,8 +189,7 @@ std::vector<HevcLongRef> parse_long_refs(Rbsp &bits, const HevcRpsSyntax &rps, u
             cycle += bits.ue(32767);
         const auto base = poc_base - cycle * max_lsb;
         if (sps_entry) {
-            if (have_msb)
-                sps_base = base;
+            sps_bases.push_back(have_msb ? std::optional{base} : std::nullopt);
             continue;
         }
 
@@ -159,14 +210,16 @@ std::vector<HevcLongRef> parse_long_refs(Rbsp &bits, const HevcRpsSyntax &rps, u
         available.erase(ref);
     }
 
-    // VA gives the resolved DPB but omits the POC and use flags from
-    // the SPS table. One selected entry can be identified by exclusion.
-    if (from_sps > 1 || available.size() > from_sps ||
-        (sps_base && !available.empty() &&
-         (available.front().poc < *sps_base || available.front().poc >= *sps_base + max_lsb)))
-        throw std::invalid_argument("HEVC SPS long-term references cannot be resolved from VA");
-    available.insert(available.end(), in_slice.begin(), in_slice.end());
-    return available;
+    // The VA DPB supplies the set of SPS references after excluding
+    // inline entries. Reconcile the position-specific POC cycles with
+    // any active base-list positions observed in the effective VA lists.
+    slice.active_sps_long_term = std::count_if(available.begin(), available.end(),
+                                               [](const auto &ref) { return ref.used; });
+    if (!rps.active_sps_long_term_order.empty() &&
+        rps.active_sps_long_term_order.size() != slice.active_sps_long_term)
+        throw std::invalid_argument("HEVC SPS long-term reference order has the wrong extent");
+    slice.long_term = order_sps_long_refs(available, sps_bases, max_lsb, rps.active_sps_long_term_order);
+    slice.long_term.insert(slice.long_term.end(), in_slice.begin(), in_slice.end());
 }
 
 HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const HevcRpsSyntax &rps,
@@ -279,7 +332,7 @@ HevcSlice parse_slice(const std::byte *begin, const std::byte *end, const HevcRp
             throw std::invalid_argument("HEVC inline short-term reference syntax length differs from VA metadata");
     }
     if (rps.long_term_sps_count)
-        slice.long_term = parse_long_refs(bits, rps, poc_bits);
+        parse_long_refs(bits, rps, poc_bits, slice);
     slice.skip_bits = bits.position() - start_bit;
     const auto used = [](const auto &ref) { return ref.used; };
     if (cra && (std::any_of(slice.short_term.begin(), slice.short_term.end(), used) ||
@@ -358,6 +411,7 @@ std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &anne
                 slice.type != first.type || slice.nal_type != first.nal_type ||
                 slice.poc_lsb != first.poc_lsb || slice.skip_bits != first.skip_bits ||
                 slice.sps_rps_index != first.sps_rps_index ||
+                slice.active_sps_long_term != first.active_sps_long_term ||
                 !std::equal(first.short_term.begin(), first.short_term.end(), slice.short_term.begin(),
                             slice.short_term.end(), same_ref) ||
                 !std::equal(first.long_term.begin(), first.long_term.end(), slice.long_term.begin(),

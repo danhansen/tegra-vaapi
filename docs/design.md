@@ -344,6 +344,17 @@ startup and applies accurate seek trimming before readback.
 
 For inter pictures, assign stable hardware slots to retained decoded pictures and their matching colocated-motion data. Resolve each VA reference list through its `ReferenceFrames` record and the committed hardware slot. Do not use a VA list index as a hardware slot. Preserve per-picture POC and snapshot all referenced backing generations while queueing. Resolve valid fallback bindings for unused firmware slots from measured behavior. Track the RPS bit span in the escaped input separately from the VA slice-data byte offset and emulation-prevention count. The Main/Main10 capture shows that the driver-parsed HEVC skip field is zero on the first IDR and nonzero on inter pictures. The validation gate for VA capability advertisement must include regular P/B playback, coded/reference order, and native Main10 readback. [Tegra HEVC parser and RPS submission reference](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328564.html)
 
+For HEVC long-term references selected from the SPS, libva provides
+the resolved DPB and effective slice lists. It carries the SPS
+table count without its POC and use flags. Resolve the inline
+references first, then infer the active SPS list positions from
+the VA lists and coded L0/L1 modifiers across independent slices.
+Assign positions using those constraints and the signaled POC
+cycles together. Entries unused by the lists still have to fit
+their cycles. The search is bounded by the 15-entry DPB and caches
+failed assignments. Program the resulting default tables and let
+the firmware apply the coded per-slice modifiers.
+
 ## VP9 segmentation map ownership
 
 The session keeps two writable map buffers and a dedicated buffer for

@@ -873,13 +873,15 @@ slice-defined long-term entries. Run the same gate in its
 default mode to verify the short-term RPLM cases.
 
 Use `tools/make-hevc-sps-long-term-fixture.py` with the RPS_E
-Annex B input and its FFmpeg `trace_headers` log to move
-the inline references into the SPS. Require the rewritten and
-original prefixes to match all 30 software frames and timestamps
-with decoded-picture checksum verification enabled. The VA gate
-must match the rewritten software reference on pictures selecting
-multiple SPS entries. This requires reconciling the inferred
-SPS entries with the resolved VA reference lists.
+Annex B input and its FFmpeg `trace_headers` log to move the
+inline references into the SPS. Use `--mixed-lists` to also
+exercise mixed inline/SPS selection with explicit L0/L1 modifiers.
+Verify that both versions match all 30 software frames and
+timestamps from the original prefix. Run
+`tools/check-vaapi-hevc-sps-reference-sets --multi-sps-long-term`
+with the three fixtures named `inline-prefix.bit`,
+`sps-multi.bit`, and `sps-mixed-lists.bit`. Check exact hardware
+output with one NVDEC job and one VIC readback per picture.
 [FFmpeg conformance fixtures](https://fate-suite.ffmpeg.org/hevc-conformance/)
 
 ## HEVC deblocking and PCM

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--deblocking|--small|--scaling|--rext|--main44412|--uhd444]\n' "$0" >&2
+    printf 'usage: %s DRIVER_DIR FFMPEG OBSERVER HEVC_FIXTURES NEW_DISK_OUTPUT_DIR [--long-term|--multi-sps-long-term|--deblocking|--small|--scaling|--rext|--main44412|--uhd444]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -14,6 +14,9 @@ case ${6:-} in
     '') ;;
     --long-term)
         cases=('LTRPSPS_A_Qualcomm_1 500' 'RPS_E_qualcomm_5 300')
+        ;;
+    --multi-sps-long-term)
+        cases=('inline-prefix 30' 'sps-multi 30' 'sps-mixed-lists 30')
         ;;
     --deblocking)
         cases=('DBLK_A_SONY_3 30' 'DBLK_B_SONY_3 30' 'DBLK_C_SONY_3 30'

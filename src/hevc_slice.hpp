@@ -26,6 +26,8 @@ struct HevcRpsSyntax {
     std::optional<unsigned> long_term_sps_count{};
     int current_poc = 0;
     std::vector<HevcLongRef> long_term_dpb{};
+    // Active SPS-selected POC order resolved from the client's effective slice lists.
+    std::vector<std::optional<int>> active_sps_long_term_order{};
 };
 
 struct HevcListSyntax {
@@ -42,6 +44,7 @@ struct HevcSlice {
     std::array<std::vector<unsigned>, 2> list_entries{};
     std::optional<unsigned> sps_rps_index;
     std::vector<HevcLongRef> long_term{};
+    unsigned active_sps_long_term = 0;
 };
 
 // Bound per-picture bitstream storage, leaving one page for NVDEC read padding.
