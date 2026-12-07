@@ -5095,3 +5095,37 @@ synthetic output and local duplicate candidate binaries were
 archived or removed after checksum verification of the bunnybox
 copies. The candidate's branch, binary hashes, and archive
 manifests are retained with the run.
+
+### Clean 8K HLS with tail confirmation
+
+`hardened-8k-hls-lookahead-20261207/` compares Go-VOD at
+`3350b56` and `1599dd4` on the same hardened driver
+`c2b6490`, FFmpeg, and 7680×4320 Main10 source. Both runs
+deliver all five requested segments on the first attempt. All
+five independently decodable 854×480 segment MP4 files are
+byte-identical across the builds, with 48 frames and stereo AAC
+each. Logs show hardware decode and encode, with no startup
+watchdog fallback. The kernel windows have no new messages.
+
+| HLS request | Before confirmation | With confirmation |
+|---|---:|---:|
+| First request, segment 3 | 5.975 s | 8.923 s |
+| Backward to segment 0 | 3.200 s | 5.828 s |
+| Forward to segment 5 | 5.502 s | 7.753 s |
+| Backward to segment 1 | 5.531 s | 8.282 s |
+| Last segment at EOF | 5.280 s | 5.256 s |
+
+These are the recorded client response times from one sequential
+sweep per build on the live host. The lookahead adds 2.25–2.95
+seconds on the first four requests in this sweep. The final
+segment is confirmed by clean exit and has nearly the same
+response time. The observed engine counts are 511 NVDEC,
+980 VIC and 485 NVENC before confirmation, and 683 NVDEC,
+1,336 VIC and 664 NVENC with confirmation. The counts include
+work ahead of the requested segment.
+
+The input, application, driver, and observer hashes are recorded
+in the run manifest. Older completed synthetic media and DRM
+traces were archived after checksum verification at
+`bunnybox.lan:Projects/build-scratch/tegra-vaapi-archive-20261207/hls-lookahead-space/`
+to make room for the two 8K runs.

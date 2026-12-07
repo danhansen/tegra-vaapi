@@ -1384,6 +1384,13 @@ For each encode test use a software decoder to confirm independent playback, fra
   last segment at clean EOF. Require independently decodable
   48-frame segments with stereo AAC and hardware processing after
   restoration.
+- Run clean 8K Main10 HLS playback with the pre-lookahead and
+  tail-confirmation Go-VOD builds against the same staged driver.
+  Run the builds sequentially with `--kind hls --expect-width 854`.
+  Record response times for late, backward, forward, and EOF requests.
+  Require 48 decodable pictures with stereo AAC per segment, matching
+  output bytes between builds, and hardware decode, scale, and encode
+  without a startup watchdog fallback.
 - Run `tools/check-vaapi-depth-conversion` with linear inputs and
   one-picture HEVC and VP9 fixtures at 320×240. Use P010 and P012
   step patterns with separate U and V values. Generate VP9 with
