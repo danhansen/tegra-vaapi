@@ -1,5 +1,9 @@
 // The PRIME2 buffers are deliberately offset inside larger linear objects.
+#include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
+#include <time.h>
 #include <linux/dma-buf.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -426,8 +430,101 @@ static void test_display_alias_race(VADisplay first, int fd, const char *node, u
            depth, alias_rounds, independent ? "separate" : "shared");
 }
 
+static int wait_for_submit_poll(int (*poll_submit)(void))
+{
+    struct timespec start, now;
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+    const time_t deadline = start.tv_sec + 2;
+    int result;
+    do {
+        result = poll_submit();
+        if (result != -EAGAIN)
+            return result;
+        sched_yield();
+        CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+    } while (now.tv_sec < deadline || (now.tv_sec == deadline && now.tv_nsec < start.tv_nsec));
+    return result;
+}
+
+static void test_cancel_copy(const char *node)
+{
+    void (*arm)(void) = dlsym(RTLD_DEFAULT, "tegra_observe_arm_submit_poll");
+    int (*poll_submit)(void) = dlsym(RTLD_DEFAULT, "tegra_observe_poll_submit");
+    CHECK(arm && poll_submit);
+    enum { w = 1920, h = 1080 };
+    unsigned pending_after_destroy = 0;
+    for (unsigned round = 0; round < 8; ++round) {
+        const int render = open(node, O_RDWR | O_CLOEXEC);
+        CHECK(render >= 0);
+        VADisplay va = vaGetDisplayDRM(render);
+        int major, minor;
+        VA(vaInitialize(va, &major, &minor));
+        VASurfaceID surfaces[2];
+        VA(vaCreateSurfaces(va, VA_RT_FORMAT_YUV420, w, h, surfaces, 2, NULL, 0));
+
+        VAImageFormat format = {.fourcc = VA_FOURCC_NV12};
+        VAImage image;
+        VA(vaCreateImage(va, &format, w, h, &image));
+        void *data = NULL;
+        VA(vaMapBuffer(va, image.buf, &data));
+        for (unsigned plane = 0; plane < 2; ++plane)
+            pixels_rect((unsigned char *)data + image.offsets[plane], image.pitches[plane], plane, 8, w, h, 1);
+        VA(vaUnmapBuffer(va, image.buf));
+        VA(vaPutImage(va, surfaces[0], image.image_id, 0, 0, w, h, 0, 0, w, h));
+        VA(vaDestroyImage(va, image.image_id));
+
+        VADRMPRIMESurfaceDescriptor target;
+        VA(vaExportSurfaceHandle(va, surfaces[1], VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                                VA_EXPORT_SURFACE_COMPOSED_LAYERS | VA_EXPORT_SURFACE_READ_WRITE, &target));
+        CHECK(target.num_objects == 1 && target.num_layers == 1 && target.layers[0].num_planes == 2);
+        const int dma_buf = target.objects[0].fd;
+
+        VAConfigID config;
+        VAContextID context;
+        VA(vaCreateConfig(va, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &config));
+        VA(vaCreateContext(va, config, w, h, VA_PROGRESSIVE, &surfaces[1], 1, &context));
+        VAProcPipelineParameterBuffer params = {.surface = surfaces[0]};
+        VABufferID job;
+        VA(vaCreateBuffer(va, context, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &job));
+        VA(vaBeginPicture(va, context, surfaces[1]));
+        VA(vaRenderPicture(va, context, &job, 1));
+        arm();
+        VA(vaEndPicture(va, context));
+        const int before = wait_for_submit_poll(poll_submit);
+        CHECK(before >= 0);
+        VA(vaDestroyBuffer(va, job));
+        VA(vaDestroyContext(va, context));
+        VA(vaDestroySurfaces(va, surfaces, 2));
+        const int after = poll_submit();
+        CHECK(after >= 0 && (!after || before));
+        pending_after_destroy += after == 1;
+        printf("round %u: pending before teardown %d, after removing VA IDs %d\n",
+               round + 1, before, after);
+        VA(vaDestroyConfig(va, config));
+        VA(vaTerminate(va));
+        CHECK(close(render) == 0);
+
+        const size_t size = target.objects[0].size;
+        unsigned char *map = mmap(NULL, size, PROT_READ, MAP_SHARED, dma_buf, 0);
+        CHECK(map != MAP_FAILED);
+        cpu_sync(dma_buf, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+        for (unsigned plane = 0; plane < 2; ++plane)
+            pixels_rect(map + target.layers[0].offset[plane], target.layers[0].pitch[plane], plane, 8, w, h, 0);
+        cpu_sync(dma_buf, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+        CHECK(munmap(map, size) == 0);
+        CHECK(close(dma_buf) == 0);
+    }
+    printf("%u/8 submissions remained pending after VA IDs were removed. All exports matched.\n",
+           pending_after_destroy);
+    CHECK(pending_after_destroy != 0);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[2], "--cancel-copy")) {
+        test_cancel_copy(argv[1]);
+        return 0;
+    }
     const int allocated = argc == 4 && !strcmp(argv[3], "--allocated");
     const int linear_padding_vpp = argc == 4 && !strcmp(argv[3], "--linear-padding-vpp");
     const int linear_padding = linear_padding_vpp || (argc == 4 && !strcmp(argv[3], "--linear-padding"));

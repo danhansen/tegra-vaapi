@@ -126,6 +126,20 @@ and VIC job counts, and an absolute wait in the early
 consumer command. Check the pending observation without
 trace overhead and keep timing evidence separate.
 
+For teardown during ordinary submitted work, run
+`va-prime-xavier DRM_RENDER_NODE --cancel-copy` under the
+DRM observer with `TEGRA_DRM_TRACE` set. The test publishes
+only the real threshold of the successful VIC submit. Poll
+it at zero timeout before and after destroying the parameter
+buffer, context and both VA surfaces. Require at least one
+still-pending threshold after ID removal, exact visible NV12
+bytes through the retained export after `vaTerminate`, and
+one successful VIC job per iteration. If all jobs complete
+before the second poll, the timing result is inconclusive.
+This checks asynchronous ID teardown and ordinary draining.
+Watchdog failures and backing reclamation remain separate
+gates.
+
 ### Choosing a synchronization and scheduling path
 
 Use the same kernel for both comparison arms. Compare the

@@ -48,6 +48,13 @@ static unsigned vic_guard_stride, vic_guard_height, vic_guard_coded_height;
 static atomic_int fail_first_gem;
 static atomic_int fail_after_first_wait;
 
+// A fixture can ask for the threshold of its next successfully submitted
+// job. The fixture arms again only after finishing its polls and teardown.
+// Polling this threshold does not change the submission or its wait.
+static atomic_int pending_probe_state;
+static int pending_probe_fd;
+static struct drm_tegra_syncpoint_wait pending_probe_wait;
+
 static int forward(int fd, unsigned long request, uintptr_t arg);
 
 // Parse decimal dimensions without depending on glibc's C23 scanf ABI.
@@ -858,6 +865,27 @@ static int forward(int fd, unsigned long request, uintptr_t arg)
     return real_ioctl ? real_ioctl(fd, request, arg) : (int)syscall(SYS_ioctl, fd, request, arg);
 }
 
+void tegra_observe_arm_submit_poll(void)
+{
+    atomic_store(&pending_probe_state, 1);
+}
+
+int tegra_observe_poll_submit(void)
+{
+    if (atomic_load(&pending_probe_state) != 3)
+        return -EAGAIN;
+    struct drm_tegra_syncpoint_wait wait = pending_probe_wait;
+    int result;
+    do {
+        result = forward(pending_probe_fd, DRM_IOCTL_TEGRA_SYNCPOINT_WAIT, (uintptr_t)&wait);
+    } while (result < 0 && errno == EINTR);
+    if (result == 0)
+        return 0;
+    if (errno == ETIMEDOUT || errno == EAGAIN)
+        return 1;
+    return -errno;
+}
+
 static int is_tegra(int fd)
 {
     struct stat state;
@@ -1008,6 +1036,18 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
         result = forward(fd, request, arg);
     }
     int result_errno = errno;
+    int armed = 1;
+    if (trace && submit && result == 0 && atomic_load(&pending_probe_state) == 1 &&
+        atomic_compare_exchange_strong(&pending_probe_state, &armed, 2)) {
+        struct drm_tegra_channel_submit completed;
+        if (snapshot(arg, &completed, sizeof(completed))) {
+            pending_probe_fd = fd;
+            pending_probe_wait = (struct drm_tegra_syncpoint_wait){
+                .id = completed.syncpt.id, .threshold = completed.syncpt.value,
+            };
+            atomic_store(&pending_probe_state, 3);
+        }
+    }
     int waited = 0;
     uint32_t waited_syncpoint = 0, waited_threshold = 0;
     if (trace && submit) {

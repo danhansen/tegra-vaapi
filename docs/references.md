@@ -6527,3 +6527,24 @@ missing a balanced channel open and close pair. This run
 checks the normal userspace-visible lifetimes. In-kernel
 references after unresolved work and physical DMA-BUF
 reclamation need separate evidence.
+
+### VA ID destruction during a pending VIC copy
+
+`vaapi-cancel-pending-copy-20261207/final/` records eight
+1920×1080 NV12 identity copies across separate VA display
+lifetimes on the installed Xavier kernel. Each observer
+poll used the actual threshold returned by a successful VIC
+submit and sampled it with a zero timeout. The threshold
+was still pending both before and after destroying the
+parameter buffer, context and both surface IDs in all eight
+rounds. The caller retained one destination DMA-BUF FD and
+verified all 3,110,400 visible bytes per round after display
+termination. The trace shows eight ordinary VIC jobs and
+the kernel journals record no media faults. The ordinary
+NV12 PRIME2 control also passed with the observer unarmed.
+
+The driver was allowed to finish submitted work. The test
+checks normal teardown while the engine is active and the
+lifetime of the retained export. It does not establish
+retirement after timeout or identify underlying allocations
+still present after the final FD closes.
