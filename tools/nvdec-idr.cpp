@@ -84,13 +84,14 @@ tegra::H264Picture next_picture(std::istream &metadata, tegra::H264Controls para
 
 std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice> &device,
                                          const std::vector<tegra::H264SliceStream> &streams,
-                                         tegra::H264Controls controls, std::istream *metadata, unsigned max_references)
+                                         tegra::H264Controls controls, std::istream *metadata, unsigned max_references, bool early_vic)
 {
     tegra::NvdecH264 decoder(device, max_references, fixture_layout.width, fixture_layout.height);
     tegra::Vic42 vic(device);
     const auto linear = std::make_shared<tegra::GemBuffer>(device, fixture_layout.size());
     std::map<int, std::shared_ptr<tegra::GemBuffer>> surfaces;
     std::map<int, std::vector<unsigned char>> presentation;
+    unsigned pending_count = 0;
     for (unsigned index = 0; index < streams.size(); ++index) {
         tegra::H264Picture picture;
         picture.controls = controls;
@@ -126,14 +127,28 @@ std::vector<unsigned char> decode_fixture(const std::shared_ptr<tegra::DrmDevice
                     throw std::runtime_error("could not save direct colocated motion data");
             };
         }
-        const auto decoded = decoder.decode(streams[index], picture, observer, motion);
+        bool pending = false;
+        const tegra::H264EarlyDetile early{vic, linear, fixture_layout, &pending};
+        const auto decoded = decoder.decode(streams[index], picture, observer, motion, early_vic ? &early : nullptr);
+        pending_count += pending;
         std::printf("NVDEC picture %u POC %d completed %u macroblocks with no reported errors\n",
                     index, picture.top_order, decoded.macroblocks);
         if (picture.reference && !surfaces.emplace(picture.top_order, decoded.pixels).second)
             throw std::runtime_error("duplicate fixture reference picture order");
-        if (!presentation.emplace(picture.top_order, detile(vic, decoded, linear)).second)
-            throw std::runtime_error("duplicate fixture output picture order");
+        if (!early_vic) {
+            if (!presentation.emplace(picture.top_order, detile(vic, decoded, linear)).second)
+                throw std::runtime_error("duplicate fixture output picture order");
+        } else {
+            auto map = linear->map_cpu(tegra::GemBuffer::CpuAccess::read);
+            const auto *begin = reinterpret_cast<const unsigned char *>(map.data());
+            if (!presentation.try_emplace(picture.top_order, begin, begin + fixture_layout.size()).second)
+                throw std::runtime_error("duplicate fixture output picture order");
+            map.finish();
+        }
     }
+    if (early_vic)
+        std::printf("VIC enqueued while NVDEC remained pending for %u/%zu pictures\n",
+                    pending_count, streams.size());
     std::vector<unsigned char> frames;
     frames.reserve(streams.size() * fixture_layout.size());
     for (const auto &output : presentation)
@@ -300,9 +315,11 @@ int main(int argc, char **argv)
                 throw std::runtime_error("could not open the fixture picture plan");
         }
         auto device = std::make_shared<tegra::DrmDevice>(argc == 7 ? argv[6] : "/dev/dri/renderD128");
+        const char *early_vic = std::getenv("TEGRA_H264_EARLY_VIC");
         const auto actual = decode_fixture(device, streams, parameters,
                                            metadata.is_open() ? &metadata : nullptr,
-                                           metadata.is_open() ? (std::string_view(argv[1]) == "baseline" ? 3 : 4) : 0);
+                                           metadata.is_open() ? (std::string_view(argv[1]) == "baseline" ? 3 : 4) : 0,
+                                           early_vic && std::string_view(early_vic) == "1");
         std::ofstream output(argv[4], std::ios::binary);
         output.write(reinterpret_cast<const char *>(actual.data()), expected.size());
         output.close();

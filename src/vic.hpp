@@ -104,6 +104,22 @@ using Vic42Config = std::array<std::byte, vic42_config_size>;
 Vic42Config vic42_fill_config(ArgbLayout layout, VicRect rect, std::uint32_t argb);
 Vic42Config vic42_nv12_config(Nv12Layout source, Nv12Layout destination);
 
+class VicInputDependency {
+    friend class NvdecH264;
+    friend class Vic42;
+
+    VicInputDependency(const std::shared_ptr<const DrmDevice> &device,
+                       const std::shared_ptr<const Syncpoint> &syncpoint,
+                       std::uint32_t threshold, bool *pending_after_submit)
+        : device(device), syncpoint(syncpoint), threshold(threshold),
+          pending_after_submit(pending_after_submit) {}
+
+    std::shared_ptr<const DrmDevice> device;
+    std::shared_ptr<const Syncpoint> syncpoint;
+    std::uint32_t threshold;
+    bool *pending_after_submit;
+};
+
 class Vic42 {
 public:
     explicit Vic42(std::shared_ptr<const DrmDevice> device);
@@ -138,7 +154,8 @@ public:
 
     void detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                     std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
-                    std::optional<VicRect> source_region = std::nullopt);
+                    std::optional<VicRect> source_region = std::nullopt,
+                    const VicInputDependency *dependency = nullptr);
 
     void detile_p010(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                      std::shared_ptr<GemBuffer> destination, P010Layout destination_layout,
@@ -154,7 +171,8 @@ public:
 
     void blit_tiled_420(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffer> chroma,
                         BlockLinear420 source_layout, Linear420View destination, Pixel420 destination_format,
-                        std::optional<VicRect> source_region = std::nullopt, VicTransform transform = {});
+                        std::optional<VicRect> source_region = std::nullopt, VicTransform transform = {},
+                        const VicInputDependency *dependency = nullptr);
 
     void tile_444(std::shared_ptr<GemBuffer> source, Linear444 source_layout,
                   std::shared_ptr<GemBuffer> destination, BlockLinear444 destination_layout);
@@ -189,7 +207,7 @@ private:
     static Planes linear_planes(std::shared_ptr<GemBuffer> buffer, Nv12Layout layout);
     static Planes linear_planes(const Linear420View &view, Pixel420 format);
     void submit(const Vic42Config &config, const Planes &destination, const Planes &source,
-                std::uint32_t output_syncobj = 0);
+                std::uint32_t output_syncobj = 0, const VicInputDependency *dependency = nullptr);
 
     std::mutex mutex_;
     std::shared_ptr<EngineChannel> engine_;
@@ -200,6 +218,7 @@ private:
     ChannelMapping filter_map_;
     // A failed submit or wait terminates this session. Keep its storage owned
     // until teardown and never reuse it for another job.
+    std::shared_ptr<const Syncpoint> pending_dependency_;
     std::unique_ptr<ChannelMapping> pending_destination_;
     std::unique_ptr<ChannelMapping> pending_destination_chroma_;
     std::unique_ptr<ChannelMapping> pending_source_;

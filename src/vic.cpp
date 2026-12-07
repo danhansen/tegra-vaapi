@@ -1,6 +1,7 @@
 #include "vic.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <cerrno>
 #include <cmath>
 #include <optional>
@@ -491,12 +492,12 @@ void Vic42::tile(std::shared_ptr<GemBuffer> source, Nv12Layout source_layout,
 
 void Vic42::detile_420(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
                        std::shared_ptr<GemBuffer> destination, Nv12Layout destination_layout,
-                       std::optional<VicRect> source_region)
+                       std::optional<VicRect> source_region, const VicInputDependency *dependency)
 {
     if (source_layout.format != Pixel420::nv12)
         throw std::invalid_argument("NV12 readback requires an 8-bit tiled source");
     blit_tiled_420(std::move(source), {}, source_layout, {destination_layout, std::move(destination)},
-           Pixel420::nv12, source_region);
+           Pixel420::nv12, source_region, {}, dependency);
 }
 
 void Vic42::detile_p010(std::shared_ptr<GemBuffer> source, BlockLinear420 source_layout,
@@ -531,7 +532,8 @@ void Vic42::detile_planes_420(std::shared_ptr<GemBuffer> luma, std::shared_ptr<G
 
 void Vic42::blit_tiled_420(std::shared_ptr<GemBuffer> source, std::shared_ptr<GemBuffer> separate_chroma,
                            BlockLinear420 source_layout, Linear420View destination, Pixel420 destination_format,
-                           std::optional<VicRect> source_region, VicTransform transform)
+                           std::optional<VicRect> source_region, VicTransform transform,
+                           const VicInputDependency *dependency)
 {
     const bool high_depth = source_layout.format != Pixel420::nv12;
     if (high_depth && source_layout.vu_order)
@@ -565,7 +567,7 @@ void Vic42::blit_tiled_420(std::shared_ptr<GemBuffer> source, std::shared_ptr<Ge
              source_layout.uv_stride() / (2 * sample_bytes), source_layout.height / 2));
 
     submit(config, target, {std::move(source), luma, chroma, source_layout.uv_offset,
-            DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT, std::move(separate_chroma)});
+            DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT, std::move(separate_chroma)}, 0, dependency);
 }
 
 static unsigned vic_444_format(Pixel444 format)
@@ -694,7 +696,7 @@ void Vic42::detile_444(std::shared_ptr<GemBuffer> luma, std::shared_ptr<GemBuffe
 }
 
 void Vic42::submit(const Vic42Config &config, const Planes &destination, const Planes &source,
-                   std::uint32_t output_syncobj)
+                   std::uint32_t output_syncobj, const VicInputDependency *dependency)
 {
     const auto validate = [](const Planes &planes) {
         if (!planes.buffer || planes.buffer->size() < planes.extent())
@@ -704,6 +706,8 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
             planes.chroma > planes.separate_chroma->size() - planes.uv()))
             throw std::invalid_argument("invalid separate VIC chroma buffer");
     };
+    if (dependency && (!dependency->syncpoint || dependency->device.get() != &engine_->device()))
+        throw std::invalid_argument("VIC dependency belongs to a different DRM device");
     validate(destination);
     if (source.luma) {
         validate(source);
@@ -763,28 +767,51 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     gather.append(syncpoint_write);
     gather.append(increment_on_engine_done | syncpoint_.id());
 
-    drm_tegra_submit_cmd command{};
+    std::array<drm_tegra_submit_cmd, 2> commands{};
+    unsigned num_commands = 0;
+    if (dependency) {
+#ifdef DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT
+        auto &wait = commands[num_commands++];
+        wait.type = DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT;
+        wait.wait_syncpt.id = dependency->syncpoint->id();
+        wait.wait_syncpt.value = dependency->threshold;
+#else
+        throw std::runtime_error("VIC dependency requires the DRM Tegra absolute-wait command");
+#endif
+    }
+    auto &command = commands[num_commands++];
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;
     command.gather_uptr.words = gather.words().size();
     drm_tegra_channel_submit submit{};
     submit.context = engine_->channel().id();
     submit.syncobj_out = output_syncobj;
     submit.num_bufs = gather.relocations().size();
-    submit.num_cmds = 1;
+    submit.num_cmds = num_commands;
     submit.gather_data_words = command.gather_uptr.words;
     submit.bufs_ptr = reinterpret_cast<std::uintptr_t>(gather.relocations().data());
-    submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(&command);
+    submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(commands.data());
     submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
     submit.syncpt.id = syncpoint_.id();
     submit.syncpt.increments = 1;
 
+    if (dependency)
+        pending_dependency_ = dependency->syncpoint;
     pending_destination_ = std::move(target);
     pending_destination_chroma_ = std::move(target_chroma);
     pending_source_ = std::move(input);
     pending_chroma_ = std::move(chroma);
+    std::exception_ptr observation_error;
     try {
         if (engine_->device().ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit VIC operation");
+        if (dependency && dependency->pending_after_submit) {
+            try {
+                *dependency->pending_after_submit =
+                    !dependency->syncpoint->wait(dependency->threshold, std::chrono::nanoseconds::zero());
+            } catch (...) {
+                observation_error = std::current_exception();
+            }
+        }
         if (!syncpoint_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("VIC completion timed out");
     } catch (...) {
@@ -804,6 +831,9 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
     pending_source_.reset();
     pending_destination_chroma_.reset();
     pending_destination_.reset();
+    pending_dependency_.reset();
+    if (observation_error)
+        std::rethrow_exception(observation_error);
 }
 
 }  // namespace tegra

@@ -181,6 +181,60 @@ For each import, validate plane/object counts, ranges and pitch arithmetic, alig
 
 Map each object into the relevant engine channel with the permissions the job needs. Keep mapping lifetime nested inside channel and storage lifetime. Hold submitted command/config, output and scratch storage until the job retires, including after client cancellation. For CPU access to DMA-BUF storage, use the required begin/end synchronization and honor decoder, processing and encoder fences. Validate actual transfer behavior with checksum tests and record all copies in benchmarks.
 
+### R36 ownership across decode and encode
+
+In the ordinary H.264 VA path, NVDEC allocates a private
+tiled GEM for its output. The allocator prefers an NvMap
+IOVMM allocation imported through PRIME, with native Tegra GEM
+as fallback. Caller-imported PRIME surfaces retain their own
+DMA-BUF reference. The NVDEC job owns the output and its write
+mapping until the fence and status are checked. The VA surface
+then owns the decoded backing. Later decoder jobs retain any
+reference surfaces they use. The H.264 decoder's slot lookup
+is weak and does not own pixel storage.
+
+An admitted encode job retains its source VA surface. For the
+common NV12 H.264 path, VIC detiles a tiled source into a
+linear buffer when necessary and tiles the encoder's input
+into its separate workspace. If the caller runs VA VideoProc
+scaling, the scaled surface is the encoder's source. NVENC
+maps the encoder input for reading, writes its own
+reconstruction and coded output, and validates its status.
+The original decoded GEM can stay alive through the VA job
+or other picture references while NVENC reads its private
+input allocation.
+
+In the shipped external R36 source
+`068f5522ef784bc77bc8cf09ea8dafb2d1fa0670`, both media paths
+pin without the optional Host1x BO cache.
+`drivers/gpu/drm/tegra/uapi.c` passes `NULL` directly to
+`host1x_bo_pin()` for an ordinary channel map.
+`drivers/gpu/host1x/context.c` also passes `NULL` when mapping
+or reactivating a memory-context buffer. The context maintains
+its own mapping list. The display-plane path is a separate
+caller of the optional BO cache.
+
+A channel mapping has separate references from its channel
+table and the jobs that use it. The VA worker waits and later
+drops its job's surface owners. Each userspace channel
+mapping destructor issues `CHANNEL_UNMAP`, which erases the
+table entry and drops its reference. Channel close drops any
+remaining entries. CDMA retirement drops the Host1x job and
+the Tegra job's release callback drops its mapping references.
+The final mapping put unpins the BO or unmaps the memory
+context, then drops its BO reference. Final GEM release
+releases the import or backing. `vaDestroySurfaces` removes
+each public ID. Pending jobs, other picture owners or an
+external PRIME descriptor can still hold the storage. Final
+userspace buffer destruction unmaps CPU storage, closes the
+GEM handle and closes the retained DMA-BUF descriptor.
+
+This source audit leaves the upstream BO-cache redesign off
+the VA-API critical path. The live inventory checks retirement
+of exported worker DMA-BUFs after ordinary exit. It does not
+measure every internal GEM or channel mapping or qualify
+cleanup after unresolved work. [Upstream BO-cache redesign](https://github.com/torvalds/linux/commit/3cbf5e3c46e66d9b3b6b91099bb720c6cb1be3bc) · [Upstream lifetime follow-up](https://github.com/torvalds/linux/commit/266cddf7bd0f6c79b6c0633aef742a22bf70265b)
+
 ## Gather construction and completion
 
 Open NVDEC, VIC or NVENC via the public channel interface using the selected engine class. Read the returned hardware version and pair it with verified SoC and firmware evidence before selecting an engine layout. Allocate command storage, configuration, working surfaces, codec scratch space and status buffers with the verified sizes and alignments. Keep method encodings and firmware structures centralized with provenance and size/offset assertions.

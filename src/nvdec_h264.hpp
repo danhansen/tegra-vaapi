@@ -91,6 +91,15 @@ using H264Setup = std::array<std::byte, 1024>;
 using H264SetupObserver = std::function<void(const H264Setup &)>;
 using H264MotionObserver = std::function<void(const std::byte *, std::size_t)>;
 
+// Optional same-device detile into staging. The caller must use the
+// linear output only after decode() returns with verified NVDEC status.
+struct H264EarlyDetile {
+    Vic42 &vic;
+    std::shared_ptr<GemBuffer> destination;
+    Nv12Layout layout;
+    bool *pending_after_submit = nullptr;
+};
+
 class NvdecH264 {
 public:
     NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
@@ -102,7 +111,8 @@ public:
 
     NvdecH264Result decode(const H264SliceStream &stream, const H264Picture &picture,
                            const H264SetupObserver &observer = {},
-                           const H264MotionObserver &motion = {});
+                           const H264MotionObserver &motion = {},
+                           const H264EarlyDetile *early_detile = nullptr);
 
     NvdecH264Result decode_fields(const H264SliceStream &first_stream, const H264Picture &first,
                                   const H264SliceStream &second_stream, const H264Picture &second,
@@ -114,13 +124,13 @@ private:
         const H264SliceStream &stream, const H264Picture &picture,
         const H264SetupObserver &observer, const H264MotionObserver &motion,
         std::shared_ptr<GemBuffer> paired_pixels = {}, unsigned paired_slot = H264Slots::slot_count,
-        bool first_reference = false);
+        bool first_reference = false, const H264EarlyDetile *early_detile = nullptr);
 
     struct Job;
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;
-    Syncpoint syncpoint_;
+    std::shared_ptr<Syncpoint> syncpoint_;
     H264Slots slots_;
     unsigned max_references_;
     const bool frame_mbs_only_, mvc_;

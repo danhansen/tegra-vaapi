@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <exception>
 #include <stdexcept>
 #include <system_error>
 
@@ -223,12 +224,12 @@ struct NvdecH264::Job {
 NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
                      unsigned width, unsigned height, bool frame_mbs_only, bool mvc)
     : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
-      syncpoint_(device_->ioctl()), max_references_(max_references), frame_mbs_only_(frame_mbs_only), mvc_(mvc),
+      syncpoint_(std::make_shared<Syncpoint>(device_->ioctl())), max_references_(max_references), frame_mbs_only_(frame_mbs_only), mvc_(mvc),
       layout_(decode_layout(width, height, frame_mbs_only, mvc))
 {
     if (channel_->channel().version() != 0x19 ||
         !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
-        syncpoint_.id() >= (1U << 10))
+        syncpoint_->id() >= (1U << 10))
         throw std::invalid_argument("NVDEC is not the qualified Tegra194 channel");
     if (max_references_ >= H264Slots::slot_count)
         throw std::invalid_argument("H.264 reference limit exceeds decoder slots");
@@ -272,13 +273,14 @@ void NvdecH264::validate_picture(const H264SliceStream &stream, const H264Pictur
 }
 
 NvdecH264Result NvdecH264::decode(const H264SliceStream &stream, const H264Picture &picture,
-                                  const H264SetupObserver &observer, const H264MotionObserver &motion)
+                                  const H264SetupObserver &observer, const H264MotionObserver &motion,
+                                  const H264EarlyDetile *early_detile)
 {
     validate_picture(stream, picture);
     if (picture.field)
         throw std::invalid_argument("H.264 field pictures must be submitted as a pair");
     std::lock_guard lock(mutex_);
-    return submit_picture(stream, picture, observer, motion).first;
+    return submit_picture(stream, picture, observer, motion, {}, H264Slots::slot_count, false, early_detile).first;
 }
 
 NvdecH264Result NvdecH264::decode_fields(const H264SliceStream &first_stream, const H264Picture &first,
@@ -310,7 +312,7 @@ NvdecH264Result NvdecH264::decode_fields(const H264SliceStream &first_stream, co
 std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     const H264SliceStream &stream, const H264Picture &picture, const H264SetupObserver &observer,
     const H264MotionObserver &motion, std::shared_ptr<GemBuffer> paired_pixels, unsigned paired_slot,
-    bool first_reference)
+    bool first_reference, const H264EarlyDetile *early_detile)
 {
     if (pending_ || failed_pair_)
         throw std::logic_error("NVDEC session requires reset");
@@ -441,7 +443,7 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     }
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
-    gather.append((1U << 10) | syncpoint_.id());
+    gather.append((1U << 10) | syncpoint_->id());
 
     drm_tegra_submit_cmd command{};
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;
@@ -454,17 +456,29 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     submit.bufs_ptr = reinterpret_cast<std::uintptr_t>(gather.relocations().data());
     submit.cmds_ptr = reinterpret_cast<std::uintptr_t>(&command);
     submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
-    submit.syncpt.id = syncpoint_.id();
+    submit.syncpt.id = syncpoint_->id();
     submit.syncpt.increments = 1;
 
     // All storage is private and retained on ambiguity. Publish only the
     // completed, verified output backing after the OP_DONE increment.
     pending_ = std::move(job);
     NvdecStatus report{};
+    std::exception_ptr consumer_error;
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit NVDEC H.264 picture");
-        if (!syncpoint_.wait(submit.syncpt.value, std::chrono::seconds(2)))
+        if (early_detile) {
+            try {
+                const VicInputDependency dependency(device_, syncpoint_, submit.syncpt.value,
+                                                    early_detile->pending_after_submit);
+                early_detile->vic.detile_420(pending_->pixels.buffer, layout_, early_detile->destination,
+                                           early_detile->layout, std::nullopt, &dependency);
+            } catch (...) {
+                // Always finish the producer's own wait and status readback.
+                consumer_error = std::current_exception();
+            }
+        }
+        if (!syncpoint_->wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("NVDEC H.264 completion timed out");
         const auto status = workspace.status.buffer->map_cpu();
         report = NvdecStatus::read(status.data());
@@ -487,6 +501,8 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
                                  " firmware_error=" + std::to_string(report.error) +
                                  " slice_error=" + std::to_string(report.slice_error) +
                                  " cycles=" + std::to_string(report.cycles));
+    if (consumer_error)
+        std::rethrow_exception(consumer_error);
     auto done = std::move(pending_);
     slots_.commit(plan);
     if (picture.mvc) {

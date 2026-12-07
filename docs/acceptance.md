@@ -115,6 +115,17 @@ wait ends the run. Successful process exit after the verified
 wait qualifies this gate; process exit after failure provides
 no evidence of hardware retirement.
 
+For NVDEC-to-VIC on one DRM file, run the ordinary AVC
+Baseline fixture with `tegra-nvdec-idr` in both default mode
+and with `TEGRA_H264_EARLY_VIC=1`. The early path may queue
+a detile into private staging after the accepted NVDEC
+submission. The fixture may read or publish those bytes
+only after the VIC wait and successful NVDEC status check.
+Require exact software-reference output, identical NVDEC
+and VIC job counts, and an absolute wait in the early
+consumer command. Check the pending observation without
+trace overhead and keep timing evidence separate.
+
 ### Choosing a synchronization and scheduling path
 
 Use the same kernel for both comparison arms. Compare the

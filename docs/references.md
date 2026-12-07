@@ -6448,3 +6448,30 @@ This is a VIC-to-VIC data handoff. It does not isolate the
 absolute wait from VIC channel scheduling or establish
 cross-engine throughput or resource retirement after an
 unresolved submission.
+
+### NVDEC to VIC using a direct Host1x wait
+
+`nvdec-vic-direct-syncpoint-20261207/` records the standard
+12-picture 1280×720 AVC Baseline fixture and its independent
+native H.264 oracle. The direct fixture enables early detile
+with `TEGRA_H264_EARLY_VIC=1`. NVDEC keeps the tiled backing
+private while submitting a same-device VIC detile to a
+private linear staging buffer. The fixture checks the NVDEC
+status before reading those bytes.
+
+Both the normal path and the early-detile path produced the
+same NV12 SHA-256 as the software oracle. The first untraced
+run observed VIC accepted with a pending NVDEC threshold
+for 11 of 12 pictures. The traced run recorded 12 NVDEC jobs,
+12 VIC jobs and 12 absolute waits. All 72 early-path pictures
+in six further untraced pairs observed pending producer work.
+There were zero pixel differences or logged media faults.
+Native CTest passed all 26 cases in a fresh build.
+
+The six alternated, whole-process runs had median times of
+382.4 ms with the normal wait and 394.5 ms with early VIC.
+This short fixture showed no speedup and includes process
+and fixture overhead. The experiment leaves the VA worker's
+default scheduling unchanged. It does not qualify frame
+pipelining, sustained multi-stream throughput or delayed
+resource retirement after errors.
