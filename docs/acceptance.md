@@ -44,6 +44,9 @@ each maximum. Require zero engine submits. The snapshot records
 30 profile/entrypoint pairs by default and 31 when VP8 is enabled. Both builds expose ten encode pairs
 and one VPP pair.
 
+The [hardened module checks](references.md#codec-family-checks-on-the-hardened-module)
+repeat the codec-family witnesses with one installed driver binary.
+
 The family witnesses establish functional coverage at the cited
 test points. Full acceptance still requires the remaining profile
 and mode checks below, including B-picture encoding, hardware

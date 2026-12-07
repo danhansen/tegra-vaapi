@@ -4760,3 +4760,39 @@ the final harness.
 The run holds verified checksum manifests for older synthetic
 VP9 media and traces archived at
 `bunnybox.lan:Projects/build-scratch/tegra-vaapi-archive-20261207/progressive-cancel/`.
+
+### Codec family checks on the hardened module
+
+`decode-matrix-20261207/` and `encode-smoke-hardened-20261207/`
+exercise the same installed ARM64 module at revision `c2b6490` with
+VP8 and libvpx RTC enabled. The image and client hashes are in the
+manifests. The board ran kernel `7.3.1-200.xavier2.fc45.aarch64`
+and libva 2.24.1. The journal recorded no media faults in the
+observed windows.
+
+| Decode family | Result on the installed module |
+|---|---|
+| AVC | 12 NV12 pictures through DRM PRIME2 with exact native software pixels. |
+| HEVC | 12 Main12 P012 pictures through DRM PRIME2. Six exact Main12 pictures each at 3840×2160, 7680×4352, and 7680×4320 cropped from 7680×4352. |
+| VP9 | Six exact 7680×4320 pictures per depth at 8, 10 and 12 bits. |
+| VP8 | 36 exact pictures across both size changes with the patched FFmpeg client. |
+| MPEG-2 | 24 progressive pictures matched the vendor in display order. Twelve interlaced pictures passed the bounded software pixel comparison. |
+| MPEG-4 Part 2 | Twelve Simple and twelve Advanced Simple pictures verified against software in display order. |
+| VC-1 | 135 Advanced pictures across four fixtures. Hardware NV12 streamed through SHA-256 and matched existing native software output, with 135 NVDEC and 135 VIC jobs. |
+| JPEG | Six still fixtures matched direct NVJPG output. Table reuse and four stock FFmpeg MJPEG pictures passed, with the MJPEG comparison within one sample value of software. |
+
+The short encode check used stock Fedora FFmpeg 9.0.2 with a
+320×240, 24 fps synthetic input and twelve pictures per case.
+AVC High and HEVC Main used CQP with QP 24 and two configured
+B pictures. VP9 Profile 0 used CQP at Q index 80, CBR at 500 kbit/s,
+and VBR at 500 kbit/s with a 750 kbit/s ceiling. MJPEG used
+quality value 4. Each case recorded twelve engine submissions and
+twelve pictures decoded in software. This short run verifies that
+each encoder produces readable output on the hardened module.
+The separate rate-control, geometry, and bitstream checks establish
+the corresponding feature limits.
+
+The decode evidence also contains the pre- and post-compression
+hashes for the archived synthetic 3840×2160 NV12 encode input.
+Use `zstd -d 3840x2160.nv12.zst` in
+`nvenc-vp9-wide-reference-20261206/` when the raw input is needed.
