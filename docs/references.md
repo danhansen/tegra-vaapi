@@ -3199,7 +3199,7 @@ Use the standard Go-VOD gate with `--origin-fault truncate`
 or `--origin-fault stall` to reproduce the runs. This evidence
 covers failure before the first playable fragment. Failure
 after a progressive response has already committed HTTP 200
-remains a separate test.
+is covered in the [post-fragment gate](#origin-interruption-after-the-first-progressive-fragment).
 The healthy control in `healthy/` passed all five HLS seek
 and EOF cases and the full 336-picture progressive response.
 The initial AVC parameter sets match the first encoded sample.
@@ -5013,8 +5013,8 @@ Playback remains functional through that fallback. The two
 failure scenarios produce identical decoded pixel hashes and
 timestamps for each recovered response. Teardown leaves no
 fixture FFmpeg workers alive, and the kernel records no new
-messages in either test window. The separate case of losing the
-origin after the first progressive fragment is still open.
+messages in either test window. The [post-fragment gate](#origin-interruption-after-the-first-progressive-fragment)
+exercises loss of the origin after media publication.
 
 Initial diagnostic output is archived with checksum verification
 on `bunnybox.lan` under
@@ -5022,3 +5022,37 @@ on `bunnybox.lan` under
 The older local 4K VP9 output copies were removed after checking
 that their bytes match the earlier verified bunnybox archive
 under the archive's `vp9-4k-hardened/` directory.
+
+### Origin interruption after the first progressive fragment
+
+`hardened-post-fragment-origin-20261207/` repeats the loopback
+720p AVC/AAC request using the hardened driver at `c2b6490`. The
+origin advertises the intact length and serves roughly six seconds
+of packets. It closes the restricted response after the client
+receives the first complete output fragment. Source probes still
+read the complete fixture.
+
+The Go-VOD baseline at `c31ecbd` ends the HTTP 200 body cleanly
+after 144 decoded pictures. FFmpeg reports a demux I/O error but
+exits successfully. Go-VOD commit `3350b56` on
+`danhansen/progressive-origin-error` adds FFmpeg's strict error
+handling to VA-API progressive transcodes. The same error then
+exits with status 251 and Go-VOD aborts the HTTP body. The host
+Go unit suite passes. The archive includes the immutable ARM64
+build identity and both sets of observed response evidence.
+
+All 144 delivered frames decode and retain their timestamps.
+The five completed fragments before the terminal drain match
+the successful retry byte for byte. The interrupted worker
+submits 144 NVDEC, 288 VIC and 144 NVENC jobs. With the same
+daemon and client ID, the retry delivers all 336 frames and
+stereo AAC and submits 336 NVDEC, 672 VIC and 336 NVENC jobs.
+Its decoded video hashes match the previous healthy rendition.
+The kernel journal window has no new messages and all fixture
+workers are gone after teardown.
+
+Initial diagnostics and earlier healthy origin-recovery videos
+are preserved with verified checksums on bunnybox under
+`Projects/build-scratch/tegra-vaapi-archive-20261207/`. Identical
+local soak videos were hard-linked to preserve their paths while
+freeing disk space for the new acceptance artifacts.

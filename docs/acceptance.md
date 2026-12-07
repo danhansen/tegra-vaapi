@@ -1365,6 +1365,16 @@ For each encode test use a software decoder to confirm independent playback, fra
   retry. Record the HLS worker's selected fallback and require
   hardware decode, scale and encode on the recovered progressive
   request.
+- Run the fast-start AVC/AAC fixture with
+  `--kind mp4 --interrupt-progressive-origin`. Withhold the
+  remaining source bytes after a playable prefix and close the
+  origin connection once the client has received a complete
+  progressive fragment. Require the already committed HTTP 200
+  response to end with an incomplete HTTP body. Verify that the
+  complete fragments decode, then restore the origin and retry
+  with the same client ID. Compare all earlier fragments byte for
+  byte, verify the timestamps through the final delivered picture
+  and require the complete 336-picture hardware rendition on retry.
 - Run `tools/check-vaapi-depth-conversion` with linear inputs and
   one-picture HEVC and VP9 fixtures at 320×240. Use P010 and P012
   step patterns with separate U and V values. Generate VP9 with
