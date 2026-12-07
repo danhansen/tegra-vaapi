@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'usage: %s DRIVER_DIR ENCODING_FFMPEG NATIVE_FFMPEG NATIVE_FFPROBE DRM_OBSERVER NEW_DISK_OUTPUT_DIR\n' "$0" >&2
+    exit 2
+fi
+driver=$(realpath -- "$1")
+ffmpeg=$(realpath -- "$2")
+native=$(realpath -- "$3")
+ffprobe=$(realpath -- "$4")
+observer=$(realpath -- "$5")
+out=$(realpath -m -- "$6")
+tools=$(dirname "$(realpath -- "$0")")
+node=${TEGRA_DRM_NODE:-/dev/dri/renderD128}
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+frames=48
+codecs=(h264 hevc vp9)
+sizes=(320x240 352x256 384x272)
+formats=(nv12 p010le nv12)
+extensions=(mkv ts mkv)
+rc_modes=(CBR VBR CQP)
+
+{
+    uname -r
+    sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$native" "$ffprobe" "$observer" "$tools/check-vaapi-mixed-encode"
+} > "$out/manifest.txt"
+
+encode() {
+    local run=$1
+    shift
+    local -a selected=("$@") command=("$ffmpeg" -nostdin -hide_banner -v verbose -xerror
+        -filter_threads 1 -init_hw_device "vaapi=tegra:$node" -filter_hw_device tegra)
+    local position index cursor status=0
+    local -a mux
+    mkdir -m 700 -- "$run"
+    for index in "${selected[@]}"; do
+        command+=(-f lavfi -i "testsrc2=size=${sizes[index]}:rate=24,format=${formats[index]}")
+    done
+    for position in "${!selected[@]}"; do
+        index=${selected[position]}
+        command+=(-map "$position:v:0" -vf hwupload -c:v "${codecs[index]}_vaapi"
+            -g 12 -refs 1 -async_depth 2 -rc_mode "${rc_modes[index]}")
+        case $index in
+            0) command+=(-profile:v high -bf 2 -b_depth 1 -b:v 600k -maxrate 600k -bufsize 1200k) ;;
+            1) command+=(-profile:v main10 -bf 2 -b_depth 1 -b:v 500k -maxrate 750k -bufsize 1500k) ;;
+            2) command+=(-bf 0 -global_quality 80) ;;
+        esac
+        mux=(-f matroska)
+        # Preserve HEVC timestamps with an in-band header container.
+        if ((index == 1)); then mux=(-muxdelay 0 -f mpegts); fi
+        command+=(-frames:v "$frames" "${mux[@]}" "$run/${codecs[index]}.${extensions[index]}")
+    done
+    printf '%q ' "${command[@]}" > "$run/encode.command"
+    cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+    test -n "$cursor"
+    timeout -k 2 40 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/encode.drm" \
+        "${command[@]}" > "$run/encode.log" 2>&1 || status=$?
+    journalctl -k -b --after-cursor="$cursor" --no-pager > "$run/kernel.log"
+    if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$run/kernel.log"; then
+        exit 1
+    fi
+    if ((status)); then tail -36 "$run/encode.log"; return "$status"; fi
+    for index in "${selected[@]}"; do
+        grep -Eq "^\[${codecs[index]}_vaapi @ .* RC mode: ${rc_modes[index]}\.$" "$run/encode.log"
+    done
+    test "$("$tools/count-engine-submits" 0x21 "$run/encode.drm" --exclude-fence-only)" -eq "$((frames * ${#selected[@]}))"
+    for index in "${selected[@]}"; do
+        local codec=${codecs[index]} stem="$run/${codecs[index]}"
+        local clip="$stem.${extensions[index]}"
+        "$native" -nostdin -v error -xerror -err_detect explode -threads 1 -c:v "$codec" -i "$clip" \
+            -fps_mode passthrough -threads:v 1 -f framemd5 "$stem.frames"
+        grep -Fxq "#dimensions 0: ${sizes[index]}" "$stem.frames"
+        grep -Fxq '#tb 0: 1/24' "$stem.frames"
+        awk -F, '!/^#/ {if ($3 != n || $4 != 1) exit 1; ++n} END {if (n != expected) exit 1}' \
+            expected="$frames" "$stem.frames"
+        "$ffprobe" -v error -select_streams v:0 -show_data_hash sha256 \
+            -show_entries stream=codec_name,profile,pix_fmt,extradata_hash \
+            -show_entries frame=pict_type,key_frame -show_frames -of json "$clip" > "$stem.metadata"
+        "$ffprobe" -v error -select_streams v:0 -show_packets -show_data_hash sha256 \
+            -show_entries packet=pts,dts,duration,flags,data_hash -of csv=p=0 "$clip" > "$stem.packets"
+    done
+}
+
+for index in "${!codecs[@]}"; do
+    encode "$out/${codecs[index]}" "$index"
+done
+encode "$out/shared" 0 1 2
+for codec in "${codecs[@]}"; do
+    cmp "$out/$codec/$codec.frames" "$out/shared/$codec.frames"
+    cmp "$out/$codec/$codec.metadata" "$out/shared/$codec.metadata"
+    cmp "$out/$codec/$codec.packets" "$out/shared/$codec.packets"
+    printf '%s: %s shared-device frames match the isolated encode\n' "$codec" "$frames"
+done
+
+"$ffmpeg" -nostdin -hide_banner -v info -xerror -i "$out/shared/vp9.mkv" -c:v copy \
+    -bsf:v trace_headers -f null - > "$out/shared/vp9.headers" 2>&1
+awk -v expected="$frames" '/ base_q_idx / {if ($NF != 80) exit 1; ++n} END {if (n != expected) exit 1}' \
+    "$out/shared/vp9.headers"
+
+python3 -I -B - "$out/shared" "$frames" <<'PY'
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+import sys
+
+shared = Path(sys.argv[1])
+frame_count = int(sys.argv[2])
+settings = {
+    "h264": ("High", "yuv420p", 28, 1, 0x12001903),
+    "hevc": ("Main 10", "yuv420p10le", 28, 3, 0x11001903),
+    "vp9": ("Profile 0", "yuv420p", 0, 4, 0x1103),
+}
+for codec, (profile, pixel_format, b_frames, _, _) in settings.items():
+    metadata = json.loads((shared / f"{codec}.metadata").read_text())
+    expected = [{"codec_name": codec, "profile": profile, "pix_fmt": pixel_format}]
+    pictures = metadata["frames"]
+    keys = [index for index, frame in enumerate(pictures) if frame["key_frame"]]
+    types = Counter(frame["pict_type"] for frame in pictures)
+    streams = metadata["streams"]
+    if codec == "h264" and (not streams or not streams[0].get("extradata_hash")):
+        raise SystemExit("missing H.264 container parameter sets")
+    for stream in streams:
+        stream.pop("extradata_hash", None)
+    if (streams != expected or keys != list(range(0, frame_count, 12))
+            or types != Counter(I=4, P=frame_count - 4 - b_frames, B=b_frames)):
+        raise SystemExit(f"{codec}: unexpected stream parameters, keyframes or picture types")
+
+channels = {}
+closed = set()
+pending = {}
+gathers = {}
+groups = defaultdict(list)
+with (shared / "encode.drm").open() as trace:
+    for line in trace:
+        stamp, _, job, fd, event, *args = line.split()
+        if event == "ioctl.end" and "rc=0" in args:
+            values = dict(field.split("=", 1) for field in args)
+            if values["request"] == "0xc0186450":
+                channels[fd, values["ctx"]] = (job, int(values["class"], 0))
+            elif values["request"] == "0xc0086451":
+                opened = channels.pop((fd, values["ctx"]), None)
+                if opened:
+                    closed.add(opened[0])
+        elif event == "submit.begin":
+            context = args[0].split("=", 1)[1]
+            pending[job] = (float(stamp), fd, context, channels.get((fd, context)))
+        elif event == "gather":
+            words = [int(word, 16) for word in args]
+            methods = {address * 4: value for opcode, address, value in zip(words, words[1:], words[2:])
+                       if opcode == 0x10100002}
+            if 0x200 in methods and 0x700 in methods:
+                gathers[job] = methods[0x200], methods[0x700]
+        elif event == "submit.return":
+            stamp, fd, context, channel = pending.pop(job)
+            if job in gathers:
+                if args[0] != "rc=0" or not channel or channel[1] != 0x21:
+                    raise SystemExit(f"missing or failed NVENC channel for submission {job}")
+                groups[gathers.pop(job)].append((stamp, fd, context, channel[0]))
+
+expected_programs = {(entry[3], entry[4]) for entry in settings.values()}
+jobs = [job for group in groups.values() for job in group]
+lifetimes = [{job[3] for job in group} for group in groups.values()]
+if (pending or gathers or set(groups) != expected_programs or len({job[1] for job in jobs}) != 1
+        or any(len(group) != frame_count for group in groups.values())
+        or len(set.union(*lifetimes)) != sum(map(len, lifetimes)) or set.union(*lifetimes) - closed):
+    raise SystemExit("expected three complete NVENC programs with closed channels on one DRM descriptor")
+
+start = max(group[0][0] for group in groups.values())
+end = min(group[-1][0] for group in groups.values())
+if end <= start or any(sum(start <= job[0] <= end for job in group) < 2 for group in groups.values()):
+    raise SystemExit("missing three-way interleaving in the submit trace")
+for codec, (_, _, _, application, control) in settings.items():
+    group = groups[application, control]
+    print(f"{codec}: {group[0][1]}, {len({job[3] for job in group})} channel lifetimes, {frame_count} submissions")
+print(f"Common NVENC submission span: {end - start:.3f}s")
+PY

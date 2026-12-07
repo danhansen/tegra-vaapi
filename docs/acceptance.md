@@ -1643,6 +1643,18 @@ cadence, exact software and hardware reconstruction digests, and
 matching firmware and stream quantizers. Each 161-picture phase
 must average within 15% of its requested bitrate.
 
+
+Run `tools/check-vaapi-mixed-encode` with one shared FFmpeg VA
+device and isolated controls. Encode H.264 High CBR and HEVC Main10
+VBR with B pictures, and VP9 Profile 0 CQP. Require 48 frames
+per stream, matching decoded presentation timestamps, coded packets
+and available extradata from the isolated controls. Verify the
+H.264 and HEVC firmware rate modes, constant VP9 Q index, and
+interleaved submissions from all three programs on one DRM
+descriptor. Track channel lifetimes by their open and close events
+because the VP9 encoder reopens its channel at each keyframe.
+Use a timestamped in-band header container for the HEVC lane.
+
 ## Kernel DMA-BUF retirement accounting
 
 On one boot, record the kernel inventory before launching the

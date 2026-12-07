@@ -5552,3 +5552,31 @@ was 10,980 KiB. The running kernel exposes no DMA-BUF sysfs
 inventory, and the debugfs inventory requires privileged access.
 This run verifies normal transcodes and does not establish kernel
 retirement after unresolved work.
+
+### Mixed AVC, HEVC and VP9 encoding on one VA device
+
+`mixed-encode-channel-lifetime-20261207/` qualifies the combined
+driver at `bce2f91`. One FFmpeg process uses one named VA device
+to encode a 320×240 H.264 High CBR stream, a 352×256 HEVC Main10
+VBR stream, and a 384×272 VP9 Profile 0 CQP stream. Each returns
+48 pictures at 24 fps. Demuxed packet hashes, timestamps, available
+extradata and native software frame digests match each isolated
+encode. H.264 and HEVC each contain 28 B pictures. All three have
+keyframes at 0, 12, 24 and 36, and VP9 uses Q index 80 throughout.
+
+The trace verifies the H.264 and HEVC firmware rate-control words
+and 48 successful encode submissions per codec on the same DRM
+descriptor. H.264 and HEVC each use one channel lifetime. VP9 uses
+four and closes them all. All three programs submit during a common
+0.803-second window. This measures interleaved submissions. The
+kernel logs show no media errors.
+
+The initial HEVC-to-Matroska attempt in `mixed-shared-encode-20261207/`
+failed before any encode submission. FFmpeg requested global
+headers, which the HEVC driver does not supply, and exited with a
+segmentation fault after the Matroska muxer rejected the missing
+headers. The working test uses MPEG-TS, with parameter sets in
+the encoded stream. Stream-copy remuxes from the completed TS
+into Matroska and MP4 both contain HEVC extradata and preserve all
+48 decoded pictures and timestamps. Direct HEVC global-header
+output remains open.
