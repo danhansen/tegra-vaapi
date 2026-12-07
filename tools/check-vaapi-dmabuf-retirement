@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Compare a worker's visible NvMap buffers with before and after kernel snapshots."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+
+
+OBJECT = re.compile(r"^(\d+)\s+[\da-f]+\s+[\da-f]+\s+(\d+)\s+(\S+)\s+(\d+)\s+", re.I)
+TOTAL = re.compile(r"^Total (\d+) objects, (\d+) bytes$")
+
+
+def read_snapshot(path, expected_boot):
+    objects = {}
+    total = None
+    with path.open() as stream:
+        if stream.readline().strip() != f"boot_id {expected_boot}":
+            raise ValueError(f"{path}: missing or mismatched boot ID")
+        for line in stream:
+            if match := OBJECT.match(line):
+                size, refs, exporter, inode_field = match.groups()
+                inode = int(inode_field)
+                if inode in objects:
+                    raise ValueError(f"{path}: duplicate inode {inode}")
+                objects[inode] = int(size), int(refs), exporter
+            elif match := TOTAL.fullmatch(line.strip()):
+                if total is not None:
+                    raise ValueError(f"{path}: multiple inventory totals")
+                total = tuple(map(int, match.groups()))
+    if total != (len(objects), sum(size for size, _, _ in objects.values())):
+        raise ValueError(f"{path}: incomplete or unrecognized bufinfo snapshot")
+    return objects
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("worker", type=Path, help="nvmap-objects.json from the measured worker")
+    parser.add_argument("before", type=Path, help="kernel inventory before starting the worker")
+    parser.add_argument("after", type=Path, help="kernel inventory after the worker has exited")
+    args = parser.parse_args()
+    try:
+        worker = json.loads(args.worker.read_text())
+        buffers = {int(inode): size for inode, size in worker["buffers"].items()}
+        if not buffers:
+            raise ValueError("no NvMap DMA-BUFs were captured in this worker")
+        before = read_snapshot(args.before, worker["boot_id"])
+        after = read_snapshot(args.after, worker["boot_id"])
+        if before.keys() & buffers.keys():
+            raise ValueError("worker inventory includes buffers present before launch")
+        retained = []
+        for inode in after.keys() & buffers.keys():
+            size, refs, exporter = after[inode]
+            if size != buffers[inode] or exporter != "nvmap_dmabuf":
+                raise ValueError(f"inode {inode}: object metadata differs between worker and kernel")
+            retained.append((inode, size, refs))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.exit(2, f"{error}\n")
+
+    for inode, size, refs in sorted(retained):
+        print(f"inode {inode}: {size} bytes, {refs} file references")
+    print(f"{len(retained)}/{len(buffers)} sampled worker DMA-BUFs remain in the kernel inventory")
+    return bool(retained)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

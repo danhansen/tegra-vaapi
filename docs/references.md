@@ -4931,3 +4931,35 @@ previous qualification. The guarded setup validates coded
 dimensions, pitches, and all seventeen luma and chroma
 relocation pairs. The 12-bit XV36 readback passes with no VIC
 submissions, and the kernel windows have no new media faults.
+
+### Xavier kernel retirement and sampled DMA-BUF identity
+
+`dmabuf-inode-audit-20261207/kernel-source/` identifies the
+running `7.3.1-200.xavier2.fc45` source RPM and records the
+retirement source hashes. The nine audited files match the
+bunnybox Xavier checkout. The source package patch series
+has no modifications to the audited paths.
+
+The Tegra channel-submit handler gives Host1x a job with
+references to the DRM mappings. The CDMA queue takes its own
+job reference. It unpins memory and drops the queue reference
+for completed or canceled jobs. The release callback then
+drops the Tegra mapping references. The modern submit path
+sets a 10-second watchdog and uses cancellation on timeout.
+The legacy submit path separately enables syncpoint recovery.
+The DRM ioctl layer copies results to userspace after the
+handler returns. This ordering explains why the userspace
+driver treats a submit error as potentially ambiguous and
+retains the affected buffers through teardown.
+[Linux Tegra submit](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/tegra/submit.c) · [Linux Host1x CDMA](https://github.com/torvalds/linux/blob/master/drivers/gpu/host1x/cdma.c)
+
+The inventory test saves DMA-BUF inode numbers and sizes from
+the live worker. Two normal 720p replay workers each produced
+672 matching encoded packets. The automatic and single-thread
+runs sampled 493 and 369 distinct NvMap inodes, respectively.
+Fixture checks verify that the comparison reports a retained
+zero-padded inode and rejects truncated, preexisting-object,
+and cross-boot evidence. The board's debugfs inventory requires
+privileged access and noninteractive sudo reported that a password
+is required. Live kernel retirement after unresolved work remains
+unverified.

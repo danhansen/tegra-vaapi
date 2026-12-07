@@ -1534,6 +1534,37 @@ offers CQP. Pass the 3840×2160 NV12 fixture as the final
 argument for 240 pictures at 30 fps. Test 12 Mbit/s CBR and
 6 Mbit/s VBR with a 12 Mbit/s peak.
 
+## Kernel DMA-BUF retirement accounting
+
+On one boot, record the kernel inventory before launching the
+worker, then again after it has exited. Use this snapshot format
+and store the files with the worker evidence on disk.
+
+```bash
+snapshot_dmabufs() {
+    printf 'boot_id %s\n' "$(cat /proc/sys/kernel/random/boot_id)"
+    sudo cat /sys/kernel/debug/dma_buf/bufinfo
+}
+
+snapshot_dmabufs > "$evidence/before.bufinfo"
+tools/measure-vaapi-transcode-memory "$driver" "$ffmpeg" "$clip" "$evidence/worker" \
+    --record-nvmap-objects
+snapshot_dmabufs > "$evidence/after.bufinfo"
+tools/check-vaapi-dmabuf-retirement \
+    "$evidence/worker/single/nvmap-objects.json" "$evidence/before.bufinfo" "$evidence/after.bufinfo"
+```
+
+The checker returns zero when every sampled DMA-BUF is absent
+after exit, one with the remaining inodes and file reference counts
+when it finds any, or two when it cannot validate the evidence.
+Check both recorded workers when running the two thread settings.
+If an inventory still contains worker objects, retain it and take
+a later snapshot to distinguish delayed retirement from persistence.
+Record the observed fence and kernel messages alongside those snapshots.
+The measurement samples exported NvMap descriptors at 200 ms
+intervals. The report covers those observed objects. Keep the
+mapping and handle traces for short-lived and native GEM allocations.
+
 ## Standalone fault reproducers for hardening
 
 After functional acceptance, isolate each credible mechanism from a

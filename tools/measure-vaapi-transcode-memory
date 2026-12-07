@@ -15,7 +15,7 @@ def fields(path):
             if ":" in line for name, value in [line.split(":", 1)]}
 
 
-def sample(pid, started):
+def sample(pid, started, observed_buffers):
     proc = Path("/proc") / str(pid)
     try:
         status = fields(proc / "status")
@@ -30,6 +30,8 @@ def sample(pid, started):
             continue
         if info.get("exp_name") == "nvmap_dmabuf":
             buffers[info["ino"]] = int(info["size"])
+    if observed_buffers is not None:
+        observed_buffers.update(buffers)
     return {
         "seconds": time.monotonic() - started,
         "rss_kib": {key: int(status[key].split()[0]) for key in ("RssAnon", "RssFile", "RssShmem") if key in status},
@@ -56,6 +58,7 @@ def run(args, mode, env):
     (destination / "command.json").write_text(json.dumps(command, indent=2) + "\n")
     started = time.monotonic()
     samples = []
+    observed_buffers = {} if args.record_nvmap_objects else None
     with (destination / "ffmpeg.log").open("wb") as log, subprocess.Popen(command, env=env, stderr=log) as worker:
         while worker.poll() is None:
             if time.monotonic() - started > 90:
@@ -66,11 +69,14 @@ def run(args, mode, env):
                     worker.kill()
                     worker.wait()
                 break
-            state = sample(worker.pid, started)
+            state = sample(worker.pid, started, observed_buffers)
             if state is not None:
                 samples.append(state)
             time.sleep(0.2)
     (destination / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
+    if observed_buffers is not None:
+        inventory = {"boot_id": args.boot_id, "buffers": observed_buffers}
+        (destination / "nvmap-objects.json").write_text(json.dumps(inventory, indent=2) + "\n")
     if worker.returncode != 0 or not samples:
         raise SystemExit(f"{mode}: FFmpeg exited {worker.returncode}, see {destination / 'ffmpeg.log'}")
     packets = (destination / "packets.md5").read_bytes()
@@ -91,9 +97,13 @@ def main():
     parser.add_argument("--device", default="/dev/dri/renderD128")
     parser.add_argument("--repeats", type=int, default=1, metavar="COUNT",
                         help="play the input COUNT times in the same FFmpeg worker")
+    parser.add_argument("--record-nvmap-objects", action="store_true",
+                        help="save sampled DMA-BUF inodes for a later kernel inventory comparison")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
+    if args.record_nvmap_objects:
+        args.boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     args.ffmpeg = str(args.ffmpeg.resolve(strict=True))
     args.input = str(args.input.resolve(strict=True))
     args.output = args.output.resolve()
