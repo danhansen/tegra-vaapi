@@ -7886,3 +7886,31 @@ supplied from the test evidence. Go-VOD still needs a
 reliable way to determine it before encoding, publish the
 separate media files and represent empty intervals in the
 client playlist. Its existing seek path remains open.
+
+### Automatic first video timestamp with the stock package
+
+`hls-stock-first-pts-20261208-rgNofx/` qualifies Go-VOD
+commit `9ec9599` on the local source-grid branch. The probe
+uses an accurate seek, one software decoder thread, and
+the input stream time base. It reads one pre-encoder video
+PTS from stock FFmpeg and rounds to the microsecond unit
+used by the segment muxer. The parser rejects FFmpeg's
+missing timestamp sentinel, an invalid time base and
+overflow. Go unit and race tests pass.
+
+| Source and seek | First elapsed video PTS |
+| --- | ---: |
+| Offset source from zero | 0.022000 s |
+| Offset source at six seconds | 6.255333 s |
+| Original VFR source at six seconds | 6.233333 s |
+| Video-only source, seek into the eight-second gap | 10.000000 s |
+
+The committed ARM64 test binary verifies all four cases
+with stock Jellyfin FFmpeg on Xavier, once from a local
+file and once through an authenticated loopback HTTP
+source. The paired direct probes observe matching first
+frame PTS with software decode and hardware transcoding
+on these fixtures. The Go probe is currently exercised
+by tests. Integration must pick the video reference
+stream and run the bounded timestamp probe outside the
+stream mutex. Playlist gap handling remains open.
