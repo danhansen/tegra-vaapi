@@ -563,7 +563,7 @@ the dependent surfaces.
 
 ## HEVC state required for inter pictures
 
-The first HEVC transport uses one dedicated decode context and retains a common filter object and 17 colocated-motion slots. The filter offsets refer to one address space and must be checked with their complete spans. Publish output only after the HEVC-specific counters and firmware status pass. A failed or ambiguous submission prevents this session from reusing scratch. The validated P010 NVDEC and VIC bindings distinguish the firmware stride in samples from the byte extent of the GEM planes.
+The first HEVC transport uses one dedicated decode context and retains a common filter object and 17 colocated-motion slots. The filter offsets refer to one address space and must be checked with their complete spans. Publish output only after the HEVC-specific counters and firmware status pass. A failed or ambiguous submission prevents this session from reusing scratch. A reached fence with an explicit firmware error or a full picture count allows retirement of the per-picture mappings while the decoder still requires a fresh random-access session. Keep the mappings and poison participating reference backings when submission or completion is ambiguous. The validated P010 NVDEC and VIC bindings distinguish the firmware stride in samples from the byte extent of the GEM planes.
 
 For HEVC, retain the VA slice parameters and complete NAL payloads
 until EndPicture. Check monotonic CTB start addresses, the final

@@ -24,7 +24,10 @@
 
 namespace tegra::test {
 
-enum class Outcome { success, failed_submit, timeout, no_status, macroblock_error, statistics_only, short_jpeg_scan };
+enum class Outcome {
+    success, failed_submit, timeout, no_status, macroblock_error,
+    firmware_error_only, statistics_only, short_jpeg_scan
+};
 
 class FakeDrm {
 public:
@@ -95,6 +98,12 @@ public:
     {
         std::lock_guard lock(mutex_);
         return jpeg_quantizers_;
+    }
+
+    bool binding_mapped(unsigned method) const
+    {
+        std::lock_guard lock(mutex_);
+        return mappings_.count(binding_locked(method).mapping) != 0;
     }
 
     bool last_job_mapped() const
@@ -324,9 +333,11 @@ private:
         }
         CHECK(status >= 0);
         if (mode == Outcome::success || mode == Outcome::macroblock_error ||
-            mode == Outcome::statistics_only) {
+            mode == Outcome::firmware_error_only || mode == Outcome::statistics_only) {
             std::array<unsigned char, 64> report{};
-            if (mode == Outcome::statistics_only) {
+            if (mode == Outcome::firmware_error_only) {
+                report[12] = 5;
+            } else if (mode == Outcome::statistics_only) {
                 report[24] = 1;
             } else {
                 unsigned macroblocks = 300;

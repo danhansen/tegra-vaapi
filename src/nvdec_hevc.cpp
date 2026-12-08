@@ -244,7 +244,7 @@ NvdecHevc::~NvdecHevc() = default;
 bool NvdecHevc::requires_reset() const
 {
     std::lock_guard lock(mutex_);
-    return pending_ != nullptr;
+    return needs_reset_;
 }
 
 HevcDecoded NvdecHevc::decode_idr(const HevcSequence &sequence, const std::vector<std::byte> &annex_b)
@@ -276,8 +276,8 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
         sequence.chroma_format != (layout_444_ ? 3U : 1U))
         throw std::invalid_argument("HEVC output layout changed within the session");
     std::lock_guard lock(mutex_);
-    if (pending_)
-        throw std::logic_error("NVDEC HEVC session has an unresolved submission");
+    if (needs_reset_)
+        throw std::logic_error("NVDEC HEVC session requires reset");
 
     const auto plan = slots_.plan(picture.id, picture.references, picture.idr, picture.reference);
     std::array<Reference, picture_slots> next{};
@@ -425,40 +425,51 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
     submit.syncpt.id = sync_.id();
     submit.syncpt.increments = 1;
-    // Pin writable surfaces through completion. Never reuse scratch or an
-    // output from an ambiguous or failed firmware submission in this session.
+    // An unsuccessful submission invalidates the prediction state. Keep
+    // mappings separately until the fence and firmware status confirm retirement.
     pending_ = std::move(output);
+    needs_reset_ = true;
     NvdecStatus report{};
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit NVDEC HEVC picture");
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("NVDEC HEVC picture timed out");
-        const auto status = work.status.pixels->map_cpu();
-        report = NvdecStatus::read(status.data());
-        report.require_writeback();
+        {
+            const auto status = work.status.pixels->map_cpu();
+            report = NvdecStatus::read(status.data());
+            report.require_writeback();
+        }
+        const auto intra = report.intra_blocks;
+        const auto inter = report.inter_blocks;
+        const auto expected = (sequence.width / 8) * (sequence.height / 8);
+        const bool counted_picture = std::uint64_t(intra) + inter == expected;
+        if (report.failed() || !counted_picture || (picture.idr && inter)) {
+            // An explicit firmware error or full picture count confirms
+            // writeback. Statistics alone do not establish completion.
+            if (report.failed() || counted_picture)
+                pending_.reset();
+            throw std::runtime_error("NVDEC HEVC status: intra=" + std::to_string(intra) +
+                                     " inter=" + std::to_string(inter) +
+                                     " mb_errors=" + std::to_string(report.macroblock_errors) +
+                                     " error=" + std::to_string(report.error) +
+                                     " slice_error=" + std::to_string(report.slice_error) +
+                                     " cycles=" + std::to_string(report.cycles));
+        }
     } catch (...) {
-        for (auto &reservation : reference_uses)
-            reservation.poison();
+        if (pending_)
+            for (auto &reservation : reference_uses)
+                reservation.poison();
         throw;
     }
 
-    const auto intra = report.intra_blocks;
-    const auto inter = report.inter_blocks;
-    if (report.failed() || (picture.idr && inter) ||
-        std::uint64_t(intra) + inter != (sequence.width / 8) * (sequence.height / 8))
-        throw std::runtime_error("NVDEC HEVC status: intra=" + std::to_string(intra) +
-                                 " inter=" + std::to_string(inter) +
-                                 " mb_errors=" + std::to_string(report.macroblock_errors) +
-                                 " error=" + std::to_string(report.error) +
-                                 " slice_error=" + std::to_string(report.slice_error) +
-                                 " cycles=" + std::to_string(report.cycles));
     slots_.commit(plan);
     auto completed = std::move(pending_);
     if (picture.reference)
         next[plan.destination()] = {completed->buffer.pixels, picture.poc};
     references_ = std::move(next);
-    return {completed->buffer.pixels, layout_, intra, inter, layout_444_};
+    needs_reset_ = false;
+    return {completed->buffer.pixels, layout_, report.intra_blocks, report.inter_blocks, layout_444_};
 }
 
 }  // namespace tegra

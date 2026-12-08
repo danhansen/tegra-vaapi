@@ -292,10 +292,35 @@ void check_hevc(Outcome failure)
         fake.outcome = failure;
         const tegra::HevcPicture predictive{2, 1, false, false, true, {1}};
         reject<std::runtime_error>([&] { decoder.decode(sequence, predictive, inter.bytes); });
-        CHECK(first.pixels->poisoned() == (failure == Outcome::no_status));
-        CHECK(fake.last_job_mapped() && decoder.requires_reset());
+        const bool unresolved = failure != Outcome::macroblock_error &&
+                                failure != Outcome::firmware_error_only;
+        CHECK(first.pixels->poisoned() == unresolved);
+        CHECK(decoder.requires_reset());
+        if (unresolved) {
+            CHECK(fake.last_job_mapped());
+        } else {
+            // Slot zero is the retained picture and slot one is the failed output.
+            CHECK(fake.binding(0x430).mapping != fake.binding(0x434).mapping);
+            CHECK(!fake.binding_mapped(0x430) && !fake.binding_mapped(0x434));
+            CHECK(fake.binding_mapped(0x424)); // Session-owned status workspace.
+        }
+        fake.outcome = Outcome::success;
+        reject<std::logic_error>([&] { decoder.decode(sequence, predictive, inter.bytes); });
         reject<std::logic_error>([&] { decoder.decode_idr(sequence, idr); });
-        CHECK(fake.submits == 2 && fake.waits == 2);
+        CHECK(fake.submits == 2 && fake.waits == (failure == Outcome::failed_submit ? 1 : 2));
+    }
+    CHECK(fake.empty());
+
+    {
+        tegra::HevcSequence sequence;
+        sequence.width = 320;
+        sequence.height = 240;
+        tegra::NvdecHevc decoder(fake.device(), 8, sequence.width, sequence.height);
+        const auto first = decoder.decode_idr(sequence, idr);
+        const tegra::HevcPicture predictive{2, 1, false, false, true, {1}};
+        const auto second = decoder.decode(sequence, predictive, inter.bytes);
+        CHECK(first.pixels != second.pixels && !first.pixels->poisoned() && !second.pixels->poisoned());
+        CHECK(!decoder.requires_reset() && fake.submits == 4);
     }
     CHECK(fake.empty());
 }
@@ -316,5 +341,9 @@ int main()
     check_partial_acquisition(DRM_IOCTL_TEGRA_CHANNEL_MAP, 3);
     check_h264_mvc();
     check_hevc(Outcome::macroblock_error);
+    check_hevc(Outcome::firmware_error_only);
+    check_hevc(Outcome::failed_submit);
+    check_hevc(Outcome::timeout);
     check_hevc(Outcome::no_status);
+    check_hevc(Outcome::statistics_only);
 }

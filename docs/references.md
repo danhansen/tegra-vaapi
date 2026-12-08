@@ -8387,3 +8387,32 @@ allocation interruption controls also passed with the
 updated harness. No media-engine fault or OOM appears
 in the HLS kernel window. The fault is a test observer's
 allocation refusal.
+
+### HEVC retirement after a confirmed picture error
+
+`hevc-decode-retirement-20261208-AKnzFv/` reproduces
+the retained output and per-picture reference mappings
+after a confirmed mock HEVC error in the old decoder.
+The updated decoder releases those mappings after a
+reached fence and an explicit picture error, including
+an error with no block counters. The status workspace
+remains session-owned. The prior decoded reference
+stays usable, and both inter and IDR submissions require
+a new session.
+
+The same regression retains the job mappings and
+poisons participating reference backings when submit
+is ambiguous, the wait expires, or status is absent
+or contains only statistics. A fresh decoder accepts
+an IDR and its next predictive picture in all six cases.
+All 28 host tests pass under ASan/UBSan, including
+30 repeated runs of the NVDEC fault test.
+
+The cross-built ARM64 module runs with stock Jellyfin
+FFmpeg in the isolated package. Each of the Main,
+Main10 and Main12 weighted-B fixtures records 24
+NVDEC submissions and 24 VIC submissions. All 72
+decoded frame hashes and timestamps match software.
+The board replay uses valid inputs and establishes
+ordinary decode behavior. The error cases run on the
+fake transport.

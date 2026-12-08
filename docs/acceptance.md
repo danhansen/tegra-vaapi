@@ -2506,6 +2506,16 @@ no downstream VIC submission, and unchanged cached
 JPEG tables. An abbreviated JPEG on the same surface
 must then succeed and program both last-good quantizers.
 
+For HEVC, inject an explicit firmware picture error with
+and without complete block counters in the host NVDEC
+test. Require the failed output and per-picture reference
+mappings to retire immediately while the prior picture
+remains usable. When submit is ambiguous, wait times out,
+or status contains only statistics or no writeback, require
+mapping retention and reference poisoning. The old session
+must reject both inter and IDR pictures. A fresh session
+must decode an IDR and a dependent picture.
+
 For VP9 segmentation, exercise map creation, reuse and
 a temporal update in the host NVDEC test. Check the
 submitted temporal control, the previously committed

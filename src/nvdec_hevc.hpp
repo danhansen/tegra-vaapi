@@ -105,6 +105,7 @@ private:
     const std::optional<BlockLinear444> layout_444_;
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<Output> pending_;
+    bool needs_reset_ = false;
     mutable std::mutex mutex_;
 };
 
