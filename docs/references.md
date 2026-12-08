@@ -7419,3 +7419,36 @@ counters and cgroup snapshots alongside the bounded
 workload command. Use one hierarchy level or disjoint
 cgroups when comparing charges. The final full-ID lookup
 was also smoke-tested with a short-lived Podman container.
+
+### Working set of a paused 8K HLS worker
+
+`8k-hls-idle-20261208-UtVcvm/` and
+`8k-hls-idle-final-20261208-6VdoMu/` use the packaged
+426a321 driver and the qualified Go-VOD daemon. The client
+requests segment zero, waits for the normal HLS buffering
+goal to stop the worker and then waits eight seconds without
+requesting more media. The final test checks the stopped
+process against its start time throughout the interval and
+requires new NVENC submissions from the same worker after
+requesting segment five.
+
+There are zero successful NVDEC, VIC and NVENC submissions
+during either idle window. The cgroup sampler sees a constant
+755.5 MiB of visible NvMap DMA-BUFs in the first idle window
+and 850.3 MiB across 41 live buffers in the second. Final-run
+resident cgroup charges range from 1,080 to 1,081 MiB, and
+sampled swap charge stays zero. The first run has lower
+charged resident memory, 428–430 MiB. Visible DMA-BUF sizes
+and resident charges remain separate measurements.
+
+The follow-on requests return decodable 48-picture segments
+with stereo AAC in 2.460 and 2.588 seconds. The early and
+follow-on MP4s match between runs. In the final run the same
+worker submits 69 NVDEC, 138 VIC and 69 NVENC jobs after the
+request. The test kernel window shows no matching media
+fault or OOM signature.
+
+Go-VOD's HLS pause retains the FFmpeg process and its decoder
+pool. Any admission policy that budgets memory across HLS
+and progressive workers has to count a paused HLS worker
+until its resources are released.

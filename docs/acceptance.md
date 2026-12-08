@@ -1939,6 +1939,14 @@ For each encode test use a software decoder to confirm independent playback, fra
   visible NvMap sizes separately from resident charges. The
   descriptor scan covers buffers in readable test process tables
   and deduplicates them by inode.
+  For idle HLS retention, run the stock-entrypoint 8K fixture
+  with `--kind hls --hls-idle-seconds 8` under the same sampler.
+  Require a stopped rendition process after segment buffering,
+  zero hardware submits during the observed idle interval, and
+  continued progress from that process after requesting the next
+  segment. Compare the timestamped NvMap and cgroup samples
+  within the idle interval. A stopped process can keep its
+  decode pool and encoder allocations through the pause.
 - Run `tools/check-vaapi-mixed-transcode FFMPEG DRM_OBSERVER AVC_INPUT HEVC_44412_INPUT NEW_OUTPUT`
   inside the published Go-VOD image with its stock Jellyfin FFmpeg
   and the installed default driver. Replay three pipelines serially

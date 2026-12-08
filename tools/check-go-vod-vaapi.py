@@ -726,6 +726,67 @@ def save_hls_segment(args, base, output, client, leaf, media):
     return path
 
 
+def hls_workers(output):
+    for invocation in output.glob("ffmpeg-*.args.json"):
+        argv = effective_worker_args(invocation)
+        if "-f" in argv and argv[argv.index("-f") + 1] == "hls":
+            pid = invocation.name.split("-", 1)[1].split(".", 1)[0]
+            yield Path("/proc", pid)
+
+
+def stopped_hls_worker_start(process):
+    try:
+        # The name in parentheses can contain spaces, unlike the trailing fields.
+        fields = (process / "stat").read_text().rsplit(")", 1)[1].split()
+        return fields[19] if fields[0] == "T" else None
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+def check_hls_idle(args, base, output):
+    client = "0123456789abcdef"
+    first = "480p-000000.m4s"
+    save_hls_segment(args, base, output, client, first, fetch(base, first, client, "480p", True, output))
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        stopped = [(process, start) for process in hls_workers(output)
+                   if (start := stopped_hls_worker_start(process)) is not None]
+        if len(stopped) == 1:
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("HLS worker did not pause after filling the segment buffer")
+
+    worker, start = stopped[0]
+    paused = time.monotonic()
+    end = paused + args.hls_idle_seconds
+    while True:
+        if stopped_hls_worker_start(worker) != start:
+            raise RuntimeError("the HLS worker did not stay paused during the idle interval")
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(remaining, 0.1))
+    resumed = time.monotonic()
+    later = "480p-000005.m4s"
+    save_hls_segment(args, base, output, client, later, fetch(base, later, client, "480p", True, output))
+    if list(hls_workers(output)) != [worker]:
+        raise RuntimeError("the follow-on segment used a replacement HLS worker")
+    trace = output / f"ffmpeg-{worker.name}.drm.log"
+    with trace.open() as records:
+        if any(paused <= float(line.split()[0]) < resumed for line in records if "submit.return rc=0" in line):
+            raise RuntimeError("the paused HLS worker submitted hardware jobs during the idle interval")
+    counter = Path(__file__).with_name("count-engine-submits")
+    encodes = subprocess.check_output([counter, "0x21", trace, "--exclude-fence-only", "--timestamps"])
+    resumed_jobs = sum(float(stamp) >= resumed for stamp in encodes.split())
+    if not resumed_jobs:
+        raise RuntimeError("the HLS worker did not submit more NVENC jobs after the follow-on request")
+    (output / "hls-idle.json").write_text(json.dumps({
+        "pid": int(worker.name), "paused": paused, "resume_request": resumed, "resumed_nvenc_jobs": resumed_jobs,
+    }, indent=2))
+    print("HLS: same worker stayed paused, resumed and produced the next requested segment")
+
+
 def check_hls_origin_abort(args, base, output, interrupt):
     _, _, client, _ = ORIGIN_REQUESTS[0]
     first = "480p-000000.m4s"
@@ -743,12 +804,7 @@ def check_hls_origin_abort(args, base, output, interrupt):
     except HTTPError as error:
         if error.code != 408 or error.read():
             raise RuntimeError(f"expected an empty HTTP 408 for {tail}, got {error.code}") from error
-        workers = []
-        for invocation in output.glob("ffmpeg-*.args.json"):
-            argv = effective_worker_args(invocation)
-            if "-f" in argv and argv[argv.index("-f") + 1] == "hls":
-                pid = invocation.name.split("-", 1)[1].split(".", 1)[0]
-                workers.append(Path("/proc", pid))
+        workers = list(hls_workers(output))
         deadline = time.monotonic() + 5
         while any(process.exists() for process in workers):
             if time.monotonic() >= deadline:
@@ -793,6 +849,8 @@ def main():
         parser.add_argument(name, type=lambda x: Path(x).resolve())
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--software", action="store_true")
+    mode.add_argument("--hls-idle-seconds", type=int, metavar="SECONDS",
+                      help="hold a paused HLS worker before requesting its next segment")
     mode.add_argument("--concurrent-progressive", action="store_true",
                       help="open two simultaneous hardware MP4 renditions in one daemon")
     mode.add_argument("--cancel-progressive", nargs="?", const=1, default=0, type=int, metavar="COUNT",
@@ -848,6 +906,9 @@ def main():
     recover_origin = args.recover_origin or interrupt_origin
     if args.interrupt_progressive_origin and args.kind != "mp4":
         parser.error("--interrupt-progressive-origin requires --kind mp4")
+    if args.hls_idle_seconds is not None and (args.kind != "hls" or args.hls_idle_seconds < 1 or
+                                               args.transpose or args.expect_software_decode):
+        parser.error("--hls-idle-seconds requires a positive interval and ordinary hardware HLS")
     if args.interrupt_hls_origin and args.kind != "hls":
         parser.error("--interrupt-hls-origin requires --kind hls")
     if args.recover_origin and not args.origin_fault:
@@ -1032,7 +1093,13 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                             verify_interrupted_prefix(out, recovered, args.ffmpeg)
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"Origin recovery: {error}")
-                if args.kind != "mp4" and not (args.blocked_va or origin_test):
+                if args.hls_idle_seconds:
+                    try:
+                        check_hls_idle(args, base, out)
+                        completed.append("hls")
+                    except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
+                        errors.append(f"HLS idle: {error}")
+                elif args.kind != "mp4" and not (args.blocked_va or origin_test):
                     try:
                         request = lambda leaf: fetch(base, leaf, "0123456789abcdef", quality, vaapi, out,
                                                      transpose=args.transpose)

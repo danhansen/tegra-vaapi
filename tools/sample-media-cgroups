@@ -80,8 +80,10 @@ def sample(started, container_id):
             target = relative
         groups[relative] = entry
 
+    timestamp = time.monotonic()
     return {
-        "seconds": time.monotonic() - started,
+        "seconds": timestamp - started,
+        "monotonic_time": timestamp,
         "memory_kib": counters(PROC / "meminfo", {"MemAvailable", "CmaFree", "SwapFree"}),
         "swap_pages": counters(PROC / "vmstat", {"pswpin", "pswpout"}),
         "groups": groups,
