@@ -446,13 +446,13 @@ static int wait_for_submit_poll(int (*poll_submit)(void))
     return result;
 }
 
-static void test_cancel_copy(const char *node)
+static void test_queued_copy(const char *node, int poll_then_wait)
 {
     void (*arm)(void) = dlsym(RTLD_DEFAULT, "tegra_observe_arm_submit_poll");
     int (*poll_submit)(void) = dlsym(RTLD_DEFAULT, "tegra_observe_poll_submit");
-    CHECK(arm && poll_submit);
+    CHECK(poll_then_wait || (arm && poll_submit));
     enum { w = 1920, h = 1080 };
-    unsigned pending_after_destroy = 0;
+    unsigned pending_after_destroy = 0, timed_out_polls = 0;
     for (unsigned round = 0; round < 8; ++round) {
         const int render = open(node, O_RDWR | O_CLOEXEC);
         CHECK(render >= 0);
@@ -491,16 +491,28 @@ static void test_cancel_copy(const char *node)
         VA(vaCreateBuffer(va, context, VAProcPipelineParameterBufferType, sizeof(params), 1, &params, &job));
         VA(vaBeginPicture(va, context, surfaces[1]));
         VA(vaRenderPicture(va, context, &job, 1));
-        arm();
+        if (!poll_then_wait)
+            arm();
         VA(vaEndPicture(va, context));
-        const int before = wait_for_submit_poll(poll_submit);
-        CHECK(before >= 0);
+        int before = 0, after = 0;
+        if (poll_then_wait) {
+            const VAStatus status = vaSyncSurface2(va, surfaces[1], 0);
+            CHECK(status == VA_STATUS_SUCCESS || status == VA_STATUS_ERROR_TIMEDOUT);
+            timed_out_polls += status == VA_STATUS_ERROR_TIMEDOUT;
+            VA(vaSyncSurface2(va, surfaces[1], VA_TIMEOUT_INFINITE));
+            VA(vaSyncSurface2(va, surfaces[1], 0));
+        } else {
+            before = wait_for_submit_poll(poll_submit);
+            CHECK(before >= 0);
+        }
         VA(vaDestroyBuffer(va, job));
         VA(vaDestroyContext(va, context));
         VA(vaDestroySurfaces(va, surfaces, 2));
-        const int after = poll_submit();
-        CHECK(after >= 0 && (!after || before));
-        pending_after_destroy += after == 1;
+        if (!poll_then_wait) {
+            after = poll_submit();
+            CHECK(after >= 0 && (!after || before));
+            pending_after_destroy += after == 1;
+        }
         VA(vaDestroyConfig(va, config));
         VA(vaTerminate(va));
         CHECK(close(render) == 0);
@@ -514,19 +526,26 @@ static void test_cancel_copy(const char *node)
         cpu_sync(dma_buf, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
         CHECK(munmap(map, size) == 0);
         CHECK(close(dma_buf) == 0);
-        printf("round %u: pending before teardown %d, after removing VA IDs %d, "
-               "destination inode=%ju bytes=%ju\n", round + 1, before, after,
-               (uintmax_t)target_stat.st_ino, (uintmax_t)target_stat.st_size);
+        if (!poll_then_wait)
+            printf("round %u: pending before teardown %d, after removing VA IDs %d, "
+                   "destination inode=%ju bytes=%ju\n", round + 1, before, after,
+                   (uintmax_t)target_stat.st_ino, (uintmax_t)target_stat.st_size);
     }
-    printf("%u/8 submissions remained pending after VA IDs were removed. All exports matched.\n",
-           pending_after_destroy);
-    CHECK(pending_after_destroy != 0);
+    if (poll_then_wait) {
+        printf("%u/8 nonblocking polls timed out. All eight waits, repeat polls and exports matched.\n",
+               timed_out_polls);
+        CHECK(timed_out_polls != 0);
+    } else {
+        printf("%u/8 submissions remained pending after VA IDs were removed. All exports matched.\n",
+               pending_after_destroy);
+        CHECK(pending_after_destroy != 0);
+    }
 }
 
 int main(int argc, char **argv)
 {
-    if (argc == 3 && !strcmp(argv[2], "--cancel-copy")) {
-        test_cancel_copy(argv[1]);
+    if (argc == 3 && (!strcmp(argv[2], "--cancel-copy") || !strcmp(argv[2], "--poll-copy"))) {
+        test_queued_copy(argv[1], !strcmp(argv[2], "--poll-copy"));
         return 0;
     }
     const int allocated = argc == 4 && !strcmp(argv[3], "--allocated");

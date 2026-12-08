@@ -5,16 +5,22 @@ usage() {
     printf 'Usage: %s DRIVER_DIR FFMPEG OBSERVER AVC_FIXTURE NEW_OUTPUT_DIR EXPECTED_PACKETS_PER_WORKER\n' "$0"
     printf '       %s --pending-copy DRIVER_DIR PRIME_PROBE OBSERVER NEW_OUTPUT_DIR\n' "$0"
     printf 'With no arguments, use the staged raptorbox driver and AVC fixture.\n'
+    printf 'With only --pending-copy, use the staged raptorbox release and VIC probe.\n'
     printf 'Run as the regular user. sudo is used only to read the kernel DMA-BUF inventory.\n'
 }
 if [[ ${1-} == --help ]]; then usage; exit 0; fi
+review_root="$HOME/Containers/recognize-backend/state/vaapi-tegra-review"
 if (( $# == 0 )); then
-    review_root="$HOME/Containers/recognize-backend/state/vaapi-tegra-review"
     set -- "$review_root/hevc-cqp-packed-live-20261207/cached-padded-live-20261207/normal" \
            "$review_root/vic-rotation-20261206/ffmpeg/ffmpeg" \
            "$review_root/dmabuf-export-audit-20261207/arm-gcc13/libtegra-drm-observe.so" \
            "$review_root/go-vod-vaapi-20261205T224111Z/fixture-720.mp4" \
            "$review_root/dmabuf-retirement-live-$(date -u +%Y%m%dT%H%M%SZ)" 672
+elif [[ $# == 1 && $1 == --pending-copy ]]; then
+    set -- --pending-copy "$review_root/runtime-release-426a321/stage-default/usr/lib/dri" \
+           "$review_root/pending-copy-destination-20261208-u7joWy/va-prime-xavier" \
+           "$review_root/pending-copy-retirement-20261208-aG2kaL/libtegra-drm-observe.so" \
+           "$review_root/pending-copy-retirement-live-$(date -u +%Y%m%dT%H%M%SZ)"
 fi
 if (( EUID == 0 )); then usage >&2; exit 2; fi
 pending_copy=false

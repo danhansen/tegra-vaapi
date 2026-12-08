@@ -2326,7 +2326,9 @@ cannot establish that a truncated workload finished.
 For teardown while a VIC copy is active, build the current
 `tegra-drm-observe` target and the `tests/va_prime_xavier.c`
 probe against the installed libva headers. Run as the
-regular user:
+regular user. On raptorbox, the staged release and probe
+can be reused with `tools/check-live-vaapi-dmabuf-retirement --pending-copy`.
+To choose the artifacts explicitly:
 
 ```bash
 tools/check-live-vaapi-dmabuf-retirement --pending-copy \
@@ -2410,6 +2412,16 @@ probe, zero hardware submissions, independently decodable HLS
 seek segments and all 336 progressive frames with stereo AAC.
 
 ## Userspace completion-error recovery
+
+Run `va-prime-xavier DRM_RENDER_NODE --poll-copy` against
+the installed release. For eight ordinary VIC jobs, make
+a zero-timeout `vaSyncSurface2` call, then wait on the
+same surface and poll it again. Require at least one
+`VA_STATUS_ERROR_TIMEDOUT`, successful completion of
+all eight waits, and exact exported pixels. In a traced
+replay require exactly one successful VIC copy per
+round. This checks the public client timeout boundary
+during normal asynchronous work.
 
 Run `tools/check-vaapi-completion-error` with the test observer
 and a normal driver build. Exercise a four-picture AVC control,

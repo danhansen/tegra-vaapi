@@ -7980,3 +7980,23 @@ The opt-in timeline scan is limited to five seconds and
 one active scan. Video with an interior gap and an audio
 track uses the existing HLS path. These checks exercise
 the playlist and media HTTP responses on Xavier.
+
+### Public VA surface polling during ordinary VIC copies
+
+`va-surface-poll-20261208-dtvpqh/` runs the new
+`--poll-copy` mode in the existing PRIME client on the
+installed 426a321 release. All eight zero-timeout
+polls return `VA_STATUS_ERROR_TIMEDOUT`, both with and
+without the observer. Every blocking wait and subsequent
+zero-timeout poll succeeds for the same destination.
+Each exported 1920×1080 NV12 image matches all visible
+pixels. The traced run has eight successful VIC jobs
+and the recorded kernel window is empty.
+
+The unchanged `--cancel-copy` behavior also passes with
+the rebuilt client. All eight destination identities
+match the export observer and all eight copies are
+pending after VA ID removal. The physical retirement
+inventory still needs local sudo authentication. The
+`--pending-copy` shorthand selects the previously
+qualified release, probe and observer on raptorbox.
