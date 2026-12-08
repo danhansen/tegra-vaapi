@@ -2779,3 +2779,12 @@ CANDIDATE_DRIVER_DIR NEW_OUTPUT_DIR` for the two-stream A/B. Supply
 traced control. First-output timing, the stream sweep, and the exact
 scope of the production fast path are recorded in the
 [lookahead results](references.md#one-picture-hevc-main-input-lookahead-on-xavier).
+
+For the shared NVENC input slots, run
+`tools/benchmark-nvenc-staging.py CONTROL_DRIVER_DIR CANDIDATE_DRIVER_DIR`
+on Xavier. Repeat with `--streams 2` for independent sessions. The harness
+compares encoded bytes after each pair and writes individual timings as JSON
+lines. In a separate trace, count VIC submissions between NVENC submit return
+and the worker observing the current encode fence. Run the NVENC fault tests
+for stale source identity, slot reuse, allocation refusal and producer errors.
+See the [cross-codec results](references.md#shared-nvenc-input-staging-on-xavier-nx).

@@ -9506,3 +9506,55 @@ same source and rate target. Output quality equivalence was not measured.
 The on-board evidence directory
 `~/Containers/recognize-backend/state/vaapi-tegra-review/nvmpi-witness-QdJ6rg/`
 contains the harness, module checksum, per-trial commands and results.
+
+### Shared NVENC input staging on Xavier NX
+
+Commit `f90e9e8` generalizes one-picture lookahead to disposable input
+preparation for AVC, HEVC Main/Main10 and VP9. The worker can fill one spare
+tiled slot while the encoder owns the other. Only the immediately following
+job on the same session is eligible. It must have a ready private linear
+source in a compatible layout. The codec validates its references, rate
+control and reconstruction when it consumes the job. Already prepared AVC
+surfaces use their existing handoff. Shared, reordered and special padding
+paths retain their established ordering. No configuration switch is needed.
+
+The on-board evidence is in
+`~/Containers/recognize-backend/state/vaapi-tegra-review/main10-readback-isolation/`.
+The earlier control is `e4c800c`. Both modules used the same ARM64 toolchain
+and compiler flags. The untraced runs used ordinary FFmpeg hardware uploads.
+Separate 48-frame runs compared bitstreams and counted encodes whose
+submission-to-observed-completion window included a VIC submission return.
+Control and candidate counts were 0 and 46 for 480p AVC, 0 and 45 for 1080p
+AVC, 0 and 46 for 720p VP9, 24 and 23 for 1080p HEVC Main, and 0 and 23 for
+1080p Main10. Host timestamps measure submission overlap. They include
+worker wakeup time.
+
+The independent decode control kept the same 48-frame 4K Main10 input and
+varied only FFmpeg's output path. Two runs per variant gave 1.24–1.32 s for
+device-resident wrapped frames, 5.44–5.53 s for downloaded P010 wrapped
+frames and 8.62–8.73 s for downloaded P010 rawvideo. These are process
+elapsed times including startup, teardown and the null muxer. The experiment
+isolates the cost of requesting CPU-visible output and packaging it. It
+does not time NVDEC alone or isolate the cause of the nvmpi readback lead.
+
+Median process throughput from three paired trials per cell, in fps.
+One worker encoded 240 frames. Two concurrent workers each encoded 120
+frames, timed from launch to both exits. Every candidate bitstream matched
+the corresponding control byte for byte.
+
+| Workload | 1 stream control | 1 stream shared | 2 streams control | 2 streams shared |
+|---|---:|---:|---:|---:|
+| AVC 854x480 | 65.93 | 111.74 | 104.67 | 109.79 |
+| AVC 1920x1080 | 50.54 | 59.71 | 65.65 | 65.21 |
+| VP9 1280x720 | 80.86 | 88.39 | 66.44 | 69.32 |
+| HEVC Main 1920x1080 | 48.00 | 49.22 | 69.46 | 70.22 |
+| HEVC Main10 1920x1080 | 43.07 | 44.01 | 57.20 | 57.37 |
+
+The shared host showed substantial run-to-run variation. In particular,
+an earlier 480p AVC comparison measured 123.71 to 137.30 fps. Treat the
+direction across repetitions and the hardware trace as stronger evidence
+than any one percentage gain. In a separate repeat of the original
+120-frame container test, the final VA driver reached 106.24 fps versus
+113.32 fps for nvmpi. First nonzero progress reports arrived at medians
+of 686 and 648 ms respectively. This test used different FFmpeg clients
+from the native control/candidate comparison.

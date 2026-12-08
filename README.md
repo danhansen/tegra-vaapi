@@ -77,6 +77,12 @@ both rounds. Each decoder stayed on its assigned engine. AVC, HEVC Main12,
 VP8, VP9, MPEG-2, MPEG-4 Part 2 and VC-1 fixtures decoded on NVDEC1 produced
 byte-identical output to their archived NVDEC0 controls. JPEG uses NVJPG.
 
+Within a session, VIC can tile the next private input while NVENC encodes
+the current frame. AVC, HEVC Main/Main10 and VP9 share this staging logic.
+The driver allocates a second input buffer on demand. Applications that
+already supply a usable tiled AVC surface keep their direct handoff.
+See the [cross-codec qualification](docs/references.md#shared-nvenc-input-staging-on-xavier-nx).
+
 ### Query processing capacity
 
 The [Jetson capacity catalog](docs/benchmarks/jetson-media-capacity.md) provides JSON and CSV ratings by module, codec, direction and operating point.
