@@ -1642,6 +1642,15 @@ For each encode test use a software decoder to confirm independent playback, fra
   that agrees with the landscape or portrait output.
 - Run stock FFmpeg through software decode and hardware encode, hardware decode and software encode, hardware decode/scale/encode, and all-software fallback. Use SDR and HDR. Probe real instances of the negotiated format and preserve color and rotation semantics.
 - For HDR10, generate the Main10 fixtures with `tools/generate-hevc-hdr-fixtures` and build the unmodified FFmpeg sources with `tools/build-go-vod-test-ffmpeg CROSS_WORKSPACE ZIMG_SOURCE`. Run `tools/check-vaapi-hdr-transcode` for all four decode/encode combinations. Require NVDEC and NVENC submissions on their selected axes, CPU tone mapping with P010 readback, independent BT.709 playback, and matching decoded sample digests between the VA and software input decoders for each output encoder.
+- Repeat the four HDR10 combinations with the published Go-VOD image
+  and its stock FFmpeg. With the stock entrypoint, compare the default
+  CPU filter thread policy with `GO_VOD_CPU_TONEMAP_THREADS=4` on
+  landscape and portrait fixtures and two simultaneous progressive
+  requests. Confirm actual CPU tone mapping after an unavailable
+  OpenCL path, the selected FFmpeg worker arguments, the HLS retry
+  counts, and matching decoded pictures and timestamps. Record first
+  media and EOF latency, hardware overlap, host available memory, and
+  swap activity. Treat the thread cap as a per-worker setting.
 - Run `tools/check-vaapi-color` on NV12. Exercise both range directions,
   both BT.601/BT.709 matrix directions, combined changes and a tiled
   AVC decode surface. Compare full samples for range-only operations

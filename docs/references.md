@@ -7099,3 +7099,56 @@ byte-identical. Each progressive worker uses 336
 NVDEC, 672 VIC and 336 NVENC submissions, and the
 simultaneous workers overlap for 5.26 s. The kernel
 journals contain no media-engine faults.
+
+### Stock Jellyfin HDR10 fallback and CPU filter threading
+
+`hdr10-stock-tuning-20261207/four-axes/` repeats the HDR10
+decode and encode matrix in the published Go-VOD ARM64 image
+using its unmodified Jellyfin FFmpeg 8.1.3-1-trixie and the
+default driver from the 3a2b0e4 Runtime archive. All four
+outputs independently decode 12 limited-range BT.709
+pictures. The software/software, software/VA, VA/software
+and VA/VA engine counts (NVDEC/VIC/NVENC) are 0/0/0,
+0/12/12, 12/12/0 and 12/24/12. For each encoder, the two
+input decoders produce matching visible-frame digests.
+
+`go-vod-upstream-package-20261207/container-hdr10*` uses
+the stock entrypoint to exercise HDR10 HLS seeks and
+progressive AVC/AAC playback with the Go-VOD CPU tone map.
+Go-VOD falls back after the VA/OpenCL probe process exits
+with SIGSEGV. NVDEC and NVENC still process every
+progressive picture. The portrait run uses VIC transpose
+and verifies that the output carries no rotation metadata.
+Both orientations decode 336 pictures in the progressive
+file and 48 in each of the five independently playable HLS
+segments. The visual and audio output files are byte-identical
+with the default filter thread policy and with
+`GO_VOD_CPU_TONEMAP_THREADS=4`. The cap is an opt-in Go-VOD
+setting from 7fd6235 applied to each CPU tone map worker.
+
+| Progressive case | Default first media (s) | Four threads first media (s) | Default EOF (s) | Four threads EOF (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Landscape | 4.935 | 5.046 | 29.118 | 26.616 |
+| Portrait | 6.096 | 4.950 | 34.523 | 26.415 |
+| Two landscape streams | 5.630–5.674 | 5.334–5.380 | 29.871–29.963 | 29.001–29.171 |
+
+The portrait default run retries three first-attempt 408
+responses. With four threads all five return on the first
+attempt. The simultaneous runs share the same Go-VOD
+binary and overlap in hardware for 26.90 s with the
+default and 26.10 s with the cap. Each worker submits
+336 NVDEC, 672 VIC and 336 NVENC jobs. Host minimum
+available memory was 3,443 MiB versus 3,692 MiB, with
+40 versus zero pages swapped out across the two sampled
+windows. This is one sequential pair and measures the
+whole host. It establishes no isolated worker memory
+savings. The captured kernel window has no media-engine
+fault or OOM kill matching the acceptance diagnostics.
+
+`hdr10-stock-tuning-20261207/` also records a direct
+96-frame benchmark with the same CPU filter graph. The
+default runs take 8.968 and 7.158 seconds. Four threads
+take 5.421 seconds and produce an identical bitstream.
+Fusing the two zscale operations without setting the cap
+takes 7.259 seconds and also produces an identical
+bitstream. The application keeps the existing filter graph.
