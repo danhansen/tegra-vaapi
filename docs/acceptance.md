@@ -2343,6 +2343,24 @@ observer build that records GEM creation and PRIME import
 ioctls. These cases qualify availability of the alternate
 allocation path at the tested size.
 
+Repeat with a short valid 8K HEVC Main 10 stream and serialize
+the runs with NvMap available, unavailable, and restored.
+If native GEM returns ENOMEM, check that FFmpeg exits
+without publishing output, the acquired resources are
+released, and the final control matches the first. Record
+any successful hardware submissions and the allocation
+size that failed. Treat the outcome as specific to the
+allocation conditions of the run.
+
+For the same short clip with stereo AAC, request a VA-API
+progressive rendition from Go-VOD with NvMap unavailable.
+If the accelerated probes fail, verify the selected mode
+and decode the complete returned MP4 with both streams.
+The hardware-worker gate requires in-band AVC parameter
+sets. For a software avc1 rendition, verify that the
+initialization record provides the parameter sets and that
+the first video sample is independently decodable.
+
 Run `tests/va_vpp_xavier.c` as `va-vpp DRM_NODE --allocation-retry`
 with the test DRM observer preloaded. The fixture uploads an NV12
 source, denies both the NvMap allocation and native GEM creation

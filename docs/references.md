@@ -7729,3 +7729,37 @@ media and was repeated with the compatible observer for
 the backing check. The recorded kernel windows show no
 matching media fault or OOM signature. This is a 720p
 fallback qualification. NvMap remains the preferred path.
+
+### 8K allocation refusal and retry with NvMap restored
+
+`8k-native-gem-20261208-PHWyRJ/` uses stock Jellyfin FFmpeg
+and driver 426a321 on Xavier. The six-picture 7680×4320
+HEVC Main 10 fixture is scaled to 854×480 and encoded
+as AVC. With only the render node exposed, native
+`DRM_IOCTL_TEGRA_GEM_CREATE` returns ENOMEM on a
+141,529,088-byte NVDEC workspace. FFmpeg exits with no
+output and no hardware submissions. The observer records
+matching create and close counts for five GEM handles,
+five channels, five mappings and two syncpoints. The
+before and after NvMap controls each submit six NVDEC,
+twelve VIC and six NVENC jobs and produce byte-identical
+transport streams. The captured kernel window records the
+allocation refusal and no matching media fault or OOM kill.
+This establishes clean refusal and recovery under the
+observed conditions. It does not establish a size ceiling
+for native GEM.
+
+The isolated Go-VOD entrypoint also received a VA-API
+progressive MP4 request for the six-picture fixture with
+stereo AAC and NvMap unavailable. After attempting the
+accelerated modes it selected software decode and encode.
+The response completed in 22.42 seconds with all six
+854×480 AVC pictures and stereo AAC. The rendition
+submitted no hardware jobs. The hardware-mode checker
+reported failure because the first avc1 video sample
+did not repeat the SPS and PPS from the initialization
+record. The first sample contains SEI and IDR NAL units,
+and a separate strict FFmpeg decode of both streams
+succeeded. The MP4, worker traces and decoded frame
+hashes are preserved in the evidence directory. This
+case qualifies software playback for the tested clip.
