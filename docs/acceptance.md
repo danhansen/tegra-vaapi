@@ -2454,6 +2454,16 @@ and firmware identity, device maps and permissions, submitted geometry,
 last successful fence, kernel timestamp and cleanup outcome. A
 failure to reproduce under matched conditions leaves the cause open.
 
+For application-side triage, run
+`tools/report-tegra-completions WORKER_DRM_TRACE` on a
+single worker's observer log. Compare accepted engine
+submissions with exact syncpoint thresholds observed
+by the waits. Keep kernel messages alongside the report.
+A successful threshold observation does not prove that
+the engine produced valid pixels. An unobserved exact
+threshold can also mean a poll was omitted or a later
+threshold covered multiple jobs.
+
 - For the VP9 segmentation fault, reduce to the shortest input/map
   sequence that exercises the suspect mapping. Vary permissions,
   initialization and reuse after the fence independently. Compare

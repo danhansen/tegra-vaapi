@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Summarize submission and completion observations in one DRM observer trace."""
+
+import argparse
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+import errno
+import json
+from pathlib import Path
+import struct
+
+
+ENGINES = {0x5D: "VIC", 0xF0: "NVDEC", 0x21: "NVENC", 0xC0: "NVJPG"}
+SUBMIT = {0xC0406454, 0xC0486454}
+
+
+@dataclass
+class Job:
+    engine: str
+    observations: Counter = field(default_factory=Counter)
+
+
+def completions(path):
+    channels, calls = {}, {}
+    pending = defaultdict(dict)
+    wait_candidates, wait_jobs, diagnostics = {}, {}, {}
+    jobs = []
+
+    with path.open() as trace:
+        for line in trace:
+            prefix = line.split(maxsplit=5)
+            if len(prefix) < 5 or not prefix[2].startswith("id=") or not prefix[3].startswith("fd="):
+                continue
+            call = tuple(int(item.split("=", 1)[1]) for item in prefix[2:4])
+            fd = call[1]
+            event = prefix[4]
+            tail = prefix[5] if len(prefix) > 5 else ""
+            if event == "ioctl.input":
+                # The observer only identifies WAIT by request on exit.
+                # Save any matching job at entry to detect syncpoint reuse.
+                raw = tail.split(maxsplit=24)
+                if len(raw) == 24:
+                    try:
+                        _, sync, threshold = struct.unpack_from("<qII", bytes.fromhex(tail))
+                    except (ValueError, struct.error):
+                        continue
+                    job = pending.get((fd, sync), {}).get(threshold)
+                    if job is not None:
+                        wait_candidates[call] = (sync, threshold, job)
+                continue
+            values = dict(part.split("=", 1) for part in tail.split() if "=" in part)
+            if event == "diagnostic_wait.end":
+                diagnostics[call] = int(values["completed"])
+                continue
+            if event == "wait.inject":
+                if call in wait_jobs and values.get("kernel_rc") == "0":
+                    wait_jobs[call].observations["injected_wait_failure"] += 1
+                continue
+            if event != "ioctl.end":
+                continue
+            candidate = wait_candidates.pop(call, None)
+            request, result = int(values["request"], 16), int(values["rc"])
+
+            if request == 0xC0186450 and result == 0:
+                engine = int(values["class"], 16)
+                channels[fd, int(values["ctx"])] = ENGINES.get(engine, hex(engine))
+            elif request == 0xC0086451 and result == 0:
+                channels.pop((fd, int(values["ctx"])), None)
+            elif request in (0xC0086460, 0xC0086461) and result == 0:
+                pending.pop((fd, int(values["sync"])), None)
+            elif request in SUBMIT and result == 0:
+                if call in calls:
+                    raise ValueError(f"duplicate submission record {call}; supply one process trace")
+                engine = channels.get((fd, int(values["ctx"])), "unknown")
+                job = Job(engine)
+                calls[call] = job
+                jobs.append(job)
+                pending[fd, int(values["sync"])][int(values["value"])] = job
+            elif request == 0xC0186462 and candidate is not None:
+                sync, threshold, job = candidate
+                if (int(values.get("sync", sync)) != sync or int(values.get("threshold", threshold)) != threshold or
+                        pending.get((fd, sync), {}).get(threshold) is not job):
+                    job.observations["ambiguous_wait_observation"] += 1
+                    continue
+                wait_jobs[call] = job
+                wait_errno = int(values.get("errno", "0"))
+                if result == 0:
+                    job.observations["wait_reached"] += 1
+                elif wait_errno in (errno.EAGAIN, errno.ETIMEDOUT):
+                    job.observations["wait_not_reached"] += 1
+                elif wait_errno != errno.EINTR:
+                    job.observations["wait_error"] += 1
+
+    for call, completed in diagnostics.items():
+        if call in calls:
+            kind = "diagnostic_reached" if completed else "diagnostic_wait_unsuccessful"
+            calls[call].observations[kind] += 1
+
+    report = defaultdict(Counter)
+    for job in jobs:
+        counts = report[job.engine]
+        counts["accepted_submissions"] += 1
+        counts.update(job.observations)
+        if not job.observations["wait_reached"] and not job.observations["diagnostic_reached"]:
+            counts["submissions_without_exact_threshold_success"] += 1
+    if not report:
+        raise ValueError("trace has no accepted Tegra DRM submissions")
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path, help="DRM observer trace from a single worker process")
+    args = parser.parse_args()
+    try:
+        report = completions(args.trace)
+    except (OSError, ValueError, KeyError) as error:
+        parser.exit(2, f"{error}\n")
+    print(json.dumps(report, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

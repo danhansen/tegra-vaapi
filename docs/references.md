@@ -8144,3 +8144,22 @@ source required by its oracle.
 This qualifies the HTTP and process boundaries with
 controlled faults and normal hardware work. Recovery
 when the kernel cannot reap a worker remains unverified.
+
+### Offline Tegra completion trace report
+
+`fence-completion-report-20261208-qIk3Ju/` records
+`tools/report-tegra-completions` on archived worker traces.
+For the historical cropped AVC failure it reports one
+VIC wait reaching its threshold and one NVENC job with
+an unsuccessful diagnostic wait and an unreached direct
+wait. The corrected live run has successful direct waits
+for all 16 VIC and eight NVENC jobs. The userspace
+injection fixture reports both the successful kernel wait
+and the injected failure seen by the driver. The fresh
+worker reaches all four VIC and all four NVENC thresholds.
+
+The supported attribution is exact per render descriptor,
+syncpoint and threshold. The verifier also exercises a
+synthetic ID reuse during an outstanding wait. It reports
+that observation as ambiguous and does not credit the new
+job. No new hardware workload runs in this comparison.
