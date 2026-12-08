@@ -69,9 +69,10 @@ limit cases and the integrated, concurrency and failure tests.
 
 ## Remaining hardening checks
 
-The [eec99b3 Runtime stages](references.md#eec99b3-runtime-and-stock-package-replay)
-pass installed capability checks and the stock codec,
-playback, and mixed-stream replays on Xavier. The
+The [ea4074f Runtime stages](references.md#ea4074f-runtime-and-packaged-playback)
+pass installed capability checks, the stock codec replay, both
+Go-VOD playback paths, and the six-stream mixed-codec replay on
+Xavier. The
 [426a321 release replay](references.md#clean-426a321-arm64-runtime-and-stock-package-replay)
 also covers two concurrent 8K Main10 progressive streams.
 Matched WAIT_SYNCPT and synchronous sweeps

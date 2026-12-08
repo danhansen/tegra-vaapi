@@ -9076,3 +9076,45 @@ MOV's base-only run matches 122 software frames and completes
 frames. The kernel window reports no media fault or OOM
 signature. The original MOV retains its archived SHA-256.
 [Apple HEVC Stereo Video Interoperability Profile](https://developer.apple.com/av-foundation/HEVC-Stereo-Video-Profile.pdf#page=9)
+
+### ea4074f Runtime and packaged playback
+
+`runtime-release-ea4074f-20261208-qyZcYW/` records a clean
+cross-build of the exact committed source with the pinned
+toolchain and dependencies. The default and combined Runtime
+module SHA-256 prefixes are `4ea3528e` and `bce4cfd1`. Both
+stages export the single libva initializer and pass installed
+checks with respectively 30 and 31 capability pairs and 12
+exact Main12 P012 frames. The combined build also enables
+experimental VP8 and static libvpx rate control.
+
+The local `localhost/go-vod-tegra-vaapi:ea4074f-stock` image
+contains the default module. Its FFmpeg and ffprobe match the
+pinned parent image byte for byte. The stock codec replay
+matches eight saved decode digests and seven native reconstruction
+frame digests together with their expected engine job counts.
+The initial packaged Main12 run reached all 12 NVDEC and 12
+VIC waits before the 25-second harness timeout interrupted
+the output stream. The preserved result is incomplete. The
+60-second bounded replay completes with the expected digest
+and byte count.
+
+The isolated Go-VOD entrypoint loads the pinned daemon and
+passes health. HLS serves all five requested seek intervals.
+Progressive playback decodes 336 pictures with stereo AAC
+and produces an MP4 identical to the eec99b3 output. The MP4
+records 336 NVDEC, 672 VIC and 336 NVENC jobs.
+
+The baked-in module also passes a six-worker mixed-codec batch.
+The six concurrent outputs match the isolated controls byte
+for byte with 96 encoded frames per worker. The common NVENC
+submission window is 2.196 seconds. Across the three serial
+controls and six concurrent workers, the traces balance 2,591
+GEM handles, 8,875 channel mappings, 63 channels and 36
+syncpoints. The completed kernel windows contain no media fault
+or OOM signature.
+
+The evidence directory records the image ID, build commands,
+binary hashes, and test artifacts. Its archive manifest records
+the uncompressed hashes of earlier large traces that were
+losslessly compressed on Xavier to make room for the replay.
