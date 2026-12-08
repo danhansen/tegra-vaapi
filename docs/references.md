@@ -9558,3 +9558,51 @@ than any one percentage gain. In a separate repeat of the original
 113.32 fps for nvmpi. First nonzero progress reports arrived at medians
 of 686 and 648 ms respectively. This test used different FFmpeg clients
 from the native control/candidate comparison.
+
+### Profiling the remaining Xavier nvmpi leads
+
+The baseline was the shared-staging driver at `47c68e2`. Both stacks ran
+on the Xavier NX with the same fixtures. The 480p AVC time-stamped FFmpeg
+trace reached its first mux submission 71 ms after the first demux record
+on VA and 113 ms on nvmpi. In a separate untraced 600-frame run, median
+throughput including Podman launch was 242.7 and 210.8 fps respectively.
+The earlier 120-frame measurement used periodic FFmpeg progress reports.
+Short-process overhead and sampling obscured the first-packet comparison.
+
+The 4K Main10 trace showed a genuine sustained CPU-output deficit.
+On the baseline driver across 49 transfers, median times were 132.1 ms to
+allocate and initialize VAImage pixels, 4.6 ms to obtain detiled linear
+pixels, and 6.5 ms for the mapped transfer. The latter included 4.6 ms of
+row copies. FFmpeg destroys and creates an image of the same size for
+each transfer. Commit `a60b084` lets the display retain one allocation
+for the next equal-size image and value-initializes the new image. The
+4K P010 output hash matched the previous driver. With the same commit,
+the coded-buffer capacity stays in the VA object metadata and a successful
+encode transfers its finished packet into the VA buffer. The existing
+capacity check still gates reconstruction and packet publication.
+The live test confirmed overflow propagation and stable repeat maps.
+
+Use `tools/measure-ffmpeg-packets.c` to build an executable for the benchmark
+images and pass it to `tools/benchmark-xavier-media.py --packet-timer`.
+One timestamp brackets the fork/exec of FFmpeg inside the warm container,
+another marks receipt of the first flushed FFmpeg pre-mux packet record,
+and the last follows process exit. The timer counts all records. It includes
+dynamic loading and FFmpeg setup. The harness also records host launch
+and exit times to expose Podman overhead separately. With a rawvideo input
+and one software-only wrapped frame, process-to-packet medians were 99.1 ms
+for the stock Jellyfin FFmpeg and 26.6 ms for the Jetson FFmpeg in five runs.
+These are whole software pipelines; the difference cannot be attributed
+entirely to the dynamic loader.
+
+The first five 1080p HEVC VA uploads exposed another cost. Copying to a
+fresh cacheable NvMap allocation took 16–18 ms. Reused mappings took about
+0.6 ms. A separate five-round CPU microbenchmark allocated 3,342,336-byte
+surfaces on the board. Median fresh cacheable allocation/map plus DMA start
+was 0.54 ms and the first copy took 15.74 ms with 816 minor faults. With
+`MAP_POPULATE`, those steps took 1.67 and 0.50 ms and the copy incurred
+zero minor faults. The DMA start/end brackets were identical. Write-combined
+populated memory still took 3.26 ms for the copy. A paired encoder experiment
+also favored retaining cacheable upload memory.
+
+Raw commands, timestamps, traces, microbenchmark source and output are in
+`~/Containers/recognize-backend/state/vaapi-tegra-review/paired-media-profile/`.

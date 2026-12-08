@@ -49,7 +49,7 @@ def start(backend, image, avc, hevc, raw, stack, packet_timer=None, va_driver=No
     return container, args
 
 
-def command(backend, container, case, packet_timer=False):
+def command(backend, container, case, packet_timer=False, va_async_depth=None):
     operation, _, codec, fmt, frames = case
     va = backend == "vaapi"
     binary = "/usr/lib/jellyfin-ffmpeg/ffmpeg" if va else "/usr/bin/jetson-ffmpeg"
@@ -82,6 +82,8 @@ def command(backend, container, case, packet_timer=False):
         args += ["-c:v", f"{target}_{backend}", "-profile:v", "main", "-g", "48", "-bf", "0",
                  "-b:v", "2M", "-maxrate:v", "2M", "-bufsize:v", "4M"]
         args += ["-rc_mode", "CBR"] if va else ["-rc", "cbr"]
+        if va and va_async_depth is not None:
+            args += ["-async_depth", str(va_async_depth)]
     stats = (["-stats_mux_pre", "pipe:1", "-stats_mux_pre_fmt", "MUXPOINT {n}"] if packet_timer else
              ["-stats_period", "0.05", "-progress", "pipe:1"])
     return args + ["-map", "0:v:0", "-an", "-frames:v", str(frames), "-fps_mode", "passthrough",
@@ -129,6 +131,7 @@ def main():
     p.add_argument("--nvmpi-image", default="ghcr.io/danhansen/go-vod-jetson:11.1.4-l4t36.5.2-r6")
     p.add_argument("--rounds", type=int, default=2)
     p.add_argument("--packet-timer", type=Path, help="compiled measure-ffmpeg-packets executable for in-container timing")
+    p.add_argument("--va-async-depth", type=int, help="VA encoder queue depth (uses the FFmpeg default when omitted)")
     p.add_argument("--va-driver", type=Path, help="override the VA image driver with this ARM64 shared module")
     p.add_argument("--min-available-mib", type=int, help="stop the owned benchmark container if host memory falls below this level")
     p.add_argument("--frames", type=int, help="override the frame count for a selected workload")
@@ -138,6 +141,8 @@ def main():
     p.add_argument("--raw480", type=Path, help="854x480 NV12 raw frames for the AVC encode case")
     p.add_argument("--raw1080", type=Path, help="1920x1080 NV12 raw frames for the HEVC encode case")
     opts = p.parse_args()
+    if opts.va_async_depth is not None and opts.va_async_depth < 1:
+        p.error("--va-async-depth must be positive")
     if opts.rounds < 1:
         p.error("--rounds must be positive")
     if opts.frames is not None and (opts.frames < 2 or not opts.workload):
@@ -170,7 +175,7 @@ def main():
                     if round_index % 2:
                         order.reverse()
                     for backend in order:
-                        args = command(backend, containers[backend], case, opts.packet_timer)
+                        args = command(backend, containers[backend], case, opts.packet_timer, opts.va_async_depth)
                         prefix = opts.output / f"{case_index}-{streams}-{round_index}-{backend}"
                         futures = [pool.submit(measure, args, prefix.with_name(f"{prefix.name}-{i}"), case[-1])
                                    for i in range(streams)]
