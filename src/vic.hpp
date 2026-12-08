@@ -67,6 +67,7 @@ unsigned sample_bytes(Pixel444 format);
 struct Linear444 {
     std::uint32_t width, height, stride, chroma_stride; // Pitches in bytes.
     Pixel444 format;
+    unsigned storage_height = 0; // Bottom padding in each plane.
     std::size_t luma_size() const;
     std::size_t chroma_size() const;
     std::size_t size() const { return luma_size() + chroma_size(); }

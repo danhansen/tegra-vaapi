@@ -9334,3 +9334,21 @@ The public API checks also cover a zero-initialized query, unsupported
 quality settings, video processing, and a destroyed config ID. This
 qualification exercises the reported hardware estimates and API
 behavior on Xavier NX.
+
+### Private 4:4:4 uploads and cropped UHD AVC decoder handoff
+
+`encoder-padding-444-20261208/` records the local ARM64 build and
+paired Xavier runs. AVC lossless 4:4:4 and HEVC Main 4:4:4 8/10-bit
+at 320×240 and 854×480 produced identical coded and reconstructed
+hashes across all six comparisons. Both AVC reconstructions also
+matched their input bytes. Three successive NV24 and P410 image
+uploads at 854×478 each returned the original visible bytes.
+
+Two eight-picture 3834×2150 AVC transcodes each returned packet
+digest `9aac9d0a…`. Both builds submitted 16 NVDEC, 32 VIC and
+16 NVENC jobs in total. Matching the channel relocations to GEM
+backing inodes shows the candidate detiled directly into the next
+upload's input on all 16 pictures. The baseline used distinct
+backings every time. The 2,960-byte VIC upload configuration matches
+the corrected padded standalone control, and its linear UV offset
+remains 8,294,400 bytes. The kernel log window has no media fault.

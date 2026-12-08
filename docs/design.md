@@ -1286,13 +1286,22 @@ image-copy fast path preserves these lifetimes.
 ## H.264 encoder upload at 4K
 
 The 4:2:0 encoder's 4K picture setup uses the existing macroblock,
-pitch, packet, history and motion-buffer formulas. A cropped UHD
-input is copied into an initialized pitch-linear NV12 surface at
-its complete macroblock extent. The VIC then uploads that complete
-extent using a single block-linear copy. The coded padding uses
-limited-range black, while the H.264 SPS signals the visible crop.
+pitch, packet, history and motion-buffer formulas. Cropped UHD
+uploads use a pitch-linear NV12 surface at the complete macroblock
+extent. For a progressive AVC decoder surface with matching coded
+dimensions, VIC detiles directly into that buffer. The CPU fills
+only the right and bottom margins with limited-range black. Other
+inputs copy their visible pixels into an initialized staging buffer.
+VIC uploads the complete extent, and the SPS signals the visible crop.
 The lossless 4:4:4 configuration uses the same 3840×2160
 geometry limit as the ordinary AVC encoder.
+
+Private NV24 and P410 VA image uploads use CTU-aligned plane storage
+at supported encode dimensions. Upload fills the coded margins from
+the last visible sample and row while the CPU owns the buffer.
+AVC and HEVC can tile the prepared image directly. AVC keeps its
+macroblock geometry and addresses UV at the stored plane offset.
+Image reads and VPP still use the visible dimensions.
 
 ## H.264 Constrained Baseline encoding
 

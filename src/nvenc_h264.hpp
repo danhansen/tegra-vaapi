@@ -59,6 +59,7 @@ public:
     // Keep frame_num and doubled type-0 POC within their qualified 8-bit fields.
     static constexpr unsigned max_ip_frames = 128;
     static bool valid_extent(unsigned width, unsigned height);
+    static bool can_stage_cropped_nv12(const BlockLinear420 &source, const BlockLinear420 &visible);
     static bool can_retile_nv12(const BlockLinear420 &source, const BlockLinear420 &visible);
     static BlockLinear420 input_layout(unsigned width = 320, unsigned height = 240);
     static std::shared_ptr<GemBuffer> allocate_prepared_input(const std::shared_ptr<const DrmDevice> &device,

@@ -1902,6 +1902,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
         }
         lock.lock();
         if (upload) {
+            surface->padded_444_upload = surface->can_pad_444_upload();
             surface->backing = std::move(linear);
             surface->p010_edges_ready = edges_ready;
             surface->tiled.reset();

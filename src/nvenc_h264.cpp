@@ -398,13 +398,13 @@ struct NvencH264::Workspace {
           tiled(allocate_tiled_input(device, capacity, uv_offset)) {}
 
     void tile_cropped_uhd(Vic42 &vic, const std::shared_ptr<const DrmDevice> &device,
-                         const std::shared_ptr<GemBuffer> &source, Nv12Layout source_layout,
-                         const BlockLinear420 &visible)
+                         const std::shared_ptr<GemBuffer> &source, const Nv12Layout *source_layout,
+                         const BlockLinear420 *decoded, const BlockLinear420 &visible)
     {
         const auto width = 16 * width_mb(visible);
         const auto height = 16 * height_mb(visible);
         const Nv12Layout linear{width, height, align(width, 256)};
-        if (source->size() < source_layout.size())
+        if (source_layout && source->size() < source_layout->size())
             throw std::invalid_argument("invalid cropped H.264 source buffer");
         if (!padded_input) {
             padded_input = std::make_shared<GemBuffer>(device, linear.size());
@@ -413,14 +413,29 @@ struct NvencH264::Workspace {
             std::fill_n(map.data(), luma_bytes, std::byte{16});
             std::fill_n(map.data() + luma_bytes, linear.size() - luma_bytes, std::byte{128});
         }
-        {
+        if (decoded) {
+            // Read the complete macroblock rectangle straight into the final
+            // upload buffer. Prediction can leave non-neutral samples outside
+            // the SPS crop, so replace those samples before the coded upload.
+            vic.detile_420(source, *decoded, padded_input, linear);
+            auto output = padded_input->map_cpu();
+            for (unsigned plane = 0; plane < 2; ++plane) {
+                const auto black = plane ? std::byte{128} : std::byte{16};
+                auto *base = output.data() + (plane ? linear.uv_offset() : 0);
+                for (unsigned y = 0; y < (visible.height >> plane); ++y)
+                    std::fill_n(base + y * linear.stride + visible.width, width - visible.width, black);
+                for (unsigned y = visible.height >> plane; y < (height >> plane); ++y)
+                    std::fill_n(base + y * linear.stride, width, black);
+            }
+            output.finish();
+        } else {
             const auto input = source->map_cpu();
             const auto output = padded_input->map_cpu();
             for (unsigned plane = 0; plane < 2; ++plane) {
-                const auto *from = input.data() + (plane ? source_layout.uv_offset() : source_layout.luma_offset);
+                const auto *from = input.data() + (plane ? source_layout->uv_offset() : source_layout->luma_offset);
                 auto *to = output.data() + plane * linear.stride * linear.height;
                 for (unsigned row = 0; row < (visible.height >> plane); ++row)
-                    std::copy_n(from + row * source_layout.stride, visible.width, to + row * linear.stride);
+                    std::copy_n(from + row * source_layout->stride, visible.width, to + row * linear.stride);
             }
         }
         auto coded = visible;
@@ -455,6 +470,12 @@ static bool needs_coded_upload_padding(const BlockLinear420 &layout)
 {
     return (layout.width > NvencH264::narrow_max_width || layout.height > NvencH264::narrow_max_height) &&
            ((layout.width | layout.height) % 16 != 0);
+}
+
+bool NvencH264::can_stage_cropped_nv12(const BlockLinear420 &source, const BlockLinear420 &visible)
+{
+    return needs_coded_upload_padding(visible) && source.format == Pixel420::nv12 && !source.vu_order &&
+           source.width == align(visible.width, 16) && source.height == align(visible.height, 16);
 }
 
 bool NvencH264::can_retile_nv12(const BlockLinear420 &source, const BlockLinear420 &visible)
@@ -538,7 +559,8 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         (subsampled && (subsampled->width < layout.width || subsampled->height < layout.height ||
                         subsampled->width > 16 * width_mb(layout) || subsampled->height > 16 * height_mb(layout) ||
                         !parameters.qp || parameters.qp > 51)) ||
-        (tiled_nv12 && (!can_retile_nv12(*tiled_nv12, layout) || !parameters.qp || parameters.qp > 51)) ||
+        (tiled_nv12 && ((!can_retile_nv12(*tiled_nv12, layout) && !can_stage_cropped_nv12(*tiled_nv12, layout)) ||
+                        !parameters.qp || parameters.qp > 51)) ||
         headers.width != layout.width || headers.height != layout.height ||
         (parameters.idr_pic_id && *parameters.idr_pic_id > 65535))
         throw std::invalid_argument("picture is outside the qualified H.264 encode configuration");
@@ -666,11 +688,11 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     if (!prepared) {
         if (full)
             vic.tile_444(std::move(source), *full, memory.tiled, *layout_444_);
+        else if (cropped_uhd)
+            memory.tile_cropped_uhd(vic, device_, source, subsampled, tiled_nv12, layout);
         else if (tiled_nv12)
             vic.blit_tiled_nv12(std::move(source), *tiled_nv12, memory.tiled, layout,
                                 VicRect{0, 0, layout.width - 1, layout.height - 1});
-        else if (cropped_uhd)
-            memory.tile_cropped_uhd(vic, device_, source, *subsampled, layout);
         else
             vic.tile_420(std::move(source), *subsampled, memory.tiled, layout,
                          VicRect{0, 0, layout.width - 1, layout.height - 1});

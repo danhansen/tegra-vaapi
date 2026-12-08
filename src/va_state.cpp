@@ -417,7 +417,11 @@ std::shared_ptr<GemBuffer> Display::pad_444_source(const Surface &source, Linear
 {
     auto linear = linear_pixels(source);
     const auto visible = source.linear_444();
-    if (visible.width == coded.width && visible.height == coded.height &&
+    if (source.padded_444_upload && visible.luma_size() == coded.luma_size() &&
+        coded.width >= visible.width && coded.width <= ((visible.width + 31U) & ~31U) &&
+        visible.stride == coded.stride && visible.chroma_stride == coded.chroma_stride)
+        return linear;
+    if (visible.luma_size() == coded.luma_size() && visible.width == coded.width && visible.height == coded.height &&
         visible.stride == coded.stride && visible.chroma_stride == coded.chroma_stride)
         return linear;
     if (!staging)
@@ -447,7 +451,7 @@ std::shared_ptr<GemBuffer> Display::pad_444_source(const Surface &source, Linear
 
 std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &image, bool upload)
 {
-    const auto layout = surface.linear_444();
+    const auto layout = surface.linear_444(upload);
     if (surface.imported_y412) {
         auto map = surface.backing->map_cpu();
         const auto &external = *surface.imported_y412;
@@ -470,7 +474,7 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
     std::unique_lock readback(readback_mutex_, std::defer_lock);
     auto linear = surface.backing;
     if (upload) {
-        if (!linear || linear->poisoned())
+        if (!linear || linear->poisoned() || linear->size() < layout.size())
             linear = std::make_shared<GemBuffer>(device, layout.size());
     } else if (!linear && surface.tiled) {
         readback.lock();
@@ -539,6 +543,25 @@ std::shared_ptr<GemBuffer> Display::transfer_444(const Surface &surface, Image &
                         packed[4 * x + b] = static_cast<std::byte>(pixel >> (8 * b));
                 }
             }
+        }
+    }
+    if (upload && layout.storage_height) {
+        // Complete the encoder rectangle in the same access as the image upload.
+        const unsigned width = (layout.width + 31U) & ~31U;
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            const auto unit = (plane + 1) * sample_bytes(layout.format);
+            const auto pitch = plane ? layout.chroma_stride : layout.stride;
+            auto *base = map.data() + (plane ? uv_offset : 0);
+            if (width > layout.width) {
+                for (unsigned y = 0; y < layout.height; ++y) {
+                    auto *row = base + std::size_t(y) * pitch;
+                    for (unsigned x = layout.width; x < width; ++x)
+                        std::memcpy(row + x * unit, row + (layout.width - 1) * unit, unit);
+                }
+            }
+            const auto *last = base + std::size_t(layout.height - 1) * pitch;
+            for (unsigned y = layout.height; y < layout.storage_height; ++y)
+                std::memcpy(base + std::size_t(y) * pitch, last, width * unit);
         }
     }
     map.finish();
@@ -1867,8 +1890,10 @@ void Display::process()
                     TiledSurface reconstructed{};
                     if (headers.lossless_444()) {
                         const auto native = NvencH264::lossless_layout(headers.width, headers.height);
-                        const Linear444 coded{native.width, native.height, (native.width + 255U) & ~255U,
-                                             (2 * native.width + 255U) & ~255U, native.format};
+                        Linear444 coded{native.width, native.height, (native.width + 255U) & ~255U,
+                                        (2 * native.width + 255U) & ~255U, native.format};
+                        if (source.padded_444_upload)
+                            coded.storage_height = source.linear_444().storage_height;
                         reconstructed.video_444 = native;
                         reconstructed.pixels = std::make_shared<GemBuffer>(
                             device, NvencH264::reconstruction_size(native));
@@ -1889,7 +1914,8 @@ void Display::process()
                             source.layout.width >= layout.width && source.layout.height >= layout.height &&
                             source.layout.width <= reconstructed.layout.width &&
                             source.layout.height <= reconstructed.layout.height &&
-                            NvencH264::can_retile_nv12(source.tiled->layout, layout)) {
+                            (NvencH264::can_retile_nv12(source.tiled->layout, layout) ||
+                             NvencH264::can_stage_cropped_nv12(source.tiled->layout, layout))) {
                             pixels = source.tiled->pixels;
                             input_layout = source.tiled->layout;
                         } else {
@@ -2045,6 +2071,7 @@ void Display::process()
                 early_vpp_job->early_vpp_status = VA_STATUS_ERROR_OPERATION_FAILED;
             else if (early_vpp_job && early_vpp_output)
                 early_vpp_job->early_vpp_output = std::move(early_vpp_output);
+            job.destination->padded_444_upload = false;
             job.destination->tiled = std::move(tiled);
             job.destination->backing = std::move(output);
             if (published_native)
@@ -2061,6 +2088,7 @@ void Display::process()
             auto &surface = *job.second_view;
             surface.p010_edges_ready = false;
             if (result == VA_STATUS_SUCCESS) {
+                surface.padded_444_upload = false;
                 surface.tiled = std::move(second_tiled);
                 surface.backing.reset();
                 surface.resident = std::get<HevcMultiviewData>(job.decode->data).pictures[1].id;

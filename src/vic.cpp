@@ -331,12 +331,16 @@ static std::size_t plane_444_size(unsigned width, unsigned height, unsigned stri
 
 std::size_t Linear444::luma_size() const
 {
-    return plane_444_size(width, height, stride, sample_bytes(format), 256);
+    if (storage_height && storage_height < height)
+        throw std::invalid_argument("4:4:4 storage is shorter than its visible extent");
+    return plane_444_size(width, storage_height ? storage_height : height, stride, sample_bytes(format), 256);
 }
 
 std::size_t Linear444::chroma_size() const
 {
-    return plane_444_size(width, height, chroma_stride, 2 * sample_bytes(format), 256);
+    if (storage_height && storage_height < height)
+        throw std::invalid_argument("4:4:4 storage is shorter than its visible extent");
+    return plane_444_size(width, storage_height ? storage_height : height, chroma_stride, 2 * sample_bytes(format), 256);
 }
 
 std::size_t BlockLinear444::luma_size() const

@@ -79,8 +79,20 @@ struct Surface {
     }
 
     bool full_chroma() const { return std::holds_alternative<Pixel444>(format); }
-    Linear444 linear_444() const
+    bool padded_444_upload = false;
+    bool can_pad_444_upload() const
     {
+        return (format == SurfaceFormat{Pixel444::nv24} || format == SurfaceFormat{Pixel444::p410}) &&
+            NvencHevc::valid_extent(layout.width, layout.height);
+    }
+    Linear444 linear_444(bool prepare_upload = false) const
+    {
+        if (padded_444_upload || (prepare_upload && can_pad_444_upload())) {
+            const auto pixels = std::get<Pixel444>(format);
+            return {layout.width, layout.height, layout.stride,
+                    (2 * layout.width * sample_bytes(pixels) + 255U) & ~255U, pixels,
+                    (layout.height + 31U) & ~31U};
+        }
         return {layout.width, layout.height, layout.stride, 2 * layout.stride, std::get<Pixel444>(format)};
     }
     std::shared_ptr<GemBuffer> backing;
