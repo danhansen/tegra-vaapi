@@ -351,6 +351,10 @@ private:
             complete_hevc_nvenc(index);
             return;
         }
+        if (application == 4) {
+            complete_vp9_nvenc(index);
+            return;
+        }
         unsigned char flags = 0;
         const auto config = checked_offset(binding_locked(0x710), 0x1a8, 1);
         CHECK(pread(fd_, &flags, 1, config) == 1);
@@ -362,6 +366,22 @@ private:
         };
         const std::array<unsigned char, 6> packet{
             0, 0, 0, 1, static_cast<unsigned char>(picture_type == 3 ? 0x65 : picture_type == 1 ? 0x01 : 0x41), 0x80
+        };
+        const auto status = checked_offset(binding_locked(0x718), 0, sizeof(report));
+        const auto payload = checked_offset(binding_locked(0x71c), 0, packet.size());
+        CHECK(pwrite(fd_, report.data(), sizeof(report), status) == sizeof(report));
+        CHECK(pwrite(fd_, packet.data(), packet.size(), payload) == static_cast<ssize_t>(packet.size()));
+    }
+
+    void complete_vp9_nvenc(unsigned index)
+    {
+        unsigned char qindex = 0;
+        const auto config = checked_offset(binding_locked(0x710), 0x2e8, 1);
+        CHECK(pread(fd_, &qindex, 1, config) == 1);
+        // This opaque tile only exercises the driver packet assembly path.
+        constexpr std::array<unsigned char, 5> packet{0, 0, 0, 0, 0x80};
+        const std::array<std::uint32_t, 16> report{
+            index, 2, packet.size() - 4, 0, (unsigned(qindex) / 4 << 16) | (index ? 1U : 0U),
         };
         const auto status = checked_offset(binding_locked(0x718), 0, sizeof(report));
         const auto payload = checked_offset(binding_locked(0x71c), 0, packet.size());

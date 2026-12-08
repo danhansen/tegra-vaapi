@@ -2425,9 +2425,9 @@ session teardown. Require independent buffers in a fresh
 VIC session to submit successfully. A pre-submit failure
 must leave the original session and buffers reusable.
 
-Run the host-only `tegra-nvenc-faults` CTest for AVC and
-HEVC ambiguous submits, fence timeouts, and completed
-jobs with invalid status. Require that ambiguous work
+Run the host-only `tegra-nvenc-faults` CTest for AVC,
+HEVC and VP9 ambiguous submits, fence timeouts, and
+completed jobs with invalid status. Require that ambiguous work
 keeps its mappings and poisons participating backings.
 A completed job with invalid status must retire the
 encoder session without poisoning backings for
@@ -2437,6 +2437,13 @@ reuses a previously populated coded buffer and a
 PRIME output. Require an empty coded result after
 the timeout, rejection of a P picture using the failed
 reference, and publication after a fresh IDR.
+
+In the VP9 cases require both luma and chroma reference
+backings to reflect the failed completion state. The
+VA worker must report an empty coded result and reject
+the failed output as LAST. Require a new keyframe
+followed by an accepted inter frame on the same context.
+The fake payload tests driver state and packet assembly.
 
 Run `va-prime-xavier DRM_RENDER_NODE --poll-copy` against
 the installed release. For eight ordinary VIC jobs, make

@@ -1,6 +1,7 @@
 #include "fake_nvdec.hpp"
 #include "nvenc_h264.hpp"
 #include "nvenc_hevc.hpp"
+#include "nvenc_vp9.hpp"
 
 #include <stdexcept>
 #include <string_view>
@@ -121,6 +122,48 @@ void check_hevc(Outcome failure)
     CHECK(fake.empty());
 }
 
+void check_vp9(Outcome failure)
+{
+    FakeDrm fake;
+    const auto device = fake.device();
+    constexpr Nv12Layout layout{320, 240, 512};
+    const bool unresolved = failure != Outcome::no_status;
+    {
+        Vic42 vic(device);
+        NvencVp9 encoder(device);
+        auto source = std::make_shared<GemBuffer>(device, layout.size());
+        const auto first = encoder.encode_keyframe(vic, source, layout);
+        CHECK(!first.packet.empty() && !first.luma->poisoned() && !first.chroma->poisoned());
+        CHECK(fake.submits == 2 && fake.vic_submits == 1);
+
+        fake.fail_next_nvenc(failure);
+        expect_picture_failure(failure, "VP9 NVENC picture timed out", "invalid VP9 completion record", [&] {
+            encoder.encode_inter(vic, source, layout);
+        });
+        CHECK(fake.submits == 4 && fake.vic_submits == 2);
+        CHECK(fake.waits == (failure == Outcome::failed_submit ? 3U : 4U));
+        CHECK(first.luma->poisoned() == unresolved && first.chroma->poisoned() == unresolved);
+        CHECK(!source->poisoned() && fake.last_job_mapped());
+
+        try {
+            encoder.encode_inter(vic, source, layout);
+            std::abort();
+        } catch (const std::invalid_argument &error) {
+            CHECK(std::string_view(error.what()) == "VP9 inter frame requires a current reference chain");
+        }
+        CHECK(fake.submits == 4);
+
+        // A keyframe starts a new workspace and reference chain.
+        const auto recovered = encoder.encode_keyframe(vic, source, layout);
+        CHECK(recovered.packet == first.packet && fake.submits == 6);
+        CHECK(recovered.luma != first.luma && recovered.chroma != first.chroma);
+        CHECK(!recovered.luma->poisoned() && !recovered.chroma->poisoned());
+        const auto predicted = encoder.encode_inter(vic, source, layout);
+        CHECK(!predicted.packet.empty() && predicted.packet != recovered.packet && fake.submits == 8);
+    }
+    CHECK(fake.empty());
+}
+
 }  // namespace
 
 int main()
@@ -128,5 +171,6 @@ int main()
     for (const auto failure : {Outcome::failed_submit, Outcome::timeout, Outcome::no_status}) {
         check_h264(failure);
         check_hevc(failure);
+        check_vp9(failure);
     }
 }

@@ -411,6 +411,79 @@ void check_imported_vpp_timeout()
     CHECK(fake.empty());
 }
 
+void check_vp9_encode_recovery()
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        auto context = std::make_shared<Picture>();
+        context->profile = VAProfileVP9Profile0;
+        context->encode = std::make_shared<EncodeSession>(width, height);
+
+        const auto source = target(display), first = target(display), failed = target(display);
+        const auto key = target(display), inter = target(display);
+        source.surface->backing = display.allocate(source.surface->layout);
+        context->destination = source.surface;
+        auto coded = std::make_shared<Buffer>();
+        coded->type = VAEncCodedBufferType;
+        coded->owner = context;
+        coded->bytes.resize(1024);
+        const auto coded_id = display.buffers.insert(coded);
+
+        const auto submit = [&](const Target &destination, VASurfaceID reference = VA_INVALID_SURFACE) {
+            auto &input = context->vp9_encode.emplace();
+            const bool keyframe = reference == VA_INVALID_SURFACE;
+            if (keyframe) {
+                auto &sequence = input.sequence.emplace();
+                sequence.max_frame_width = width;
+                sequence.max_frame_height = height;
+                sequence.intra_period = 4;
+            }
+            auto &params = input.picture.emplace();
+            params.frame_width_src = params.frame_width_dst = width;
+            params.frame_height_src = params.frame_height_dst = height;
+            params.reconstructed_frame = destination.id;
+            params.coded_buf = coded_id;
+            params.refresh_frame_flags = 0xff;
+            params.luma_ac_qindex = 80;
+            params.filter_level = 11;
+            params.pic_flags.bits.show_frame = 1;
+            params.pic_flags.bits.frame_type = !keyframe;
+            params.ref_flags.bits.ref_frame_ctrl_l0 = !keyframe;
+            std::fill(std::begin(params.reference_frames), std::end(params.reference_frames), VA_INVALID_SURFACE);
+            params.reference_frames[0] = reference;
+            const auto result = display.enqueue_vp9_encode(*context);
+            context->vp9_encode.reset();
+            return result;
+        };
+
+        std::unique_lock lock(display.mutex);
+        CHECK(submit(first) == VA_STATUS_SUCCESS);
+        CHECK(display.wait_coded(*coded, lock, wait_ns) == VA_STATUS_SUCCESS);
+        CHECK(coded->segment.size && coded->segment.buf);
+        CHECK(fake.submits == 2);
+
+        fake.fail_next_nvenc(Outcome::timeout);
+        CHECK(submit(failed, first.id) == VA_STATUS_SUCCESS);
+        CHECK(display.wait_coded(*coded, lock, wait_ns) == VA_STATUS_ERROR_ENCODING_ERROR);
+        CHECK(!coded->segment.size && !coded->segment.buf);
+        CHECK(display.wait(*failed.surface, lock, wait_ns) == VA_STATUS_ERROR_ENCODING_ERROR);
+        CHECK(!failed.surface->tiled);
+        CHECK(first.surface->tiled && first.surface->tiled->poisoned());
+        CHECK(submit(inter, failed.id) == VA_STATUS_ERROR_INVALID_SURFACE && fake.submits == 4);
+
+        CHECK(submit(key) == VA_STATUS_SUCCESS);
+        CHECK(display.wait_coded(*coded, lock, wait_ns) == VA_STATUS_SUCCESS);
+        CHECK(coded->segment.size && coded->segment.buf);
+        CHECK(key.surface->tiled && !key.surface->tiled->poisoned());
+        CHECK(submit(inter, key.id) == VA_STATUS_SUCCESS);
+        CHECK(display.wait_coded(*coded, lock, wait_ns) == VA_STATUS_SUCCESS);
+        CHECK(coded->segment.size && coded->segment.buf && fake.submits == 8);
+        CHECK(inter.surface->tiled && !inter.surface->tiled->poisoned());
+    }
+    CHECK(fake.empty());
+}
+
 void check_hevc_main10_staging(unsigned visible_height, bool imported = false)
 {
     constexpr unsigned visible_width = 854;
@@ -1057,6 +1130,7 @@ int main()
     check_vic_plane_storage(Pixel420::p010, false, true);
     check_imported_vpp_alias();
     check_imported_vpp_timeout();
+    check_vp9_encode_recovery();
     check_hevc_main10_staging(478);
     check_hevc_main10_staging(480);
     check_hevc_main10_staging(478, true);

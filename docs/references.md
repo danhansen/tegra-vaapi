@@ -8187,3 +8187,24 @@ context and publishes a new reconstruction and coded
 packet. All 28 host tests pass under AddressSanitizer
 and UndefinedBehaviorSanitizer. These tests exercise
 userspace cleanup and recovery without a render device.
+
+### Host-only VP9 encoder keyframe recovery
+
+`vp9-host-recovery-20261208-3hWoPd/` extends the host
+NVENC and VA worker tests to VP9 Profile 0. The direct
+transport cases simulate an ambiguous submit, a timeout,
+and a reached threshold with an invalid status record.
+The first two poison both retained reference planes.
+The third retires the prediction chain without poisoning
+the completed reference. A subsequent inter picture
+is refused before submission. A new keyframe recreates
+the workspace and allows the next inter picture.
+
+The VA worker verifies an encoding error with an empty
+coded segment after a timeout. It rejects the failed
+surface as LAST and publishes a new keyframe and inter
+picture on the same VA context. All 28 host tests
+pass under AddressSanitizer and UndefinedBehaviorSanitizer.
+The test uses an opaque mock tile to exercise packet
+assembly. The [Xavier mixed transcode qualification](references.md#vp9-in-concurrent-avc-and-hevc-hardware-transcodes)
+covers decodable output under ordinary hardware work.
