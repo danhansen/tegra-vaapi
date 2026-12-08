@@ -1183,6 +1183,8 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                             expected_pts = None if source_pts is None else [
                                 pts for pts in source_pts if start <= pts < start + HLS_SEGMENT_SECONDS]
                             if expected_frames == 0:
+                                if b"#EXT-X-GAP\n" + leaf.encode() not in playlist:
+                                    raise RuntimeError(f"{leaf}: missing EXT-X-GAP tag")
                                 if expected_pts:
                                     raise RuntimeError(f"{leaf}: source interval contains video")
                                 fetch(base, leaf, "0123456789abcdef", quality, vaapi, out, reject_status=204,

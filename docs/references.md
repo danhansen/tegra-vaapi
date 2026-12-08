@@ -7948,3 +7948,35 @@ normal media URI. Playback handling of that interval and
 trailing audio-only intervals remain open. The opt-in
 worker falls back to the existing HLS muxer when its
 bounded split schedule cannot represent the request.
+
+### Public stock HLS playlist gaps and trailing audio
+
+`hls-stock-public-20261208-uNyKcF/` qualifies the opt-in
+Go-VOD path committed as `fca0658` with the stock Jellyfin
+package and the 426a321 driver. The first transcoded HLS
+consumer starts a bounded, single-decoder timeline scan.
+The manager shares the result between the worker and
+playlist. If preflight cannot establish a compatible
+timeline, both use the existing HLS path. The selected
+tracks' elapsed duration is stored separately from the
+existing video-only duration.
+
+On the video-only gap fixture, the public playlist applies
+`EXT-X-GAP` to segment four and a direct request returns
+HTTP 204. Segments five and six strictly decode, with
+all 120 expected video timestamps. [HTTP Live Streaming gap tag](https://datatracker.ietf.org/doc/html/draft-pantos-hls-rfc8216bis#section-4.4.4.7)
+
+On the eight-second video with fourteen seconds of AAC,
+the playlist advertises four media segments. The final
+segment spans eight seconds including audio after the
+video ends. All 240 video pictures and all 657 nonnegative
+AAC packet timestamps match the source timeline. The
+decoded media carries audio to exactly 14 seconds.
+The offset cold seek, ordinary default playback and
+fixed-GOP control also pass with hardware decode,
+processing and encode. Go unit and race tests pass.
+
+The opt-in timeline scan is limited to five seconds and
+one active scan. Video with an interior gap and an audio
+track uses the existing HLS path. These checks exercise
+the playlist and media HTTP responses on Xavier.
