@@ -7846,3 +7846,43 @@ round or an execution with no pending copies. The captured
 kernel window contains no matching media fault. A live
 before/after inventory with authenticated sudo is still
 needed to verify physical retirement.
+
+### Stock FFmpeg cold seeks across a full video gap
+
+`hls-stock-absolute-20261208-AKaff4/` tests the published
+Jellyfin FFmpeg package with the baked 426a321 driver.
+Absolute forced keyframes, `-start_at_zero` and the demuxer
+encoder time base recover the exact original and offset
+VFR timelines when HLS cuts on every forced keyframe.
+Three cold runs each match 141 pictures. The offset
+continuous run matches all 267. The default encoder time
+base shifts timestamps and moves pictures between segments.
+With no source frames from 8 to 10 seconds, the HLS muxer
+puts the first 10-second picture in segment four and starts
+segment five one picture late.
+
+The stock segment muxer with explicit split times and
+`-write_empty_segments 1` keeps segment four empty and
+preserves all 360 picture timestamps on the full-gap
+fixture played from zero. Its unadjusted cold-seek splits
+are delayed. The muxer adds the first reference packet
+timestamp to each configured split and subtracts
+`segment_time_delta`.
+[FFmpeg 8.1 segment muxer source](https://ffmpeg.org/doxygen/8.1/segment_8c_source.html#l920)
+
+Setting that delta to the observed first output picture PTS
+qualifies exact cold cuts with absolute split times. A
+6.255333-second delta recovers the four intervals of the
+offset source with AAC. With the video-only full-gap
+source, a 6-second delta preserves the empty segment
+and all 180 cold-seek pictures. Both tests also pass with
+one initialization file and separate media files from
+`-segment_header_filename`, using `default_base_moof`.
+The checker verifies exact picture timestamps and a
+keyframe start for each nonempty segment.
+
+These are direct FFmpeg results. The first timestamp was
+supplied from the test evidence. Go-VOD still needs a
+reliable way to determine it before encoding, publish the
+separate media files and represent empty intervals in the
+client playlist. Its existing seek path remains open.
