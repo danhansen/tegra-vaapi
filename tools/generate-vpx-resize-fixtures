@@ -6,7 +6,6 @@ import struct
 import subprocess
 
 SIZES = ("320x240", "1280x720", "320x240")
-FRAMES_PER_PART = 12
 CASES = (
     ("vp8", "libvpx", "yuv420p", 0),
     ("vp9", "libvpx-vp9", "yuv420p", 0),
@@ -17,7 +16,7 @@ HEADER = struct.Struct("<4sHH4sHHIIII")
 PACKET = struct.Struct("<IQ")
 
 
-def join_ivf(parts, output):
+def join_ivf(parts, output, frames_per_part):
     stream_header = None
     frames = []
     for path in parts:
@@ -30,7 +29,7 @@ def join_ivf(parts, output):
                 stream_header = fields
             if codec != stream_header[3]:
                 raise ValueError(f"{path}: mismatched codec")
-            for index in range(FRAMES_PER_PART):
+            for index in range(frames_per_part):
                 size, timestamp = PACKET.unpack(source.read(PACKET.size))
                 data = source.read(size)
                 if not size or len(data) != size or timestamp != index:
@@ -49,7 +48,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path, help="new disk-backed fixture directory")
     parser.add_argument("--ffmpeg", default="ffmpeg")
+    parser.add_argument("--frames-per-part", type=int, default=12)
     args = parser.parse_args()
+    if args.frames_per_part <= 0:
+        parser.error("--frames-per-part must be positive")
     out = args.output.resolve()
     out.mkdir(mode=0o700)
     scratch = out / "tmp"
@@ -65,16 +67,16 @@ def main():
             cmd = [
                 args.ffmpeg, "-nostdin", "-v", "error", "-xerror", "-f", "lavfi",
                 "-i", f"testsrc2=size={size}:rate=24,format={pixel_format}",
-                "-frames:v", str(FRAMES_PER_PART), "-an", "-c:v", encoder,
+                "-frames:v", str(args.frames_per_part), "-an", "-c:v", encoder,
                 "-profile:v", str(profile), "-pix_fmt", pixel_format, "-threads:v", "1",
-                "-g", str(FRAMES_PER_PART), "-lag-in-frames", "0", "-auto-alt-ref", "0",
+                "-g", str(args.frames_per_part), "-lag-in-frames", "0", "-auto-alt-ref", "0",
                 "-cpu-used", "6", "-b:v", "0", "-crf", "34",
             ]
             if codec == "vp9":
                 cmd += ["-tile-columns", str(2 if index == 1 else 0), "-row-mt", "0"]
             subprocess.run([*cmd, "-f", "ivf", str(path)], check=True, env=env)
             parts.append(path)
-        join_ivf(parts, out / f"{name}-resize.ivf")
+        join_ivf(parts, out / f"{name}-resize.ivf", args.frames_per_part)
 
 
 if __name__ == "__main__":

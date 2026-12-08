@@ -7180,3 +7180,48 @@ channels and syncpoints. The aggregate counts are 6,377,
 or OOM signature appears in the recorded kernel window.
 These traces cover normal worker completion and userspace
 release calls. Physical buffer retirement has its own gate.
+
+### VP8 resolution changes in FFmpeg, Jellyfin and Intel iHD
+
+`vp8-upstream-audit-20261208-ihogD8/` keeps the published
+Go-VOD image's Jellyfin FFmpeg 8.1.3-1-trixie control, the
+Xavier results and an independent Intel control. On the
+VP8-enabled Xavier module, the stock Jellyfin client decodes
+12 fixed 320×240 frames accurately. With a 320×240 to
+1280×720 transition it submits the larger frame to the
+original context, receives VA_STATUS_ERROR_INVALID_PARAMETER,
+and stops after the same 12 frames. Software decode returns
+all 36 reference frames. The libva API describes the context
+dimensions as the coded picture width and height.
+[VA context API](https://intel.github.io/libva/group__api__core.html)
+
+Stock Fedora FFmpeg 9.0.2 on the Alder Lake Iris Xe with
+Intel iHD 26.3.5 also uses one VA context through the
+transition. It reports success and emits all 36 frames.
+Every frame in the 1280×720 segment differs from the software
+reference. When the same segment is opened at 1280×720,
+all 12 match. Both 320×240 segments also match. This confirms
+that accepting the call can hide incorrect output.
+
+The prior patch moved the macroblock-allocation check before
+the flush. That handles the existing 12-frame segments, but
+fails when a stream changes dimensions on frame two with
+two, four or automatic decode threads. A new worker can have
+the established format and dimensions before it has its own
+macroblock allocation. The revised patch marks the successful
+dimension update itself as the trigger to renegotiate.
+The pinned upstream and Jellyfin snapshots both retain the
+post-flush allocation check. The revision applies cleanly
+to both snapshots.
+[Original FFmpeg change](https://github.com/FFmpeg/FFmpeg/commit/eb6bb8f32fdc9be89cce65869dce9dd950e91be2)
+[Earlier Intel report](https://github.com/intel/media-driver/issues/317)
+[Resolution-change discussion](https://ffmpeg.org/pipermail/ffmpeg-devel/2019-June/245078.html)
+
+The revised FFmpeg 9.0.2 build on Xavier passes both
+transitions with one and 12 pictures per size. All eight
+runs (one, two, four and automatic decode threads for each
+fixture) create three VA contexts and match the software
+pixels and timestamps. A fixed-size four-thread run uses one
+context and matches the 12-frame control. The Intel control
+used the stock binary. The published Go-VOD path continues to
+use software VP8 decode with the default VA module.

@@ -768,6 +768,12 @@ client. Run the software oracle with the unmodified FFmpeg binary. Repeat the pa
 decoder thread requests of 1, 2, 4 and 0 for automatic. Record
 thread participation from the libva trace, in addition to the
 three contexts and exact frame comparison.
+Repeat VP8 with one picture at each size using
+`--frames-per-part 1` in the generator and a final frame-count
+argument of `1` in the checker. Use the same four decoder-thread
+settings. Require one new VA context per coded size transition and
+exact software pixel and timestamp agreement. Use a fixed-size clip
+with four threads to verify reuse of one VA context.
 Also request VA through unmodified FFmpeg with the default driver.
 Require all 36 resized frames to use software with the same plane
 checksums and no submitted Tegra jobs. With VP8 forced on, record

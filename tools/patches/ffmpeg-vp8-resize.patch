@@ -1,17 +1,26 @@
+Subject: [PATCH] avcodec/vp8: renegotiate the pixel format on a size change
+
+update_dimensions() tests macroblocks_base after flushing the decoder,
+which frees that allocation. A frame thread can also inherit the
+previous pixel format and coded dimensions before it has allocated
+macroblocks of its own.
+
+Mark the dimension update after ff_set_dimensions() succeeds. The
+existing branch already distinguishes a size change from an unchanged
+first frame on a new worker. Format negotiation can then replace the
+hardware frames pool at a size change.
+
+Fixes: eb6bb8f32fdc ("libavcodec/vp8dec: fix the multi-thread HWAccel decode error")
+---
+diff --git a/libavcodec/vp8.c b/libavcodec/vp8.c
 --- a/libavcodec/vp8.c
 +++ b/libavcodec/vp8.c
-@@ -201,13 +201,12 @@
-
-     if (width  != s->avctx->width || ((width+15)/16 != s->mb_width || (height+15)/16 != s->mb_height) && s->macroblocks_base ||
-         height != s->avctx->height) {
-+        dim_reset = (s->macroblocks_base != NULL);
-         vp8_decode_flush_impl(s->avctx, 1);
-
-         ret = ff_set_dimensions(s->avctx, width, height);
+@@ -207,7 +207,7 @@
          if (ret < 0)
              return ret;
--
+
 -        dim_reset = (s->macroblocks_base != NULL);
++        dim_reset = 1;
      }
 
      if ((s->pix_fmt == AV_PIX_FMT_NONE || dim_reset) &&

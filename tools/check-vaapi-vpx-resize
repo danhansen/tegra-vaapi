@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 7 && $# != 8 ]]; then
-    printf 'usage: %s DRIVER_DIR HARDWARE_FFMPEG SOFTWARE_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR vp8|vp9 [DECODE_THREADS]\n' "$0" >&2
+if (( $# < 7 || $# > 9 )); then
+    printf 'usage: %s DRIVER_DIR HARDWARE_FFMPEG SOFTWARE_FFMPEG OBSERVER FIXTURE_DIR NEW_DISK_OUTPUT_DIR vp8|vp9 [DECODE_THREADS [FRAMES_PER_PART]]\n' "$0" >&2
     exit 2
 fi
 driver=$(realpath -- "$1")
@@ -16,6 +16,12 @@ if [[ ! $threads =~ ^[0-9]+$ ]]; then
     printf 'Invalid decode thread count: %s\n' "$threads" >&2
     exit 2
 fi
+frames_per_part=${9:-12}
+if [[ ! $frames_per_part =~ ^[1-9][0-9]{0,5}$ ]]; then
+    printf 'Invalid frame count per part: %s\n' "$frames_per_part" >&2
+    exit 2
+fi
+expected_frames=$((3 * frames_per_part))
 case $codec in
     vp8) formats=('yuv420p nv12') ;;
     vp9) formats=('yuv420p nv12' 'yuv420p10le p010le' 'yuv420p12le p012le') ;;
@@ -29,6 +35,7 @@ unset TEGRA_DRM_BLOCK_SUBMIT
 {
     uname -r
     printf 'Requested hardware decode threads: %s\n' "$threads"
+    printf 'Pictures per sequence part: %s\n' "$frames_per_part"
     sha256sum "$driver/tegra_direct_drv_video.so" "$hardware_ffmpeg" "$software_ffmpeg" "$observer" "$fixtures/$codec"-*.ivf
 } > "$out/manifest.txt"
 
@@ -66,21 +73,22 @@ for row in "${formats[@]}"; do
         exit "$result"
     fi
     for engine in 0xf0 0x5d; do
-        test "$("$tools/count-engine-submits" "$engine" "$stem.drm.log")" -eq 36
+        test "$("$tools/count-engine-submits" "$engine" "$stem.drm.log")" -eq "$expected_frames"
     done
     test "$(grep -ahc 'vaCreateContext ret = VA_STATUS_SUCCESS' "$stem.va".* | awk '{n += $1} END {print n}')" -eq 3
-    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* | awk '{n += $1} END {print n}')" -eq 36
+    test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* | awk '{n += $1} END {print n}')" -eq "$expected_frames"
 
     for part in 0 1 2; do
         "$software_ffmpeg" "${common[@]}" -threads 1 -hwaccel none -c:v "$codec" -i "$fixtures/$name-$part.ivf" \
             -vf "format=$format,showinfo" "${output[@]}" > "$stem.$part.software.log" 2>&1
     done
-    python3 -I -B - "$stem" "$format" <<'PY'
+    python3 -I -B - "$stem" "$format" "$frames_per_part" <<'PY'
 from pathlib import Path
 import re
 import sys
 
-stem, pixel_format = sys.argv[1:]
+stem, pixel_format, frames_per_part_arg = sys.argv[1:]
+frames_per_part = int(frames_per_part_arg)
 frame = re.compile(
     r'pts:\s*(\d+) pts_time:[^\n]+? fmt:(\w+) [^\n]+? s:(\d+x\d+) '
     r'[^\n]+? type:(\w) checksum:(\w+) plane_checksum:\[([^\]]+)\]'
@@ -95,12 +103,12 @@ expected = []
 for part, size in enumerate(('320x240', '1280x720', '320x240')):
     segment = frames(f'.{part}.software.log')
     if [(row[0], *row[1:4]) for row in segment] != [
-        (str(i), pixel_format, size, 'I' if i == 0 else 'P') for i in range(12)
+        (str(i), pixel_format, size, 'I' if i == 0 else 'P') for i in range(frames_per_part)
     ]:
         raise ValueError(f'{stem}: unexpected software oracle at part {part}')
-    expected.extend((str(int(pts) + 12 * part), *row) for pts, *row in segment)
+    expected.extend((str(int(pts) + frames_per_part * part), *row) for pts, *row in segment)
 if expected != frames('.va.log'):
     raise ValueError(f'{stem}: VA frame order, extent or plane checksums differ')
 PY
-    printf '%s matched all 36 software pictures through both size changes\n' "$name"
+    printf '%s matched all %s software pictures through both size changes\n' "$name" "$expected_frames"
 done
