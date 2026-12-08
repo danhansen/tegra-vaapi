@@ -1183,6 +1183,42 @@ each driver on Xavier NX gave these median latencies in milliseconds.
 | 1920×1080 | Padded | 3.71 | 3.60 | 3.35 | 3.23 |
 | 3840×2160 | Tight | 13.11 | 11.96 | 8.24 | 7.85 |
 
+### Cropped Main10 input on Xavier NX
+
+A private linear P010 surface can satisfy both the visible VA layout and the
+encoder's CTU-aligned input layout. The two views use the same pitch and UV
+offset. VIC keeps its qualified visible geometry and plane heights. Where the
+encoded footprint needs more rows, the driver reserves a later UV start and
+sufficient trailing storage without submitting a taller linear-to-linear blit.
+
+A CPU upload fills the visible pixels and duplicates the last visible samples
+directly from the VAImage during its original write. An encode of that surface
+can send its backing straight to the existing tiler. A private linear VPP
+output instead receives a single read/write CPU reservation to extend only
+its invisible right and bottom edges. The visible interior remains in the
+original GEM. The final tiling operation and fence checks still run. A later
+write clears any previous upload's edge-valid flag. Imported and exported
+surfaces keep their allocation and padding contracts, with a separate private
+staging allocation when necessary. Native or split layouts use the existing
+conversion path.
+
+On Xavier NX, stock FFmpeg Main10 CQP controls produced identical encoded
+bytes and software-decoded visible frames with both drivers. Each 12-frame
+upload used 12 VIC tiling jobs and 12 NVENC jobs. The scale-then-encode case
+added 12 VIC scale jobs. Results below are medians of three alternating
+144-frame runs. CPU time combines FFmpeg user and system time across threads.
+
+| Input | Previous fps | Prepared fps | Previous CPU ms/frame | Prepared CPU ms/frame |
+|---|---:|---:|---:|---:|
+| 854×478 P010 upload | 116.69 | 162.16 | 9.47 | 6.81 |
+| 1920×1080 P010 upload | 33.46 | 48.91 | 32.72 | 22.04 |
+| 854×478 upload, VIC scale to 640×360, then encode | 71.75 | 194.07 | 14.87 | 6.63 |
+
+Split-PRIME cropped encode matched the previously qualified bitstream and
+native reconstruction. Ten- and twelve-bit PRIME VPP retained visible pixels
+and outside-plane canaries. Host tests compare both upload preparation and
+in-place edge extension with the original two-buffer implementation.
+
 The [NvMap CPU read benchmark](../tools/benchmark-nvmap-read.c) isolates the
 readback behavior without a VA context, a DRM channel or a submitted engine
 job. It uses equal byte counts and dynamically resolved libc `memcpy` for

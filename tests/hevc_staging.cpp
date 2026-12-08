@@ -64,10 +64,37 @@ void check_padding(Nv12Layout visible, Nv12Layout coded, unsigned bytes_per_samp
         }
     }
 }
+void check_prepared_p010(unsigned width, unsigned height)
+{
+    const auto coded = tegra::NvencHevc::source_layout_420(width, height, tegra::Pixel420::p010);
+    Nv12Layout visible{width, height, coded.stride, 0, coded.uv_offset()};
+    visible.align_plane_rows();
+    const unsigned pitch = 2 * width;
+    std::vector<std::byte> image(std::size_t(pitch) * height * 3 / 2);
+    std::vector<std::byte> vpp(coded.size(), untouched);
+    auto upload = vpp;
+    auto expected = vpp;
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        const auto image_offset = plane ? std::size_t(pitch) * height : 0;
+        const auto device_offset = plane ? coded.uv_offset() : 0;
+        for (unsigned y = 0; y < (height >> plane); ++y)
+            for (unsigned x = 0; x < pitch; ++x)
+                vpp[device_offset + y * coded.stride + x] =
+                    image[image_offset + y * pitch + x] = pattern(plane, x, y);
+    }
+    // The former two-buffer path is the oracle, including untouched pitch bytes.
+    copy_hevc_420_edges(vpp.data(), vpp.size(), visible, expected.data(), expected.size(), coded, true, true);
+    tegra::copy_hevc_p010_upload(image.data(), pitch, width, height, upload.data(), coded);
+    CHECK(upload == expected);
+    copy_hevc_420_edges(vpp.data(), vpp.size(), visible, vpp.data(), vpp.size(), coded, true, false);
+    CHECK(vpp == expected);
+}
 }  // namespace
 
 int main()
 {
+    check_prepared_p010(854, 478);
+    check_prepared_p010(1920, 1080);
     // Captured Main10 surface pitches with both right and bottom padding.
     check_padding({854, 478, 1792}, {864, 480, 1792}, 2, true);
     // Distinct plane offsets, byte pitches, and no right padding.

@@ -344,8 +344,21 @@ std::shared_ptr<GemBuffer> Display::linear_pixels(const Surface &surface)
 std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12Layout coded,
                                                     std::shared_ptr<GemBuffer> &staging)
 {
-    auto linear = linear_pixels(source);
     const auto visible = source.layout;
+    const auto prepared = source.private_p010_encode_layout();
+    if (prepared && source.backing && !source.tiled && source.backing->size() >= coded.size() &&
+        prepared->width == coded.width && prepared->height == coded.height) {
+        if (!source.p010_edges_ready) {
+            // The display worker owns this unexported surface until encode
+            // completes. VPP wrote its visible rows; extend only the edges.
+            auto map = source.backing->map_cpu(GemBuffer::CpuAccess::read_write);
+            copy_hevc_420_edges(map.data(), source.backing->size(), visible, map.data(),
+                                source.backing->size(), coded, true, false);
+            map.finish();
+        }
+        return source.backing;
+    }
+    auto linear = linear_pixels(source);
     if (visible.width == coded.width && visible.height == coded.height && visible.stride == coded.stride &&
         !visible.luma_offset && !visible.chroma_offset)
         return linear;
@@ -1876,8 +1889,12 @@ void Display::process()
                         (job.destination->split && job.destination->split->chroma->poisoned()) : !native_target;
                     if (needs_storage && job.destination->prime_shared())
                         throw std::runtime_error("DMA-BUF destination has unresolved work");
-                    if (needs_storage || native_target)
-                        output = allocate(job.destination->layout);
+                    if (needs_storage || native_target) {
+                        if (const auto coded = job.destination->private_p010_encode_layout())
+                            output = allocate(*coded, GemBuffer::Usage::cpu_read);
+                        else
+                            output = allocate(job.destination->layout);
+                    }
                     const auto &source = *job.source;
                     const auto region = job.source_region.value_or(
                         VicRect{0, 0, source.layout.width - 1, source.layout.height - 1});
@@ -1994,6 +2011,8 @@ void Display::process()
             }
         }
         lock.lock();
+        if (job.destination)
+            job.destination->p010_edges_ready = false;
         if (job.destination && result == VA_STATUS_SUCCESS) {
             if (early_vpp_job && early_vpp_error)
                 early_vpp_job->early_vpp_status = VA_STATUS_ERROR_OPERATION_FAILED;
@@ -2013,6 +2032,7 @@ void Display::process()
         }
         if (job.second_view) {
             auto &surface = *job.second_view;
+            surface.p010_edges_ready = false;
             if (result == VA_STATUS_SUCCESS) {
                 surface.tiled = std::move(second_tiled);
                 surface.backing.reset();

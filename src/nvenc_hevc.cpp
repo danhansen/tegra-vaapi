@@ -14,19 +14,10 @@
 
 namespace tegra {
 
-void copy_hevc_420_edges(const std::byte *input, std::size_t input_length, Nv12Layout visible,
-                         std::byte *output, std::size_t output_length, Nv12Layout coded,
-                         bool high_depth, bool copy_visible)
+namespace {
+void copy_hevc_420_rows(const std::byte *input, Nv12Layout visible, std::byte *output,
+                        Nv12Layout coded, bool high_depth, bool copy_visible)
 {
-    const auto plane_size = [high_depth](Nv12Layout layout) {
-        return high_depth ? P010Layout{layout.width, layout.height, layout.stride,
-                                       layout.luma_offset, layout.chroma_offset, layout.storage_rows}.size()
-                          : layout.size();
-    };
-    if (visible.width > coded.width || visible.height > coded.height ||
-        input_length < plane_size(visible) || output_length < plane_size(coded))
-        throw std::invalid_argument("invalid linear HEVC padding surfaces");
-
     const unsigned sample = high_depth ? 2 : 1;
     const unsigned visible_bytes = visible.width * sample;
     const unsigned coded_bytes = coded.width * sample;
@@ -46,6 +37,29 @@ void copy_hevc_420_edges(const std::byte *input, std::size_t input_length, Nv12L
                 std::memcpy(to + x, from + visible_bytes - unit, unit);
         }
     }
+}
+}  // namespace
+
+void copy_hevc_p010_upload(const std::byte *input, unsigned pitch, unsigned width, unsigned height,
+                           std::byte *output, Nv12Layout coded)
+{
+    copy_hevc_420_rows(input, {width, height, pitch}, output, coded, true, true);
+}
+
+void copy_hevc_420_edges(const std::byte *input, std::size_t input_length, Nv12Layout visible,
+                         std::byte *output, std::size_t output_length, Nv12Layout coded,
+                         bool high_depth, bool copy_visible)
+{
+    const auto plane_size = [high_depth](Nv12Layout layout) {
+        return high_depth ? P010Layout{layout.width, layout.height, layout.stride,
+                                       layout.luma_offset, layout.chroma_offset, layout.storage_rows}.size()
+                          : layout.size();
+    };
+    if (visible.width > coded.width || visible.height > coded.height ||
+        input_length < plane_size(visible) || output_length < plane_size(coded))
+        throw std::invalid_argument("invalid linear HEVC padding surfaces");
+
+    copy_hevc_420_rows(input, visible, output, coded, high_depth, copy_visible);
 }
 
 namespace {
@@ -669,7 +683,13 @@ Nv12Layout NvencHevc::source_layout() const
     const auto &layout = work_->layout;
     if (layout.full_chroma())
         throw std::logic_error("HEVC encoder requires a 4:4:4 source layout");
-    return {layout.width, layout.height, align(layout.y_stride(), 256)};
+    return source_layout_420(width_, height_, std::get<Pixel420>(layout.format));
+}
+
+Nv12Layout NvencHevc::source_layout_420(unsigned width, unsigned height, Pixel420 format)
+{
+    const auto coded_width = align(width, 32);
+    return {coded_width, align(height, 32), align(coded_width * (format == Pixel420::nv12 ? 1U : 2U), 256)};
 }
 
 Linear444 NvencHevc::source_layout_444() const

@@ -11,6 +11,9 @@ namespace tegra {
 
 using NvencHevcFormat = std::variant<Pixel420, Pixel444>;
 
+// Upload a tightly packed CPU image directly into the coded Main10 footprint.
+void copy_hevc_p010_upload(const std::byte *input, unsigned pitch, unsigned width, unsigned height,
+                           std::byte *output, Nv12Layout coded);
 // Extend the visible edges to the coded size. If VIC copied the visible
 // pixels already, leave that rectangle in the destination intact.
 void copy_hevc_420_edges(const std::byte *input, std::size_t input_length, Nv12Layout visible,
@@ -106,6 +109,7 @@ public:
     static bool valid_extent(unsigned width, unsigned height);
     static bool valid_level(unsigned level, unsigned width, unsigned height, unsigned frame_rate = 0);
     Nv12Layout source_layout() const;
+    static Nv12Layout source_layout_420(unsigned width, unsigned height, Pixel420 format);
     Linear444 source_layout_444() const;
     // Set order on every picture of a reordered GOP, starting with zero at IDR.
     NvencHevcResult encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp,

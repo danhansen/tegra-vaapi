@@ -920,6 +920,15 @@ VAStatus create_surfaces(VADriverContextP ctx, unsigned format, unsigned width, 
         Nv12Layout layout{width, height, (width * sample_bytes(pixels) + 255) & ~255U};
         if (!import && (pixels == SurfaceFormat{Pixel420::p010} || pixels == SurfaceFormat{Pixel420::p012}))
             layout.align_plane_rows();
+        // Keep the original VIC plane heights. Reserve a CTU-aligned UV
+        // start for ordinary private P010 surfaces so an upload can also
+        // serve as the encoder's edge-extended linear input.
+        if (!import && !modifiers && pixels == SurfaceFormat{Pixel420::p010} &&
+            height % 32 && NvencHevc::valid_extent(width, height)) {
+            const auto coded = NvencHevc::source_layout_420(width, height, Pixel420::p010);
+            if (coded.uv_offset() != layout.uv_offset())
+                layout.chroma_offset = coded.uv_offset();
+        }
         unsigned created = 0;
         try {
             for (; created < count; ++created) {
@@ -1827,6 +1836,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
         const auto old_stream = surface->scheduled_vp9;
         auto upload_epoch = surface->write_epoch;
         if (upload) {
+            surface->p010_edges_ready = false;
             upload_epoch = ++surface->write_epoch;
             surface->scheduled = 0;
             surface->scheduled_owner.reset();
@@ -1835,6 +1845,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
         lock.unlock();
 
         std::shared_ptr<GemBuffer> linear;
+        bool edges_ready = false;
         try {
             const auto row_bytes = width * sample_bytes(surface->format);
             if (!upload && (std::holds_alternative<PixelJpeg>(surface->format) ||
@@ -1853,12 +1864,20 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
                     auto staging = state.allocate(surface->layout);
                     state.transfer_linear_image({surface->layout, staging}, *image->buffer, row_bytes, true);
                     linear = state.store_native(*surface, staging);
+                } else if (const auto coded = surface->private_p010_encode_layout()) {
+                    if (!linear || linear->size() < coded->size())
+                        linear = state.allocate(*coded, GemBuffer::Usage::cpu_read);
+                    auto output = linear->map_cpu(GemBuffer::CpuAccess::write);
+                    // The input image is tightly packed. Copy straight to the
+                    // coded layout and repeat edge samples before unmapping.
+                    const auto &bytes = image->buffer->bytes;
+                    copy_hevc_p010_upload(bytes.data(), row_bytes, width, height, output.data(), *coded);
+                    output.finish();
+                    edges_ready = true;
                 } else {
                     if (!linear) {
                         if (surface->prime_shared())
                             throw std::runtime_error("DMA-BUF upload target has no backing");
-                        // HEVC encoding reads these P010 surfaces on the CPU
-                        // to extend the bottom edge to a full CTU.
                         const auto usage = surface->format == SurfaceFormat{Pixel420::p010} && height % 32
                             ? GemBuffer::Usage::cpu_read : GemBuffer::Usage::general;
                         linear = state.allocate(surface->layout, usage);
@@ -1884,6 +1903,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
         lock.lock();
         if (upload) {
             surface->backing = std::move(linear);
+            surface->p010_edges_ready = edges_ready;
             surface->tiled.reset();
             surface->resident = 0;
             surface->failure = VA_STATUS_SUCCESS;
