@@ -8260,3 +8260,28 @@ Runtime equality ties the prior hardware codec
 qualification to these archives. The package replay
 exercises those binaries through the container's
 normal entrypoint. The image remains local.
+
+### Host-only NVJPG decode publication and table recovery
+
+`nvjpg-decode-recovery-20261208-P5GKil/` checks JPEG
+decode through the host VA worker. An ordinary 16×16
+4:2:0 scan seeds distinct luma and chroma tables.
+The fake transport exercises an ambiguous submit,
+a timeout, an absent completion record, a short
+scan-byte count without terminal stuffing, and an
+explicit decoder error. Each case returns a decode
+error, publishes no backing, releases the mock job
+mappings and rejects a dependent VIC copy before
+submission. The failed picture's quantizers never
+replace the cached tables.
+
+An abbreviated JPEG then succeeds on the same
+destination and decode context. The observer in the
+fake DRM implementation reads the expected luma and
+chroma quantizers from the actual retry setup. The
+worker publishes the expected neutral NV12 pixels.
+The full 28-test host suite passes under ASan/UBSan
+and the VA worker passes 40 ThreadSanitizer runs.
+The live [terminal-stuffing case](references.md#nvjpg-terminal-stuffing-and-concurrent-jpegvideo-playback)
+covers the separate case where the firmware legally
+omits the final stuffing byte from its count.

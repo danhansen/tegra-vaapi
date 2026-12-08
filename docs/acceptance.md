@@ -2456,6 +2456,15 @@ next encode to produce the same parsed baseline JPEG.
 Check that the per-picture mappings retire and the copied
 input remains usable in the mock transport.
 
+For JPEG decode, submit an ordinary 4:2:0 MCU through the
+VA worker with fake NVJPG. After a good picture, test
+an ambiguous submit, a timeout, a missing status, a
+short scan-byte count without terminal stuffing and
+an explicit decoder error. Require a failed surface,
+no downstream VIC submission, and unchanged cached
+JPEG tables. An abbreviated JPEG on the same surface
+must then succeed and program both last-good quantizers.
+
 Run `va-prime-xavier DRM_RENDER_NODE --poll-copy` against
 the installed release. For eight ordinary VIC jobs, make
 a zero-timeout `vaSyncSurface2` call, then wait on the

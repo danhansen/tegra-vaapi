@@ -24,7 +24,7 @@
 
 namespace tegra::test {
 
-enum class Outcome { success, failed_submit, timeout, no_status, macroblock_error, statistics_only };
+enum class Outcome { success, failed_submit, timeout, no_status, macroblock_error, statistics_only, short_jpeg_scan };
 
 class FakeDrm {
 public:
@@ -89,6 +89,12 @@ public:
         const auto binding = binding_locked(method);
         const auto offset = checked_offset(binding, relative, 1);
         CHECK(pwrite(fd_, &value, 1, offset) == 1);
+    }
+
+    std::array<unsigned char, 2> jpeg_quantizers() const
+    {
+        std::lock_guard lock(mutex_);
+        return jpeg_quantizers_;
     }
 
     bool last_job_mapped() const
@@ -304,8 +310,16 @@ private:
             return 0;
         }
         if (engine == 0xc0) {
-            if (mode == Outcome::success)
-                complete_nvjpg_encode();
+            CHECK(submitted_words_.size() >= 3 && submitted_words_[0] == 0x10100002 &&
+                  submitted_words_[1] == 0x200 / 4);
+            if (submitted_words_[2] == 1) {
+                if (mode == Outcome::success || mode == Outcome::short_jpeg_scan || mode == Outcome::macroblock_error)
+                    complete_nvjpg_decode(mode);
+            } else {
+                CHECK(submitted_words_[2] == 2);
+                if (mode == Outcome::success)
+                    complete_nvjpg_encode();
+            }
             return 0;
         }
         CHECK(status >= 0);
@@ -351,10 +365,37 @@ private:
         return 0;
     }
 
+    void complete_nvjpg_decode(Outcome mode)
+    {
+        const auto setup = binding_locked(0x708);
+        std::array<std::uint32_t, 2> geometry{};
+        CHECK(pread(fd_, geometry.data(), sizeof(geometry), checked_offset(setup, 0xac4, sizeof(geometry))) ==
+              sizeof(geometry));
+        CHECK(geometry[0] == 16 && geometry[1] == 16);
+        std::uint32_t bytes = 0;
+        CHECK(pread(fd_, &bytes, sizeof(bytes), checked_offset(setup, 0xadc, sizeof(bytes))) == sizeof(bytes));
+        CHECK(bytes == 6); // Four scan bytes and EOI.
+        for (unsigned i = 0; i < jpeg_quantizers_.size(); ++i)
+            CHECK(pread(fd_, &jpeg_quantizers_[i], 1, checked_offset(setup, 0x9c0 + 64 * i, 1)) == 1);
+
+        constexpr unsigned pitch = 256;
+        std::array<unsigned char, pitch * 16> samples{};
+        samples.fill(128);
+        for (const unsigned method : {0x714U, 0x718U, 0x71cU}) {
+            const auto count = method == 0x714 ? samples.size() : samples.size() / 2;
+            const auto plane = checked_offset(binding_locked(method), 0, count);
+            CHECK(pwrite(fd_, samples.data(), count, plane) == static_cast<ssize_t>(count));
+        }
+        const std::array<std::uint32_t, 3> report{
+            bytes - 2 - unsigned(mode == Outcome::short_jpeg_scan),
+            unsigned(mode == Outcome::macroblock_error), 0,
+        };
+        const auto status = checked_offset(binding_locked(0x70c), 0, sizeof(report));
+        CHECK(pwrite(fd_, report.data(), sizeof(report), status) == sizeof(report));
+    }
+
     void complete_nvjpg_encode()
     {
-        CHECK(submitted_words_.size() >= 3 && submitted_words_[0] == 0x10100002 &&
-              submitted_words_[1] == 0x200 / 4 && submitted_words_[2] == 2);
         const auto setup = binding_locked(0x708);
         std::uint32_t geometry = 0;
         CHECK(pread(fd_, &geometry, sizeof(geometry), checked_offset(setup, 0x14, sizeof(geometry))) ==
@@ -465,6 +506,7 @@ private:
     std::atomic<Outcome> nvenc_outcome_{Outcome::success};
     int fd_;
     const bool nvjpg_enabled_;
+    std::array<unsigned char, 2> jpeg_quantizers_{};
     off_t next_offset_ = 0;
     mutable std::mutex mutex_;
     std::condition_variable condition_;

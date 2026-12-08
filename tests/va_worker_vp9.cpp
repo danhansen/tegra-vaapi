@@ -411,6 +411,98 @@ void check_imported_vpp_timeout()
     CHECK(fake.empty());
 }
 
+void check_jpeg_decode_recovery()
+{
+    FakeDrm fake(/*enable_nvjpg=*/true);
+    {
+        Display display(fake.device());
+        CHECK(display.jpeg_available);
+        auto context = std::make_shared<Picture>();
+        context->profile = VAProfileJPEGBaseline;
+        context->decode = std::make_shared<DecodeSession>(16, 16);
+
+        const auto jpeg_surface = [&] {
+            auto surface = target(display);
+            surface.surface->layout = {16, 16, 256};
+            return surface;
+        };
+        const auto submit = [&](const Target &surface, unsigned quantizer) {
+            context->destination = surface.surface;
+            auto &input = context->jpeg.emplace();
+            auto &params = input.picture.emplace();
+            params.picture_width = params.picture_height = 16;
+            params.num_components = 3;
+            auto &scan = input.scan.emplace();
+            scan.num_components = 3;
+            scan.num_mcus = 1;
+            scan.slice_data_flag = VA_SLICE_DATA_FLAG_ALL;
+            input.packet = {std::byte{0x28}, std::byte{0xa2}, std::byte{0x8a}, std::byte{0x00}};
+            scan.slice_data_size = input.packet.size();
+            for (unsigned i = 0; i < 3; ++i) {
+                const auto sampling = static_cast<unsigned char>(i == 0 ? 2 : 1);
+                const auto table = static_cast<unsigned char>(i != 0);
+                params.components[i] = {static_cast<unsigned char>(i), sampling, sampling, table};
+                scan.components[i] = {static_cast<unsigned char>(i), table, table};
+            }
+            if (quantizer) {
+                auto &quant = input.quant.emplace();
+                for (unsigned i = 0; i < 2; ++i) {
+                    quant.load_quantiser_table[i] = 1;
+                    std::fill_n(quant.quantiser_table[i], 64, quantizer + i);
+                }
+            }
+            CHECK(display.enqueue_jpeg_decode(*context) == VA_STATUS_SUCCESS);
+            context->jpeg.reset();
+        };
+        const auto verify_pixels = [](const Target &surface) {
+            const auto &layout = surface.surface->layout;
+            CHECK(surface.surface->backing && !surface.surface->poisoned());
+            const auto pixels = surface.surface->backing->map_cpu(GemBuffer::CpuAccess::read);
+            for (unsigned plane = 0; plane < 2; ++plane) {
+                const auto *start = pixels.data() + (plane ? layout.uv_offset() : layout.luma_offset);
+                for (unsigned row = 0; row < (layout.height >> plane); ++row) {
+                    const auto *line = start + row * layout.stride;
+                    CHECK(std::all_of(line, line + layout.width, [](std::byte value) { return value == std::byte{128}; }));
+                }
+            }
+        };
+
+        std::unique_lock lock(display.mutex);
+        const auto first = jpeg_surface();
+        submit(first, 7);
+        CHECK(display.wait(*first.surface, lock, wait_ns) == VA_STATUS_SUCCESS);
+        verify_pixels(first);
+        CHECK(context->decode->jpeg_tables && context->decode->jpeg_tables->quant[0]->front() == 7);
+
+        for (const auto failure : {Outcome::failed_submit, Outcome::timeout, Outcome::no_status,
+                                   Outcome::short_jpeg_scan, Outcome::macroblock_error}) {
+            const auto failed = jpeg_surface();
+            const auto submits = fake.submits.load(), waits = fake.waits.load();
+            fake.outcome = failure;
+            submit(failed, 21);
+            CHECK(display.wait(*failed.surface, lock, wait_ns) == VA_STATUS_ERROR_DECODING_ERROR);
+            CHECK(!failed.surface->backing && !failed.surface->tiled);
+            CHECK(fake.last_job_unmapped());
+            CHECK(fake.submits == submits + 1 && fake.waits == waits + unsigned(failure != Outcome::failed_submit));
+            CHECK(context->decode->jpeg_tables->quant[0]->front() == 7);
+            Picture copy;
+            copy.source = failed.surface;
+            copy.destination = jpeg_surface().surface;
+            CHECK(display.enqueue(copy) == VA_STATUS_ERROR_OPERATION_FAILED);
+
+            fake.outcome = Outcome::success;
+            submit(failed, 0); // An abbreviated JPEG must reuse the last good tables.
+            CHECK(display.wait(*failed.surface, lock, wait_ns) == VA_STATUS_SUCCESS);
+            verify_pixels(failed);
+            CHECK((fake.jpeg_quantizers() == std::array<unsigned char, 2>{7, 8}));
+            CHECK(context->decode->jpeg_tables->quant[0]->front() == 7);
+            CHECK(context->decode->jpeg_tables->quant[1]->front() == 8);
+        }
+        CHECK(fake.submits == 11 && fake.vic_submits == 0 && fake.nvdec_submits == 0);
+    }
+    CHECK(fake.empty());
+}
+
 void check_jpeg_encode_recovery()
 {
     FakeDrm fake(/*enable_nvjpg=*/true);
@@ -1203,6 +1295,7 @@ int main()
     check_imported_vpp_timeout();
     check_vp9_encode_recovery();
     check_jpeg_encode_recovery();
+    check_jpeg_decode_recovery();
     check_hevc_main10_staging(478);
     check_hevc_main10_staging(480);
     check_hevc_main10_staging(478, true);
