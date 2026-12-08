@@ -132,7 +132,7 @@ void download_tiled_y412(const TiledSurface &tiled, const Linear444 &visible,
         visible.height > native.height ||
         tiled.pixels->size() < native.uv_offset + native.chroma_size())
         throw std::invalid_argument("invalid native HEVC 12-bit readback extent");
-    const auto source = tiled.pixels->map_cpu();
+    auto source = tiled.pixels->map_cpu(GemBuffer::CpuAccess::read);
     for (unsigned row = 0; row < visible.height; ++row) {
         const auto *y = source.data() + xbar_row_offset(row, native.stride, native.block_height);
         const auto *uv = source.data() + native.uv_offset +
@@ -142,6 +142,7 @@ void download_tiled_y412(const TiledSurface &tiled, const Linear444 &visible,
             pack_y412(out + 8 * x, y + xbar_column_offset(2 * x, native.block_height),
                       uv + xbar_column_offset(4 * x, native.block_height));
     }
+    source.finish();
 }
 
 void download_y412(const Surface &surface, std::byte *data, unsigned pitch)
@@ -153,7 +154,7 @@ void download_y412(const Surface &surface, std::byte *data, unsigned pitch)
     }
     std::optional<GemBuffer::CpuMap> map;
     if (surface.backing)
-        map.emplace(surface.backing->map_cpu());
+        map.emplace(surface.backing->map_cpu(GemBuffer::CpuAccess::read));
     const std::byte zero[4]{};
     for (unsigned row = 0; row < layout.height; ++row) {
         const auto *y = map ? map->data() + row * layout.stride : nullptr;
@@ -162,6 +163,8 @@ void download_y412(const Surface &surface, std::byte *data, unsigned pitch)
         for (unsigned x = 0; x < layout.width; ++x)
             pack_y412(out + 8 * x, y ? y + 2 * x : zero, uv ? uv + 4 * x : zero);
     }
+    if (map)
+        map->finish();
 }
 
 void unpack_y412(const std::byte *data, unsigned pitch, std::byte *destination, Linear444 layout)
@@ -312,10 +315,12 @@ std::shared_ptr<GemBuffer> Display::linear_pixels(const Surface &surface)
     if (surface.imported_y412) {
         const auto layout = surface.linear_444();
         auto linear = std::make_shared<GemBuffer>(device, layout.size(), GemBuffer::Usage::cpu_read);
-        const auto packed = surface.backing->map_cpu();
-        const auto output = linear->map_cpu();
+        auto packed = surface.backing->map_cpu(GemBuffer::CpuAccess::read);
+        auto output = linear->map_cpu(GemBuffer::CpuAccess::write);
         unpack_y412(packed.data() + surface.imported_y412->offset, surface.imported_y412->pitch,
                     output.data(), layout);
+        output.finish();
+        packed.finish();
         return linear;
     }
     if (surface.backing && !surface.native_layout)
@@ -381,8 +386,8 @@ std::shared_ptr<GemBuffer> Display::pad_444_source(const Surface &source, Linear
         return linear;
     if (!staging)
         staging = std::make_shared<GemBuffer>(device, coded.size());
-    const auto input = linear->map_cpu();
-    const auto output = staging->map_cpu();
+    auto input = linear->map_cpu(GemBuffer::CpuAccess::read);
+    auto output = staging->map_cpu(GemBuffer::CpuAccess::write);
     const auto bytes = sample_bytes(visible.format);
     for (unsigned plane = 0; plane < 2; ++plane) {
         const auto source_offset = plane ? visible.luma_size() : 0;
@@ -399,6 +404,8 @@ std::shared_ptr<GemBuffer> Display::pad_444_source(const Surface &source, Linear
                 std::memcpy(to + x, from + visible_bytes - unit, unit);
         }
     }
+    output.finish();
+    input.finish();
     return staging;
 }
 

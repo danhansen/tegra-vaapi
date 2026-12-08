@@ -1,4 +1,5 @@
 #include "gem.hpp"
+#include "nvdec_status.hpp"
 
 #include <cerrno>
 #include <cstdarg>
@@ -37,6 +38,7 @@ enum class GemFailure { none, create, map_offset, map };
 struct {
     Failure failure = Failure::none;
     bool fail_cached = false;
+    bool fail_sync_end = false;
     GemFailure gem_failure = GemFailure::none;
     int allocator_fd = -1;
     int exported_fd = -1;
@@ -66,6 +68,8 @@ int fake_ioctl(int fd, unsigned long request, void *argument)
     case DMA_BUF_IOCTL_SYNC:
         CHECK(fd == fake.exported_fd);
         fake.sync_flags.push_back(static_cast<dma_buf_sync *>(argument)->flags);
+        if (fake.fail_sync_end && (fake.sync_flags.back() & DMA_BUF_SYNC_END))
+            return error(EIO);
         return 0;
     case DRM_IOCTL_VERSION:
         std::memcpy(static_cast<drm_version *>(argument)->name, "tegra", 5);
@@ -194,6 +198,26 @@ void check_cpu_sync_directions()
         DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW,
     }));
 }
+void check_status_requires_sync_end()
+{
+    fake = {};
+    const int render = memfd_create("tegra-status-sync-test", MFD_CLOEXEC);
+    CHECK(render >= 0 && ftruncate(render, size) == 0);
+    auto device = std::make_shared<tegra::DrmDevice>(render, tegra::Ioctl{});
+    CHECK(close(render) == 0);
+    auto buffer = std::make_shared<tegra::GemBuffer>(device, size);
+    const char macroblocks = 1;
+    CHECK(pwrite(fake.exported_fd, &macroblocks, sizeof(macroblocks), 0) == sizeof(macroblocks));
+    CHECK(tegra::NvdecStatus::read(*buffer).macroblocks == 1);
+    fake.fail_sync_end = true;
+    try {
+        tegra::NvdecStatus::read(*buffer);
+        std::abort();
+    } catch (const std::system_error &error) {
+        CHECK(error.code().value() == EIO);
+    }
+    CHECK(buffer->poisoned());
+}
 }
 
 extern "C" int __wrap_open(const char *path, int flags, ...)
@@ -233,4 +257,5 @@ int main()
     check_allocation(Failure::none, GemFailure::none, true);
     check_allocation(Failure::none, GemFailure::none, true, true);
     check_cpu_sync_directions();
+    check_status_requires_sync_end();
 }

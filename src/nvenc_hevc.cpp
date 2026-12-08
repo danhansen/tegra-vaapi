@@ -949,7 +949,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw;
     }
 
-    const auto report = work.status.backing->map_cpu();
+    auto report = work.status.backing->map_cpu(GemBuffer::CpuAccess::read);
     const auto bits = word(report.data(), 8);
     const auto status_word = word(report.data(), 4);
     const auto average_qp = word(report.data(), 20) >> 16;
@@ -967,7 +967,8 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw std::runtime_error("invalid HEVC picture status " + std::to_string(status_word) +
                                  ", bits " + std::to_string(bits) + ", intra cells " + std::to_string(coded_cells) +
                                  ", inter cells " + std::to_string(inter_cells));
-    const auto payload = work.packet.backing->map_cpu();
+    report.finish();
+    auto payload = work.packet.backing->map_cpu(GemBuffer::CpuAccess::read);
     const auto *data = reinterpret_cast<const unsigned char *>(payload.data());
     const auto prefix = data[2] == 1 ? 3U : 4U;
     if (data[0] || data[1] || (prefix == 4 && (data[2] || data[3] != 1)) ||
@@ -979,6 +980,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         append_translated_hevc_cqp_slice(result, payload.data(), bytes, client->poc_bits, client->initial_qp);
     else
         result.insert(result.end(), payload.data(), payload.data() + bytes);
+    payload.finish();
     auto published = std::shared_ptr<const NvencHevcSurface>(new NvencHevcSurface(
         recon.y.backing, recon.uv.backing, layout.full_chroma() ?
         NvencHevcSurface::Layout{layout.tiled_444(true)} : NvencHevcSurface::Layout{layout.tiled_420(true)},

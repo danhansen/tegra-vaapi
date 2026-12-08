@@ -584,8 +584,7 @@ HevcDecoded NvdecHevc::submit(const HevcSequence &sequence, const HevcPicture &p
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("NVDEC HEVC picture timed out");
         {
-            const auto status = work.status.pixels->map_cpu();
-            report = NvdecStatus::read(status.data());
+            report = NvdecStatus::read(*work.status.pixels);
             report.require_writeback();
         }
         const auto intra = report.intra_blocks;

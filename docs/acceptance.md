@@ -17,6 +17,9 @@ Run against Tegra194 on the target kernel. Use stock libva and an FFmpeg build w
 | Qualify sustained concurrent use | The [concurrent soak](references.md#repeated-concurrent-transcodes-on-the-hardened-module) and [mixed-codec replay](references.md#vp9-in-concurrent-avc-and-hevc-hardware-transcodes) verify hardware overlap, exact decoded outputs and release counts at their recorded workloads. The [eec99b3 package replay](references.md#eec99b3-runtime-and-stock-package-replay) repeats the three-way mixed codec gate on the rebuilt driver. The [six-worker replay](references.md#six-worker-mixed-codec-playback-on-the-current-default-module) checks the shared-host ceiling on the current default module. |
 | Verify teardown and failure behavior | The [privileged VIC retirement test](references.md#kernel-retirement-after-pending-vic-teardown) follows observed exports from active work through normal draining and worker exit. Host mocks below exercise failure paths. [HLS recovery](references.md#go-vod-recovery-after-hls-publication-stalls) and [progressive recovery](references.md#progressive-mp4-read-and-process-exit-deadlines) cover worker and HTTP behavior. |
 
+The final adversarial review found a completion error publication
+gap. The repair and its host and Xavier replays are recorded in
+[the final review evidence](references.md#final-adversarial-review-and-cpu-synchronization-repair).
 Physical retirement after a genuine engine stall is an open
 hardware condition. Historical fault evidence and the remaining
 verification are listed below.

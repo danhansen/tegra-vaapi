@@ -755,7 +755,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
 
     pending_reconstruction_.reset();
     pending_references_ = {};
-    const auto report = memory.status.backing->map_cpu();
+    auto report = memory.status.backing->map_cpu(GemBuffer::CpuAccess::read);
     const auto index = get_le(report.data(), 0);
     const auto code = get_le(report.data(), 4);
     const auto bits = get_le(report.data(), 8);
@@ -773,12 +773,15 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw std::runtime_error("invalid NVENC packet status (index " + std::to_string(index) +
                                  ", status " + std::to_string(code) + ", bits " + std::to_string(bits) + ")");
 
-    const auto payload = memory.packet.backing->map_cpu();
+    report.finish();
+    auto payload = memory.packet.backing->map_cpu(GemBuffer::CpuAccess::read);
     const auto *data = reinterpret_cast<const unsigned char *>(payload.data());
     const unsigned prefix = data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1 ? 4 : 3;
     if ((prefix == 3 && (data[0] != 0 || data[1] != 0 || data[2] != 1)) ||
         end <= prefix + 1 || (data[prefix] & 0x9f) != (predicted ? 1U : 5U) || bool(data[prefix] & 0x60) == bidirectional)
         throw std::runtime_error("NVENC packet is missing the requested Annex B picture type");
+    output.insert(output.end(), payload.data(), payload.data() + end);
+    payload.finish();
     pending_input_.reset();
     active_rate_ = rate;
     ++index_;
@@ -805,7 +808,6 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         else
             anchor_.reset();
     }
-    output.insert(output.end(), payload.data(), payload.data() + end);
     return {std::move(output), intra, inter, average_qp};
 }
 

@@ -486,8 +486,7 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
         }
         if (!syncpoint_->wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("NVDEC H.264 completion timed out");
-        const auto status = workspace.status.buffer->map_cpu();
-        report = NvdecStatus::read(status.data());
+        report = NvdecStatus::read(*workspace.status.buffer);
         report.require_writeback();
         // A statistics write alone does not establish picture completion.
         if (!report.failed() && report.macroblocks != expected)

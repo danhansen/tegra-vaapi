@@ -432,8 +432,7 @@ Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, cons
             throw std::system_error(errno, std::generic_category(), "submit NVDEC MPEG picture");
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("NVDEC MPEG completion timed out");
-        const auto status = work.status.pixels->map_cpu();
-        report = NvdecStatus::read(status.data());
+        report = NvdecStatus::read(*work.status.pixels);
         report.require_writeback();
     } catch (...) {
         for (auto &use : uses)

@@ -133,12 +133,14 @@ std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv
     if (!sync.wait(submit.syncpt.value, std::chrono::seconds(2)))
         throw std::runtime_error("NVJPG encode timed out");
 
-    const auto report = status.pixels->map_cpu();
+    auto report = status.pixels->map_cpu(GemBuffer::CpuAccess::read);
     const auto size = word(report.data(), 0);
     if (!size || size > capacity || word(report.data(), 4) || word(report.data(), 8) != height / 16)
         throw std::runtime_error("invalid NVJPG encode completion record");
-    const auto bytes = scan.pixels->map_cpu();
+    report.finish();
+    auto bytes = scan.pixels->map_cpu(GemBuffer::CpuAccess::read);
     jpeg.insert(jpeg.end(), bytes.data(), bytes.data() + size);
+    bytes.finish();
     jpeg.insert(jpeg.end(), {std::byte{0xff}, std::byte{0xd9}});
     return jpeg;
 }

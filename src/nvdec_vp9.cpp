@@ -522,8 +522,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
             throw std::system_error(errno, std::generic_category(), "submit NVDEC VP9 picture");
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("NVDEC VP9 picture completion timed out");
-        const auto status = work.status.pixels->map_cpu();
-        report = NvdecStatus::read(status.data());
+        report = NvdecStatus::read(*work.status.pixels);
         report.require_writeback();
         const auto blocks = std::uint64_t(report.intra_blocks) + report.inter_blocks;
         const auto visible_blocks = ((geometry.width + 7) / 8) * ((geometry.height + 7) / 8);
@@ -548,8 +547,9 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
                                      " intra=" + std::to_string(intra) + " inter=" + std::to_string(inter));
         if (!frame.frame_parallel && frame.refresh_context) {
             Vp9EntropyCounts counts;
-            const auto mapped = work.counters.pixels->map_cpu();
+            auto mapped = work.counters.pixels->map_cpu(GemBuffer::CpuAccess::read);
             std::copy_n(mapped.data(), counts.size(), counts.data());
+            mapped.finish();
             state.contexts.commit(frame, probabilities, &counts);
         } else {
             state.contexts.commit(frame, probabilities);

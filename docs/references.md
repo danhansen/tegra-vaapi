@@ -9141,3 +9141,55 @@ also passes. No media fault or OOM signature appears in any
 of the kernel windows. This checks worker reaping and peer
 isolation during a normal disconnect. It does not measure
 physical DMA-BUF retirement after a stalled engine.
+
+### Final adversarial review and CPU synchronization repair
+
+The final GPT-6.2 Astra medium review audited `3f31e24` and
+the corresponding source, design, and recorded Xavier results.
+It confirmed evidence for the vendor traces and source survey,
+the independently implemented VA object and execution model,
+the advertised codec families, stock playback, six-stream
+concurrency, and optional multiview. It withheld unconditional
+sign-off because of an error propagation defect and the missing
+physical retirement evidence after an actual media engine stall.
+
+The H.264 decoder could consume a plausible status and commit
+its reference state even if ending CPU access to the status
+DMA-BUF failed. The H.264 encoder could likewise advance state
+while the status and packet maps were still open. Sibling
+completion paths had the same unchecked map teardown. The
+repair checks CPU synchronization before returning status,
+committing coded output, or returning the affected 4:4:4
+readback and staging data. The destructor still releases
+mappings without throwing during exception unwinding. The host
+regression makes the DMA-BUF sync END return EIO after reading
+a valid-looking NVDEC record. It requires an exception and a
+poisoned backing before the caller can consume the result.
+
+`final-sanitizers-3f31e24-20261208-6zigbN/` archives the
+reviewed commit's host baseline. Both that build and the repaired
+build pass all 28 host tests under ASan/UBSan and separately
+under TSan. Three selected tests each pass 25 repetitions per
+sanitizer build. The logs record links to the sanitizer runtimes.
+`completion-sync-repair-20261208-3SMeGw/` archives the exact
+patch, build commands, module hashes, and results.
+
+With the repaired ARM64 stages, all 15 stock codec cases match
+their archived results and engine counts. Using the repaired
+default module in a temporary mount, the stock Go-VOD
+qualification replay serves all five HLS seeks and returns the
+same progressive MP4 with 336 pictures and stereo AAC. All six
+mixed transcodes match their controls. The repaired opt-in
+module plays the original Apple MOV and matches all 244
+presented frames, with 248 completed NVDEC jobs and 244 VIC
+readbacks. No media fault or OOM signature appears in these
+recorded kernel windows.
+
+The documented operational limits remain in force. An ambiguous
+VIC completion closes admission on that display session. The
+PRIME poison registry fails closed to new identities once 256
+retired poisoned identities accumulate. A native driver-owned
+PRIME export represents a single picture generation. The
+historical VIC and VP9 fault triggers remain unresolved. Physical
+DMA-BUF retirement after a genuine engine stall still needs a
+same-boot kernel inventory correlated to that worker's exports.

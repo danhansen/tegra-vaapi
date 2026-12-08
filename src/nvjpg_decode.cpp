@@ -199,13 +199,14 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
         throw std::system_error(errno, std::generic_category(), "submit NVJPG decode");
     if (!sync.wait(submit.syncpt.value, std::chrono::seconds(2)))
         throw std::runtime_error("NVJPG decode timed out");
-    const auto report = status.pixels->map_cpu();
+    auto report = status.pixels->map_cpu(GemBuffer::CpuAccess::read);
     const auto consumed = word(report.data(), 0);
     // NVJPG can stop its byte count before the final stuffing byte.
     const bool terminal_stuffing = image.scan_size >= 2 && consumed == image.scan_size - 1 &&
         scan[image.scan_size - 2] == std::byte{0xff} && scan[image.scan_size - 1] == std::byte{0};
     if ((consumed != image.scan_size && !terminal_stuffing) || word(report.data(), 4) || word(report.data(), 8))
         throw std::runtime_error("invalid NVJPG decode completion record");
+    report.finish();
     if (!layout.chroma_width)
         return {layout, y.pixels, {}, {}};
     return {layout, y.pixels, u.pixels, v.pixels};

@@ -252,8 +252,7 @@ Vp8Decoded NvdecVp8::submit_picture(const std::vector<std::byte> &packet, const 
             throw std::system_error(errno, std::generic_category(), "submit NVDEC VP8 picture");
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("NVDEC VP8 completion timed out");
-        const auto status = work.status.pixels->map_cpu();
-        report = NvdecStatus::read(status.data());
+        report = NvdecStatus::read(*work.status.pixels);
         report.require_writeback();
     } catch (...) {
         for (auto &reference : reference_uses)

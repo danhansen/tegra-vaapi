@@ -85,13 +85,14 @@ void pad_reference_edge(const Buffer &buffer, unsigned pitch, unsigned width,
 {
     if (width == pitch)
         return;
-    const auto map = buffer.pixels->map_cpu();
+    auto map = buffer.pixels->map_cpu();
     auto *data = map.data();
     for (unsigned row = 0; row < height; ++row)
         for (unsigned column = width; column < pitch; ++column) {
             const auto last = width - sample_bytes + column % sample_bytes;
             data[tiled_offset(pitch, column, row)] = data[tiled_offset(pitch, last, row)];
         }
+    map.finish();
 }
 
 void method(Gather &gather, unsigned address, unsigned value)
@@ -358,17 +359,19 @@ NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         throw;
     }
 
-    const auto report = w.status.pixels->map_cpu();
+    auto report = w.status.pixels->map_cpu(GemBuffer::CpuAccess::read);
     const auto length = word(report.data(), 8);
     const auto type = word(report.data(), 16);
     if (word(report.data(), 0) != w.index || word(report.data(), 4) != 2 ||
         (type & 0xffff) != (key ? 0U : 1U) || type >> 16 != qindex / 4 ||
         !length || length > g.capacity - 4)
         throw std::runtime_error("invalid VP9 completion record");
-    const auto coded = w.packet.pixels->map_cpu();
+    report.finish();
+    auto coded = w.packet.pixels->map_cpu(GemBuffer::CpuAccess::read);
     if (word(coded.data(), 0))
         throw std::runtime_error("unexpected VP9 tile prefix");
     const std::vector<std::byte> tile(coded.data() + 4, coded.data() + 4 + length);
+    coded.finish();
     auto bytes = key ? vp9_xavier_key_frame(width, height, qindex, filter, tile, sharpness)
                      : vp9_xavier_inter_frame(width, height, qindex, filter, tile, sharpness);
     pad_reference_edge(w.pending->y, g.width, width, height, 1);
