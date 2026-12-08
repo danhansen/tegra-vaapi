@@ -9013,3 +9013,39 @@ correctness batches on the shared Xavier at the recommended
 six-stream ceiling. The overlap and resource counts come from
 userspace traces. Physical retirement after a real engine stall
 remains a separate hardware check.
+
+### FFmpeg view selection through the opt-in Tegra hook
+
+`ffmpeg-va-multiview-20261208-L8HZ46/` records a pinned FFmpeg
+9.0.2 build with `tools/ffmpeg-vaapi-hevc-multiview.patch`.
+It reuses the HEVC parser, per-layer decoded picture buffers,
+VA picture records, and normal CLI view selection. Each eye
+supplies one coded slice with its own temporal references.
+FFmpeg resolves the two-eye driver entrypoint at VA initialization.
+Once both layer records are ready, it submits the pair as one VA work item.
+The client converts the slices to Annex B and keeps both
+surfaces in the normal AVFrame pools. Ordinary single-view
+requests use the existing VA picture and slice buffers.
+
+One FFmpeg process selected both views from the prepared
+Apple MOV. All 122 presented P010 frames per eye matched the
+software time base, timestamps and SHA-256 hashes. The driver
+completed 248 NVDEC jobs, including pictures omitted by the
+MOV edit, and 244 VIC readbacks. The dependent-only run made
+248 NVDEC submissions and matched all 122 dependent frames.
+The default module decoded 124 base pictures in the base-only
+run and matched all 122 presented base frames. A dependent
+request with the default module reported the missing hook
+before any NVDEC submit. Ordinary Main, Main10 and Main12
+each matched 24 software frames with the patched FFmpeg on the
+default module. The recorded kernel windows contain no media
+fault or OOM signature. DRM traces are archived with hashes
+for the decompressed contents.
+
+The source archive digest, build command and ARM64 binary
+are recorded with the results. The checked-in patch applies
+without fuzz to the same source and produces byte-identical
+`vaapi_hevc.c`. The test uses the prepared MOV with enhancement
+parameter sets added to `hvcC`. Support for direct ingestion
+of the Apple `lhvC` atom and integration into stock FFmpeg
+remain open.

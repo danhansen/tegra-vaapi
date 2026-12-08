@@ -47,10 +47,13 @@ Configure with `-DTEGRA_EXPERIMENTAL_MV_HEVC=ON` to enable
 the versioned Tegra submission hook. A compatible client
 discovers it using `vaGetLibFunc` and uses ordinary VA
 surfaces, synchronization, and image readback for both
-eyes. The available client test covers the full Apple
-Main10 clip. Stock FFmpeg continues to use its normal
-base-eye HEVC path.
-[Extension header](src/va_tegra_hevc_multiview.h) · [Xavier results](docs/references.md#opt-in-libva-multiview-on-xavier)
+eyes. The optional FFmpeg 9.0.2 patch supports ordinary view
+selection on the tested Apple Main10 clip after its enhancement
+parameter sets are added to `hvcC`. Apply the patch to FFmpeg 9.0.2
+and build with VA-API and the driver checkout's `src` directory on
+the compiler include path. Requests for only the base view use
+FFmpeg's normal single-view decode path.
+[Extension header](src/va_tegra_hevc_multiview.h) · [FFmpeg patch](tools/ffmpeg-vaapi-hevc-multiview.patch) · [Xavier results](docs/references.md#ffmpeg-view-selection-through-the-opt-in-tegra-hook)
 
 ## Performance on Xavier NX
 

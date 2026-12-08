@@ -1,0 +1,145 @@
+--- a/libavcodec/vaapi_hevc.c
++++ b/libavcodec/vaapi_hevc.c
+@@ -25,0 +26,3 @@
++#include "libavutil/mem.h"
++#include "va_tegra_hevc_multiview.h"
++
+@@ -27,0 +31 @@
++#include "internal.h"
+@@ -33,0 +38,5 @@
++typedef struct VAAPIHEVCContext {
++    VAAPIDecodeContext base;
++    VATegraSubmitHEVCMultiviewV1 multiview;
++} VAAPIHEVCContext;
++
+@@ -45,0 +55,4 @@
++    VAIQMatrixBufferHEVC mv_iq;
++    int mv_has_iq;
++    int mv_submitted;
++    unsigned int mv_pps_id;
+@@ -304,5 +317,17 @@
+-    err = ff_vaapi_decode_make_param_buffer(avctx, &pic->pic,
+-                                            VAPictureParameterBufferType,
+-                                            &pic->pic_param, pic_param_size);
+-    if (err < 0)
+-        goto fail;
++    if (h->layers_active_decode & 2) {
++        const VAAPIHEVCContext *ctx = avctx->internal->hwaccel_priv_data;
++
++        if (!ctx->multiview || h->vps->nb_layers != 2 ||
++            sps->chroma_format_idc != 1 || sps->bit_depth != 10 ||
++            h->vps->num_direct_ref_layers[1] != 1) {
++            av_log(avctx, AV_LOG_ERROR, "Requested HEVC views require the Tegra Main10 multiview hook.\n");
++            return AVERROR(ENOSYS);
++        }
++        pic->mv_pps_id = h->sh.pps_id;
++    } else {
++        err = ff_vaapi_decode_make_param_buffer(avctx, &pic->pic,
++                                                VAPictureParameterBufferType,
++                                                &pic->pic_param, pic_param_size);
++        if (err < 0)
++            goto fail;
++    }
+@@ -316 +341 @@
+-        VAIQMatrixBufferHEVC iq_matrix;
++        VAIQMatrixBufferHEVC iq_matrix = { 0 };
+@@ -332,0 +358,6 @@
++        if (h->layers_active_decode & 2) {
++            pic->mv_iq = iq_matrix;
++            pic->mv_has_iq = 1;
++            return 0;
++        }
++
+@@ -346,0 +378,60 @@
++static int vaapi_hevc_multiview_end(AVCodecContext *avctx)
++{
++    const HEVCContext *h = avctx->priv_data;
++    VAAPIHEVCContext *ctx = avctx->internal->hwaccel_priv_data;
++    VATegraHEVCMultiviewPairV1 pair = { 0 };
++    VAAPIDecodePictureHEVC *pic[2];
++    uint8_t *annex_b[2] = { 0 };
++    VAStatus status;
++    int ret = AVERROR_INVALIDDATA;
++
++    for (int eye = 0; eye < 2; eye++) {
++        if (!h->layers[eye].cur_frame)
++            return AVERROR_INVALIDDATA;
++        pic[eye] = h->layers[eye].cur_frame->hwaccel_picture_private;
++        if (!pic[eye] || !pic[eye]->last_buffer ||
++            pic[eye]->last_size > UINT32_MAX - 4)
++            return AVERROR_INVALIDDATA;
++    }
++
++    // FFmpeg calls end_frame for each layer. Submit the pair once.
++    if (pic[0]->mv_submitted)
++        return 0;
++
++    pair.enhancement_layer_id = h->vps->layer_id_in_nuh[1];
++    pair.enhancement_pps_id = pic[1]->mv_pps_id;
++    if (h->vps->default_ref_layers_active)
++        pair.flags |= VA_TEGRA_HEVC_MV_DEFAULT_REFS;
++    if (h->vps->max_one_active_ref_layer)
++        pair.flags |= VA_TEGRA_HEVC_MV_ONE_ACTIVE_REF;
++    if (h->vps->poc_lsb_not_present & 2)
++        pair.flags |= VA_TEGRA_HEVC_MV_POC_LSB_ABSENT;
++
++    for (int eye = 0; eye < 2; eye++) {
++        annex_b[eye] = av_malloc(pic[eye]->last_size + 4);
++        if (!annex_b[eye]) {
++            ret = AVERROR(ENOMEM);
++            goto end;
++        }
++        memcpy(annex_b[eye], "\0\0\0\1", 4);
++        memcpy(annex_b[eye] + 4, pic[eye]->last_buffer, pic[eye]->last_size);
++        memcpy(&pair.eyes[eye].picture, &pic[eye]->pic_param, sizeof(pair.eyes[eye].picture));
++        pair.eyes[eye].scaling_lists = pic[eye]->mv_has_iq ? &pic[eye]->mv_iq : NULL;
++        pair.eyes[eye].annex_b = annex_b[eye];
++        pair.eyes[eye].annex_b_size = pic[eye]->last_size + 4;
++    }
++
++    status = ctx->multiview(ctx->base.hwctx->display, ctx->base.va_context, &pair);
++    if (status != VA_STATUS_SUCCESS) {
++        av_log(avctx, AV_LOG_ERROR, "Tegra multiview submission failed: %s.\n", vaErrorStr(status));
++        ret = AVERROR(EIO);
++        goto end;
++    }
++    pic[0]->mv_submitted = 1;
++    ret = 0;
++end:
++    for (int eye = 0; eye < 2; eye++)
++        av_free(annex_b[eye]);
++    return ret;
++}
++
+@@ -356,0 +448,3 @@
++    if (h->layers_active_decode & 2)
++        return vaapi_hevc_multiview_end(avctx);
++
+@@ -475,0 +570,8 @@
++    if (h->layers_active_decode & 2) {
++        if (pic->last_buffer || !sh->first_slice_in_pic_flag)
++            return AVERROR(ENOSYS);
++        pic->last_buffer = buffer;
++        pic->last_size = size;
++        return 0;
++    }
++
+@@ -658,0 +761,12 @@
++static int vaapi_hevc_init(AVCodecContext *avctx)
++{
++    VAAPIHEVCContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret = ff_vaapi_decode_init(avctx);
++
++    if (ret < 0)
++        return ret;
++    ctx->multiview = (VATegraSubmitHEVCMultiviewV1)vaGetLibFunc(
++        ctx->base.hwctx->display, VA_TEGRA_HEVC_MULTIVIEW_V1);
++    return 0;
++}
++
+@@ -668 +782 @@
+-    .init                 = ff_vaapi_decode_init,
++    .init                 = vaapi_hevc_init,
+@@ -671 +785 @@
+-    .priv_data_size       = sizeof(VAAPIDecodeContext),
++    .priv_data_size       = sizeof(VAAPIHEVCContext),
