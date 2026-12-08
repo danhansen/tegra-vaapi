@@ -8328,3 +8328,35 @@ the initial mock packet. The next inter frame uses the
 new controller. These checks qualify userspace reset
 and packet publication. The [live VP9 bitrate change results](references.md#vp9-bitrate-changes-within-a-live-context)
 cover hardware rate-control output.
+
+### Allocation refusal after progressive publication
+
+`go-vod-allocation-recovery-20261208-jiUTKF/` runs the
+rebuilt stock Go-VOD image with the default Tegra
+Runtime and the Go-VOD daemon at `1359549`. In the
+startup control the observer returns ENOMEM on both
+allocation paths. HLS and progressive fall back to
+software with zero hardware jobs. The checked HLS
+segments decode, and the full MP4 has 336 AVC pictures
+and stereo AAC.
+
+The midstream test arms the same refusal after the
+client receives its first complete media fragment.
+The interrupted worker records 41 NVDEC, 55 VIC and
+25 NVENC submissions before the refusals. It aborts
+the HTTP body after 25 decodable pictures. A fresh
+request from the same client submits all 336 hardware
+encodes with no injected refusal. The pre-fault
+fragment matches byte for byte, and all 25 retained
+video frame hashes and timestamps match the replay.
+
+An initial comparator assumed at most one flushed
+fragment after the fault. FFmpeg emitted two. The
+final comparator records the exact fragment boundary
+that arms the fault and checks all decoded prefix
+frames separately. The network-interruption control
+still recovers all 336 pictures after aborting at
+144 decodable pictures. The DRM observer regression
+passes under ASan/UBSan. The kernel window shows no
+matching media fault or OOM signature. The observer
+simulates allocator refusal in these tests.

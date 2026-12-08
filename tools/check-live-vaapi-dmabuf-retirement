@@ -70,6 +70,7 @@ test -n "$cursor"
 snapshot > "$out/before.bufinfo"
 head -n 1 "$out/before.bufinfo" > "$out/exports.trace"
 observe=(env -u TEGRA_DRM_BLOCK_SUBMIT -u TEGRA_DRM_FAIL_ALLOCATIONS
+         -u TEGRA_DRM_FAIL_ALLOCATIONS_FILE
          -u TEGRA_DRM_FAIL_FIRST_GEM -u TEGRA_DRM_FAIL_AFTER_FIRST_WAIT
          LD_PRELOAD="$observer" TEGRA_DRM_NVMAP_EXPORTS_ONLY=1 TEGRA_DRM_TRACE="$out/exports.trace")
 if $pending_copy; then

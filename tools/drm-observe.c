@@ -48,6 +48,7 @@ static unsigned vic_guard_stride, vic_guard_height, vic_guard_coded_height;
 static atomic_int fail_first_gem;
 static atomic_int fail_after_first_wait;
 static atomic_int fail_allocations;
+static const char *fail_allocations_file;
 
 // A fixture can ask for the threshold of its next successfully submitted
 // job. The fixture arms again only after finishing its polls and teardown.
@@ -126,6 +127,7 @@ static void initialize(void)
     atomic_store(&fail_first_gem, getenv("TEGRA_DRM_FAIL_FIRST_GEM") != NULL);
     atomic_store(&fail_after_first_wait, getenv("TEGRA_DRM_FAIL_AFTER_FIRST_WAIT") != NULL);
     atomic_store(&fail_allocations, getenv("TEGRA_DRM_FAIL_ALLOCATIONS") != NULL);
+    fail_allocations_file = getenv("TEGRA_DRM_FAIL_ALLOCATIONS_FILE");
     if (!path)
         return;
 
@@ -997,9 +999,12 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
 {
     int incoming_errno = errno;
     pthread_once(&initialize_once, initialize);
-    if (atomic_load(&fail_allocations) &&
-        ((request == DRM_IOCTL_TEGRA_GEM_CREATE && is_tegra(fd)) ||
-         (request == _IOW('N', 3, uint32_t[5]) && is_nvmap(fd)))) {
+    const int gem_create = request == DRM_IOCTL_TEGRA_GEM_CREATE;
+    const int nvmap_allocate = request == _IOW('N', 3, uint32_t[5]);
+    if ((gem_create || nvmap_allocate) &&
+        (atomic_load(&fail_allocations) ||
+         (fail_allocations_file && access(fail_allocations_file, F_OK) == 0)) &&
+        (gem_create ? is_tegra(fd) : is_nvmap(fd))) {
         if (log_file) {
             flockfile(log_file);
             prefix(atomic_fetch_add(&sequence, 1) + 1, fd, "allocation.inject");

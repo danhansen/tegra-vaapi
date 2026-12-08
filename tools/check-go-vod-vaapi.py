@@ -162,11 +162,24 @@ def origin_for(clip, fault=None, release=None, fault_log=None, *, cutoff=None, i
     return http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
 
 
+class AllocationSignal:
+    def __init__(self, path):
+        self.path = path
+
+    def set(self):
+        if not self.path.exists():
+            self.path.touch()
+
+    def is_set(self):
+        return self.path.exists()
+
+
 def read_progressive(response, begun, output, *, first_fragment_only=False, interrupt=None):
     data = bytearray()
     boxes = []
     offset = 0
     aborted = False
+    interruption_offset = None
     try:
         while chunk := response.read1(65536):
             data.extend(chunk)
@@ -183,7 +196,8 @@ def read_progressive(response, begun, output, *, first_fragment_only=False, inte
                 boxes.append({"kind": kind.decode("ascii"), "offset": offset, "bytes": size,
                               "seconds": time.monotonic() - begun})
                 offset += size
-                if interrupt is not None and kind == b"mdat":
+                if interrupt is not None and interruption_offset is None and kind == b"mdat":
+                    interruption_offset = offset
                     interrupt.set()
                 if first_fragment_only and kind == b"mdat":
                     del data[offset:]
@@ -201,6 +215,8 @@ def read_progressive(response, begun, output, *, first_fragment_only=False, inte
     ended = time.monotonic() - begun
     timing = "prefix_seconds" if first_fragment_only else "abort_seconds" if aborted else "eof_seconds"
     metadata = {"boxes": boxes, timing: ended}
+    if interruption_offset is not None:
+        metadata["interruption_offset"] = interruption_offset
     if aborted:
         metadata["truncated"] = True
     (output / "progressive-boxes.json").write_text(json.dumps(metadata, indent=2))
@@ -708,13 +724,13 @@ def verify_software_fallback(output, expected, failure):
     print("Both hardware axes degraded in order and the final rendition used software")
 
 
-def check_progressive_origin_abort(args, base, output, interrupt):
+def check_progressive_abort(args, base, output, interrupt):
     _, leaf, client, _ = ORIGIN_REQUESTS[1]
     request = rendition_request(base, leaf, client, True, None)
     started = time.monotonic()
     with urlopen(request, timeout=65) as response:
         if response.status != 200:
-            raise RuntimeError(f"expected HTTP 200 before origin interruption, got {response.status}")
+            raise RuntimeError(f"expected HTTP 200 before interruption, got {response.status}")
         prefix = read_progressive(response, started, output, interrupt=interrupt)
     path = output / "interrupted.mp4"
     path.write_bytes(prefix)
@@ -723,27 +739,62 @@ def check_progressive_origin_abort(args, base, output, interrupt):
     count = sum(not line.startswith(b"#") for line in digest.splitlines())
     if not 0 < count < 336:
         raise RuntimeError(f"expected an independently decodable prefix, got {count} pictures")
-    print(f"Progressive origin interruption aborted HTTP 200 after {count} decodable frames")
+    cause = "allocation failure" if args.interrupt_progressive_allocation else "origin interruption"
+    print(f"Progressive {cause} aborted HTTP 200 after {count} decodable frames")
 
 
-def verify_interrupted_prefix(output, recovered, ffmpeg):
+def verify_interrupted_prefix(output, recovered, ffmpeg, *, allocation=False):
     digest = video_digest(ffmpeg, recovered / "progressive.mp4", recovered / "progressive.frames")
-    complete = [line.rsplit(b",", 1)[0] for line in digest.splitlines() if not line.startswith(b"#")]
-    partial = [line.rsplit(b",", 1)[0] for line in (output / "interrupted.frames").read_bytes().splitlines()
-               if not line.startswith(b"#")]
-    if partial != complete[:len(partial)]:
-        raise RuntimeError("interrupted frame timestamps differ from the recovered stream")
-
-    boxes = json.loads((output / "progressive-boxes.json").read_text())["boxes"]
-    media = [box for box in boxes if box["kind"] == "mdat"]
-    # FFmpeg may drain pictures into the final fragment after the demux
-    # error. The previously delivered fragments must match byte for byte.
-    stable = media[:-1] or media
-    end = stable[-1]["offset"] + stable[-1]["bytes"]
+    partial = [line for line in (output / "interrupted.frames").read_bytes().splitlines() if not line.startswith(b"#")]
+    complete = [line for line in digest.splitlines() if not line.startswith(b"#")][:len(partial)]
+    metadata = json.loads((output / "progressive-boxes.json").read_text())
+    media = [box for box in metadata["boxes"] if box["kind"] == "mdat"]
+    if allocation:
+        # FFmpeg can flush more than one fragment after ENOMEM. The
+        # fragment that armed the fault is known to precede all of them.
+        end = metadata["interruption_offset"]
+        if partial != complete:
+            raise RuntimeError("interrupted video frames differ from the recovered stream")
+    else:
+        timing = lambda rows: [line.rsplit(b",", 1)[0] for line in rows]
+        if timing(partial) != timing(complete):
+            raise RuntimeError("interrupted frame timestamps differ from the recovered stream")
+        stable = media[:-1] or media
+        end = stable[-1]["offset"] + stable[-1]["bytes"]
     with (output / "interrupted.mp4").open("rb") as prefix, (recovered / "progressive.mp4").open("rb") as full:
         if prefix.read(end) != full.read(end):
-            raise RuntimeError("media sent before the terminal fragment differs from the recovered stream")
-    print(f"{len(stable)} earlier fragments match byte for byte, and all {len(partial)} timestamps match")
+            raise RuntimeError("previously completed media differs from the recovered stream")
+    if allocation:
+        print(f"The triggering fragment matches byte for byte and all {len(partial)} decoded video frames match")
+    else:
+        print(f"{len(stable)} earlier fragments match byte for byte, and all {len(partial)} timestamps match")
+
+
+def verify_progressive_allocation_failure(output):
+    workers = []
+    for path in output.glob("ffmpeg-*.args.json"):
+        argv = json.loads(path.read_text())
+        if "-f" in argv and argv[argv.index("-f") + 1] == "mp4":
+            workers.append(path.with_name(path.name.replace(".args.json", ".drm.log")))
+    if len(workers) != 1:
+        raise RuntimeError(f"expected one interrupted progressive worker, found {len(workers)}")
+    lines = workers[0].read_text().splitlines(keepends=True)
+    faults = [i for i, line in enumerate(lines) if " allocation.inject " in line]
+    denied = {lines[i].split(" request=", 1)[1].strip() for i in faults}
+    expected = {f"{request} errno={errno.ENOMEM}" for request in ("0x40144e03", "0xc0106440")}
+    if not expected.issubset(denied):
+        raise RuntimeError(f"{workers[0]}: expected both allocation refusals, got {sorted(denied)}")
+
+    counter = Path(__file__).with_name("count-engine-submits")
+    before = "".join(lines[:faults[0]])
+    counts = [int(subprocess.check_output([counter, engine, "/dev/stdin"], input=before, text=True))
+              for engine in ("0xf0", "0x5d", "0x21")]
+    if not all(counts):
+        raise RuntimeError(f"{workers[0]}: allocation failed before hardware work was observed")
+    for trace in (output / "recovered").glob("ffmpeg-*.drm.log"):
+        if " allocation.inject " in trace.read_text():
+            raise RuntimeError(f"{trace}: allocation fault still armed during recovery")
+    print(f"Progressive worker reached NVDEC/VIC/NVENC counts {counts} before both allocations were denied")
 
 
 def save_hls_segment(args, base, output, client, leaf, media):
@@ -896,6 +947,8 @@ def main():
                       help="deny media bytes only to HLS and progressive rendition workers")
     mode.add_argument("--interrupt-progressive-origin", action="store_true",
                       help="truncate a progressive source after the client has received its first fragment")
+    mode.add_argument("--interrupt-progressive-allocation", action="store_true",
+                      help="deny Tegra allocations after the first complete MP4 fragment and retry the same client")
     mode.add_argument("--interrupt-hls-origin", action="store_true",
                       help="truncate an HLS source after the client receives a complete segment")
     parser.add_argument("--recover-origin", action="store_true",
@@ -947,8 +1000,11 @@ def main():
     software_fallback = args.va_fallback or args.allocation_fallback or args.expect_software_fallback
     forced_failure = guarded or args.allocation_fallback
     interrupt_origin = args.interrupt_progressive_origin or args.interrupt_hls_origin
+    interrupt_progressive = args.interrupt_progressive_origin or args.interrupt_progressive_allocation
+    interrupt_test = interrupt_origin or args.interrupt_progressive_allocation
     origin_test = args.origin_fault or interrupt_origin
-    recover_origin = args.recover_origin or interrupt_origin
+    fault_test = origin_test or args.interrupt_progressive_allocation
+    recover_fault = args.recover_origin or interrupt_test
     if (args.timestamp_keyframes or args.verify_hls_timestamps) and (
             args.kind == "mp4" or args.hls_idle_seconds or origin_test or args.blocked_va):
         parser.error("timestamp keyframes and timestamp verification require ordinary HLS")
@@ -961,10 +1017,10 @@ def main():
         parser.error("--silent-hls requires --kind hls")
     if args.expect_progressive_frames is not None:
         if (args.expect_progressive_frames < 1 or args.kind != "mp4" or args.concurrent_progressive or
-                args.cancel_progressive or forced_failure or origin_test):
+                args.cancel_progressive or forced_failure or fault_test):
             parser.error("--expect-progressive-frames requires one ordinary MP4 request")
-    if args.interrupt_progressive_origin and args.kind != "mp4":
-        parser.error("--interrupt-progressive-origin requires --kind mp4")
+    if interrupt_progressive and args.kind != "mp4":
+        parser.error("progressive interruption requires --kind mp4")
     if args.hls_idle_seconds is not None and (args.kind != "hls" or args.hls_idle_seconds < 1 or
                                                args.transpose or args.expect_software_decode):
         parser.error("--hls-idle-seconds requires a positive interval and ordinary hardware HLS")
@@ -975,7 +1031,7 @@ def main():
     if args.expect_native_gem and (not args.require_hardware_workers or Path("/dev/nvmap").exists()):
         parser.error("--expect-native-gem requires --require-hardware-workers and no /dev/nvmap")
     if args.require_hardware_workers and (args.software or software_fallback or forced_failure or
-                                          origin_test or args.cancel_progressive):
+                                          fault_test or args.cancel_progressive):
         parser.error("--require-hardware-workers requires hardware scaling and encoding for every rendition")
     if args.cancel_progressive < 0:
         parser.error("cancellation count must be nonnegative")
@@ -1059,20 +1115,25 @@ else:
     trace_env["LIBVA_TRACE"] = str(base) + ".va"
 if {guarded!r}:
     trace_env["TEGRA_DRM_BLOCK_SUBMIT"] = "1"
+os.environ.pop("TEGRA_DRM_FAIL_ALLOCATIONS", None)
+os.environ.pop("TEGRA_DRM_FAIL_ALLOCATIONS_FILE", None)
 if {args.allocation_fallback!r}:
     trace_env["TEGRA_DRM_FAIL_ALLOCATIONS"] = "1"
+if {args.interrupt_progressive_allocation!r} and folder == pathlib.Path({str(out)!r}):
+    trace_env["TEGRA_DRM_FAIL_ALLOCATIONS_FILE"] = str(folder / "deny-allocations")
 os.environ.update(trace_env)
 os.execv(ffmpeg, [ffmpeg, *argv])
 """)
     (out / "ffmpeg.observe").chmod(0o700)
     release = threading.Event()
     fault_log = out / "origin-fault.log"
-    interrupt = threading.Event() if interrupt_origin else None
+    origin_signal = threading.Event() if interrupt_origin else None
+    interrupt = AllocationSignal(out / "deny-allocations") if args.interrupt_progressive_allocation else origin_signal
     cutoff = None
     if interrupt_origin:
         cutoff = partial_origin_cutoff(args.ffprobe, args.clip, 5.25 if args.interrupt_hls_origin else 6)
-    fault = "truncate" if interrupt is not None else args.origin_fault
-    origin = origin_for(args.clip, fault, release, fault_log, cutoff=cutoff, interrupt=interrupt,
+    fault = "truncate" if origin_signal is not None else args.origin_fault
+    origin = origin_for(args.clip, fault, release, fault_log, cutoff=cutoff, interrupt=origin_signal,
                         daemon=args.daemon if args.startup_entrypoint else None)
     thread = threading.Thread(target=origin.serve_forever, daemon=True)
     thread.start()
@@ -1134,16 +1195,16 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                             print(f"{kind}: {cause} request returned empty HTTP {status}")
                         except (IncompleteRead, RuntimeError) as error:
                             errors.append(f"{kind}: {error}")
-                if interrupt_origin:
+                if interrupt_test:
                     try:
                         if args.interrupt_hls_origin:
                             check_hls_origin_abort(args, base, out, interrupt)
                         else:
-                            check_progressive_origin_abort(args, base, out, interrupt)
+                            check_progressive_abort(args, base, out, interrupt)
                         completed.append(args.kind)
                     except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
-                        errors.append(f"{args.kind} origin interruption: {error}")
-                if recover_origin and not errors:
+                        errors.append(f"{args.kind} interruption: {error}")
+                if recover_fault and not errors:
                     fault_totals = rendition_engine_counts(out)
                     recovered = out / "recovered"
                     recovered.mkdir()
@@ -1151,17 +1212,18 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                     release.set()
                     try:
                         check_origin_recovery(args, base, recovered, completed)
-                        if args.interrupt_progressive_origin:
-                            verify_interrupted_prefix(out, recovered, args.ffmpeg)
+                        if interrupt_progressive:
+                            verify_interrupted_prefix(out, recovered, args.ffmpeg,
+                                                      allocation=args.interrupt_progressive_allocation)
                     except (RuntimeError, subprocess.CalledProcessError) as error:
-                        errors.append(f"Origin recovery: {error}")
+                        errors.append(f"Recovery: {error}")
                 if args.hls_idle_seconds:
                     try:
                         check_hls_idle(args, base, out)
                         completed.append("hls")
                     except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
                         errors.append(f"HLS idle: {error}")
-                elif args.kind != "mp4" and not (args.blocked_va or origin_test):
+                elif args.kind != "mp4" and not (args.blocked_va or fault_test):
                     try:
                         request = lambda leaf: fetch(base, leaf, "0123456789abcdef", quality, vaapi, out,
                                                      transpose=args.transpose, use_gop_size=not args.timestamp_keyframes)
@@ -1211,7 +1273,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         completed.append("mp4")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"concurrent MP4: {error}")
-                elif args.kind != "hls" and not (args.blocked_va or origin_test):
+                elif args.kind != "hls" and not (args.blocked_va or fault_test):
                     try:
                         client = "1123456789abcdef"
                         cancelled = []
@@ -1246,17 +1308,23 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                     child.wait()
     finally:
         release.set()
-        if interrupt is not None:
-            interrupt.set()
+        if origin_signal is not None:
+            origin_signal.set()
         origin.shutdown()
         origin.server_close()
         thread.join()
     if args.blocked_va:
         verify_blocked_renditions(out, completed)
-    elif origin_test:
-        observed = {line.split()[0] for line in fault_log.read_text().splitlines()} if fault_log.exists() else set()
-        if not set(completed).issubset(observed):
-            errors.append(f"renditions missing origin fault evidence: {sorted(set(completed) - observed)}")
+    elif fault_test:
+        if args.interrupt_progressive_allocation and not errors:
+            try:
+                verify_progressive_allocation_failure(out)
+            except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+                errors.append(f"Progressive allocation evidence: {error}")
+        elif not args.interrupt_progressive_allocation:
+            observed = {line.split()[0] for line in fault_log.read_text().splitlines()} if fault_log.exists() else set()
+            if not set(completed).issubset(observed):
+                errors.append(f"renditions missing origin fault evidence: {sorted(set(completed) - observed)}")
         address = f"127.0.0.1:{origin.server_port}".encode()
         totals = fault_totals if fault_totals is not None else rendition_engine_counts(out)
         for kind in completed:
@@ -1264,13 +1332,13 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                 if not all(totals[kind]):
                     errors.append(f"{kind}: expected hardware activity before interruption, got {totals[kind]}")
                 print(f"Interrupted {kind}: NVDEC, VIC and NVENC counts {totals[kind]}")
-            elif args.interrupt_progressive_origin:
+            elif interrupt_progressive:
                 if not all(0 < count < limit for count, limit in zip(totals[kind], (336, 672, 336), strict=True)):
                     errors.append(f"{kind}: expected partial hardware activity, got {totals[kind]}")
                 print(f"Interrupted {kind}: NVDEC, VIC and NVENC counts {totals[kind]}")
             elif totals[kind][2]:
                 errors.append(f"{kind}: faulted rendition submitted {totals[kind][2]} encode jobs")
-        if recover_origin and not errors:
+        if recover_fault and not errors:
             restored = out / "recovered"
             expected = completed if args.interrupt_hls_origin else set(completed) & {"mp4"}
             verify_engine_traces(restored, False, expected)

@@ -2432,6 +2432,14 @@ Require both allocation paths to fail during each accelerated
 probe, zero hardware submissions, independently decodable HLS
 seek segments and all 336 progressive frames with stereo AAC.
 
+Run `check-go-vod-vaapi.py --kind mp4 --interrupt-progressive-allocation`
+on the same stock package and fixture. After the first complete
+fragment reaches the client, have the test observer deny both
+allocation paths. Require both refusals in the active MP4 worker's
+trace after hardware work. Require a truncated response with a
+decodable prefix, a clean retry without the fault, and an exact
+comparison of the triggering fragment and the decoded prefix.
+
 ## Userspace completion-error recovery
 
 Run the host-only `tegra-vic-faults` CTest. Its fake DRM
