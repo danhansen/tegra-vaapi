@@ -18,10 +18,17 @@ SUBMIT = {0xC0406454, 0xC0486454}
 class Job:
     engine: str
     observations: Counter = field(default_factory=Counter)
+    timing: dict | None = None
+
+    def observe(self, kind, stamp):
+        self.observations[kind] += 1
+        if self.timing is not None:
+            self.timing["observations"].append({"event": kind, "seconds": stamp})
 
 
-def completions(path):
+def completions(path, *, timeline=False):
     channels, calls = {}, {}
+    submit_times = defaultdict(dict)
     pending = defaultdict(dict)
     wait_candidates, wait_jobs, diagnostics = {}, {}, {}
     jobs = []
@@ -33,7 +40,10 @@ def completions(path):
                 continue
             call = tuple(int(item.split("=", 1)[1]) for item in prefix[2:4])
             fd = call[1]
-            event = prefix[4]
+            stamp, event = prefix[0], prefix[4]
+            if timeline and event in ("submit.begin", "submit.return"):
+                submit_times[call][event.split(".")[1]] = stamp
+                continue
             tail = prefix[5] if len(prefix) > 5 else ""
             if event == "ioctl.input":
                 # The observer only identifies WAIT by request on exit.
@@ -50,11 +60,11 @@ def completions(path):
                 continue
             values = dict(part.split("=", 1) for part in tail.split() if "=" in part)
             if event == "diagnostic_wait.end":
-                diagnostics[call] = int(values["completed"])
+                diagnostics[call] = int(values["completed"]), stamp
                 continue
             if event == "wait.inject":
                 if call in wait_jobs and values.get("kernel_rc") == "0":
-                    wait_jobs[call].observations["injected_wait_failure"] += 1
+                    wait_jobs[call].observe("injected_wait_failure", stamp)
                 continue
             if event != "ioctl.end":
                 continue
@@ -73,6 +83,18 @@ def completions(path):
                     raise ValueError(f"duplicate submission record {call}; supply one process trace")
                 engine = channels.get((fd, int(values["ctx"])), "unknown")
                 job = Job(engine)
+                if timeline:
+                    job.timing = {
+                        "engine": engine,
+                        "call": call[0],
+                        "drm_fd": fd,
+                        "context": int(values["ctx"]),
+                        "syncpoint": int(values["sync"]),
+                        "threshold": int(values["value"]),
+                        "accepted": stamp,
+                        **submit_times.pop(call, {}),
+                        "observations": [],
+                    }
                 calls[call] = job
                 jobs.append(job)
                 pending[fd, int(values["sync"])][int(values["value"])] = job
@@ -80,21 +102,21 @@ def completions(path):
                 sync, threshold, job = candidate
                 if (int(values.get("sync", sync)) != sync or int(values.get("threshold", threshold)) != threshold or
                         pending.get((fd, sync), {}).get(threshold) is not job):
-                    job.observations["ambiguous_wait_observation"] += 1
+                    job.observe("ambiguous_wait_observation", stamp)
                     continue
                 wait_jobs[call] = job
                 wait_errno = int(values.get("errno", "0"))
                 if result == 0:
-                    job.observations["wait_reached"] += 1
+                    job.observe("wait_reached", stamp)
                 elif wait_errno in (errno.EAGAIN, errno.ETIMEDOUT):
-                    job.observations["wait_not_reached"] += 1
+                    job.observe("wait_not_reached", stamp)
                 elif wait_errno != errno.EINTR:
-                    job.observations["wait_error"] += 1
+                    job.observe("wait_error", stamp)
 
-    for call, completed in diagnostics.items():
+    for call, (completed, stamp) in diagnostics.items():
         if call in calls:
             kind = "diagnostic_reached" if completed else "diagnostic_wait_unsuccessful"
-            calls[call].observations[kind] += 1
+            calls[call].observe(kind, stamp)
 
     report = defaultdict(Counter)
     for job in jobs:
@@ -105,15 +127,21 @@ def completions(path):
             counts["submissions_without_exact_threshold_success"] += 1
     if not report:
         raise ValueError("trace has no accepted Tegra DRM submissions")
+    if timeline:
+        for job in jobs:
+            job.timing["observations"].sort(key=lambda event: float(event["seconds"]))
+        return {"summary": report, "jobs": [job.timing for job in jobs]}
     return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path, help="DRM observer trace from a single worker process")
+    parser.add_argument("--timeline", action="store_true",
+                        help="include per-job CLOCK_MONOTONIC observer timestamps")
     args = parser.parse_args()
     try:
-        report = completions(args.trace)
+        report = completions(args.trace, timeline=args.timeline)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(2, f"{error}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

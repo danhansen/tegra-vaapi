@@ -2674,7 +2674,11 @@ by the waits. Keep kernel messages alongside the report.
 A successful threshold observation does not prove that
 the engine produced valid pixels. An unobserved exact
 threshold can also mean a poll was omitted or a later
-threshold covered multiple jobs.
+threshold covered multiple jobs. Use `--timeline` to compare
+job timestamps with `journalctl -k -o short-monotonic` from
+the same boot. In traces with observer diagnostics, use the
+raw submit return for timing. The observer can delay its
+final ioctl record until after an extra wait.
 
 - For the VP9 segmentation fault, replay the eight-picture
   [incident control](references.md#standalone-vp9-segment-map-incident-control).

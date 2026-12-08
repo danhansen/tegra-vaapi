@@ -9193,3 +9193,39 @@ PRIME export represents a single picture generation. The
 historical VIC and VP9 fault triggers remain unresolved. Physical
 DMA-BUF retirement after a genuine engine stall still needs a
 same-boot kernel inventory correlated to that worker's exports.
+
+### Same-boot timelines for the archived media faults
+
+`incident-clock-correlation-20261208-NnJQFX/` reads the
+original journals in monotonic time and joins their windows
+to three archived DRM observer traces. It records the boot
+IDs, journal bounds, source hashes and matched events. The
+P010 scaling failure has a retained kernel window and command
+without a per-job observer trace.
+
+| Incident | First recorded event relative to submit | Later userspace observation |
+|---|---|---|
+| Cropped AVC encoder input upload | Memory controller reports a VIC read fault 6.713 ms after VIC submit began | VIC wait returns success 224.388 ms after the fault. The first NVENC submit follows 225.447 ms after the fault and its wait does not reach the threshold. |
+| P010 encoder padding copy | SMMU reports a translation fault 5.575 ms after the first VIC submit began | VIC wait returns success 0.032 ms after the fault is logged. The first NVENC submit begins 12.930 ms after the fault and reaches its threshold. |
+| P010 VPP scaling | The first journal event is an SMMU translation fault | The same address repeats nine times in the kernel window. There is no preserved per-job trace for this run. |
+| Segmented VP9 key picture | Memory controller reports an NVDEC write fault 0.460 ms after the raw submit returned | The reported wait nevertheless reaches the threshold about 210 ms after the fault. The firmware reports error 3 and zero decoded blocks. |
+
+The two P010 reports have the same SMMU fault status
+(`0x402`), syndrome and context bank, with different IOVAs.
+Their translation-fault bit is set. The memory controller
+records the same subsequent read and write address pair in
+all four incidents, including the unrelated NVDEC job. Those
+fields come from the memory controller's error registers.
+They cannot identify either P010 fault's SMMU IOVA or the
+original mapped surface. The historical snapshots lack a
+mapping from either reported IOVA to a specific live backing,
+so these results leave the individual memory access and
+its cause open.
+[Arm SMMU architecture specification](https://documentation-service.arm.com/static/5f900cc0f86e16515cdc08d4?token=#page=198) · [Linux Tegra memory-controller fault reporting](https://github.com/torvalds/linux/blob/master/drivers/memory/tegra/mc.c)
+
+The historical captures establish that a reached syncpoint
+threshold can coexist with an engine fault. They also distinguish
+the timed-out NVENC wait that followed the AVC upload failure
+from the originating VIC transaction. They contain no
+before-and-after DMA-BUF inventory, so they do not establish
+physical retirement after the incident.
