@@ -9352,3 +9352,40 @@ upload's input on all 16 pictures. The baseline used distinct
 backings every time. The 2,960-byte VIC upload configuration matches
 the corrected padded standalone control, and its linear UV offset
 remains 8,294,400 bytes. The kernel log window has no media fault.
+
+### Host waits in the HEVC Main upload and encode path
+
+`hevc-handoff-20261208/` contains the interval table, parser and
+input hashes for four existing `hevc-residual-DAxpH6/watched-final/`
+traces. Two concurrent workers encoded 1920×1080 HEVC Main CBR I/P.
+Each worker submitted 72 pictures. Dropping its first and last eight
+leaves 112 pictures per input mode. Times below are medians in
+milliseconds, measured from the userspace observer. The repeat mode
+reused eight uploaded frames. The disk mode uploaded each new frame.
+
+| Interval | Repeat | Disk |
+|---|---:|---:|
+| Linear padding submit returned to VIC wait returned | 0.955 | 1.131 |
+| Linear padding wait returned to tiling submit began | 3.148 | 3.830 |
+| Tiling submit returned to VIC wait returned | 0.963 | 1.018 |
+| Tiling wait returned to NVENC submit began | 0.603 | 0.614 |
+| Previous NVENC wait returned to next NVENC submit began | 9.562 | 10.848 |
+
+The last two intervals have different endpoints. Queueing NVENC
+on the final VIC threshold can remove one worker wakeup and overlap
+encoder setup with tiling. The preceding linear padding, its CPU
+edge extension and previous packet retirement still occur. These
+intervals include observer overhead and do not predict untraced
+throughput gains.
+
+The encoder's final tiled input is private. No CPU pixel read is
+needed between that tiling operation and NVENC. VIC currently owns
+the exclusive destination reservation and its channel mappings until
+it observes its threshold. A hardware wait requires passing ownership
+of that same backing to NVENC and keeping the producer syncpoint alive
+through consumer retirement, including ambiguous submissions. A
+preparation slot for the *next* picture additionally needs a separate
+tiled input while NVENC reads the current one. Source epochs, retained
+VA references, failed dependencies and cancellation must follow the
+queued input. Encoder packet/status checks still precede publication
+of the reconstructed reference and prediction-state updates.
