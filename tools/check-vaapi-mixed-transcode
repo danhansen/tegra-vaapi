@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Replay three distinct hardware pipelines against serial controls.
+set -euo pipefail
+
+if (( $# < 5 || $# > 6 )); then
+    echo "Usage: $0 FFMPEG DRM_OBSERVER AVC_INPUT HEVC_44412_INPUT NEW_OUTPUT [ROUNDS]" >&2
+    exit 2
+fi
+ffmpeg=$1 observer=$2 avc=$3 hevc=$4 output=$5 rounds=${6:-8}
+if [[ ! $rounds =~ ^[1-9][0-9]?$ ]] || (( rounds > 32 )); then
+    echo 'ROUNDS must be between 1 and 32' >&2
+    exit 2
+fi
+ffprobe=$(dirname "$ffmpeg")/ffprobe
+mkdir "$output"
+tools=$(dirname "$(readlink -f "$0")")
+input_format() {
+    "$ffprobe" -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of csv=p=0 "$1" |
+        awk 'NF && !seen[$0]++'
+}
+
+require_format() {
+    local source=$1 expected=$2 actual
+    actual=$(input_format "$source")
+    if [[ $actual != "$expected" ]]; then
+        printf 'Unexpected stream format in %s: expected %s, got %s\n' "$source" "$expected" "$actual" >&2
+        return 1
+    fi
+}
+require_format "$avc" h264,yuv420p
+require_format "$hevc" hevc,yuv444p12le
+frames=96
+cases=(avc-to-avc avc-to-hevc hevc-to-avc)
+
+worker() {
+    local directory=$1 pipeline=$2 input=$avc
+    local -a encoding=(-c:v h264_vaapi -profile:v main -rc_mode CQP -qp 24 -bf 0)
+    case "$pipeline" in
+        avc-to-hevc) encoding=(-c:v hevc_vaapi -profile:v main -rc_mode VBR -b:v 1M -maxrate 1300k
+                              -bufsize 2600k -bf 2 -b_depth 1 -async_depth 2) ;;
+        hevc-to-avc) input=$hevc ;;
+    esac
+    local -a command=("$ffmpeg" -nostdin -hide_banner -loglevel warning -xerror -filter_threads 1
+        -init_hw_device vaapi=tegra:/dev/dri/renderD128 -filter_hw_device tegra
+        -hwaccel vaapi -hwaccel_device tegra -hwaccel_output_format vaapi -threads 1 -i "$input"
+        -map 0:v:0 -an -vf format=nv12\|vaapi,hwupload,scale_vaapi=w=854:h=480:format=nv12
+        -frames:v "$frames" -g 24 -refs 1 "${encoding[@]}" "$directory/video.ts")
+    mkdir "$directory"
+    printf '%q ' "${command[@]}" > "$directory/command"
+    printf '\n' >> "$directory/command"
+    LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$directory/drm.log" \
+        "${command[@]}" > "$directory/ffmpeg.log" 2>&1
+}
+
+validate() {
+    local directory=$1 reference=$2 pipeline=$3 engine count codec=h264
+    if [[ $pipeline == avc-to-hevc ]]; then
+        codec=hevc
+    fi
+    require_format "$directory/video.ts" "$codec,yuv420p"
+    if [[ $codec == hevc ]]; then
+        "$ffprobe" -v error -select_streams v:0 -show_entries frame=pict_type -of csv=p=0 \
+            "$directory/video.ts" > "$directory/picture-types.csv"
+        grep -q '^B' "$directory/picture-types.csv"
+    fi
+    "$ffmpeg" -nostdin -hide_banner -loglevel error -xerror -threads 1 \
+        -i "$directory/video.ts" -map 0:v:0 \
+        -f framehash "$directory/video.framehash"
+    [[ $(awk '!/^#/ {n++} END {print n+0}' "$directory/video.framehash") == "$frames" ]]
+    for engine in 0xf0 0x21; do
+        "$tools/count-engine-submits" "$engine" "$directory/drm.log" \
+            --exclude-fence-only --timestamps > "$directory/jobs-$engine"
+        count=$(wc -l < "$directory/jobs-$engine")
+        # Decoder input may run past the output-frame limit while draining.
+        if [[ $engine == 0xf0 ]]; then
+            (( count >= frames ))
+        else
+            (( count == frames ))
+        fi
+    done
+    count=$("$tools/count-engine-submits" 0x5d "$directory/drm.log" --exclude-fence-only)
+    (( count >= frames ))
+    if [[ -n $reference ]]; then
+        cmp "$reference/video.framehash" "$directory/video.framehash"
+    fi
+    printf '%s decode=%s scale-and-copy=%s encode=%s\n' "$directory" \
+        "$(wc -l < "$directory/jobs-0xf0")" "$count" "$(wc -l < "$directory/jobs-0x21")"
+}
+
+mkdir "$output/serial"
+for pipeline in "${cases[@]}"; do
+    worker "$output/serial/$pipeline" "$pipeline"
+    validate "$output/serial/$pipeline" "" "$pipeline"
+done
+
+for ((round=1; round<=rounds; round++)); do
+    run="$output/round-$round"
+    mkdir "$run"
+    pids=()
+    failed=0
+    for pipeline in "${cases[@]}"; do
+        worker "$run/$pipeline" "$pipeline" &
+        pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do
+        wait "$pid" || failed=1
+    done
+    (( failed == 0 )) || exit 1
+    for pipeline in "${cases[@]}"; do
+        validate "$run/$pipeline" "$output/serial/$pipeline" "$pipeline"
+    done
+    awk '
+        FNR == 1 {
+            ++worker
+            if (worker == 1 || $1 > start) start=$1
+        }
+        {stamp[worker,FNR]=$1; jobs[worker]=FNR; last[worker]=$1}
+        END {
+            end=last[1]
+            for (w=2; w<=worker; w++) if (last[w] < end) end=last[w]
+            if (end <= start) exit 1
+            for (w=1; w<=worker; w++) {
+                count=0
+                for (i=1; i<=jobs[w]; i++) {
+                    if (stamp[w,i] >= start && stamp[w,i] <= end) count++
+                }
+                if (count < 2) exit 1
+                overlap=overlap " " count
+            }
+            printf "Common NVENC submission window: %.3f s, job counts:%s\n", end-start, overlap
+        }
+    ' "$run"/*/jobs-0x21
+done

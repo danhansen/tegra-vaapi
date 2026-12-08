@@ -1886,6 +1886,17 @@ For each encode test use a software decoder to confirm independent playback, fra
   Treat device-wide memory samples as observations of the test host.
   Check the allocation and release calls for an ordinary worker exit
   separately from kernel retention after unresolved work.
+- Run `tools/check-vaapi-mixed-transcode FFMPEG DRM_OBSERVER AVC_INPUT HEVC_44412_INPUT NEW_OUTPUT`
+  inside the published Go-VOD image with its stock Jellyfin FFmpeg
+  and the installed default driver. Replay three pipelines serially
+  and in eight simultaneous batches. Use AVC input to encode AVC
+  and HEVC, and 12-bit 4:4:4 HEVC input to encode AVC. Require 96
+  hardware encodes per worker, VIC and NVDEC jobs in each worker,
+  and B pictures in each HEVC output. Independently decode every
+  transport stream and require the frame hashes and timestamps
+  to match its serial control. Each worker must submit NVENC
+  jobs during the common submission window. Save the input
+  hashes, traces, frame hashes and kernel log on disk.
 - Run `tools/check-go-vod-vaapi.py --concurrent-progressive --kind mp4`
   with two independent clients on one loopback daemon. Verify the
   initial AVC headers and decode each complete MP4, including audio.

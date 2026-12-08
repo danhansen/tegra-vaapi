@@ -7152,3 +7152,31 @@ take 5.421 seconds and produce an identical bitstream.
 Fusing the two zscale operations without setting the cap
 takes 7.259 seconds and also produces an identical
 bitstream. The application keeps the existing filter graph.
+
+### Repeated mixed AVC and HEVC hardware transcodes
+
+`mixed-stock-ts-final-20261208-KRvOuy/` uses Jellyfin FFmpeg
+8.1.3-1-trixie from the published Go-VOD image and the default
+3a2b0e4 Runtime module on kernel 7.3.1-200.xavier2.fc45.aarch64.
+It compares three serial controls to eight concurrent batches
+of AVC to AVC Main, AVC to HEVC Main VBR with B pictures, and
+12-bit 4:4:4 HEVC to AVC Main. All three paths scale to
+854×480 NV12 and write MPEG transport streams.
+
+All 24 concurrent workers independently decode 96 pictures.
+Their frame hashes and timestamps match their respective
+serial controls. Each HEVC output contains 60 B, 32 P and
+four I pictures. Every worker submits 96 NVENC jobs and
+processes video through NVDEC and VIC. The three workers in
+each batch have a common NVENC submission window of
+1.449–1.880 seconds, with 70–94 successful submissions per
+worker inside that window. These times come from observed
+submit ioctl returns.
+
+Across all 27 workers, successful DRM acquisition and release
+counts balance per worker for GEM handles, channel mappings,
+channels and syncpoints. The aggregate counts are 6,377,
+29,595, 162 and 81 pairs, respectively. No known media fault
+or OOM signature appears in the recorded kernel window.
+These traces cover normal worker completion and userspace
+release calls. Physical buffer retirement has its own gate.
