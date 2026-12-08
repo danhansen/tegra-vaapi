@@ -8416,3 +8416,37 @@ decoded frame hashes and timestamps match software.
 The board replay uses valid inputs and establishes
 ordinary decode behavior. The error cases run on the
 fake transport.
+
+### eec99b3 Runtime and stock package replay
+
+`runtime-release-eec99b3-20261208-GC8oPQ/` builds the exact
+committed source with the pinned Bunnybox toolchain and
+dependencies. It contains the source and both ARM64 Runtime
+archives, CMake commands, dependency and fixture hashes,
+and board logs. The default and combined modules hash to
+`49e52b71…` and `bc5afbe9…`. The default is identical to
+the module used in the targeted HEVC retirement validation.
+Both Runtime variants pass their installed checks with 30
+and 31 profile/entrypoint pairs, respectively. Each produces
+12 exact Main12 P012 frames.
+
+The local Go-VOD image `localhost/go-vod-tegra-vaapi:eec99b3-stock`
+uses the default module. Its FFmpeg and ffprobe hashes
+match the pinned upstream image. Eight hardware decode
+digests and seven encode cases match the archived 426a321
+references. The combined module supplies fixed-size VP8
+decode and VP9 CBR and VBR. The stock entrypoint starts the
+pinned daemon, passes health, and delivers five HLS seeks
+and all 336 progressive pictures with stereo AAC. The
+progressive file is byte-identical to the prior release's.
+
+Three batches run VP9-to-VP9, AVC-to-HEVC, and HEVC Main
+4:4:4 12-to-AVC concurrently. The three NVENC streams
+overlap for 1.403–1.517 seconds per batch. All nine concurrent
+files match their isolated controls byte for byte. Each
+worker submits 96 encodes. The 12 worker traces balance
+3,459 GEM handles, 11,845 mappings, 84 channels and 48
+syncpoints. These are observed userspace release calls.
+The kernel windows show no matching media fault or OOM
+signature. Physical retirement after an engine stall is a
+separate open hardware condition.

@@ -13,8 +13,8 @@ Run against Tegra194 on the target kernel. Use stock libva and an FFmpeg build w
 | Trace the vendor MMAPI/V4L2 stack | The [first Xavier capture](references.md#first-xavier-capture) records V4L2 negotiation and queue lifetimes. The [reproduced gather captures](references.md#reproduced-captures-and-firmware-inventory) identify the lower DRM operations and firmware and retain software comparison hashes. |
 | Collect interface documentation and review prior implementations | The [source inventory](references.md#official-sources) covers libva, Tegra DRM, NVIDIA firmware records and vendor material. The [implementation review](references.md#other-implementations) covers the earlier Tegra VA driver and other approaches. |
 | Specify the independently implemented driver | The [design](design.md) details VA object ownership, storage, command submission, completion, locking, configuration and per-codec parameters. The [ownership review](references.md#adversarial-ownership-review-and-encode-publication) records adversarial findings and the changes they prompted. |
-| Qualify codecs on the target | The inventory below separates build exposure from board results. The [stock package replay](references.md#clean-426a321-arm64-runtime-and-stock-package-replay) exercises the codec-family witnesses. The [exact-source rebuild](references.md#reproduced-arm64-runtime-and-stock-go-vod-package) reproduces both qualified Runtime binaries and verifies the rebuilt package through its normal entrypoint. |
-| Qualify sustained concurrent use | The [concurrent soak](references.md#repeated-concurrent-transcodes-on-the-hardened-module) and [mixed-codec replay](references.md#vp9-in-concurrent-avc-and-hevc-hardware-transcodes) verify hardware overlap, exact decoded outputs and release counts at their recorded workloads. Matching Runtime binaries preserve the implementation basis of that evidence. |
+| Qualify codecs on the target | The inventory below separates build exposure from board results. The [eec99b3 Runtime and package replay](references.md#eec99b3-runtime-and-stock-package-replay) exercises the codec-family witnesses and the normal Go-VOD entrypoint with the HEVC retirement fix. |
+| Qualify sustained concurrent use | The [concurrent soak](references.md#repeated-concurrent-transcodes-on-the-hardened-module) and [mixed-codec replay](references.md#vp9-in-concurrent-avc-and-hevc-hardware-transcodes) verify hardware overlap, exact decoded outputs and release counts at their recorded workloads. The [eec99b3 package replay](references.md#eec99b3-runtime-and-stock-package-replay) repeats the three-way mixed codec gate on the rebuilt driver. |
 | Verify teardown and failure behavior | The [privileged VIC retirement test](references.md#kernel-retirement-after-pending-vic-teardown) follows observed exports from active work through normal draining and worker exit. Host mocks below exercise failure paths. [HLS recovery](references.md#go-vod-recovery-after-hls-publication-stalls) and [progressive recovery](references.md#progressive-mp4-read-and-process-exit-deadlines) cover worker and HTTP behavior. |
 
 Physical retirement after a genuine engine stall is an open
@@ -69,10 +69,11 @@ limit cases and the integrated, concurrency and failure tests.
 
 ## Remaining hardening checks
 
-The 426a321 Runtime stages pass the [release replay](references.md#clean-426a321-arm64-runtime-and-stock-package-replay).
-The [ed82ed9 rebuild](references.md#reproduced-arm64-runtime-and-stock-go-vod-package)
-matches both qualified Runtime stages byte for byte and
-passes installation and stock package checks on Xavier.
+The [eec99b3 Runtime stages](references.md#eec99b3-runtime-and-stock-package-replay)
+pass installed capability checks and the stock codec,
+playback, and mixed-stream replays on Xavier. The
+[426a321 release replay](references.md#clean-426a321-arm64-runtime-and-stock-package-replay)
+also covers two concurrent 8K Main10 progressive streams.
 Matched WAIT_SYNCPT and synchronous sweeps
 cover mixed readers, one to eight streams and CPU contention.
 The gated VIC probe also measures progress with a dependency
