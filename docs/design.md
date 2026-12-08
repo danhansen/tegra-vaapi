@@ -1824,3 +1824,36 @@ the exact direct decode. The driver’s encoder now writes these
 profile constraints itself. Its 320×240 eight-bit and ten-bit
 encode/decode round trips each passed with one IDR, three P
 pictures and all color samples matching native software decode.
+
+## Synchronization audit across codec paths
+
+The VA queue admits work asynchronously. Its per-display worker ordinarily
+calls a synchronous engine operation. A Host1x syncpoint identifies the
+producer's completion threshold in both cases below. A host wait parks
+the calling worker until that threshold is reached. A queued
+`DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT` lets Host1x hold the consumer while the
+host can submit other work. Publication is a third decision: the driver
+checks applicable firmware status, CPU synchronization results and surface
+generations before returning success to the client.
+
+| Boundary | Current implementation | Opportunity and dependency |
+|---|---|---|
+| NVDEC to VIC | Progressive single-view AVC can queue an eligible adjacent NV12 VPP job with an absolute wait on the exact NVDEC threshold. The driver still observes VIC completion and checks the producer status. Paired fields, MVC, projected or shared destinations, several transforms and encoder-target VPP follow the ordinary path. HEVC, MPEG-family and VC-1, VP8 and VP9 also use host completion before downstream processing. | Make the producer token and consumer eligibility common. Extend to private surfaces of supported layouts first. Withhold both outputs on producer failure, even if VIC already finished. Test reordering, fields, view pairs and reuse of surface IDs independently. |
+| VIC to NVENC | Tiling, scaling and padding ordinarily complete on the worker before AVC, HEVC or VP9 encoding continues. Some paths also touch the pixels on the CPU between jobs. | Prefer accepting an already compatible native surface. For a remaining engine-to-engine edge, carry the VIC completion token into the encoder submit and retain the exact source, destination and mappings until retirement. CPU edge extension still requires access to completed pixels. |
+| NVENC picture to picture | AVC, HEVC and VP9 wait on their submit threshold, read firmware status and coded output, and then update prediction state. VP9 bitrate control can use the completed packet size. | Independent sessions can use different physical engines. Pipelining dependent pictures also needs per-in-flight packet, status and scratch storage, reference-generation tracking, ordered commit and failure propagation. Preserve feedback dependencies for bitrate control. |
+| NVJPG and VA image access | JPEG encode/decode waits before reading status or returning scan data or planes. VA upload, download, PRIME ownership transitions and coded-buffer mapping can involve CPU-visible data. | Keep CPU synchronization around actual CPU consumption. Avoid intermediate copies when the producer and consumer can share a compatible surface, with map lifetime and aliasing checked. |
+| VA completion and teardown | Surface/coded-buffer waits, queue locks and object references coordinate software ownership. Engine completion and DMA-BUF CPU synchronization serve distinct contracts. | Retain these guarantees when moving a hardware dependency into a submit. A reached threshold alone has coexisted with an engine fault on Xavier. |
+
+Use the same eligibility rules across codecs that share a surface layout and
+submission ABI. Record exceptions with their concrete dependencies. For each
+change compare CPU cycles per frame, throughput, first-output and tail latency,
+jobs per engine per frame, and bytes copied. Validate exact output or matched
+quality and bitrate across the affected profiles, plus concurrent cancellation,
+failed producer publication, mapping lifetime and recovery.
+
+The two-worker HEVC trace illustrates the difference. Each 48-frame vendor
+worker issued 47 engine-side waits on the preceding encoded picture's exact
+threshold. Each VA worker issued 144 successful host wait ioctls across
+96 VIC and 48 NVENC jobs. This captures the tested path and observer.
+It does not measure engine busy time or establish the throughput gain
+from moving any single wait.
