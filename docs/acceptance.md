@@ -6,6 +6,21 @@ Pin the kernel, firmware/package identity, FFmpeg and libva builds, module revis
 
 Run against Tegra194 on the target kernel. Use stock libva and an FFmpeg build with VA-API. Record a hardware job/fence for positive cases so an FFmpeg software fallback cannot qualify as hardware. Cross-check a known input with software and the currently qualified production MMAPI build. Absolute byte equality is expected where lossless decoding is deterministic under the same semantics. For codecs with permitted arithmetic differences, publish thresholds and prove any deviations are small and localized before qualifying. For lossy encode compare decoded frames and bitstream properties rather than encoded bytes.
 
+## Qualification evidence index
+
+| Requirement | Evidence and scope |
+|---|---|
+| Trace the vendor MMAPI/V4L2 stack | The [first Xavier capture](references.md#first-xavier-capture) records V4L2 negotiation and queue lifetimes. The [reproduced gather captures](references.md#reproduced-captures-and-firmware-inventory) identify the lower DRM operations and firmware and retain software comparison hashes. |
+| Collect interface documentation and review prior implementations | The [source inventory](references.md#official-sources) covers libva, Tegra DRM, NVIDIA firmware records and vendor material. The [implementation review](references.md#other-implementations) covers the earlier Tegra VA driver and other approaches. |
+| Specify the independently implemented driver | The [design](design.md) details VA object ownership, storage, command submission, completion, locking, configuration and per-codec parameters. The [ownership review](references.md#adversarial-ownership-review-and-encode-publication) records adversarial findings and the changes they prompted. |
+| Qualify codecs on the target | The inventory below separates build exposure from board results. The [stock package replay](references.md#clean-426a321-arm64-runtime-and-stock-package-replay) exercises the codec-family witnesses. The [exact-source rebuild](references.md#reproduced-arm64-runtime-and-stock-go-vod-package) reproduces both qualified Runtime binaries and verifies the rebuilt package through its normal entrypoint. |
+| Qualify sustained concurrent use | The [concurrent soak](references.md#repeated-concurrent-transcodes-on-the-hardened-module) and [mixed-codec replay](references.md#vp9-in-concurrent-avc-and-hevc-hardware-transcodes) verify hardware overlap, exact decoded outputs and release counts at their recorded workloads. Matching Runtime binaries preserve the implementation basis of that evidence. |
+| Verify teardown and failure behavior | The [privileged VIC retirement test](references.md#kernel-retirement-after-pending-vic-teardown) follows observed exports from active work through normal draining and worker exit. Host mocks below exercise failure paths. [HLS recovery](references.md#go-vod-recovery-after-hls-publication-stalls) and [progressive recovery](references.md#progressive-mp4-read-and-process-exit-deadlines) cover worker and HTTP behavior. |
+
+Physical retirement after a genuine engine stall is an open
+hardware condition. Historical fault evidence and the remaining
+verification are listed below.
+
 ## Xavier NX capability audit
 
 This snapshot counts one archived live VA-API witness per codec family
@@ -2448,6 +2463,12 @@ the failed output as LAST. Require a new keyframe
 followed by an accepted inter frame on the same context.
 The fake payload tests driver state and packet assembly.
 
+Repeat VP9 recovery in a host build with libvpx RTC
+for CBR and VBR. A healthy keyframe with identical
+settings retains its controller. After an encoder
+timeout the recovery keyframe uses a fresh controller,
+and the next inter picture retains that new controller.
+
 In the VA worker JPEG case reuse the same source and
 previously populated coded buffer. A mock ambiguous submit,
 fence timeout, and invalid completion must each yield
@@ -2529,8 +2550,12 @@ threshold covered multiple jobs.
   after releasing the reservation. Record CMA and DMA-BUF accounting
   alongside any return code and kernel evidence.
 
-Review the reproducer with engine submissions blocked before any
-live fault attempt. Reintroduce a suspected bad submission only on
-an isolated board with an agreed recovery window. Stop on the first
-media fault and preserve the trace. Run the matched reproducer and
-then sustained concurrent workloads against the hardened driver.
+Compare suspected submissions with the engine submit guard and
+use qualified ordinary workloads for live controls. On a fault
+during ordinary work, stop the replay and preserve the trace,
+completion observations, kernel log and available inventories.
+Run sustained concurrent workloads against the hardened driver
+after the incident controls. Retain the same output and teardown
+comparisons used in the [qualified soak](references.md#repeated-concurrent-transcodes-on-the-hardened-module).
+Physical retirement after a genuine stall remains open until a
+live before/after record establishes that result.

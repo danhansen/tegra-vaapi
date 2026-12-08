@@ -8309,3 +8309,22 @@ keyframe, the next reuse consumes only the freshly
 written map. All 28 ASan/UBSan tests and 40 repetitions
 of the NVDEC failure test under ThreadSanitizer pass.
 No new hardware job runs in these regressions.
+
+### VP9 bitrate controller recovery after a failed picture
+
+`vp9-rate-recovery-20261208-WRAycM/` records all 28
+host tests passing under ASan/UBSan in both the default
+build and the combined VP8/libvpx RTC build. The
+recorded compiler definitions verify which build links
+the RTC implementation. The VA worker checks CQP in
+both and also checks CBR and VBR in the combined
+configuration.
+
+For each bitrate mode a healthy keyframe with identical
+settings retains the existing controller. The mock
+times out on the following inter picture. The recovery
+keyframe installs a fresh controller and reproduces
+the initial mock packet. The next inter frame uses the
+new controller. These checks qualify userspace reset
+and packet publication. The [live VP9 bitrate change results](references.md#vp9-bitrate-changes-within-a-live-context)
+cover hardware rate-control output.

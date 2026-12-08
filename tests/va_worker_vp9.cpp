@@ -574,17 +574,18 @@ void check_jpeg_encode_recovery()
     CHECK(fake.empty());
 }
 
-void check_vp9_encode_recovery()
+void check_vp9_encode_recovery(unsigned mode)
 {
+    const bool bitrate = mode == VA_RC_CBR || mode == VA_RC_VBR;
     FakeDrm fake;
     {
         Display display(fake.device());
         auto context = std::make_shared<Picture>();
         context->profile = VAProfileVP9Profile0;
-        context->encode = std::make_shared<EncodeSession>(width, height);
+        context->encode = std::make_shared<EncodeSession>(width, height, mode);
 
         const auto source = target(display), first = target(display), failed = target(display);
-        const auto key = target(display), inter = target(display);
+        const auto healthy = target(display), key = target(display), inter = target(display);
         source.surface->backing = display.allocate(source.surface->layout);
         context->destination = source.surface;
         auto coded = std::make_shared<Buffer>();
@@ -601,6 +602,12 @@ void check_vp9_encode_recovery()
                 sequence.max_frame_width = width;
                 sequence.max_frame_height = height;
                 sequence.intra_period = 4;
+                if (bitrate) {
+                    sequence.bits_per_second = 400'000;
+                    auto &rate = input.rate_control.emplace();
+                    rate.bits_per_second = sequence.bits_per_second;
+                    rate.target_percentage = mode == VA_RC_VBR ? 60 : 100;
+                }
             }
             auto &params = input.picture.emplace();
             params.frame_width_src = params.frame_width_dst = width;
@@ -624,25 +631,41 @@ void check_vp9_encode_recovery()
         CHECK(submit(first) == VA_STATUS_SUCCESS);
         CHECK(display.wait_coded(*coded, lock, wait_ns) == VA_STATUS_SUCCESS);
         CHECK(coded->segment.size && coded->segment.buf);
-        CHECK(fake.submits == 2);
+        const auto *first_bytes = static_cast<const std::byte *>(coded->segment.buf);
+        const std::vector<std::byte> first_packet(first_bytes, first_bytes + coded->segment.size);
+        const auto controller_identity = [&] {
+            return reinterpret_cast<std::uintptr_t>(context->encode->vp9_rate_control.get());
+        };
+        const auto first_controller = controller_identity();
+        CHECK(bool(first_controller) == bitrate && fake.submits == 2);
+        CHECK(submit(healthy) == VA_STATUS_SUCCESS);
+        CHECK(display.wait_coded(*coded, lock, wait_ns) == VA_STATUS_SUCCESS);
+        CHECK(controller_identity() == first_controller && fake.submits == 4);
 
         fake.fail_next_nvenc(Outcome::timeout);
-        CHECK(submit(failed, first.id) == VA_STATUS_SUCCESS);
+        CHECK(submit(failed, healthy.id) == VA_STATUS_SUCCESS);
         CHECK(display.wait_coded(*coded, lock, wait_ns) == VA_STATUS_ERROR_ENCODING_ERROR);
         CHECK(!coded->segment.size && !coded->segment.buf);
         CHECK(display.wait(*failed.surface, lock, wait_ns) == VA_STATUS_ERROR_ENCODING_ERROR);
         CHECK(!failed.surface->tiled);
-        CHECK(first.surface->tiled && first.surface->tiled->poisoned());
-        CHECK(submit(inter, failed.id) == VA_STATUS_ERROR_INVALID_SURFACE && fake.submits == 4);
+        CHECK(healthy.surface->tiled && healthy.surface->tiled->poisoned());
+        CHECK(first.surface->tiled && !first.surface->tiled->poisoned());
+        CHECK(submit(inter, failed.id) == VA_STATUS_ERROR_INVALID_SURFACE && fake.submits == 6);
+        CHECK(controller_identity() == first_controller);
 
         CHECK(submit(key) == VA_STATUS_SUCCESS);
         CHECK(display.wait_coded(*coded, lock, wait_ns) == VA_STATUS_SUCCESS);
-        CHECK(coded->segment.size && coded->segment.buf);
+        CHECK(coded->segment.size == first_packet.size() && coded->segment.buf);
+        const auto *recovered_bytes = static_cast<const std::byte *>(coded->segment.buf);
+        CHECK(std::equal(first_packet.begin(), first_packet.end(), recovered_bytes));
+        const auto recovered_controller = controller_identity();
+        CHECK(bitrate ? recovered_controller && recovered_controller != first_controller : !recovered_controller);
         CHECK(key.surface->tiled && !key.surface->tiled->poisoned());
         CHECK(submit(inter, key.id) == VA_STATUS_SUCCESS);
         CHECK(display.wait_coded(*coded, lock, wait_ns) == VA_STATUS_SUCCESS);
-        CHECK(coded->segment.size && coded->segment.buf && fake.submits == 8);
+        CHECK(coded->segment.size && coded->segment.buf && fake.submits == 10);
         CHECK(inter.surface->tiled && !inter.surface->tiled->poisoned());
+        CHECK(controller_identity() == recovered_controller);
     }
     CHECK(fake.empty());
 }
@@ -1293,7 +1316,11 @@ int main()
     check_vic_plane_storage(Pixel420::p010, false, true);
     check_imported_vpp_alias();
     check_imported_vpp_timeout();
-    check_vp9_encode_recovery();
+    check_vp9_encode_recovery(VA_RC_CQP);
+    if (Vp9RateControl::available()) {
+        check_vp9_encode_recovery(VA_RC_CBR);
+        check_vp9_encode_recovery(VA_RC_VBR);
+    }
     check_jpeg_encode_recovery();
     check_jpeg_decode_recovery();
     check_hevc_main10_staging(478);
