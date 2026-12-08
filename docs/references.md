@@ -8905,3 +8905,28 @@ module also decodes ordinary Main, Main10 and Main12
 through stock VA-API on Xavier. All 72 frames match
 software. The two-destination worker is tested with
 fake DRM. A public submission hook remains open.
+
+### Opt-in libva multiview on Xavier
+
+`va-mvhevc-extension-20261208-eB2hRj/` records both ARM64
+variants and the opt-in libva client. The client resolves
+`vaTegraSubmitHevcMultiviewV1` through `vaGetLibFunc`,
+submits both eyes to the paired VA worker, and reads back
+ordinary VA P010 surfaces using `vaSyncSurface` and
+`vaGetImage`. It releases surfaces after their last
+temporal use.
+
+All 248 pictures match the per-eye software checksums
+and the direct transport manifest. NVDEC and VIC each
+reach 248 waits without observer diagnostic waits. The
+default module exports only its standard init symbol.
+The client against that build reports the extension
+unavailable before submission. Both the default and
+extension-enabled builds pass the ordinary stock VA
+Main, Main10 and Main12 tests, with 72 exact frames per
+build. All 28 sanitizer tests pass. Stock FFmpeg
+recognition of the private stereo hook remains open.
+
+The raw NV12 README benchmark inputs were archived as
+lossless `.nv12.zst` files. The decompressed hashes
+were verified against the retained raw input manifest.

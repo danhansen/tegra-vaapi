@@ -33,13 +33,24 @@ many streams are active. [Compared nvmpi source](https://github.com/danhansen/je
 
 | Operation | Default driver | Optional or in progress |
 |---|---|---|
-| Decode | AVC, HEVC Main through Main12 and tested 4:4:4 profiles, VP9 Profiles 0 and 2, VC-1, MPEG-2 Main, MPEG-4 Part 2, baseline JPEG | VP8 is opt-in. The direct MV-HEVC probe matches both eyes across the full Apple test clip |
+| Decode | AVC, HEVC Main through Main12 and tested 4:4:4 profiles, VP9 Profiles 0 and 2, VC-1, MPEG-2 Main, MPEG-4 Part 2, baseline JPEG | VP8 is opt-in. An opt-in MV-HEVC VA client matches both eyes across the full Apple test clip |
 | Encode | AVC, HEVC, VP9 Profile 0 CQP, baseline JPEG | VP9 CBR/VBR requires a matching libvpx RTC build |
 | Processing | VIC scale, crop, rotation, color conversion and tiled/linear transfer on qualified formats | Native layout use depends on the client, format and modifier |
 
 See the acceptance matrix for exact profile, pixel format and resolution
 limits, VP8 resize behavior, and paths that need further qualification.
 [Codec matrix](docs/acceptance.md#xavier-nx-capability-audit)
+
+### Opt-in MV-HEVC
+
+Configure with `-DTEGRA_EXPERIMENTAL_MV_HEVC=ON` to enable
+the versioned Tegra submission hook. A compatible client
+discovers it using `vaGetLibFunc` and uses ordinary VA
+surfaces, synchronization, and image readback for both
+eyes. The available client test covers the full Apple
+Main10 clip. Stock FFmpeg continues to use its normal
+base-eye HEVC path.
+[Extension header](src/va_tegra_hevc_multiview.h) · [Xavier results](docs/references.md#opt-in-libva-multiview-on-xavier)
 
 ## Performance on Xavier NX
 

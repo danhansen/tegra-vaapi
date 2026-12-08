@@ -1,4 +1,7 @@
 #include "va_state.hpp"
+#ifdef TEGRA_EXPERIMENTAL_MV_HEVC
+#include "va_tegra_hevc_multiview.h"
+#endif
 
 #include <va/va_backend_vpp.h>
 #include <va/va_drmcommon.h>
@@ -1873,6 +1876,86 @@ VAStatus pipeline_caps(VADriverContextP ctx, VAContextID id, VABufferID *, unsig
 
 }  // namespace
 }  // namespace tegra::va
+
+#ifdef TEGRA_EXPERIMENTAL_MV_HEVC
+extern "C" __attribute__((visibility("default")))
+VAStatus vaTegraSubmitHevcMultiviewV1(VADisplay dpy, VAContextID id,
+                                     const VATegraHEVCMultiviewPairV1 *pair)
+{
+    using namespace tegra::va;
+    return protect([&] {
+        const auto va = static_cast<VADisplayContextP>(dpy);
+        if (!va || va->vadpy_magic != VA_DISPLAY_MAGIC || !va->pDriverContext ||
+            !va->pDriverContext->vtable ||
+            va->pDriverContext->vtable->vaBeginPicture != Guard<begin_picture>::call)
+            return VA_STATUS_ERROR_INVALID_DISPLAY;
+        const Call active(va->pDriverContext);
+        if (!active)
+            return VA_STATUS_ERROR_INVALID_DISPLAY;
+
+        constexpr unsigned supported_flags = VA_TEGRA_HEVC_MV_DEFAULT_REFS |
+            VA_TEGRA_HEVC_MV_ONE_ACTIVE_REF | VA_TEGRA_HEVC_MV_POC_LSB_ABSENT;
+        if (!pair || pair->flags & ~supported_flags ||
+            !pair->enhancement_layer_id || pair->enhancement_layer_id > 63 || pair->enhancement_pps_id > 63)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+
+        auto &state = display(va->pDriverContext);
+        std::lock_guard lock(state.mutex);
+        const auto context = state.contexts.lookup(id);
+        if (!context || !context->decode || context->active || context->profile != VAProfileHEVCMain10)
+            return VA_STATUS_ERROR_INVALID_CONTEXT;
+
+        HevcMultiviewData data{};
+        std::array<VASurfaceID, 2> targets;
+        std::array<std::vector<VASurfaceID>, 2> references;
+        for (unsigned eye = 0; eye < 2; ++eye) {
+            const auto &input = pair->eyes[eye];
+            const auto &p = input.picture;
+            const auto &f = p.pic_fields.bits;
+            const auto &h = p.slice_parsing_fields.bits;
+            if (!input.annex_b || input.annex_b_size < 8 || input.annex_b_size > tegra::hevc_max_access_unit_bytes ||
+                p.bit_depth_luma_minus8 != 2 || p.bit_depth_chroma_minus8 != 2 || f.chroma_format_idc != 1 ||
+                bool(f.scaling_list_enabled_flag) != bool(input.scaling_lists) ||
+                p.CurrPic.flags || f.separate_colour_plane_flag || f.constrained_intra_pred_flag ||
+                f.transquant_bypass_enabled_flag || f.tiles_enabled_flag ||
+                h.dependent_slice_segments_enabled_flag || h.slice_segment_header_extension_present_flag ||
+                h.long_term_ref_pics_present_flag || p.num_short_term_ref_pic_sets)
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            targets[eye] = p.CurrPic.picture_id;
+            for (const auto &reference : p.ReferenceFrames) {
+                if (reference.picture_id == VA_INVALID_SURFACE || reference.flags & VA_PICTURE_HEVC_INVALID)
+                    continue;
+                if (reference.flags & (VA_PICTURE_HEVC_FIELD_PIC | VA_PICTURE_HEVC_BOTTOM_FIELD |
+                                       VA_PICTURE_HEVC_LONG_TERM_REFERENCE))
+                    return VA_STATUS_ERROR_INVALID_PARAMETER;
+                references[eye].push_back(reference.picture_id);
+            }
+            auto &picture = data.pictures[eye];
+            const unsigned kind = (input.annex_b[4] >> 1) & 63;
+            picture.idr = kind == 19 || kind == 20;
+            picture.cra = kind == 21;
+            if (bool(h.IdrPicFlag) != picture.idr || bool(h.RapPicFlag) != (picture.idr || picture.cra) ||
+                (!eye && h.output_flag_present_flag))
+                return VA_STATUS_ERROR_INVALID_PARAMETER;
+            picture.reference = picture.idr || picture.cra || (kind & 1);
+            picture.poc = p.CurrPic.pic_order_cnt;
+            data.sequences[eye] = hevc_sequence(p, input.scaling_lists);
+            if (p.st_rps_bits)
+                data.sequences[eye].rps.inline_bits = p.st_rps_bits;
+            const auto *bytes = reinterpret_cast<const std::byte *>(input.annex_b);
+            data.streams[eye].assign(bytes, bytes + input.annex_b_size);
+        }
+        data.enhancement = {
+            pair->enhancement_layer_id, pair->enhancement_pps_id,
+            bool(pair->flags & VA_TEGRA_HEVC_MV_DEFAULT_REFS),
+            bool(pair->flags & VA_TEGRA_HEVC_MV_POC_LSB_ABSENT),
+            bool(pair->eyes[1].picture.slice_parsing_fields.bits.output_flag_present_flag)
+        };
+        data.max_one_active_ref_layer = pair->flags & VA_TEGRA_HEVC_MV_ONE_ACTIVE_REF;
+        return state.enqueue_hevc_multiview(context->decode, targets, references, std::move(data));
+    });
+}
+#endif
 
 #define TEGRA_VA_INIT_SYMBOL_IMPL(major, minor) __vaDriverInit_##major##_##minor
 #define TEGRA_VA_INIT_SYMBOL(major, minor) TEGRA_VA_INIT_SYMBOL_IMPL(major, minor)

@@ -52,6 +52,87 @@ std::vector<unsigned> tile_extents(const std::uint16_t (&minus_one)[N], unsigned
 
 }  // namespace
 
+HevcSequence hevc_sequence(const VAPictureParameterBufferHEVC &p,
+                           const VAIQMatrixBufferHEVC *iq_matrix,
+                           const VAPictureParameterBufferHEVCRext *range_extension)
+{
+    const auto &f = p.pic_fields.bits;
+    const auto &h = p.slice_parsing_fields.bits;
+    HevcSequence seq;
+    if (iq_matrix) {
+        auto &lists = seq.scaling_lists.emplace();
+        std::memcpy(lists.dc16, iq_matrix->ScalingListDC16x16, sizeof(lists.dc16));
+        std::memcpy(lists.dc32, iq_matrix->ScalingListDC32x32, sizeof(lists.dc32));
+        transpose_scaling_lists<4>(lists.matrix4, iq_matrix->ScalingList4x4);
+        transpose_scaling_lists<8>(lists.matrix8, iq_matrix->ScalingList8x8);
+        transpose_scaling_lists<8>(lists.matrix16, iq_matrix->ScalingList16x16);
+        transpose_scaling_lists<8>(lists.matrix32, iq_matrix->ScalingList32x32);
+    }
+    seq.width = p.pic_width_in_luma_samples;
+    seq.height = p.pic_height_in_luma_samples;
+    seq.depth = 8 + p.bit_depth_luma_minus8;
+    seq.min_cb = 3 + p.log2_min_luma_coding_block_size_minus3;
+    seq.max_cb = seq.min_cb + p.log2_diff_max_min_luma_coding_block_size;
+    seq.min_tb = 2 + p.log2_min_transform_block_size_minus2;
+    seq.max_tb = seq.min_tb + p.log2_diff_max_min_transform_block_size;
+    seq.transform_depth_inter = p.max_transform_hierarchy_depth_inter;
+    seq.transform_depth_intra = p.max_transform_hierarchy_depth_intra;
+    seq.initial_qp = 26 + p.init_qp_minus26;
+    seq.cb_qp_offset = p.pps_cb_qp_offset;
+    seq.cr_qp_offset = p.pps_cr_qp_offset;
+    seq.default_l0 = 1 + p.num_ref_idx_l0_default_active_minus1;
+    seq.default_l1 = 1 + p.num_ref_idx_l1_default_active_minus1;
+    seq.qp_delta_depth = p.diff_cu_qp_delta_depth;
+    seq.parallel_merge_log2 = 2 + p.log2_parallel_merge_level_minus2;
+    seq.sao = h.sample_adaptive_offset_enabled_flag;
+    seq.temporal_mvp = h.sps_temporal_mvp_enabled_flag;
+    seq.smooth_intra = f.strong_intra_smoothing_enabled_flag;
+    seq.sign_data_hiding = f.sign_data_hiding_enabled_flag;
+    seq.qp_delta = f.cu_qp_delta_enabled_flag;
+    seq.weighted_pred = f.weighted_pred_flag;
+    seq.weighted_bipred = f.weighted_bipred_flag;
+    seq.slice_chroma_qp_offsets = h.pps_slice_chroma_qp_offsets_present_flag;
+    seq.entropy_sync = f.entropy_coding_sync_enabled_flag;
+    seq.loop_filter_across_slices = f.pps_loop_filter_across_slices_enabled_flag;
+    seq.chroma_format = f.chroma_format_idc;
+    seq.amp = f.amp_enabled_flag;
+    if (f.pcm_enabled_flag) {
+        const auto minimum = 3U + p.log2_min_pcm_luma_coding_block_size_minus3;
+        seq.pcm = HevcSequence::Pcm{1U + p.pcm_sample_bit_depth_luma_minus1,
+                                   1U + p.pcm_sample_bit_depth_chroma_minus1, minimum,
+                                   minimum + p.log2_diff_max_min_pcm_luma_coding_block_size,
+                                   f.pcm_loop_filter_disabled_flag != 0};
+    }
+    seq.transform_skip = f.transform_skip_enabled_flag;
+    if (range_extension) {
+        const auto &flags = range_extension->range_extension_pic_fields.bits;
+        seq.rext.rotate_transform_skip = flags.transform_skip_rotation_enabled_flag;
+        seq.rext.transform_skip_context = flags.transform_skip_context_enabled_flag;
+        seq.rext.implicit_rdpcm = flags.implicit_rdpcm_enabled_flag;
+        seq.rext.explicit_rdpcm = flags.explicit_rdpcm_enabled_flag;
+        seq.rext.disable_intra_smoothing = flags.intra_smoothing_disabled_flag;
+        seq.rext.high_precision_offsets = flags.high_precision_offsets_enabled_flag;
+        seq.rext.persistent_rice = flags.persistent_rice_adaptation_enabled_flag;
+        seq.rext.cross_component_prediction = flags.cross_component_prediction_enabled_flag;
+        seq.rext.log2_max_transform_skip = 2U + range_extension->log2_max_transform_skip_block_size_minus2;
+    }
+    seq.deblocking_override = h.deblocking_filter_override_enabled_flag;
+    seq.beta_offset_div2 = p.pps_beta_offset_div2;
+    seq.tc_offset_div2 = p.pps_tc_offset_div2;
+    // VA omits the PPS control-present bit. Enabled filtering and zero
+    // offsets have the same defaults when this bit is absent.
+    seq.deblocking_control = f.chroma_format_idc == 3 || f.tiles_enabled_flag || h.pps_disable_deblocking_filter_flag ||
+                             seq.deblocking_override || seq.beta_offset_div2 || seq.tc_offset_div2;
+    seq.cabac_init = h.cabac_init_present_flag;
+    seq.dependent_segments = h.dependent_slice_segments_enabled_flag;
+    seq.deblocking_disabled = h.pps_disable_deblocking_filter_flag;
+    seq.list_modification = h.lists_modification_present_flag;
+    seq.extra_header_bits = p.num_extra_slice_header_bits;
+    seq.poc_bits = 4U + p.log2_max_pic_order_cnt_lsb_minus4;
+    seq.loop_filter_across_tiles = f.tiles_enabled_flag && f.loop_filter_across_tiles_enabled_flag;
+    return seq;
+}
+
 VAStatus HevcInput::append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes)
 {
     switch (type) {
@@ -218,77 +299,7 @@ HevcDecodeData HevcInput::finish(VASurfaceID destination) const
 
     HevcDecodeData result;
     auto &seq = result.sequence;
-    if (iq_matrix) {
-        auto &lists = seq.scaling_lists.emplace();
-        std::memcpy(lists.dc16, iq_matrix->ScalingListDC16x16, sizeof(lists.dc16));
-        std::memcpy(lists.dc32, iq_matrix->ScalingListDC32x32, sizeof(lists.dc32));
-        transpose_scaling_lists<4>(lists.matrix4, iq_matrix->ScalingList4x4);
-        transpose_scaling_lists<8>(lists.matrix8, iq_matrix->ScalingList8x8);
-        transpose_scaling_lists<8>(lists.matrix16, iq_matrix->ScalingList16x16);
-        transpose_scaling_lists<8>(lists.matrix32, iq_matrix->ScalingList32x32);
-    }
-    seq.width = p.pic_width_in_luma_samples;
-    seq.height = p.pic_height_in_luma_samples;
-    seq.depth = 8 + p.bit_depth_luma_minus8;
-    seq.min_cb = 3 + p.log2_min_luma_coding_block_size_minus3;
-    seq.max_cb = seq.min_cb + p.log2_diff_max_min_luma_coding_block_size;
-    seq.min_tb = 2 + p.log2_min_transform_block_size_minus2;
-    seq.max_tb = seq.min_tb + p.log2_diff_max_min_transform_block_size;
-    seq.transform_depth_inter = p.max_transform_hierarchy_depth_inter;
-    seq.transform_depth_intra = p.max_transform_hierarchy_depth_intra;
-    seq.initial_qp = 26 + p.init_qp_minus26;
-    seq.cb_qp_offset = p.pps_cb_qp_offset;
-    seq.cr_qp_offset = p.pps_cr_qp_offset;
-    seq.default_l0 = 1 + p.num_ref_idx_l0_default_active_minus1;
-    seq.default_l1 = 1 + p.num_ref_idx_l1_default_active_minus1;
-    seq.qp_delta_depth = p.diff_cu_qp_delta_depth;
-    seq.parallel_merge_log2 = 2 + p.log2_parallel_merge_level_minus2;
-    seq.sao = h.sample_adaptive_offset_enabled_flag;
-    seq.temporal_mvp = h.sps_temporal_mvp_enabled_flag;
-    seq.smooth_intra = f.strong_intra_smoothing_enabled_flag;
-    seq.sign_data_hiding = f.sign_data_hiding_enabled_flag;
-    seq.qp_delta = f.cu_qp_delta_enabled_flag;
-    seq.weighted_pred = f.weighted_pred_flag;
-    seq.weighted_bipred = f.weighted_bipred_flag;
-    seq.slice_chroma_qp_offsets = h.pps_slice_chroma_qp_offsets_present_flag;
-    seq.entropy_sync = f.entropy_coding_sync_enabled_flag;
-    seq.loop_filter_across_slices = f.pps_loop_filter_across_slices_enabled_flag;
-    seq.chroma_format = f.chroma_format_idc;
-    seq.amp = f.amp_enabled_flag;
-    if (f.pcm_enabled_flag) {
-        const auto minimum = 3U + p.log2_min_pcm_luma_coding_block_size_minus3;
-        seq.pcm = HevcSequence::Pcm{1U + p.pcm_sample_bit_depth_luma_minus1,
-                                   1U + p.pcm_sample_bit_depth_chroma_minus1, minimum,
-                                   minimum + p.log2_diff_max_min_pcm_luma_coding_block_size,
-                                   f.pcm_loop_filter_disabled_flag != 0};
-    }
-    seq.transform_skip = f.transform_skip_enabled_flag;
-    if (range_extension) {
-        const auto &flags = range_extension->range_extension_pic_fields.bits;
-        seq.rext.rotate_transform_skip = flags.transform_skip_rotation_enabled_flag;
-        seq.rext.transform_skip_context = flags.transform_skip_context_enabled_flag;
-        seq.rext.implicit_rdpcm = flags.implicit_rdpcm_enabled_flag;
-        seq.rext.explicit_rdpcm = flags.explicit_rdpcm_enabled_flag;
-        seq.rext.disable_intra_smoothing = flags.intra_smoothing_disabled_flag;
-        seq.rext.high_precision_offsets = flags.high_precision_offsets_enabled_flag;
-        seq.rext.persistent_rice = flags.persistent_rice_adaptation_enabled_flag;
-        seq.rext.cross_component_prediction = flags.cross_component_prediction_enabled_flag;
-        seq.rext.log2_max_transform_skip = 2U + range_extension->log2_max_transform_skip_block_size_minus2;
-    }
-    seq.deblocking_override = h.deblocking_filter_override_enabled_flag;
-    seq.beta_offset_div2 = p.pps_beta_offset_div2;
-    seq.tc_offset_div2 = p.pps_tc_offset_div2;
-    // VA omits the PPS control-present bit. Enabled filtering and zero
-    // offsets have the same defaults when this bit is absent.
-    seq.deblocking_control = full_chroma || f.tiles_enabled_flag || h.pps_disable_deblocking_filter_flag ||
-                             seq.deblocking_override || seq.beta_offset_div2 || seq.tc_offset_div2;
-    seq.cabac_init = h.cabac_init_present_flag;
-    seq.dependent_segments = h.dependent_slice_segments_enabled_flag;
-    seq.deblocking_disabled = h.pps_disable_deblocking_filter_flag;
-    seq.list_modification = h.lists_modification_present_flag;
-    seq.extra_header_bits = p.num_extra_slice_header_bits;
-    seq.poc_bits = poc_bits;
-    seq.loop_filter_across_tiles = f.tiles_enabled_flag && f.loop_filter_across_tiles_enabled_flag;
+    seq = hevc_sequence(p, iq_matrix ? &*iq_matrix : nullptr, range_extension ? &*range_extension : nullptr);
     seq.tiles = std::move(tiles);
     seq.rps = std::move(rps);
     result.picture.idr = nal.idr;

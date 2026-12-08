@@ -86,7 +86,9 @@ DMA-BUF inventory, synthetic allocation failure, and
 completed-fence error tests cover distinct conditions.
 The [full Apple MV-HEVC clip](references.md#full-apple-mv-hevc-clip-on-xavier)
 matches both software eyes on Xavier, including reordered pictures
-and concurrent playback. Standard VA-client support remains open.
+and concurrent playback. The [opt-in libva client](references.md#opt-in-libva-multiview-on-xavier)
+matches the same sequence. Stock multiview client integration
+remains open.
 
 ## Direct capture and unit tests
 
@@ -734,6 +736,14 @@ match by layer and PTS before the verifier allows another submission.
 Check both edited presentation sequences against the original
 122-frame software reports. The concurrent run must match both
 isolated sequences and show overlapping NVDEC submissions.
+
+Build the opt-in extension with `TEGRA_EXPERIMENTAL_MV_HEVC=ON`.
+Use `tegra-va-hevc-multiview-client` with the same sequence verifier.
+Require lookup through `vaGetLibFunc`, normal VA image readback for
+both eyes, and the same per-eye checksums and PTS. With the option
+disabled, require the client to exit before submitting a picture.
+Both builds must also pass ordinary HEVC through an unmodified
+VA client.
 
 Use `tools/make-go-vod-mvhevc-fixture` to repeat the
 twelve-picture two-layer MP4 and add stereo AAC. Require 336

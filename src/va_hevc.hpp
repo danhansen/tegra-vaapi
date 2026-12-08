@@ -7,6 +7,10 @@
 
 namespace tegra::va {
 
+HevcSequence hevc_sequence(const VAPictureParameterBufferHEVC &picture,
+                           const VAIQMatrixBufferHEVC *scaling_lists,
+                           const VAPictureParameterBufferHEVCRext *range_extension = nullptr);
+
 struct HevcDecodeData {
     HevcSequence sequence;
     HevcPicture picture;

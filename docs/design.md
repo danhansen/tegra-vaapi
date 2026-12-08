@@ -656,8 +656,15 @@ reports the error on both stereo destinations and requires a new
 random-access pair. Each eye has its own reference IDs in the shared
 decoder. The context stays in its selected single-layer or stereo
 mode, preventing reference reuse across the two submission paths.
-The stereo worker currently accepts private P010 surfaces and
-has no public VA submission hook.
+The stereo worker accepts private P010 surfaces. An opt-in driver
+exports a versioned submission function through libva's
+`vaGetLibFunc` discovery. It copies both Annex B slices and the
+standard VA picture and scaling records before queueing. The
+same-access-unit inter-layer reference is the submitted base
+destination. Each eye's input metadata carries only its temporal
+references. V1 covers progressive Main10 4:2:0 with inline
+short-term RPS and one slice per eye. The default build preserves
+the normal VA entry point and export set.
 
 ## VP9 segmentation map ownership
 

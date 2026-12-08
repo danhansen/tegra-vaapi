@@ -1,6 +1,7 @@
 {
     global:
         __vaDriverInit_*;
+        vaTegraSubmitHevcMultiviewV1;
     local:
         *;
 };
