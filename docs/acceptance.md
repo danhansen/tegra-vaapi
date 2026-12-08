@@ -2751,3 +2751,32 @@ the backing length, including the final visible byte of each plane.
 - Time a real CPU consumer reading the pixels, including its synchronization.
   Report whether the run used cacheable backing and whether detiling or a
   copy occurred. Keep mapping latency separate from pixel-consumption time.
+
+## Xavier performance work queue
+
+NVENC and NVDEC session placement are qualified on both physical instances.
+The private NV12 derived-image A/B answers the endpoint-copy question for
+that case. The cacheable allocation preference is on main. The optional
+direct-mapping implementation remains on the research branch for an
+application that specifically requires it.
+
+1. **Remove the separate NV12 padding pass for eligible private HEVC
+   inputs.** Test producer-prepared upload and VPP output using the same
+   coded geometry and edge values as the current two-VIC-job path. Compare
+   encoded packets and decoded pixels, CPU time, VIC jobs per frame and
+   aggregate throughput with sessions split across both encoders. Preserve
+   fallback for incompatible or caller-owned layouts.
+2. **Reassess the remaining encoder feed gap after the padding control.**
+   Compare one and two streams with the same rate-control settings and
+   check actual bitrate and quality. Measure completion-to-next-submit
+   intervals, frame throughput and first-output latency. If the idle gap
+   remains material, evaluate preparing the next tiled input while NVENC
+   reads the current one. Qualification requires distinct in-flight storage,
+   retained reference generations and correct cancellation and error
+   publication. The final VIC-to-NVENC hardware wait is a separate, smaller
+   opportunity; quantify it independently before taking on reservation
+   transfer and two-stage retirement.
+
+Record a measured gain or a specific reason to retain the current path for
+each item. Revisit the stream-count knee if the production feed path changes.
+[Handoff measurements](references.md#host-waits-in-the-hevc-main-upload-and-encode-path)
