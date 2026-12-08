@@ -1,6 +1,7 @@
 #include "nvdec_h264.hpp"
 #include "nvdec_hevc.hpp"
 #include "nvdec_vp9.hpp"
+#include "rbsp.hpp"
 
 #include "fake_nvdec.hpp"
 
@@ -338,6 +339,128 @@ void check_hevc(Outcome failure)
     CHECK(fake.empty());
 }
 
+std::array<std::vector<std::byte>, 2> multiview_pair()
+{
+    std::array<std::vector<std::byte>, 2> payloads;
+    payloads[0] = {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1},
+                   std::byte{0x28}, std::byte{1}, std::byte{0xac}, std::byte{0x80}};
+    tegra::Rbsp layer;
+    layer.bit(true);
+    layer.bit(false);
+    layer.ue(1); // PPS 1.
+    layer.ue(1); // P slice.
+    layer.bits(0, 11);
+    layer.bit(false); // Inline temporal RPS with no entries.
+    layer.ue(0);
+    layer.ue(0);
+    layer.bit(false); // Temporal MVP.
+    layer.bits(0, 2); // SAO.
+    layer.bit(false); // Keep one default active L0 entry.
+    layer.finish(payloads[1], {42, 9});
+    payloads[1].push_back(std::byte{0x80});
+    return payloads;
+}
+
+void check_hevc_multiview_start(Outcome failure)
+{
+    const auto payloads = multiview_pair();
+    const tegra::HevcLayerSyntax enhancement{1, 1, true, false, false};
+    std::array<tegra::HevcSequence, 2> sequences;
+    for (auto &sequence : sequences) {
+        sequence.width = 320;
+        sequence.height = 240;
+        sequence.poc_bits = 11;
+    }
+    const auto word = [](const std::vector<std::byte> &setup, unsigned offset) {
+        unsigned result = 0;
+        for (unsigned i = 0; i < 4; ++i)
+            result |= std::to_integer<unsigned>(setup.at(offset + i)) << (8 * i);
+        return result;
+    };
+
+    FakeDrm fake;
+    {
+        tegra::NvdecHevc decoder(fake.device(), 8, 320, 240);
+        auto bad = payloads;
+        bad[1][5] = std::byte{1};
+        reject<std::invalid_argument>([&] { decoder.decode_multiview_start(sequences, bad, enhancement, true); });
+        CHECK(fake.submits == 0 && !decoder.requires_reset());
+
+        auto second_slice = payloads;
+        tegra::Rbsp continuation;
+        continuation.bit(false); // Not the first segment.
+        continuation.bit(false); // No output of prior pictures.
+        continuation.ue(1); // PPS 1.
+        continuation.bits(1, 5); // Address one in the 5x4 CTB grid.
+        continuation.ue(1); // P slice.
+        continuation.bits(0, 11);
+        continuation.bit(false);
+        continuation.ue(0);
+        continuation.ue(0);
+        continuation.bit(false); // Temporal MVP.
+        continuation.bits(0, 2);
+        continuation.bit(true); // Override L0 to two entries.
+        continuation.ue(1);
+        continuation.finish(second_slice[1], {42, 9});
+        second_slice[1].push_back(std::byte{0x80});
+        const tegra::HevcListSyntax lists{{1, 1}, true, true};
+        const auto parsed = tegra::parse_hevc_access_unit(second_slice[1], 20, {}, 0, 11, {}, false,
+                                                        &lists, &enhancement);
+        CHECK(parsed.size() == 2 && parsed[0].active[0] == 1 && parsed[1].active[0] == 2);
+        reject<std::invalid_argument>([&] {
+            decoder.decode_multiview_start(sequences, second_slice, enhancement, true);
+        });
+        CHECK(fake.submits == 0 && !decoder.requires_reset());
+
+        fake.hold_wait(1);
+        auto decoded = std::async(std::launch::async, [&] {
+            return decoder.decode_multiview_start(sequences, payloads, enhancement, true);
+        });
+        fake.await_held_wait();
+        const auto base_setup = fake.read_binding(0x404, 0x100);
+        CHECK(word(base_setup, 0xfc) == 0x4081 && word(base_setup, 0xb4) == 0x02000101);
+        const auto base_y = fake.binding(0x430);
+        const auto base_uv = fake.binding(0x474);
+        fake.write_binding_byte(0x430, 0, std::byte{0x36});
+        fake.fail_next_nvdec(failure);
+        fake.release_wait(2);
+
+        fake.await_held_wait();
+        const auto candidate = fake.read_binding(0x404, 0x100);
+        CHECK(word(candidate, 0xfc) == 0xc183 && word(candidate, 0xb4) == 0x02010100);
+        CHECK(word(candidate, 0xb8) == 14 && word(candidate, 0x70) == 0x80000000);
+        const auto ref_y = fake.binding(0x430);
+        const auto ref_uv = fake.binding(0x474);
+        const auto dst_y = fake.binding(0x434);
+        const auto dst_uv = fake.binding(0x478);
+        CHECK(ref_y.backing_offset == base_y.backing_offset && ref_uv.backing_offset == base_uv.backing_offset);
+        CHECK(ref_y.offset == 0 && ref_uv.offset == base_uv.offset && dst_uv.offset == base_uv.offset);
+        CHECK(ref_y.permissions == DRM_TEGRA_CHANNEL_MAP_READ && ref_y.mapping == ref_uv.mapping);
+        CHECK(dst_y.permissions == (DRM_TEGRA_CHANNEL_MAP_READ | DRM_TEGRA_CHANNEL_MAP_WRITE) &&
+              dst_y.mapping == dst_uv.mapping && dst_y.backing_offset != ref_y.backing_offset);
+        CHECK(fake.read_binding(0x430, 1).front() == std::byte{0x36});
+        fake.write_binding_byte(0x434, 0, std::byte{0x72});
+        fake.release_wait();
+        if (failure == Outcome::success) {
+            const auto pictures = decoded.get();
+            CHECK(pictures[0].pixels != pictures[1].pixels && !decoder.requires_reset());
+            CHECK(pictures[0].pixels->map_cpu().data()[0] == std::byte{0x36});
+            CHECK(pictures[1].pixels->map_cpu().data()[0] == std::byte{0x72});
+            reject<std::logic_error>([&] { decoder.decode_idr(sequences[0], payloads[0]); });
+        } else {
+            reject<std::runtime_error>([&] { decoded.get(); });
+            CHECK(decoder.requires_reset());
+            if (failure == Outcome::timeout)
+                CHECK(fake.last_job_mapped());
+            else
+                CHECK(!fake.binding_mapped(0x430) && !fake.binding_mapped(0x434));
+        }
+        reject<std::logic_error>([&] { decoder.decode_multiview_start(sequences, payloads, enhancement, true); });
+        CHECK(fake.nvdec_submits == 2 && fake.waits == 2);
+    }
+    CHECK(fake.empty());
+}
+
 }  // namespace
 
 int main()
@@ -367,4 +490,7 @@ int main()
     check_hevc(Outcome::timeout);
     check_hevc(Outcome::no_status);
     check_hevc(Outcome::statistics_only);
+    check_hevc_multiview_start(Outcome::success);
+    check_hevc_multiview_start(Outcome::timeout);
+    check_hevc_multiview_start(Outcome::firmware_error_only);
 }

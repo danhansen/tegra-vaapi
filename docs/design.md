@@ -616,6 +616,27 @@ their cycles. The search is bounded by the 15-entry DPB and caches
 failed assignments. Program the resulting default tables and let
 the firmware apply the coded per-slice modifiers.
 
+## Initial MV-HEVC transport
+
+The first two-layer pair uses the same decode channel and scratch
+workspace for a base IDR followed by its dependent CRA P picture.
+Both pictures have POC zero. The inter-layer reference is identified
+by the base picture ID and its committed backing. The dependent
+picture gets a separate destination and motion slot. Prepare both
+slice headers before submitting the first picture. The initial
+transport accepts one enhancement slice with one active L0 reference
+and no temporal reference.
+
+The candidate packs the public v2 multiview word separately from
+the temporal reference count. It binds the base planes read-only
+for the dependent job and uses a separate writable destination.
+Both pictures must pass completion validation before the caller
+receives the pair. Once an initial pair is attempted, this workspace
+cannot be reused by the single-layer path or for another initial
+pair. An unresolved job stays pinned through teardown. The physical
+slot assignments and treatment of the inter-layer entry in the
+firmware list fields still require Xavier validation.
+
 ## VP9 segmentation map ownership
 
 The session keeps two writable map buffers and a dedicated buffer for

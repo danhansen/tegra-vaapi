@@ -88,7 +88,20 @@ public:
                        const std::vector<std::byte> &annex_b);
     HevcDecoded decode_idr(const HevcSequence &sequence, const std::vector<std::byte> &annex_b);
 
+    // One attempt at an initial two-layer pair on a fresh workspace.
+    // Current tests call this through the mock transport.
+    std::array<HevcDecoded, 2> decode_multiview_start(
+        const std::array<HevcSequence, 2> &sequences,
+        const std::array<std::vector<std::byte>, 2> &annex_b,
+        const HevcLayerSyntax &enhancement, bool max_one_active_ref_layer);
+
 private:
+    HevcSlice prepare(const HevcSequence &sequence, const HevcPicture &picture,
+                      const std::vector<std::byte> &annex_b, const HevcLayerSyntax *layer = nullptr) const;
+    HevcDecoded submit(const HevcSequence &sequence, const HevcPicture &picture,
+                       const std::vector<std::byte> &annex_b, const HevcSlice &slice,
+                       unsigned view_setup = 0, H264Slots::PictureId base_reference = 0);
+
     struct Workspace;
     struct Output;
     struct Reference {
@@ -106,6 +119,7 @@ private:
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<Output> pending_;
     bool needs_reset_ = false;
+    bool multiview_start_ = false;
     mutable std::mutex mutex_;
 };
 

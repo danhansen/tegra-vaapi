@@ -691,6 +691,16 @@ and the expected temporal-header span. Confirm both software frame
 digests and use the submit guard for preparation checks until the
 target firmware's multiview record and slot bindings are established.
 
+In the host transport test, require the candidate's initial pair to
+preflight both inputs, then submit the base and dependent pictures in
+that order. Verify the public v2 words and the temporal reference
+count. Match both dependent reference planes to the previously
+committed base backing with read-only channel permissions. Verify a
+different writable destination for the dependent picture. Reject a
+second enhancement slice that changes the active list before either
+submit. Verify pair publication on success and mapping lifetime after
+a confirmed dependent error or an unresolved wait.
+
 Use `tools/make-go-vod-mvhevc-fixture` to repeat the
 twelve-picture two-layer MP4 and add stereo AAC. Require 336
 coded pictures in each layer. Verify the default stock FFmpeg

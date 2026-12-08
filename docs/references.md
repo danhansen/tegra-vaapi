@@ -8668,3 +8668,32 @@ tests pass, with 30 repetitions each of the slice, NVDEC
 and VA worker tests. Ordinary stock FFmpeg VA-API verifies
 24 exact frames each for Main, Main10 and Main12 on Xavier.
 The MV-HEVC inspection is CPU-only.
+
+### Initial MV-HEVC pair through the mock NVDEC transport
+
+`mvhevc-mock-submission-20261208-ZBP6my/` tests the first
+base-IDR and dependent-CRA pair on the existing HEVC
+submission path with fake DRM. The two setup records use
+the v2 words `0x4081` and `0xc183`. The dependent job
+binds both base planes to the earlier output's backing
+with read-only channel permissions and writes to a separate
+backing. The mock checks the temporal reference count and
+the inter-layer long-term mask in the candidate packet.
+The mask and the physical slot packing are hardware
+hypotheses.
+
+Both NALs are validated before the first submit. The
+regression rejects a wrong layer and a well-formed second
+enhancement slice that changes its active L0 count. The
+mock pair returns two distinct outputs after both completions.
+An explicit dependent-picture error releases per-job
+mappings. A dependent timeout retains them through
+teardown. The workspace is reserved for one multiview
+attempt and cannot switch back to single-layer decode.
+
+All 28 ASan/UBSan tests pass. The selected HEVC slice,
+NVDEC transport and VA worker tests each pass 30
+repetitions. On Xavier the rebuilt driver matches software
+for 24 ordinary frames each in Main, Main10 and Main12.
+The multiview path has only the mock caller, so there is
+still no dependent-view firmware or pixel witness.

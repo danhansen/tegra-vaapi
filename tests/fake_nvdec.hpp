@@ -153,10 +153,12 @@ public:
         CHECK(condition_.wait_for(lock, std::chrono::seconds(5), [&] { return paused_; }));
     }
 
-    void release_wait()
+    void release_wait(unsigned next = 0)
     {
         std::lock_guard lock(mutex_);
-        held_ = 0;
+        CHECK(!next || next > held_);
+        held_ = next;
+        paused_ = false;
         condition_.notify_all();
     }
 
@@ -264,7 +266,7 @@ private:
             if (held_ == submission.index) {
                 paused_ = true;
                 condition_.notify_all();
-                CHECK(condition_.wait_for(lock, std::chrono::seconds(5), [&] { return held_ == 0; }));
+                CHECK(condition_.wait_for(lock, std::chrono::seconds(5), [&] { return held_ != submission.index; }));
             }
             if (submission.outcome == Outcome::timeout) {
                 errno = ETIMEDOUT;
