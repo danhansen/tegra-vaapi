@@ -9284,3 +9284,15 @@ balanced 28,481 GEM handles, 97,573 mappings, 693 channels and
 available RAM was 3,731.9 MiB. No media fault or OOM was logged.
 The `--compact` option compresses verified traces and hard-links
 byte-identical encoded outputs to their serial controls.
+
+The local image `localhost/go-vod-tegra-vaapi:a3cb0b9-stock`
+contains the same default module used in the soak. Its image ID is
+`sha256:7a57d836f7c451c2c6ade160ee13e9b8f44fc3bbd71524c5982e21d244210561`.
+FFmpeg and ffprobe match the pinned parent binaries. Using the
+packaged module, the isolated Go-VOD entrypoint passed health and
+all five HLS seeks. The progressive MP4 matched the previous
+qualified file byte for byte and decoded to 336 pictures with
+stereo AAC. The trace recorded 336 NVDEC, 672 VIC and 336 NVENC
+jobs for that MP4. The kernel window contained no media fault or
+OOM signature. The package manifests, invocation and playback
+logs are in the same evidence directory as the soak results.
