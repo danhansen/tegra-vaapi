@@ -2,11 +2,11 @@
 # Replay three distinct hardware pipelines against serial controls.
 set -euo pipefail
 
-if (( $# < 5 || $# > 6 )); then
-    echo "Usage: $0 FFMPEG DRM_OBSERVER AVC_INPUT HEVC_44412_INPUT NEW_OUTPUT [ROUNDS]" >&2
+if (( $# < 5 || $# > 7 )); then
+    echo "Usage: $0 FFMPEG DRM_OBSERVER AVC_INPUT HEVC_44412_INPUT NEW_OUTPUT [ROUNDS [VP9_INPUT]]" >&2
     exit 2
 fi
-ffmpeg=$1 observer=$2 avc=$3 hevc=$4 output=$5 rounds=${6:-8}
+ffmpeg=$1 observer=$2 avc=$3 hevc=$4 output=$5 rounds=${6:-8} vp9=${7-}
 if [[ ! $rounds =~ ^[1-9][0-9]?$ ]] || (( rounds > 32 )); then
     echo 'ROUNDS must be between 1 and 32' >&2
     exit 2
@@ -31,20 +31,28 @@ require_format "$avc" h264,yuv420p
 require_format "$hevc" hevc,yuv444p12le
 frames=96
 cases=(avc-to-avc avc-to-hevc hevc-to-avc)
+if [[ -n $vp9 ]]; then
+    require_format "$vp9" vp9,yuv420p
+    cases[0]=vp9-to-vp9
+fi
 
 worker() {
-    local directory=$1 pipeline=$2 input=$avc
+    local directory=$1 pipeline=$2 input=$avc extension=ts
     local -a encoding=(-c:v h264_vaapi -profile:v main -rc_mode CQP -qp 24 -bf 0)
     case "$pipeline" in
         avc-to-hevc) encoding=(-c:v hevc_vaapi -profile:v main -rc_mode VBR -b:v 1M -maxrate 1300k
                               -bufsize 2600k -bf 2 -b_depth 1 -async_depth 2) ;;
         hevc-to-avc) input=$hevc ;;
+        vp9-to-vp9) input=$vp9
+                    extension=ivf
+                    encoding=(-c:v vp9_vaapi -rc_mode CQP -global_quality 80 -i_qfactor 1 -i_qoffset 0
+                              -bf 0 -refs 1 -async_depth 1) ;;
     esac
     local -a command=("$ffmpeg" -nostdin -hide_banner -loglevel warning -xerror -filter_threads 1
         -init_hw_device vaapi=tegra:/dev/dri/renderD128 -filter_hw_device tegra
         -hwaccel vaapi -hwaccel_device tegra -hwaccel_output_format vaapi -threads 1 -i "$input"
         -map 0:v:0 -an -vf format=nv12\|vaapi,hwupload,scale_vaapi=w=854:h=480:format=nv12
-        -frames:v "$frames" -g 24 -refs 1 "${encoding[@]}" "$directory/video.ts")
+        -frames:v "$frames" -g 24 -refs 1 "${encoding[@]}" "$directory/video.$extension")
     mkdir "$directory"
     printf '%q ' "${command[@]}" > "$directory/command"
     printf '\n' >> "$directory/command"
@@ -53,18 +61,20 @@ worker() {
 }
 
 validate() {
-    local directory=$1 reference=$2 pipeline=$3 engine count codec=h264
-    if [[ $pipeline == avc-to-hevc ]]; then
-        codec=hevc
-    fi
-    require_format "$directory/video.ts" "$codec,yuv420p"
+    local directory=$1 reference=$2 pipeline=$3 engine count codec=h264 extension=ts
+    case "$pipeline" in
+        avc-to-hevc) codec=hevc ;;
+        vp9-to-vp9) codec=vp9; extension=ivf ;;
+    esac
+    local video="$directory/video.$extension"
+    require_format "$video" "$codec,yuv420p"
     if [[ $codec == hevc ]]; then
         "$ffprobe" -v error -select_streams v:0 -show_entries frame=pict_type -of csv=p=0 \
-            "$directory/video.ts" > "$directory/picture-types.csv"
+            "$video" > "$directory/picture-types.csv"
         grep -q '^B' "$directory/picture-types.csv"
     fi
     "$ffmpeg" -nostdin -hide_banner -loglevel error -xerror -threads 1 \
-        -i "$directory/video.ts" -map 0:v:0 \
+        -i "$video" -map 0:v:0 \
         -f framehash "$directory/video.framehash"
     [[ $(awk '!/^#/ {n++} END {print n+0}' "$directory/video.framehash") == "$frames" ]]
     for engine in 0xf0 0x21; do

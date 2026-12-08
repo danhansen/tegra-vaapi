@@ -2016,6 +2016,12 @@ For each encode test use a software decoder to confirm independent playback, fra
   to match its serial control. Each worker must submit NVENC
   jobs during the common submission window. Save the input
   hashes, traces, frame hashes and kernel log on disk.
+  Repeat with `3 VP9_INPUT` appended to the command and a
+  Profile 0 input with at least 96 visible pictures. The VP9
+  CQP pipeline replaces the AVC-to-AVC pipeline in this mix.
+  Apply the same engine-overlap and decoded-frame checks to
+  its IVF output and compare observed resource acquisition
+  and release counts per worker.
 - Run `tools/check-go-vod-vaapi.py --concurrent-progressive --kind mp4`
   with two independent clients on one loopback daemon. Verify the
   initial AVC headers and decode each complete MP4, including audio.

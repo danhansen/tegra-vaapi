@@ -7796,3 +7796,31 @@ export, a truncated inventory, and an identity present
 before launch. Physical retirement on this path is still
 unverified. The kernel inventory requires authenticated
 sudo on Xavier.
+
+### VP9 in concurrent AVC and HEVC hardware transcodes
+
+`mixed-vp9-stock-20261208-7Z2N9X/` runs the stock Jellyfin
+FFmpeg package with the baked 426a321 release driver. The
+three 854×480 output pipelines are Profile 0 VP9 to VP9
+CQP, AVC to HEVC Main VBR with B pictures, and HEVC Main
+4:4:4 12 to AVC Main CQP. Three concurrent batches compare
+against one serial control per pipeline.
+
+Every worker submits 96 hardware encode jobs and shows
+NVDEC and VIC activity. All nine concurrent outputs decode
+to 96 pictures with hashes and timestamps matching their
+respective serial controls. Each complete output also
+matches the corresponding serial file byte for byte.
+All three workers submit NVENC jobs in a common
+1.463–1.570-second window in each batch.
+
+Acquisition and release counts match per worker. Across
+the twelve workers the observed totals are 3,454 GEM
+handles, 11,829 channel mappings, 84 channels and 48
+syncpoints. No recorded kernel media fault or OOM signature
+matches the check. The logs verify userspace release calls
+for these completed workers. The separate kernel inventory
+check covers physical DMA-BUF retirement.
+
+The same harness passes one release batch using the
+original argument form and AVC/HEVC pipeline mix.
