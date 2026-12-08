@@ -23,8 +23,10 @@ static int64_t monotonic_ns(void)
 
 int main(int argc, char **argv)
 {
+    const int timestamps = argc > 1 && strcmp(argv[1], "--timestamps") == 0;
+    const int program = timestamps ? 2 : 1;
     int output[2];
-    if (argc < 2 || pipe(output) < 0)
+    if (argc <= program || pipe(output) < 0)
         return 1;
     const int64_t start = monotonic_ns();
     pid_t child = fork();
@@ -35,7 +37,7 @@ int main(int argc, char **argv)
         if (dup2(output[1], STDOUT_FILENO) < 0)
             _exit(126);
         close(output[1]);
-        execv(argv[1], &argv[1]);
+        execv(argv[program], &argv[program]);
         perror("execv");
         _exit(127);
     }
@@ -50,6 +52,8 @@ int main(int argc, char **argv)
     while (fgets(line, sizeof(line), stream)) {
         if (strncmp(line, "MUXPOINT ", 9) == 0) {
             last = monotonic_ns();
+            if (timestamps)
+                printf("STAMP %u %" PRId64 "\n", packets, last);
             if (!packets++)
                 first = last;
         } else {

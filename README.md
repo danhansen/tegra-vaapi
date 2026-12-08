@@ -121,42 +121,43 @@ view use FFmpeg's normal single-view decode path.
 
 ## Performance on Xavier NX
 
-The tables below compare the pinned stock VA-API Go-VOD image with
-the pinned nvmpi Go-VOD image on the same Xavier NX. Each FFmpeg runs
-inside a warm container. The timing includes launching the worker
-with Podman. The decode case delivers CPU-readable frames in the
-same pixel format. The encode case loops the same eight generated raw NV12 frames on
-both backends. The transcode case uses each stack's
-qualified scaler path. The timed outputs go to the null muxer.
+The stock Go-VOD VA-API image loaded the Xavier driver at `138891c`.
+The nvmpi image was `11.1.4-l4t36.5.2-r6`. On the same Xavier NX, each
+trial launched a fresh FFmpeg inside an already running container. Both
+backends used the same input for each pair. The decode delivered CPU frames,
+including P010 for 4K Main10. The encoders looped the same eight raw NV12
+frames. The transcodes used VIC scaling on VA-API and FFmpeg software
+scaling on nvmpi. The separate fragmented-MP4 comparison also measured
+nvmpi with decoder-side resize.
 
-**First output** is launch to the first FFmpeg progress update
-containing a positive frame count. It may already include several
-frames. The requested reporting period is 50 ms. **Aggregate fps** is total output frames across all workers
-divided by time from the first launch to the last exit. For two
-workers, first-output timing is the median per-worker value. The
-table reports medians of two runs. Audio, HTTP, HLS buffering and
-tone mapping are outside this benchmark. The decode numbers include
-CPU readback and rawvideo packet preparation. Each table cell is
-**first output in ms / aggregate fps**.
+Each cell gives **first output packet in milliseconds / aggregate fps**.
+The timer starts immediately before forking FFmpeg inside the container
+and observes its first flushed pre-mux packet record. Throughput uses
+all frames from the first process launch to the last process exit. The
+table gives medians of three alternating paired trials. The two-stream
+latency is the median of the two workers. Measurements include FFmpeg
+startup, encoding or rawvideo packet preparation, and teardown for fps.
 
 | Workload | 1 VA-API | 1 nvmpi | 2 VA-API | 2 nvmpi |
 |---|---:|---:|---:|---:|
-| Decode · 720p AVC | 699 / 95.2 | 1018 / 57.1 | 779 / 168.9 | 1032 / 109.4 |
-| Decode · 4K HEVC Main10 | 1395 / 5.2 | 1591 / 6.2 | 1838 / 9.1 | 2358 / 11.1 |
-| Encode · 480p AVC | 657 / 106.2 | 617 / 115.4 | 796 / 173.5 | 800 / 180.6 |
-| Encode · 1080p HEVC Main | 897 / 32.2 | 704 / 36.4 | 985 / 50.3 | 823 / 66.9 |
-| Transcode · 720p AVC → 480p AVC | 726 / 73.2 | 1018 / 57.4 | 816 / 127.9 | 1113 / 96.5 |
-| Transcode · 4K Main10 → 480p AVC | 811 / 29.3 | 1603 / 6.3 | 932 / 52.4 | 1779 / 11.9 |
+| Decode · 720p AVC | 195 / 186.3 | 431 / 81.7 | 188 / 288.1 | 406 / 149.7 |
+| Decode · 4K HEVC Main10 | 526 / 30.6 | 1141 / 6.6 | 544 / 45.8 | 1174 / 12.8 |
+| Encode · 480p AVC | 130 / 253.4 | 130 / 236.3 | 151 / 339.8 | 160 / 302.2 |
+| Encode · 1080p HEVC Main | 176 / 55.8 | 195 / 52.3 | 177 / 95.4 | 352 / 79.6 |
+| Transcode · 720p AVC → 480p AVC | 287 / 104.1 | 902 / 51.3 | 261 / 164.4 | 806 / 73.5 |
+| Transcode · 4K Main10 → 480p AVC | 300 / 45.3 | 1145 / 6.7 | 337 / 74.3 | 1195 / 13.0 |
 
-![First reported output by codec and stream count](docs/benchmarks/first-output.svg)
+![First output packet by codec and stream count](docs/benchmarks/first-output.svg)
 
 ![Aggregate throughput by codec and stream count](docs/benchmarks/throughput.svg)
 
-[Benchmark harness](tools/benchmark-xavier-media.py) · [Measurement details](docs/references.md#matched-xavier-media-benchmark-for-the-readme)
+[Benchmark harness](tools/benchmark-xavier-media.py) · [Measurement details and earlier controls](docs/references.md#profiling-the-remaining-xavier-nvmpi-leads)
 
 ### Stream-count sweep
 
-This sweep uses 336 frames of 720p AVC transcoded to 854×480 AVC.
+This earlier sweep used 336 frames of 720p AVC transcoded to 854×480 AVC.
+Its startup measurement included Podman and used the first positive FFmpeg
+progress update.
 The VA-API stream count doubles from 1 to 16, followed by integer
 counts around the plateau. The selected knee is the **smallest tested
 count within 5% of the highest median aggregate throughput**. The

@@ -11,57 +11,57 @@
 <text x="287" y="62" font-size="15" font-weight="700">One stream</text>
 <text x="652" y="62" font-size="15" font-weight="700">Two streams</text>
 <text x="20" y="101" font-size="13" font-weight="400">Decode · 720p AVC</text>
-<rect x="287" y="88" width="158.1" height="11" rx="2" fill="#286bc4"/>
-<text x="450.1395348837209" y="98" font-size="11" font-weight="400">95.2</text>
-<rect x="287" y="104" width="94.9" height="11" rx="2" fill="#bc641a"/>
-<text x="386.85049833887047" y="114" font-size="11" font-weight="400">57.1</text>
-<rect x="652" y="88" width="280.6" height="11" rx="2" fill="#286bc4"/>
-<text x="937.5647840531561" y="98" font-size="11" font-weight="400">168.9</text>
-<rect x="652" y="104" width="181.7" height="11" rx="2" fill="#bc641a"/>
-<text x="838.7275747508306" y="114" font-size="11" font-weight="400">109.4</text>
+<rect x="287" y="88" width="153.5" height="11" rx="2" fill="#286bc4"/>
+<text x="445.5" y="98" font-size="11" font-weight="400">186.3</text>
+<rect x="287" y="104" width="67.3" height="11" rx="2" fill="#bc641a"/>
+<text x="359.3" y="114" font-size="11" font-weight="400">81.7</text>
+<rect x="652" y="88" width="237.4" height="11" rx="2" fill="#286bc4"/>
+<text x="894.4" y="98" font-size="11" font-weight="400">288.1</text>
+<rect x="652" y="104" width="123.4" height="11" rx="2" fill="#bc641a"/>
+<text x="780.4" y="114" font-size="11" font-weight="400">149.7</text>
 <text x="20" y="152" font-size="13" font-weight="400">Decode · 4K HEVC Main10</text>
-<rect x="287" y="139" width="8.6" height="11" rx="2" fill="#286bc4"/>
-<text x="300.63787375415285" y="149" font-size="11" font-weight="400">5.2</text>
-<rect x="287" y="155" width="10.3" height="11" rx="2" fill="#bc641a"/>
-<text x="302.2990033222591" y="165" font-size="11" font-weight="400">6.2</text>
-<rect x="652" y="139" width="15.1" height="11" rx="2" fill="#286bc4"/>
-<text x="672.1162790697674" y="149" font-size="11" font-weight="400">9.1</text>
-<rect x="652" y="155" width="18.4" height="11" rx="2" fill="#bc641a"/>
-<text x="675.4385382059801" y="165" font-size="11" font-weight="400">11.1</text>
+<rect x="287" y="139" width="25.2" height="11" rx="2" fill="#286bc4"/>
+<text x="317.2" y="149" font-size="11" font-weight="400">30.6</text>
+<rect x="287" y="155" width="5.4" height="11" rx="2" fill="#bc641a"/>
+<text x="297.4" y="165" font-size="11" font-weight="400">6.6</text>
+<rect x="652" y="139" width="37.7" height="11" rx="2" fill="#286bc4"/>
+<text x="694.7" y="149" font-size="11" font-weight="400">45.8</text>
+<rect x="652" y="155" width="10.5" height="11" rx="2" fill="#bc641a"/>
+<text x="667.5" y="165" font-size="11" font-weight="400">12.8</text>
 <text x="20" y="203" font-size="13" font-weight="400">Encode · 480p AVC</text>
-<rect x="287" y="190" width="176.4" height="11" rx="2" fill="#286bc4"/>
-<text x="468.4119601328904" y="200" font-size="11" font-weight="400">106.2</text>
-<rect x="287" y="206" width="191.7" height="11" rx="2" fill="#bc641a"/>
-<text x="483.69435215946845" y="216" font-size="11" font-weight="400">115.4</text>
-<rect x="652" y="190" width="288.2" height="11" rx="2" fill="#286bc4"/>
-<text x="945.2059800664451" y="200" font-size="11" font-weight="400">173.5</text>
-<rect x="652" y="206" width="300.0" height="11" rx="2" fill="#bc641a"/>
-<text x="957.0" y="216" font-size="11" font-weight="400">180.6</text>
+<rect x="287" y="190" width="208.8" height="11" rx="2" fill="#286bc4"/>
+<text x="500.8" y="200" font-size="11" font-weight="400">253.4</text>
+<rect x="287" y="206" width="194.7" height="11" rx="2" fill="#bc641a"/>
+<text x="486.7" y="216" font-size="11" font-weight="400">236.3</text>
+<rect x="652" y="190" width="280.0" height="11" rx="2" fill="#286bc4"/>
+<text x="937.0" y="200" font-size="11" font-weight="400">339.8</text>
+<rect x="652" y="206" width="249.0" height="11" rx="2" fill="#bc641a"/>
+<text x="906.0" y="216" font-size="11" font-weight="400">302.2</text>
 <text x="20" y="254" font-size="13" font-weight="400">Encode · 1080p HEVC Main</text>
-<rect x="287" y="241" width="53.5" height="11" rx="2" fill="#286bc4"/>
-<text x="345.48837209302326" y="251" font-size="11" font-weight="400">32.2</text>
-<rect x="287" y="257" width="60.5" height="11" rx="2" fill="#bc641a"/>
-<text x="352.4651162790698" y="267" font-size="11" font-weight="400">36.4</text>
-<rect x="652" y="241" width="83.6" height="11" rx="2" fill="#286bc4"/>
-<text x="740.5548172757475" y="251" font-size="11" font-weight="400">50.3</text>
-<rect x="652" y="257" width="111.1" height="11" rx="2" fill="#bc641a"/>
-<text x="768.1295681063123" y="267" font-size="11" font-weight="400">66.9</text>
+<rect x="287" y="241" width="46.0" height="11" rx="2" fill="#286bc4"/>
+<text x="338.0" y="251" font-size="11" font-weight="400">55.8</text>
+<rect x="287" y="257" width="43.1" height="11" rx="2" fill="#bc641a"/>
+<text x="335.1" y="267" font-size="11" font-weight="400">52.3</text>
+<rect x="652" y="241" width="78.6" height="11" rx="2" fill="#286bc4"/>
+<text x="735.6" y="251" font-size="11" font-weight="400">95.4</text>
+<rect x="652" y="257" width="65.6" height="11" rx="2" fill="#bc641a"/>
+<text x="722.6" y="267" font-size="11" font-weight="400">79.6</text>
 <text x="20" y="305" font-size="13" font-weight="400">Transcode · 720p AVC → 480p AVC</text>
-<rect x="287" y="292" width="121.6" height="11" rx="2" fill="#286bc4"/>
-<text x="413.59468438538204" y="302" font-size="11" font-weight="400">73.2</text>
-<rect x="287" y="308" width="95.3" height="11" rx="2" fill="#bc641a"/>
-<text x="387.34883720930236" y="318" font-size="11" font-weight="400">57.4</text>
-<rect x="652" y="292" width="212.5" height="11" rx="2" fill="#286bc4"/>
-<text x="869.4584717607974" y="302" font-size="11" font-weight="400">127.9</text>
-<rect x="652" y="308" width="160.3" height="11" rx="2" fill="#bc641a"/>
-<text x="817.2990033222592" y="318" font-size="11" font-weight="400">96.5</text>
+<rect x="287" y="292" width="85.8" height="11" rx="2" fill="#286bc4"/>
+<text x="377.8" y="302" font-size="11" font-weight="400">104.1</text>
+<rect x="287" y="308" width="42.3" height="11" rx="2" fill="#bc641a"/>
+<text x="334.3" y="318" font-size="11" font-weight="400">51.3</text>
+<rect x="652" y="292" width="135.5" height="11" rx="2" fill="#286bc4"/>
+<text x="792.5" y="302" font-size="11" font-weight="400">164.4</text>
+<rect x="652" y="308" width="60.6" height="11" rx="2" fill="#bc641a"/>
+<text x="717.6" y="318" font-size="11" font-weight="400">73.5</text>
 <text x="20" y="356" font-size="13" font-weight="400">Transcode · 4K Main10 → 480p AVC</text>
-<rect x="287" y="343" width="48.7" height="11" rx="2" fill="#286bc4"/>
-<text x="340.67109634551497" y="353" font-size="11" font-weight="400">29.3</text>
-<rect x="287" y="359" width="10.5" height="11" rx="2" fill="#bc641a"/>
-<text x="302.4651162790698" y="369" font-size="11" font-weight="400">6.3</text>
-<rect x="652" y="343" width="87.0" height="11" rx="2" fill="#286bc4"/>
-<text x="744.0431893687708" y="353" font-size="11" font-weight="400">52.4</text>
-<rect x="652" y="359" width="19.8" height="11" rx="2" fill="#bc641a"/>
-<text x="676.7674418604652" y="369" font-size="11" font-weight="400">11.9</text>
+<rect x="287" y="343" width="37.3" height="11" rx="2" fill="#286bc4"/>
+<text x="329.3" y="353" font-size="11" font-weight="400">45.3</text>
+<rect x="287" y="359" width="5.5" height="11" rx="2" fill="#bc641a"/>
+<text x="297.5" y="369" font-size="11" font-weight="400">6.7</text>
+<rect x="652" y="343" width="61.2" height="11" rx="2" fill="#286bc4"/>
+<text x="718.2" y="353" font-size="11" font-weight="400">74.3</text>
+<rect x="652" y="359" width="10.7" height="11" rx="2" fill="#bc641a"/>
+<text x="667.7" y="369" font-size="11" font-weight="400">13.0</text>
 </g></svg>

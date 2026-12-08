@@ -9711,3 +9711,36 @@ hint sometimes yielded no anonymous huge pages at all. In that run the
 anonymous first write took 17.16 ms without the hint and 17.74 ms with it.
 Prefaulting with base pages took 3.19 ms. The cacheable NvMap result with
 prefaulting was 1.17 ms in both experiments.
+
+#### Final packet-timed acceptance
+
+The [README table and charts](../README.md#performance-on-xavier-nx)
+report the selected `138891c` driver in the stock VA-API container. All
+six workload outputs matched the prior VA driver by SHA-256. All 72 timed
+backend trials in `confirmed-matrix/trials.json` completed the requested
+frame counts (three paired trials at each workload and stream count).
+VA had higher median aggregate fps in all 12 configurations. Its median
+first packet was earlier in 11. In the remaining one-stream 480p AVC
+encode, VA took 129.885 ms and nvmpi 129.837 ms, a 0.037% difference.
+VA reached 253.4 fps to nvmpi's 236.3 fps. The individual trials varied
+more widely. In two earlier comparison sets of five and twelve trials,
+the latency ordering changed; pooled medians were 124.05 and 123.91 ms.
+The observations support practical parity for this workload on the tested
+Xavier. They do not give a sub-percent confidence bound for all host loads.
+
+At seven simultaneous 336-frame 720p-to-480p transcodes, three rotating
+comparisons measured 422.4 aggregate fps and 246 ms to first packet for
+the selected driver, versus 163.5 fps and 1,353 ms for nvmpi. The earlier
+prefault-only VA driver reached 416.1 fps and 223 ms in the same run.
+Thus the mixed worker's largest gains were below saturation. In a live
+two-client cancellation check, the cancelled FFmpeg exited 138 ms after
+SIGTERM. The peer completed all 336 frames with its control hash, and a
+fresh retry of the cancelled clip also matched its control.
+
+For a per-packet trace, invoke `measure-ffmpeg-packets --timestamps` before
+the FFmpeg command. `STAMP` records use the same monotonic clock as the
+final `PACKETS` summary. The durable copy of this investigation is at
+`bunnybox.lan:Projects/build-scratch/nvenc-shared-Lq389N/xavier-evidence/`.
+Older intermediate objects and test binaries from the pre-qualification
+builds were checksum-verified and moved to that workspace's
+`archived-objects/` and `previous-native-objects/` directories.

@@ -2788,3 +2788,13 @@ lines. In a separate trace, count VIC submissions between NVENC submit return
 and the worker observing the current encode fence. Run the NVENC fault tests
 for stale source identity, slot reuse, allocation refusal and producer errors.
 See the [cross-codec results](references.md#shared-nvenc-input-staging-on-xavier-nx).
+
+For a matched performance comparison, report first pre-mux packet latency
+and whole-process aggregate fps separately. Keep the same input, frame count,
+codec settings and stream count within each pair, and alternate backend order.
+A 0.5% difference warrants checking the paired distribution and the trace.
+A small difference that changes sign can qualify as comparable when the
+timing boundaries agree and the trace exposes no actionable extra work.
+Record any reproducible copy, wait, allocation or sustained rate deficit
+even if a short run hides it. The [Xavier qualification](references.md#profiling-the-remaining-xavier-nvmpi-leads)
+includes an example and a separate comparison of fragmented delivery.

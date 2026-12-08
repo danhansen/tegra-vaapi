@@ -4,22 +4,22 @@
     "runs": {
       "1": {
         "vaapi": {
-          "first_ms": 698.6,
-          "aggregate_fps": 95.2
+          "first_ms": 195.4,
+          "aggregate_fps": 186.3
         },
         "nvmpi": {
-          "first_ms": 1017.6,
-          "aggregate_fps": 57.1
+          "first_ms": 431.1,
+          "aggregate_fps": 81.7
         }
       },
       "2": {
         "vaapi": {
-          "first_ms": 779.3,
-          "aggregate_fps": 168.9
+          "first_ms": 188.1,
+          "aggregate_fps": 288.1
         },
         "nvmpi": {
-          "first_ms": 1031.5,
-          "aggregate_fps": 109.4
+          "first_ms": 406.1,
+          "aggregate_fps": 149.7
         }
       }
     }
@@ -29,22 +29,22 @@
     "runs": {
       "1": {
         "vaapi": {
-          "first_ms": 1395.4,
-          "aggregate_fps": 5.2
+          "first_ms": 525.9,
+          "aggregate_fps": 30.6
         },
         "nvmpi": {
-          "first_ms": 1591.0,
-          "aggregate_fps": 6.2
+          "first_ms": 1140.8,
+          "aggregate_fps": 6.6
         }
       },
       "2": {
         "vaapi": {
-          "first_ms": 1838.1,
-          "aggregate_fps": 9.1
+          "first_ms": 544.5,
+          "aggregate_fps": 45.8
         },
         "nvmpi": {
-          "first_ms": 2357.7,
-          "aggregate_fps": 11.1
+          "first_ms": 1174.1,
+          "aggregate_fps": 12.8
         }
       }
     }
@@ -54,22 +54,22 @@
     "runs": {
       "1": {
         "vaapi": {
-          "first_ms": 657.2,
-          "aggregate_fps": 106.2
+          "first_ms": 129.9,
+          "aggregate_fps": 253.4
         },
         "nvmpi": {
-          "first_ms": 617.2,
-          "aggregate_fps": 115.4
+          "first_ms": 129.8,
+          "aggregate_fps": 236.3
         }
       },
       "2": {
         "vaapi": {
-          "first_ms": 795.7,
-          "aggregate_fps": 173.5
+          "first_ms": 150.9,
+          "aggregate_fps": 339.8
         },
         "nvmpi": {
-          "first_ms": 800.4,
-          "aggregate_fps": 180.6
+          "first_ms": 160.0,
+          "aggregate_fps": 302.2
         }
       }
     }
@@ -79,22 +79,22 @@
     "runs": {
       "1": {
         "vaapi": {
-          "first_ms": 897.4,
-          "aggregate_fps": 32.2
+          "first_ms": 176.0,
+          "aggregate_fps": 55.8
         },
         "nvmpi": {
-          "first_ms": 703.7,
-          "aggregate_fps": 36.4
+          "first_ms": 195.0,
+          "aggregate_fps": 52.3
         }
       },
       "2": {
         "vaapi": {
-          "first_ms": 984.8,
-          "aggregate_fps": 50.3
+          "first_ms": 177.4,
+          "aggregate_fps": 95.4
         },
         "nvmpi": {
-          "first_ms": 823.2,
-          "aggregate_fps": 66.9
+          "first_ms": 352.2,
+          "aggregate_fps": 79.6
         }
       }
     }
@@ -104,22 +104,22 @@
     "runs": {
       "1": {
         "vaapi": {
-          "first_ms": 726.5,
-          "aggregate_fps": 73.2
+          "first_ms": 287.1,
+          "aggregate_fps": 104.1
         },
         "nvmpi": {
-          "first_ms": 1017.7,
-          "aggregate_fps": 57.4
+          "first_ms": 901.5,
+          "aggregate_fps": 51.3
         }
       },
       "2": {
         "vaapi": {
-          "first_ms": 815.8,
-          "aggregate_fps": 127.9
+          "first_ms": 261.2,
+          "aggregate_fps": 164.4
         },
         "nvmpi": {
-          "first_ms": 1113.1,
-          "aggregate_fps": 96.5
+          "first_ms": 805.8,
+          "aggregate_fps": 73.5
         }
       }
     }
@@ -129,22 +129,22 @@
     "runs": {
       "1": {
         "vaapi": {
-          "first_ms": 811.0,
-          "aggregate_fps": 29.3
+          "first_ms": 300.5,
+          "aggregate_fps": 45.3
         },
         "nvmpi": {
-          "first_ms": 1603.2,
-          "aggregate_fps": 6.3
+          "first_ms": 1144.8,
+          "aggregate_fps": 6.7
         }
       },
       "2": {
         "vaapi": {
-          "first_ms": 932.2,
-          "aggregate_fps": 52.4
+          "first_ms": 336.5,
+          "aggregate_fps": 74.3
         },
         "nvmpi": {
-          "first_ms": 1779.2,
-          "aggregate_fps": 11.9
+          "first_ms": 1194.9,
+          "aggregate_fps": 13.0
         }
       }
     }
