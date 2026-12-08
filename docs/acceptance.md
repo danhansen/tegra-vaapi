@@ -1928,6 +1928,17 @@ For each encode test use a software decoder to confirm independent playback, fra
   Treat device-wide memory samples as observations of the test host.
   Check the allocation and release calls for an ordinary worker exit
   separately from kernel retention after unresolved work.
+  For an 8K working-set comparison, run the single and dual
+  stock-entrypoint gates through `tools/sample-media-cgroups`.
+  Pass the same fresh `--cidfile` to both the sampler and Podman,
+  and use a bounded workload command. Compare the test container's
+  resident, anonymous, kernel and swap charges alongside the host
+  totals. Report host swap-out events separately from cgroup swap
+  charge deltas. Compare disjoint cgroups or one hierarchy level
+  to avoid counting a container and its parent twice. Report
+  visible NvMap sizes separately from resident charges. The
+  descriptor scan covers buffers in readable test process tables
+  and deduplicates them by inode.
 - Run `tools/check-vaapi-mixed-transcode FFMPEG DRM_OBSERVER AVC_INPUT HEVC_44412_INPUT NEW_OUTPUT`
   inside the published Go-VOD image with its stock Jellyfin FFmpeg
   and the installed default driver. Replay three pipelines serially

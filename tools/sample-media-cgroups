@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Sample host swap counters and individual cgroup v2 charges during a media gate."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+CGROUP = Path("/sys/fs/cgroup")
+PROC = Path("/proc")
+
+
+def counters(path, selected):
+    values = {}
+    for line in path.read_text().splitlines():
+        key, _, value = line.partition(" ")
+        if key.rstrip(":") in selected:
+            values[key.rstrip(":")] = int(value.split()[0])
+    return values
+
+
+def sample_nvmap(group):
+    pids = set()
+    for procs in group.rglob("cgroup.procs"):
+        try:
+            pids.update(procs.read_text().split())
+        except (FileNotFoundError, PermissionError):
+            continue
+    objects = {}
+    unreadable = set()
+    for pid in pids:
+        try:
+            for fd in (PROC / pid / "fdinfo").iterdir():
+                try:
+                    info = dict(line.split(":", 1) for line in fd.read_text().splitlines() if ":" in line)
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                except PermissionError:
+                    unreadable.add(pid)
+                    continue
+                if info.get("exp_name", "").strip() == "nvmap_dmabuf" and "size" in info and "ino" in info:
+                    objects[int(info["ino"])] = int(info["size"])
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except PermissionError:
+            unreadable.add(pid)
+    return {
+        "visible_nvmap_bytes": sum(objects.values()),
+        "visible_nvmap_buffers": len(objects),
+        "unreadable_processes": len(unreadable),
+    }
+
+
+def sample(started, container_id):
+    groups = {}
+    target = None
+    for swap in CGROUP.rglob("memory.swap.current"):
+        group = swap.parent
+        try:
+            charged = int(swap.read_text())
+            resident = int((group / "memory.current").read_text())
+        except (FileNotFoundError, PermissionError):
+            continue  # cgroups can disappear or be inaccessible during a scan
+        relative = "/" + str(group.relative_to(CGROUP))
+        entry = {"resident_bytes": resident, "swap_bytes": charged}
+        if container_id and group.name in {f"libpod-{container_id}.scope", container_id}:
+            try:
+                entry["memory_stat"] = counters(
+                    group / "memory.stat", {"anon", "file", "shmem", "kernel", "anon_thp"}
+                )
+                entry["memory_events"] = counters(
+                    group / "memory.events", {"low", "high", "max", "oom", "oom_kill"}
+                )
+            except (FileNotFoundError, PermissionError):
+                continue
+            entry.update(sample_nvmap(group))
+            target = relative
+        groups[relative] = entry
+
+    return {
+        "seconds": time.monotonic() - started,
+        "memory_kib": counters(PROC / "meminfo", {"MemAvailable", "CmaFree", "SwapFree"}),
+        "swap_pages": counters(PROC / "vmstat", {"pswpin", "pswpout"}),
+        "groups": groups,
+        "target": target,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cidfile", type=Path, required=True, help="Podman --cidfile for the measured container")
+    parser.add_argument("output", type=Path, help="new JSON Lines output file")
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="complete command including its timeout")
+    args = parser.parse_args()
+    command = args.command
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        parser.error("a workload command is required")
+    if args.cidfile.exists():
+        parser.error("the workload needs a new cidfile")
+    if not (CGROUP / "cgroup.controllers").is_file():
+        parser.error("this measurement requires cgroup v2")
+
+    started = time.monotonic()
+    container_id = ""
+    saw_target = False
+    with args.output.open("x", buffering=1) as telemetry:
+        telemetry.write(json.dumps({"page_size": os.sysconf("SC_PAGE_SIZE")}) + "\n")
+        telemetry.write(json.dumps(sample(started, None)) + "\n")
+        with subprocess.Popen(command) as workload:
+            while workload.poll() is None:
+                if not container_id:
+                    try:
+                        cid = args.cidfile.read_text().strip()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if re.fullmatch(r"[0-9a-f]{64}", cid):
+                            container_id = cid
+                record = sample(started, container_id)
+                saw_target |= record["target"] is not None
+                telemetry.write(json.dumps(record) + "\n")
+                time.sleep(0.5)
+        telemetry.write(json.dumps(sample(started, container_id)) + "\n")
+        telemetry.write(json.dumps({"exit_status": workload.returncode, "saw_target": saw_target}) + "\n")
+    if workload.returncode:
+        raise SystemExit(workload.returncode)
+    if not saw_target:
+        raise SystemExit("workload finished without an observed container memory cgroup")
+
+
+if __name__ == "__main__":
+    main()

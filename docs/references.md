@@ -7376,3 +7376,46 @@ rises by 106,335 pages, about 415 MiB at this host's page
 size. The earlier replay observed 25,476 pages of swap-out.
 These measurements cover all host processes and do not
 attribute the change to an individual transcode or driver.
+
+### Host swap attribution during 8K playback
+
+`dual-8k-cgroup-20261208-aEo0QW/` repeats the dual 8K
+release-image test with cgroup v2 sampling. The Go-VOD
+test scope reaches 1,932 MiB of charged resident memory,
+including 1,503 MiB reported as kernel memory at that
+sample. Its sampled swap charge stays at zero while the
+host records 51,215 swap-out pages, about 200 MiB. The
+Nextcloud database gains 58.2 MiB of net swap charge and a
+tmux scope gains 47.1 MiB. Other services account for
+additional positive and negative changes.
+
+`8k-working-set-20261208-7sKFam/` compares one and two
+requests on the same packaged driver and source. All three
+MP4 files are byte-identical to one another and to the
+previous release replay. Each worker processes 336 pictures
+through NVDEC, VIC and NVENC. The two requests' hardware
+submissions overlap for 17.90 seconds.
+
+| Sampled quantity | One stream | Two streams |
+| --- | ---: | ---: |
+| Peak charged resident memory in Go-VOD scope | 496 MiB | 1,514 MiB |
+| Peak visible NvMap DMA-BUF logical sizes | 854 MiB | 1,708 MiB |
+| Peak sampled swap charge in Go-VOD scope | 0 MiB | 0 MiB |
+| Minimum host available memory | 3,129 MiB | 2,202 MiB |
+| Gross host swap-out | 0 MiB | 96.5 MiB |
+
+The database gains 56.3 MiB in net swap charge in the dual
+run. Cgroup swap-charge deltas measure retained charges.
+The host swap counters measure page activity across the
+host. These runs explain where swap accumulated during
+the observed replays. The earlier uninstrumented 415 MiB
+interval has no cgroup attribution. The visible NvMap
+sizes measure exported DMA-BUFs found in the test process
+FD tables. Charge ownership and sampling times can differ,
+so report them separately from cgroup memory.
+
+`tools/sample-media-cgroups` preserves timestamped host
+counters and cgroup snapshots alongside the bounded
+workload command. Use one hierarchy level or disjoint
+cgroups when comparing charges. The final full-ID lookup
+was also smoke-tested with a short-lived Podman container.
