@@ -7452,3 +7452,46 @@ Go-VOD's HLS pause retains the FFmpeg process and its decoder
 pool. Any admission policy that budgets memory across HLS
 and progressive workers has to count a paused HLS worker
 until its resources are released.
+
+### Normal 8K worker exit and NvMap page-pool accounting
+
+`8k-exit-charges-20261208-CWJ9v1/` repeats the full
+8K progressive transcode twice inside one dedicated
+systemd user slice. A sleeping keeper preserves the slice
+after each worker exits. Its baseline kernel charge is
+0.19 MiB. The settled kernel charge is 640.4 MiB after the
+first successful transcode and 644.4 MiB after the second.
+Only the keeper remains in the slice at these snapshots.
+The separate resident file charge grows by about 24.3 MiB
+per run.
+
+`8k-cross-slice-retirement-20261208T010420Z/` uses
+`tools/check-8k-transcode-retention` to run the same workload
+in two distinct slices and keep both alive. Each worker
+exposes a peak 854.1 MiB of NvMap DMA-BUFs through its
+process FD tables. Their complete MP4 output is byte-identical
+to each other and the previous 8K release replay.
+
+| Settled kernel charge | First slice | Second slice |
+| --- | ---: | ---: |
+| Before playback | 0.19 MiB | 0.18 MiB |
+| After first worker exits | 200.06 MiB | 0.11 MiB |
+| After second worker exits | 133.30 MiB | 400.54 MiB |
+
+The loaded NvMap module reports page pooling enabled and
+a limit of 245,109 pages (about 958 MiB with 4 KiB pages).
+In the archived R36 code, `nvmap_alloc.c` can return released
+IOVMM pages to the pool. `nvmap_pp.c` reuses its available
+pages and registers a global shrinker. `nvmap_priv.h` enables
+memory-cgroup charging for NvMap page allocation. This makes
+pooled backing pages a plausible source of residual kernel
+charges. Some of the first slice's charge drops during the
+second workload while the keeper is still alive. The
+experiments measure charges and their changes, with no
+visibility into ownership of individual pooled pages.
+
+This kernel exposes no unprivileged whole-system DMA-BUF
+inventory. The read-only debugfs inventory and NvMap pool
+counters require elevated access. A matched before/after
+kernel inventory remains the gate for individual retirement.
+No kernel tuning or module parameter changes were used here.

@@ -2259,6 +2259,19 @@ makes the result incomplete. Preserve the successful traced workload
 status along with both logs. Agreement on the records in two logs
 cannot establish that a truncated workload finished.
 
+For high-resolution memory retirement, run
+`tools/check-8k-transcode-retention` on the qualified stock
+image and 8K Main10 fixture. It runs one complete progressive
+transcode in each of two separate temporary systemd user
+slices and keeps both slices alive after the workers exit.
+Require both streams to match byte for byte. Verify target
+cgroup placement and record resident, anonymous, file and
+kernel charges before and after exit, including at a settled
+sample. Compare the first slice before and after the second
+workload. This test can reveal retained charges or reuse
+across slices. Individual DMA-BUF retirement still requires
+the kernel inventory comparison above.
+
 ## Allocation failure and recovery
 
 Run `tests/va_vpp_xavier.c` as `va-vpp DRM_NODE --allocation-retry`
