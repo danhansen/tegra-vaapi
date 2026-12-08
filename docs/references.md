@@ -7528,3 +7528,46 @@ metadata to an MV-HEVC track in a QuickTime movie. Camera
 metadata and dependent-view hardware decoding have their
 own requirements.
 [Apple spatial video format](https://developer.apple.com/documentation/ImageIO/Creating-spatial-photos-and-videos-with-spatial-metadata)
+
+### Apple spatial MOV playback and fractional HLS GOP sizing
+
+`apple-spatial-video-20261208-uPL3yJ/` contains the unchanged
+`Media/spatial_lighthouse_flowers_waves_short.mov` from Apple's
+public compositor sample archive. The MOV signals 1280×1280
+Main10 HEVC at 30000/1001 fps, stereo AAC and a timecode track.
+Stock FFprobe reports a left primary eye, a camera baseline,
+disparity adjustment and rectilinear projection metadata.
+[Apple compositor sample](https://developer.apple.com/documentation/avfoundation/processing-spatial-video-with-a-custom-video-compositor)
+
+Stock Jellyfin FFmpeg with the 426a321 driver decodes all
+122 presented base-view pictures. The P010 hashes and timestamps
+are identical to stock software decode of that view. NVDEC
+processes 124 input pictures before presentation filtering.
+The dependent-view software selection returns no frames with
+the packaged FFmpeg or the pinned native 9.0.2 build. Both
+report that PPS ID 1 is out of range for that selection.
+
+The original Go-VOD daemon serves all 122 pictures and stereo
+AAC over progressive MP4. In HLS with fixed GOP enabled it
+truncates 30000/1001 to 29 fps, passes a 58-picture GOP to
+FFmpeg and advertises a third segment that cannot be fetched.
+The same FFmpeg package and driver pass with Go-VOD commit
+2467b5d. The daemon preserves the fractional probe rate and
+rounds the GOP size after multiplying by the segment duration.
+The probe schema refresh leaves sibling cache files intact
+when the source etag is unchanged.
+
+The committed binary generates 60, 60 and two AVC pictures in
+the three HLS segments. Both the segment-zero-first run and
+the cold EOF-seek run produce the complete continuous
+122-picture presentation timeline. The cold request starts
+FFmpeg at two seconds with segment number one and a 60-picture
+GOP and returns segment two on the first attempt. The
+progressive output is byte-identical to the original daemon's
+response. The 24 fps synthetic MV-HEVC fixture still passes
+all five HLS requests and full progressive playback.
+Go unit and race tests pass. These gates cover the tested
+fractional-rate clip and its seek restart. Fixed-GOP
+segmentation on variable-rate and long sources requires
+separate acceptance. No matching media fault or OOM
+signature appears in the recorded kernel windows.

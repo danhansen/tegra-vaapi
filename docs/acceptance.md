@@ -666,6 +666,18 @@ segments and a 336-frame progressive MP4. Require one base
 view per output picture and NVDEC, VIC and NVENC activity.
 This gate concerns 2D transcoding of a two-layer input.
 
+For the unmodified Apple spatial video sample, compare the
+stock VA-API output against software over all 122 presented
+Main10 pictures. Run the Go-VOD progressive gate with
+`--expect-progressive-frames 122`. For HLS, use
+`--hls-segment INDEX FRAMES` to check indices zero, one
+and two for 60, 60 and two pictures. Start with index zero
+for one client and index two for another. Check the combined
+presentation timestamps at 30000/1001 fps and require GPU
+decode, scaling and encode. Confirm the fixed-GOP worker
+uses 60 pictures on two-second segments. This qualifies
+monoscopic delivery when a source has Apple spatial metadata.
+
 Use `tools/check-nvjpg-decode` with the SDK decoder captures and
 extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical
 4:2:2, 4:4:4, grayscale, restart markers on a cropped picture, and

@@ -887,6 +887,11 @@ def main():
     parser.add_argument("--expect-width", type=int,
                         help="require this output width with display rotation cleared")
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
+    parser.add_argument("--expect-progressive-frames", type=int,
+                        help="expected video frame count for an ordinary single MP4 request")
+    parser.add_argument("--hls-segment", dest="hls_segments", action="append", type=int,
+                        nargs=2, metavar=("INDEX", "FRAMES"),
+                        help="request an HLS segment and check its expected video frame count")
     parser.add_argument("--transpose", choices=("vaapi", "software", "fused"),
                         help="request explicit rotation and verify the corresponding FFmpeg filter during VA encoding")
     parser.add_argument("--drm-trace-only", action="store_true",
@@ -904,6 +909,13 @@ def main():
     interrupt_origin = args.interrupt_progressive_origin or args.interrupt_hls_origin
     origin_test = args.origin_fault or interrupt_origin
     recover_origin = args.recover_origin or interrupt_origin
+    if args.hls_segments and (args.kind == "mp4" or args.hls_idle_seconds or origin_test or
+                              args.blocked_va or any(index < 0 or frames < 1 for index, frames in args.hls_segments)):
+        parser.error("--hls-segment requires ordinary HLS and nonnegative indices with positive frame counts")
+    if args.expect_progressive_frames is not None:
+        if (args.expect_progressive_frames < 1 or args.kind != "mp4" or args.concurrent_progressive or
+                args.cancel_progressive or forced_failure or origin_test):
+            parser.error("--expect-progressive-frames requires one ordinary MP4 request")
     if args.interrupt_progressive_origin and args.kind != "mp4":
         parser.error("--interrupt-progressive-origin requires --kind mp4")
     if args.hls_idle_seconds is not None and (args.kind != "hls" or args.hls_idle_seconds < 1 or
@@ -1109,7 +1121,8 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         (out / f"{quality}.m3u8").write_bytes(playlist)
                         if f"{quality}.m3u8".encode() not in master:
                             raise RuntimeError("missing requested rendition")
-                        for index in (3, 0, 5, 1, 6):
+                        segments = args.hls_segments or [(index, 48) for index in (3, 0, 5, 1, 6)]
+                        for index, expected_frames in segments:
                             leaf = f"{quality}-{index:06d}.m4s"
                             if leaf.encode() not in playlist:
                                 raise RuntimeError(f"playlist does not include {leaf}")
@@ -1118,10 +1131,10 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                             (out / leaf).write_bytes(media)
                             segment = out / f"{quality}-{index:06d}.mp4"
                             segment.write_bytes(init + media)
-                            check_media(args.ffmpeg, args.ffprobe, segment, args.expect_height, 48, profile,
+                            check_media(args.ffmpeg, args.ffprobe, segment, args.expect_height, expected_frames, profile,
                                         hdr10=args.expect_hdr10_tonemap, expected_width=args.expect_width)
                         completed.append("hls")
-                        print("HLS late, backward, forward and EOF requests decoded 48 frames each with stereo AAC")
+                        print(f"HLS: {len(segments)} requested segments decoded with the expected frame counts and stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"HLS: {error}")
                 if args.concurrent_progressive:
@@ -1143,14 +1156,15 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                                      transpose=args.transpose)
                         mp4 = out / "progressive.mp4"
                         mp4.write_bytes(data)
-                        check_media(args.ffmpeg, args.ffprobe, mp4, args.expect_height, 336, profile,
+                        expected_frames = args.expect_progressive_frames or 336
+                        check_media(args.ffmpeg, args.ffprobe, mp4, args.expect_height, expected_frames, profile,
                                     hdr10=args.expect_hdr10_tonemap, expected_width=args.expect_width)
                         if vaapi and not software_fallback:
                             verify_initial_avc_sample(args.ffprobe, mp4, out)
                         if cancelled:
                             verify_cancelled_prefixes(args.ffmpeg, args.ffprobe, mp4, out, cancelled)
                         completed.append("mp4")
-                        print("Progressive MP4 decoded all 336 frames with stereo AAC")
+                        print(f"Progressive MP4 decoded all {expected_frames} frames with stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"MP4: {error}")
             finally:
