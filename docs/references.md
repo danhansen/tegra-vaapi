@@ -8450,3 +8450,26 @@ syncpoints. These are observed userspace release calls.
 The kernel windows show no matching media fault or OOM
 signature. Physical retirement after an engine stall is a
 separate open hardware condition.
+
+### Standalone corrected UHD VIC upload
+
+`vic-uhd-upload-20261208-J3Wb7g/` runs the new probe
+with a full 3840×2160 image and with a 3834×2150 image
+neutral-padded to 3840×2160. Both use a 3,840-byte pitch.
+Each process submits one VIC job. The CPU reads the
+tiled output in two-GOB XBAR order, checking every
+coded luma and chroma byte and an untouched trailing
+guard. The default probe also passes its existing
+copy, scaling, tiled readback and rotation checks.
+
+Both live controls match all 2,960 firmware configuration
+bytes and all six relocation arguments in the corrected
+integrated cropped trace. Linear and tiled chroma offsets
+are 8,294,400 and 8,388,608 bytes respectively. The
+historical faulted trace advertised 3834×2150 at both
+ends and used linear chroma offset 8,256,000. The
+controls produce no kernel messages in the recorded
+windows. This run verifies the corrected VIC upload
+with synthesized padding. The integrated test covers
+the encoder staging copy. The precise historical fault
+trigger and the hardware's read extent remain open.

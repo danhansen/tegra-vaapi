@@ -1,5 +1,6 @@
 #include "vic.hpp"
 #include "nvjpg_decode.hpp"
+#include "nvenc_h264.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1031,6 +1032,65 @@ void check_scale(const std::shared_ptr<tegra::DrmDevice> &device, tegra::Vic42 &
     std::puts("VIC4.2 verified 2x NV12 downscaling at 24 Y and 8 Cb/Cr markers");
 }
 
+void check_uhd_upload(const char *node, bool cropped)
+{
+    constexpr tegra::Nv12Layout coded{3840, 2160, 3840};
+    const unsigned width = cropped ? 3834 : coded.width;
+    const unsigned height = cropped ? 2150 : coded.height;
+    const auto tiled = tegra::NvencH264::input_layout(coded.width, coded.height);
+    const auto extent = tegra::NvencH264::reconstruction_size(tiled);
+    const auto device = std::make_shared<tegra::DrmDevice>(node);
+    const auto source = std::make_shared<tegra::GemBuffer>(device, coded.size());
+    const auto destination = std::make_shared<tegra::GemBuffer>(device, extent + 4096);
+
+    const auto sample = [&](unsigned plane, unsigned x, unsigned y) {
+        if (x >= width || y >= (height >> plane))
+            return std::byte(plane ? 128 : 16);
+        // Keep all pixels in limited range while varying bytes within each GOB.
+        return std::byte(16 + (3 * x + 7 * y + 79 * plane) % 219);
+    };
+    {
+        const auto input = source->map_cpu(tegra::GemBuffer::CpuAccess::write);
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            auto *base = input.data() + (plane ? coded.uv_offset() : 0);
+            for (unsigned y = 0; y < (coded.height >> plane); ++y)
+                for (unsigned x = 0; x < coded.width; ++x)
+                    base[y * coded.stride + x] = sample(plane, x, y);
+        }
+    }
+    {
+        const auto output = destination->map_cpu(tegra::GemBuffer::CpuAccess::write);
+        std::fill_n(output.data(), destination->size(), std::byte{0});
+    }
+
+    tegra::Vic42 vic(device);
+    vic.tile_420(source, coded, destination, tiled);
+
+    const auto output = destination->map_cpu(tegra::GemBuffer::CpuAccess::read);
+    if (tiled.block_height != 1)
+        throw std::logic_error("UHD upload check expects two GOBs per block");
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        const auto *base = output.data() + (plane ? tiled.uv_offset : 0);
+        for (unsigned y = 0; y < (coded.height >> plane); ++y) {
+            // Tegra194 CPU-visible XBAR order with 64-byte by 8-row GOBs.
+            const auto row = (y / 16) * tiled.stride * 16 + (y % 16 / 8) * 512 +
+                             (y % 8 / 4) * 128 + (y % 4) * 16;
+            for (unsigned x = 0; x < coded.width; ++x) {
+                const auto address = row + (x / 64) * 1024 + (x % 64 / 32) * 256 +
+                                     (x % 32 / 16) * 64 + x % 16;
+                if (base[address] != sample(plane, x, y))
+                    throw std::runtime_error("UHD upload mismatch at plane " + std::to_string(plane) +
+                                             ", x " + std::to_string(x) + ", y " + std::to_string(y));
+            }
+        }
+    }
+    if (!std::all_of(output.data() + extent, output.data() + destination->size(),
+                     [](std::byte value) { return value == std::byte{0}; }))
+        throw std::runtime_error("UHD upload wrote beyond the tiled allocation extent");
+    std::printf("VIC verified %ux%u visible pixels in a %ux%u coded upload\n",
+                width, height, coded.width, coded.height);
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -1042,10 +1102,14 @@ int main(int argc, char **argv)
     const bool syncpoint_copy = last == "--syncpoint-copy";
     const bool independent = last == "--syncpoint-independent";
     const bool independent_jpeg = argc > 1 && std::string_view(argv[1]) == "--syncpoint-independent-jpeg";
+    const bool uhd_upload = argc > 1 && std::string_view(argv[1]) == "--uhd-upload";
     const bool has_mode = sync_file || syncpoint || syncpoint_copy || independent;
-    if (independent_jpeg ? argc != 5 : argc > (has_mode ? 3 : 2)) {
+    const bool invalid = uhd_upload ? argc != 4 || (last != "cropped" && last != "full")
+        : independent_jpeg ? argc != 5 : argc > (has_mode ? 3 : 2);
+    if (invalid) {
         std::fprintf(stderr, "usage: %s [DRM_NODE] [--sync-file|--pending-sync-file|--syncpoint-wait|--syncpoint-copy|--syncpoint-independent]\n"
-                             "       %s --syncpoint-independent-jpeg DRM_NODE INPUT.jpg REFERENCE.yuv\n", argv[0], argv[0]);
+                             "       %s --syncpoint-independent-jpeg DRM_NODE INPUT.jpg REFERENCE.yuv\n"
+                             "       %s --uhd-upload DRM_NODE cropped|full\n", argv[0], argv[0], argv[0]);
         return 2;
     }
     std::ifstream soc_id("/sys/devices/soc0/soc_id");
@@ -1055,6 +1119,10 @@ int main(int argc, char **argv)
         return 1;
     }
     try {
+        if (uhd_upload) {
+            check_uhd_upload(argv[2], last == "cropped");
+            return 0;
+        }
         const bool explicit_node = argc == (has_mode ? 3 : 2);
         const char *node = explicit_node ? argv[1] : "/dev/dri/renderD128";
         if (sync_file) {

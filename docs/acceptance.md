@@ -2571,10 +2571,16 @@ threshold covered multiple jobs.
   initialization and reuse after the fence independently. Compare
   the methods, ranges and relocation flags against the known-good
   vendor submission and corrected direct submission.
-- For the 3834×2150 H.264 fault, issue the VIC upload on its own.
-  Keep the backing size, plane geometry and source bytes fixed while
-  comparing the cropped upload against the 3840×2160 coded upload.
-  Vary allocations independently if geometry alone fails to reproduce.
+- For the 3834×2150 H.264 fault, run
+  `tegra-vic-probe --uhd-upload DRM_RENDER_NODE full` and
+  `tegra-vic-probe --uhd-upload DRM_RENDER_NODE cropped`. Each
+  must submit exactly one VIC job using the 3840×2160 coded
+  geometry and match the CPU-verified pixels including the
+  padding. Compare the configuration and relocation fields with
+  the archived incident and corrected traces. The
+  [standalone run](references.md#standalone-corrected-uhd-vic-upload)
+  qualifies the corrected upload. Isolating the historical trigger
+  needs evidence that varies geometry and allocation independently.
 - Track low-contiguous-memory failures separately. Reproduce allocation
   failure with a deterministic allocator injection and, on an isolated
   board, with a bounded reservation. Exercise fallback, retry and cleanup
