@@ -7333,3 +7333,46 @@ median AVC worker elapses in 2.415 s alone and 2.391 s during
 JPEG work. The short trials characterize the tested streams.
 The recorded kernel windows contain no matching media
 fault or OOM signature.
+
+### Clean 426a321 ARM64 Runtime and stock package replay
+
+`runtime-release-426a321/` contains two clean CMake Runtime
+archives from the exact 426a321 Git snapshot. It records
+source and dependency hashes, the Bunnybox toolchain image,
+and the staged and archived SHA-256 sums. The default module
+matches the cacheable JPEG qualification binary byte for
+byte. The default and combined stages each expose one public
+libva entry symbol and pass their installed capability and
+boundary checks. They expose 30 and 31 profile/entrypoint
+pairs with VP9 rate masks 0x10 and 0x16, respectively.
+Each decodes 12 Main12 P012 pictures that match software.
+
+The packaged default module passes stock Jellyfin decode
+replay for AVC, HEVC Main12, VP9, MPEG-2, MPEG-4 Part 2, VC-1
+and JPEG. The optional stage also passes the fixed-size VP8
+witness. All eight decoded digests match the archived
+references with NVDEC or NVJPG submission evidence.
+Seven encode runs match their archived software-decoded
+frame digests and submit 12 hardware encodes each. The
+default image covers AVC High, HEVC Main and Main10 with B
+pictures, VP9 CQP and MJPEG. The combined stage supplies
+VP9 CBR and VBR.
+
+ASan/UBSan and TSan each pass all 26 host tests and 100
+repetitions of the VP9 worker test from the same source
+archive. The replay and playback kernel windows contain
+no matching media fault or OOM signature.
+
+The local image `localhost/go-vod-tegra-vaapi:426a321-stock`
+passes the stock Go-VOD startup and two simultaneous 8K
+Main10 progressive transcodes using the driver in the image.
+Each output contains 336 AVC frames and stereo AAC and is
+byte-identical to the earlier 8K replay. Each worker submits
+336 NVDEC, 672 VIC and 336 NVENC jobs. The workers overlap
+in hardware for 21.54 s. First media arrives at 5.970 and
+5.985 s and EOF at 24.334 and 24.379 s. Host-wide available
+memory reaches a sampled minimum of 2,014 MiB and swap-out
+rises by 106,335 pages, about 415 MiB at this host's page
+size. The earlier replay observed 25,476 pages of swap-out.
+These measurements cover all host processes and do not
+attribute the change to an individual transcode or driver.

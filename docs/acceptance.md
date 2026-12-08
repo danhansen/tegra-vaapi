@@ -54,8 +54,8 @@ limit cases and the integrated, concurrency and failure tests.
 
 ## Remaining hardening checks
 
-The installed 3a2b0e4 Runtime stages have fresh hardware
-qualification. Matched WAIT_SYNCPT and synchronous sweeps
+The installed 426a321 Runtime stages pass the release replay
+described in [the release evidence](references.md#clean-426a321-arm64-runtime-and-stock-package-replay). Matched WAIT_SYNCPT and synchronous sweeps
 cover mixed readers, one to eight streams and CPU contention.
 The gated VIC probe also measures progress with a dependency
 held pending. The remaining board checks include physical
