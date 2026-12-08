@@ -40,7 +40,8 @@ bool aliases_linear_storage(const Linear420View &source, const Linear420View &ta
 
 // Work on logical rows only. A PRIME object can contain other data in
 // addition to the two image planes described by the caller.
-void copy_visible_high_depth(const Linear420View &source, const Linear420View &destination)
+void copy_visible_high_depth(const Linear420View &source, const Linear420View &destination,
+                             bool extend_edges = false)
 {
     auto source_y = source.luma->map_cpu(GemBuffer::CpuAccess::read);
     auto target_y = destination.luma->map_cpu(GemBuffer::CpuAccess::write);
@@ -60,8 +61,18 @@ void copy_visible_high_depth(const Linear420View &source, const Linear420View &d
             : target_y.data() + (plane ? target.uv_offset() : target.luma_offset);
         const auto from_pitch = separate_source ? source.chroma_pitch : layout.stride;
         const auto to_pitch = separate_target ? destination.chroma_pitch : target.stride;
-        for (unsigned row = 0; row < (layout.height >> plane); ++row)
-            std::memcpy(to + row * to_pitch, from + row * from_pitch, 2 * layout.width);
+        const auto visible_rows = layout.height >> plane;
+        const auto rows = extend_edges ? target.height >> plane : visible_rows;
+        const unsigned visible_bytes = 2 * layout.width;
+        const unsigned unit = 2U << plane;
+        for (unsigned row = 0; row < rows; ++row) {
+            const auto *src = from + std::size_t(std::min(row, visible_rows - 1)) * from_pitch;
+            auto *dst = to + std::size_t(row) * to_pitch;
+            std::memcpy(dst, src, visible_bytes);
+            if (extend_edges)
+                for (unsigned x = visible_bytes; x < 2 * target.width; x += unit)
+                    std::memcpy(dst + x, src + visible_bytes - unit, unit);
+        }
     }
     if (target_uv)
         target_uv->finish();
@@ -357,6 +368,18 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
             map.finish();
         }
         return source.backing;
+    }
+    // Caller-owned split planes can have different pitches and no safe
+    // bottom padding. Gather them directly into the final encoder staging
+    // layout instead of reading a full intermediate copy back on the CPU.
+    if (source.split && needs_vic_linear_staging(source) &&
+        source.format == SurfaceFormat{Pixel420::p010}) {
+        if (visible.width > coded.width || visible.height > coded.height)
+            throw std::invalid_argument("HEVC input exceeds coded extent");
+        if (!staging)
+            staging = allocate(coded);
+        copy_visible_high_depth(source.linear_view(source.backing), {coded, staging}, true);
+        return staging;
     }
     auto linear = linear_pixels(source);
     if (visible.width == coded.width && visible.height == coded.height && visible.stride == coded.stride &&

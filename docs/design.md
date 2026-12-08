@@ -1978,3 +1978,31 @@ threshold. Each VA worker issued 144 successful host wait ioctls across
 96 VIC and 48 NVENC jobs. This captures the tested path and observer.
 It does not measure engine busy time or establish the throughput gain
 from moving any single wait.
+
+## Keeping pixels on the media engines
+
+At each producer/consumer boundary, first check whether the consumer can bind
+the producer's surface with the required crop, pitch, chroma order, bit depth,
+and modifier. Next consider making the producer write a compatible private
+surface or using a qualified VIC transform. If edge samples must be generated
+on the CPU, keep the visible interior in place where its backing and ownership
+permit that. A client requesting CPU pixels still receives them. Packet
+headers, rate-control feedback and firmware completion status are separate from
+pixel transfers and retain their synchronization requirements.
+
+| Boundary | Pixel transfer to examine |
+|---|---|
+| NVDEC AVC, HEVC, MPEG-family/VC-1, VP8 and VP9 → VPP | Detiling into a GEM via VIC keeps pixel processing on-device. Prefer direct conversion from the tiled producer when its layout matches a qualified VIC input. |
+| VPP → AVC/HEVC/VP9 encode | Prefer encoder-ready output. Check coded padding separately from visible geometry. Cropped UHD AVC, 4:4:4 edge extension and VP9 reconstructed-reference padding require their own sample and ownership rules. |
+| NVJPG ↔ VPP/encode | Inspect native output chroma layout and NV12 input binding before interleaving or copying planes through the CPU. |
+| PRIME imports and exports | Respect per-plane pitches, offsets, actual owner and padding. Gather into a required private allocation once. Avoid allocating another full-size CPU-mapped intermediate solely to change stride. |
+| HDR → SDR and client image downloads | CPU tone mapping and a requested CPU download have explicit consumers. Replacing tone mapping requires equivalent transfer-function and gamut behavior. Preserve direct device paths for streams that do not require it. |
+
+The cropped split-PRIME P010 → HEVC path now copies each visible source
+row directly into the encoder's staging layout and replicates its edge
+samples in the same pass. This retains the necessary private staging
+allocation while eliminating the full visible-frame intermediate and
+its second CPU copy. In `split-p010-fused-2pl9mq/`, four 854×478
+pictures reproduced the archived encoded bitstream and all 4,898,544
+reconstruction bytes. DMA-BUF synchronization calls across the worker
+fell from 148 to 132. The 29 host sanitizer tests passed.
