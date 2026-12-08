@@ -194,7 +194,12 @@ int main(int argc, char **argv)
     int attributes;
     CHECK(vaMaxNumConfigAttributes(display) <= 16);
     VA(vaQueryConfigAttributes(display, config, &profile, &entrypoint, reported, &attributes));
-    CHECK(profile == VAProfileH264Main && entrypoint == VAEntrypointEncSlice && attributes == 5);
+    CHECK(profile == VAProfileH264Main && entrypoint == VAEntrypointEncSlice && attributes == 6);
+    int reports_encode_rate = 0;
+    for (int i = 0; i < attributes; ++i)
+        if (reported[i].type == VAConfigAttribProcessingRate)
+            reports_encode_rate = reported[i].value == VA_PROCESSING_RATE_ENCODE;
+    CHECK(reports_encode_rate);
     VAConfigAttrib unsupported = {.type = VAConfigAttribEncQualityRange, .value = VA_ATTRIB_NOT_SUPPORTED};
     VAConfigID rejected;
     CHECK(vaCreateConfig(display, VAProfileH264Main, VAEntrypointEncSlice,
@@ -298,6 +303,13 @@ int main(int argc, char **argv)
         VA(vaMapBuffer(display, image.buf, &mapped));
         memset(mapped, 0xff, image.data_size);
         VA(vaUnmapBuffer(display, image.buf));
+        // The second packet overflowed. Its reconstruction carries the same
+        // failure, while the subsequent IDR and the source are readable.
+        if (i == 2) {
+            CHECK(vaGetImage(display, surfaces[i], 0, 0, width, height, image.image_id) ==
+                  VA_STATUS_ERROR_NOT_ENOUGH_BUFFER);
+            continue;
+        }
         VA(vaGetImage(display, surfaces[i], 0, 0, width, height, image.image_id));
         VA(vaMapBuffer(display, image.buf, &mapped));
         CHECK(memcmp(mapped, expected, sizeof(expected)) == 0);
