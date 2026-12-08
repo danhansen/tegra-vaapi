@@ -24,7 +24,7 @@ CASES = (
 )
 
 
-def start(backend, image, avc, hevc, raw, stack):
+def start(backend, image, avc, hevc, raw, stack, packet_timer=None, va_driver=None):
     devices = DEVICES if backend == "nvmpi" else (DEVICES[0], DEVICES[2])
     args = ["podman", "run", "--detach", "--rm", "--pull=never", "--network", "none",
             "--read-only", "--read-only-tmpfs=false", "--userns", "host", "--user", "0:0",
@@ -33,6 +33,10 @@ def start(backend, image, avc, hevc, raw, stack):
     for size, path in raw.items():
         if path:
             args += ["--volume", f"{path.resolve()}:/raw-{size}.nv12:ro"]
+    if packet_timer:
+        args += ["--volume", f"{packet_timer.resolve()}:/packet-timer:ro"]
+    if backend == "vaapi" and va_driver:
+        args += ["--volume", f"{va_driver.resolve()}:/usr/lib/jellyfin-ffmpeg/lib/dri/tegra_direct_drv_video.so:ro"]
     for dev in devices:
         args += ["--device", dev]
     if backend == "vaapi":
@@ -45,12 +49,14 @@ def start(backend, image, avc, hevc, raw, stack):
     return container, args
 
 
-def command(backend, container, case):
+def command(backend, container, case, packet_timer=False):
     operation, _, codec, fmt, frames = case
     va = backend == "vaapi"
     binary = "/usr/lib/jellyfin-ffmpeg/ffmpeg" if va else "/usr/bin/jetson-ffmpeg"
-    args = ["timeout", "-k", "3", "85", "podman", "exec", container, binary,
-            "-nostdin", "-hide_banner", "-v", "warning", "-xerror", "-threads", "1", "-filter_threads", "1"]
+    args = ["timeout", "-k", "3", "85", "podman", "exec", container]
+    if packet_timer:
+        args.append("/packet-timer")
+    args += [binary, "-nostdin", "-hide_banner", "-v", "warning", "-xerror", "-threads", "1", "-filter_threads", "1"]
     if operation == "encode":
         if va:
             args += ["-vaapi_device", DEVICES[0]]
@@ -76,8 +82,10 @@ def command(backend, container, case):
         args += ["-c:v", f"{target}_{backend}", "-profile:v", "main", "-g", "48", "-bf", "0",
                  "-b:v", "2M", "-maxrate:v", "2M", "-bufsize:v", "4M"]
         args += ["-rc_mode", "CBR"] if va else ["-rc", "cbr"]
+    stats = (["-stats_mux_pre", "pipe:1", "-stats_mux_pre_fmt", "MUXPOINT {n}"] if packet_timer else
+             ["-stats_period", "0.05", "-progress", "pipe:1"])
     return args + ["-map", "0:v:0", "-an", "-frames:v", str(frames), "-fps_mode", "passthrough",
-                   "-nostats", "-stats_period", "0.05", "-progress", "pipe:1", "-f", "null", "-"]
+                   "-nostats", *stats, "-f", "null", "-"]
 
 
 def measure(args, stem, expected):
@@ -96,6 +104,14 @@ def measure(args, stem, expected):
             rc = child.wait()
         end = time.monotonic()
     stem.with_suffix(".progress").write_bytes(b"".join(progress))
+    if "/packet-timer" in args and rc == 0:
+        record = next((line.split() for line in progress if line.startswith(b"PACKETS ")), [])
+        if len(record) == 6:
+            count, launch, first, last, finish = map(int, record[1:])
+            if count == expected and launch <= first <= last <= finish:
+                return dict(start=launch / 1e9, end=finish / 1e9, rc=rc, frames=count,
+                            first_ms=(first - launch) / 1e6, first_reported_frames=1,
+                            host_start=start_at, host_end=end, host_first_ms=(first / 1e9 - start_at) * 1000)
     frames = samples[-1][0] if samples else 0
     result = {"start": start_at, "end": end, "rc": rc, "frames": frames}
     if rc == 0 and frames == expected:
@@ -111,7 +127,9 @@ def main():
     p.add_argument("output", type=Path)
     p.add_argument("--va-image", default="localhost/go-vod-tegra-vaapi:eec99b3-stock")
     p.add_argument("--nvmpi-image", default="ghcr.io/danhansen/go-vod-jetson:11.1.4-l4t36.5.2-r6")
-    p.add_argument("--rounds", type=int, choices=(1, 2, 3), default=2)
+    p.add_argument("--rounds", type=int, default=2)
+    p.add_argument("--packet-timer", type=Path, help="compiled measure-ffmpeg-packets executable for in-container timing")
+    p.add_argument("--va-driver", type=Path, help="override the VA image driver with this ARM64 shared module")
     p.add_argument("--min-available-mib", type=int, help="stop the owned benchmark container if host memory falls below this level")
     p.add_argument("--frames", type=int, help="override the frame count for a selected workload")
     p.add_argument("--streams", nargs="+", type=int, default=[1, 2])
@@ -120,6 +138,8 @@ def main():
     p.add_argument("--raw480", type=Path, help="854x480 NV12 raw frames for the AVC encode case")
     p.add_argument("--raw1080", type=Path, help="1920x1080 NV12 raw frames for the HEVC encode case")
     opts = p.parse_args()
+    if opts.rounds < 1:
+        p.error("--rounds must be positive")
     if opts.frames is not None and (opts.frames < 2 or not opts.workload):
         p.error("--frames requires a selected workload and at least two frames")
     raw = {"854x480": opts.raw480, "1920x1080": opts.raw1080}
@@ -136,7 +156,8 @@ def main():
         for backend, image in (("vaapi", opts.va_image), ("nvmpi", opts.nvmpi_image)):
             if opts.backend and opts.backend != backend:
                 continue
-            containers[backend], invocation = start(backend, image, opts.avc.resolve(), opts.hevc.resolve(), raw, stack)
+            containers[backend], invocation = start(backend, image, opts.avc.resolve(), opts.hevc.resolve(), raw, stack,
+                                                   opts.packet_timer, opts.va_driver)
             (opts.output / f"{backend}-container.json").write_text(json.dumps(invocation, indent=2))
         for case_index, case in enumerate(CASES):
             if opts.workload and opts.workload != case[1]:
@@ -149,7 +170,7 @@ def main():
                     if round_index % 2:
                         order.reverse()
                     for backend in order:
-                        args = command(backend, containers[backend], case)
+                        args = command(backend, containers[backend], case, opts.packet_timer)
                         prefix = opts.output / f"{case_index}-{streams}-{round_index}-{backend}"
                         futures = [pool.submit(measure, args, prefix.with_name(f"{prefix.name}-{i}"), case[-1])
                                    for i in range(streams)]
