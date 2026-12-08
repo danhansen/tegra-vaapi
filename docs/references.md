@@ -8807,3 +8807,51 @@ Apple access units now match the CPU references at POC
 the driver's ordinary waits and records four successful
 NVDEC waits and four VIC waits. The 28 sanitizer tests
 pass. Longer sequences and VA client support remain open.
+
+### Matched Xavier media benchmark for the README
+
+`readme-media-progress-20261208-hMqJcd/` records decode
+and transcode on the archived 720p AVC and 4K HEVC
+Main10 fixtures. `readme-vaapi-knee-20261208-fhjLuh/`
+records the encode measurements using the same eight
+raw NV12 frames, looped, for both paths. The 480p case
+encodes AVC Main and the 1080p case encodes HEVC Main,
+both at a nominal 2 Mb/s CBR, with a 48-picture GOP
+and no B pictures. The archive keeps exact commands,
+fixture hashes, trial JSON and FFmpeg progress records.
+
+Both backends use warm local containers on kernel
+7.3.1-200.xavier2.fc45.aarch64. The VA image is the
+eec99b3 stock image, and the nvmpi image is the
+11.1.4-l4t36.5.2-r6 build. The first output metric is
+the time from starting the worker to a nonzero frame
+count on FFmpeg's 50 ms progress channel. It is a
+first-output observation at the FFmpeg boundary.
+Aggregate throughput uses the elapsed interval from
+the first worker launch to the last worker exit. The
+table and charts use medians of two successful runs.
+
+Decode includes CPU readback and rawvideo output
+preparation. Encode includes common raw input reads
+and any required hardware upload. In transcode VA-API
+uses VIC scaling, while this nvmpi configuration uses
+FFmpeg software scaling. Both run the null muxer.
+Encode and transcode use explicit hardware encoders.
+The harness checks frame counts and exit status.
+Pixel equivalence and playback validity have separate
+acceptance gates. The scripts access local fixtures and
+do not submit benchmark results to a survey server.
+
+The 336-frame AVC transcode sweep doubles VA-API from
+one through 16 streams, then fills the neighboring
+integer counts and repeats the plateau bracket. The
+first-output and throughput data use the same definitions
+as the short matrix. Seven streams is the smallest tested
+count within 5% of peak median throughput. It delivers
+385.9 fps with first output at 1,552 ms. Eight reaches
+388.8 fps with first output at 1,831 ms. Six has three
+runs spanning 262 to 385 fps. Sixteen drops to 341.8 fps.
+At seven streams, one nvmpi comparison reaches 155.6 fps
+and reports first output at 2,626 ms. Both backends have
+the same 336-frame source and 480p target in that
+comparison. The knee concerns this tested workload.

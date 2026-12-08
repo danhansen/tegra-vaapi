@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 420" role="img" aria-labelledby="t d">
+<title id="t">First reported output · milliseconds (lower is better)</title>
+<desc id="d">Blue VA-API and orange nvmpi bars compare six workloads. Measurements are in milliseconds. Exact values are in the README table.</desc>
+<rect width="1050" height="420" rx="12" fill="#f8fafc"/>
+<g font-family="system-ui,sans-serif" fill="#172b43">
+<text x="20" y="28" font-size="20" font-weight="700">First reported output · milliseconds (lower is better)</text>
+<rect x="800" y="17" width="12" height="12" rx="2" fill="#286bc4"/>
+<text x="817" y="28" font-size="13" font-weight="400">VA-API</text>
+<rect x="915" y="17" width="12" height="12" rx="2" fill="#bc641a"/>
+<text x="932" y="28" font-size="13" font-weight="400">nvmpi</text>
+<text x="287" y="62" font-size="15" font-weight="700">One stream</text>
+<text x="652" y="62" font-size="15" font-weight="700">Two streams</text>
+<text x="20" y="101" font-size="13" font-weight="400">Decode · 720p AVC</text>
+<rect x="287" y="88" width="88.9" height="11" rx="2" fill="#286bc4"/>
+<text x="380.8917165033719" y="98" font-size="11" font-weight="400">699</text>
+<rect x="287" y="104" width="129.5" height="11" rx="2" fill="#bc641a"/>
+<text x="421.482122407431" y="114" font-size="11" font-weight="400">1018</text>
+<rect x="652" y="88" width="99.2" height="11" rx="2" fill="#286bc4"/>
+<text x="756.1601984985367" y="98" font-size="11" font-weight="400">779</text>
+<rect x="652" y="104" width="131.3" height="11" rx="2" fill="#bc641a"/>
+<text x="788.2507952665734" y="114" font-size="11" font-weight="400">1032</text>
+<text x="20" y="152" font-size="13" font-weight="400">Decode · 4K HEVC Main10</text>
+<rect x="287" y="139" width="177.6" height="11" rx="2" fill="#286bc4"/>
+<text x="469.5543962336175" y="149" font-size="11" font-weight="400">1395</text>
+<rect x="287" y="155" width="202.4" height="11" rx="2" fill="#bc641a"/>
+<text x="494.4430589133478" y="165" font-size="11" font-weight="400">1591</text>
+<rect x="652" y="139" width="233.9" height="11" rx="2" fill="#286bc4"/>
+<text x="890.8847181575264" y="149" font-size="11" font-weight="400">1838</text>
+<rect x="652" y="155" width="300.0" height="11" rx="2" fill="#bc641a"/>
+<text x="957.0" y="165" font-size="11" font-weight="400">2358</text>
+<text x="20" y="203" font-size="13" font-weight="400">Encode · 480p AVC</text>
+<rect x="287" y="190" width="83.6" height="11" rx="2" fill="#286bc4"/>
+<text x="375.62387072146583" y="200" font-size="11" font-weight="400">657</text>
+<rect x="287" y="206" width="78.5" height="11" rx="2" fill="#bc641a"/>
+<text x="370.5341646519913" y="216" font-size="11" font-weight="400">617</text>
+<rect x="652" y="190" width="101.2" height="11" rx="2" fill="#286bc4"/>
+<text x="758.2469779870213" y="200" font-size="11" font-weight="400">796</text>
+<rect x="652" y="206" width="101.8" height="11" rx="2" fill="#bc641a"/>
+<text x="758.8450184501845" y="216" font-size="11" font-weight="400">800</text>
+<text x="20" y="254" font-size="13" font-weight="400">Encode · 1080p HEVC Main</text>
+<rect x="287" y="241" width="114.2" height="11" rx="2" fill="#286bc4"/>
+<text x="406.18755566866014" y="251" font-size="11" font-weight="400">897</text>
+<rect x="287" y="257" width="89.5" height="11" rx="2" fill="#bc641a"/>
+<text x="381.54065402722995" y="267" font-size="11" font-weight="400">704</text>
+<rect x="652" y="241" width="125.3" height="11" rx="2" fill="#286bc4"/>
+<text x="782.3085634304618" y="251" font-size="11" font-weight="400">985</text>
+<rect x="652" y="257" width="104.7" height="11" rx="2" fill="#bc641a"/>
+<text x="761.746150909785" y="267" font-size="11" font-weight="400">823</text>
+<text x="20" y="305" font-size="13" font-weight="400">Transcode · 720p AVC → 480p AVC</text>
+<rect x="287" y="292" width="92.4" height="11" rx="2" fill="#286bc4"/>
+<text x="384.4417864868304" y="302" font-size="11" font-weight="400">726</text>
+<rect x="287" y="308" width="129.5" height="11" rx="2" fill="#bc641a"/>
+<text x="421.4948466726047" y="318" font-size="11" font-weight="400">1018</text>
+<rect x="652" y="292" width="103.8" height="11" rx="2" fill="#286bc4"/>
+<text x="760.8045552869322" y="302" font-size="11" font-weight="400">816</text>
+<rect x="652" y="308" width="141.6" height="11" rx="2" fill="#bc641a"/>
+<text x="798.6337956483013" y="318" font-size="11" font-weight="400">1113</text>
+<text x="20" y="356" font-size="13" font-weight="400">Transcode · 4K Main10 → 480p AVC</text>
+<rect x="287" y="343" width="103.2" height="11" rx="2" fill="#286bc4"/>
+<text x="395.19379055859525" y="353" font-size="11" font-weight="400">811</text>
+<rect x="287" y="359" width="204.0" height="11" rx="2" fill="#bc641a"/>
+<text x="495.9954192645375" y="369" font-size="11" font-weight="400">1603</text>
+<rect x="652" y="343" width="118.6" height="11" rx="2" fill="#286bc4"/>
+<text x="775.615599949103" y="353" font-size="11" font-weight="400">932</text>
+<rect x="652" y="359" width="226.4" height="11" rx="2" fill="#bc641a"/>
+<text x="883.3901259702252" y="369" font-size="11" font-weight="400">1779</text>
+</g></svg>

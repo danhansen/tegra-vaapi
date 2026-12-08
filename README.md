@@ -1,8 +1,147 @@
 # Tegra VA-API driver
 
-An independent libva driver for Tegra194 using the Tegra DRM interfaces to NVDEC, VIC and NVENC.
+An independent libva driver for NVIDIA Tegra194 (Jetson Xavier NX).
+It submits decode to NVDEC, image processing to VIC, video encode to
+NVENC, and baseline JPEG work to NVJPG through Tegra DRM and Host1x.
+The stock VA-API path has been qualified on Xavier with the Jellyfin
+FFmpeg binaries shipped by Go-VOD. [Design](docs/design.md) · [Acceptance](docs/acceptance.md) · [Trace evidence](docs/references.md)
 
-[Design](docs/design.md) · [Acceptance plan](docs/acceptance.md) · [References and trace evidence](docs/references.md)
+## How it works
+
+A libva display owns a worker that admits picture and processing jobs,
+tracks referenced surface generations, and publishes results after
+checking the engine fence and firmware status. Sessions keep codec
+scratch and reference state. Owned GEM or NvMap backings and channel
+mappings follow the lifetime of the work that uses them. The driver
+keeps unresolved submissions pinned and blocks reuse of participating
+backings when completion is ambiguous. [Object model and synchronization](docs/design.md)
+
+| Area | Tegra VA-API | Compared nvmpi stack |
+|---|---|---|
+| FFmpeg integration | Uses the ordinary libva driver interface with a compatible VA-API client | Uses patched FFmpeg codec wrappers and NVIDIA Multimedia API userspace |
+| Decode, scale and encode | Can keep surfaces on the device between NVDEC, VIC and NVENC | The qualified stack supports hardware decode and encode. Its measured Go-VOD configuration uses software conversion or scaling in some paths |
+| Surface sharing | PRIME2 DMA-BUF import/export, with layout and modifier checks. A compatible client can retain native backing for selected decode paths | Exposes the surface and output formats supported by the wrapper and vendor stack |
+| Resource ownership | Explicit per-job mapping, reference, completion and error handling in this driver | Buffer negotiation and engine submission run through the NVIDIA vendor stack |
+| Deployment | The Go-VOD recipe adds the VA module to the pinned stock image and retains its FFmpeg binaries | The nvmpi image packages the patched binary, shim and its required NVIDIA userspace libraries |
+
+Both paths use Xavier's media engines. A VA client that asks for CPU
+readback still pays for detiling and transfer. The differences in
+throughput depend on the input codec, output path, filtering and how
+many streams are active. [Compared nvmpi source](https://github.com/danhansen/jetson-nvmpi/tree/9ebc1da259420a9a8e4adbf86574a63707bf1322) · [Go-VOD package evidence](docs/references.md#eec99b3-runtime-and-stock-package-replay)
+
+## Codec coverage
+
+| Operation | Default driver | Optional or in progress |
+|---|---|---|
+| Decode | AVC, HEVC Main through Main12 and tested 4:4:4 profiles, VP9 Profiles 0 and 2, VC-1, MPEG-2 Main, MPEG-4 Part 2, baseline JPEG | VP8 is opt-in. The direct MV-HEVC probe has decoded both eyes for two Apple access units |
+| Encode | AVC, HEVC, VP9 Profile 0 CQP, baseline JPEG | VP9 CBR/VBR requires a matching libvpx RTC build |
+| Processing | VIC scale, crop, rotation, color conversion and tiled/linear transfer on qualified formats | Native layout use depends on the client, format and modifier |
+
+See the acceptance matrix for exact profile, pixel format and resolution
+limits, VP8 resize behavior, and paths that need further qualification.
+[Codec matrix](docs/acceptance.md#xavier-nx-capability-audit)
+
+## Performance on Xavier NX
+
+The tables below compare the pinned stock VA-API Go-VOD image with
+the pinned nvmpi Go-VOD image on the same Xavier NX. Each FFmpeg runs
+inside a warm container. The timing includes launching the worker
+with Podman. The decode case delivers CPU-readable frames in the
+same pixel format. The encode case loops the same eight generated raw NV12 frames on
+both backends. The transcode case uses each stack's
+qualified scaler path. The timed outputs go to the null muxer.
+
+**First output** is launch to the first FFmpeg progress update
+containing a positive frame count. It may already include several
+frames. The requested reporting period is 50 ms. **Aggregate fps** is total output frames across all workers
+divided by time from the first launch to the last exit. For two
+workers, first-output timing is the median per-worker value. The
+table reports medians of two runs. Audio, HTTP, HLS buffering and
+tone mapping are outside this benchmark. The decode numbers include
+CPU readback and rawvideo packet preparation. Each table cell is
+**first output in ms / aggregate fps**.
+
+| Workload | 1 VA-API | 1 nvmpi | 2 VA-API | 2 nvmpi |
+|---|---:|---:|---:|---:|
+| Decode · 720p AVC | 699 / 95.2 | 1018 / 57.1 | 779 / 168.9 | 1032 / 109.4 |
+| Decode · 4K HEVC Main10 | 1395 / 5.2 | 1591 / 6.2 | 1838 / 9.1 | 2358 / 11.1 |
+| Encode · 480p AVC | 657 / 106.2 | 617 / 115.4 | 796 / 173.5 | 800 / 180.6 |
+| Encode · 1080p HEVC Main | 897 / 32.2 | 704 / 36.4 | 985 / 50.3 | 823 / 66.9 |
+| Transcode · 720p AVC → 480p AVC | 726 / 73.2 | 1018 / 57.4 | 816 / 127.9 | 1113 / 96.5 |
+| Transcode · 4K Main10 → 480p AVC | 811 / 29.3 | 1603 / 6.3 | 932 / 52.4 | 1779 / 11.9 |
+
+![First reported output by codec and stream count](docs/benchmarks/first-output.svg)
+
+![Aggregate throughput by codec and stream count](docs/benchmarks/throughput.svg)
+
+[Benchmark harness](tools/benchmark-xavier-media.py) · [Measurement details](docs/references.md#matched-xavier-media-benchmark-for-the-readme)
+
+### Stream-count sweep
+
+This sweep uses 336 frames of 720p AVC transcoded to 854×480 AVC.
+The VA-API stream count doubles from 1 to 16, followed by integer
+counts around the plateau. The selected knee is the **smallest tested
+count within 5% of the highest median aggregate throughput**. The
+measured knee is **7 streams** at **385.9 fps**.
+The peak is **388.8 fps at 8 streams**.
+Median first output moves from 1552 ms at 7 streams
+to 1831 ms at 8. At 16 streams, aggregate
+throughput falls to 341.8 fps.
+
+Both backends use this knee as the comparison ceiling for this
+workload. The nvmpi figures below are one run per tested count.
+
+| Streams | VA-API first ms / aggregate fps | VA-API runs | nvmpi first ms / aggregate fps |
+|---:|---:|---:|---:|
+| 1 | 754 / 106.6 | 2 | 966 / 89.8 |
+| 2 | 807 / 204.6 | 2 | 1094 / 161.2 |
+| 4 | 1124 / 321.4 | 2 | — |
+| 5 | 1460 / 355.1 | 1 | — |
+| 6 | 1464 / 350.9 | 3 | — |
+| 7 | 1552 / 385.9 | 2 | 2626 / 155.6 |
+| 8 | 1831 / 388.8 | 3 | — |
+| 9 | 2272 / 369.4 | 2 | — |
+| 10 | 2572 / 351.5 | 1 | — |
+| 12 | 2850 / 306.7 | 1 | — |
+| 14 | 3437 / 295.4 | 1 | — |
+| 16 | 3167 / 341.8 | 1 | — |
+
+Six streams varied from 262 to 385 fps across three trials.
+The knee applies to this fixture and benchmark setup.
+
+![VA-API throughput by stream count with the measured knee](docs/benchmarks/stream-sweep.svg)
+
+### Go-VOD over HTTP
+
+The archived loopback measurements use the same daemon binary and
+a 336-frame source with stereo AAC. The HLS latency covers both
+playlists, the init segment and the first media segment. The 4K
+MP4-only run uses fresh daemons and has no HLS workers in flight.
+[HTTP workload and raw trial data](docs/references.md#go-vod-hls-and-progressive-delivery-with-va-api-and-nvmpi)
+
+| Source and output | Metric | VA-API | nvmpi |
+|---|---|---:|---:|
+| 720p AVC to 480p AVC | HLS start | 0.56–0.60 s | 1.70–2.15 s |
+| 720p AVC to 480p AVC | Progressive request-to-EOF throughput | 104.9–120.0 fps | 77.1–77.7 fps |
+| 4K HEVC Main10 to 480p AVC | First decodable MP4 fragment | 2.31–2.38 s | 7.45–9.70 s |
+| 4K HEVC Main10 to 480p AVC | MP4-only request-to-EOF throughput | 57.6–60.8 fps | 7.3–7.7 fps |
+
+The archived 4K Go-VOD paths use different fragment sizes. VA-API
+scales through VIC. The nvmpi path returns P010 and uses software
+conversion and scaling. These figures compare the two deployed
+pipelines and do not isolate NVENC speed. The 720p warm-container
+experiment also shows that nvmpi can deliver more frames per second
+after the first fragment while VA-API completes the tested dual
+runs sooner overall. [Warm first-fragment data](docs/references.md#first-complete-fragment-with-a-warm-nvmpi-container)
+
+### Jellyfin benchmark tools
+
+Jellybench is a separate client for the Jellyfin Hardware Survey.
+It measures simultaneous FFmpeg transcodes. The survey and a
+proposed server-side stress test are different from this project's
+local, no-network harness. The comparison here uses Jellyfin FFmpeg
+on the VA-API side and the patched binary required by nvmpi.
+[Jellybench client](https://github.com/BotBlake/jellybench_py) · [Jellyfin stress-test discussion](https://github.com/jellyfin/jellyfin-meta/discussions/163)
 
 ## Local build and tests
 
@@ -16,11 +155,7 @@ ctest --test-dir build --output-on-failure
 
 On Tegra194, run `tegra-vic-probe` from the build directory to test direct processing. Run `tools/check-vaapi-vpp build NEW_DISK_OUTPUT_DIR` to test the module through stock FFmpeg. The check uses a scoped driver path and generated NV12 inputs. It does not install the driver. The separate `tests/va_vpp_xavier.c` client links against libva and libva-drm and verifies queued surface lifetimes.
 
-The default build exposes AVC, HEVC, VP9 Profile 0/2, VC-1,
-MPEG-2 Main, MPEG-4 Part 2 Simple/Advanced Simple and baseline JPEG
-decode. VP9 Profile 2 and HEVC Main12 include P012 readback.
-It also exposes AVC, HEVC, VP9 Profile 0 and baseline JPEG encode,
-plus VIC video processing. AVC Main/High and HEVC Main, Main10,
+AVC Main/High and HEVC Main, Main10,
 Main 4:4:4 and Main 4:4:4 10 encode support up to two B pictures
 between anchors. Set
 `TEGRA_EXPERIMENTAL_H264_B=OFF` or `TEGRA_EXPERIMENTAL_HEVC_B=OFF`

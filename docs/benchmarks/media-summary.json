@@ -1,0 +1,152 @@
+[
+  {
+    "workload": "Decode \u00b7 720p AVC",
+    "runs": {
+      "1": {
+        "vaapi": {
+          "first_ms": 698.6,
+          "aggregate_fps": 95.2
+        },
+        "nvmpi": {
+          "first_ms": 1017.6,
+          "aggregate_fps": 57.1
+        }
+      },
+      "2": {
+        "vaapi": {
+          "first_ms": 779.3,
+          "aggregate_fps": 168.9
+        },
+        "nvmpi": {
+          "first_ms": 1031.5,
+          "aggregate_fps": 109.4
+        }
+      }
+    }
+  },
+  {
+    "workload": "Decode \u00b7 4K HEVC Main10",
+    "runs": {
+      "1": {
+        "vaapi": {
+          "first_ms": 1395.4,
+          "aggregate_fps": 5.2
+        },
+        "nvmpi": {
+          "first_ms": 1591.0,
+          "aggregate_fps": 6.2
+        }
+      },
+      "2": {
+        "vaapi": {
+          "first_ms": 1838.1,
+          "aggregate_fps": 9.1
+        },
+        "nvmpi": {
+          "first_ms": 2357.7,
+          "aggregate_fps": 11.1
+        }
+      }
+    }
+  },
+  {
+    "workload": "Encode \u00b7 480p AVC",
+    "runs": {
+      "1": {
+        "vaapi": {
+          "first_ms": 657.2,
+          "aggregate_fps": 106.2
+        },
+        "nvmpi": {
+          "first_ms": 617.2,
+          "aggregate_fps": 115.4
+        }
+      },
+      "2": {
+        "vaapi": {
+          "first_ms": 795.7,
+          "aggregate_fps": 173.5
+        },
+        "nvmpi": {
+          "first_ms": 800.4,
+          "aggregate_fps": 180.6
+        }
+      }
+    }
+  },
+  {
+    "workload": "Encode \u00b7 1080p HEVC Main",
+    "runs": {
+      "1": {
+        "vaapi": {
+          "first_ms": 897.4,
+          "aggregate_fps": 32.2
+        },
+        "nvmpi": {
+          "first_ms": 703.7,
+          "aggregate_fps": 36.4
+        }
+      },
+      "2": {
+        "vaapi": {
+          "first_ms": 984.8,
+          "aggregate_fps": 50.3
+        },
+        "nvmpi": {
+          "first_ms": 823.2,
+          "aggregate_fps": 66.9
+        }
+      }
+    }
+  },
+  {
+    "workload": "Transcode \u00b7 720p AVC \u2192 480p AVC",
+    "runs": {
+      "1": {
+        "vaapi": {
+          "first_ms": 726.5,
+          "aggregate_fps": 73.2
+        },
+        "nvmpi": {
+          "first_ms": 1017.7,
+          "aggregate_fps": 57.4
+        }
+      },
+      "2": {
+        "vaapi": {
+          "first_ms": 815.8,
+          "aggregate_fps": 127.9
+        },
+        "nvmpi": {
+          "first_ms": 1113.1,
+          "aggregate_fps": 96.5
+        }
+      }
+    }
+  },
+  {
+    "workload": "Transcode \u00b7 4K Main10 \u2192 480p AVC",
+    "runs": {
+      "1": {
+        "vaapi": {
+          "first_ms": 811.0,
+          "aggregate_fps": 29.3
+        },
+        "nvmpi": {
+          "first_ms": 1603.2,
+          "aggregate_fps": 6.3
+        }
+      },
+      "2": {
+        "vaapi": {
+          "first_ms": 932.2,
+          "aggregate_fps": 52.4
+        },
+        "nvmpi": {
+          "first_ms": 1779.2,
+          "aggregate_fps": 11.9
+        }
+      }
+    }
+  }
+]
