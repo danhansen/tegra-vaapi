@@ -411,6 +411,77 @@ void check_imported_vpp_timeout()
     CHECK(fake.empty());
 }
 
+void check_jpeg_encode_recovery()
+{
+    FakeDrm fake(/*enable_nvjpg=*/true);
+    {
+        Display display(fake.device());
+        CHECK(display.jpeg_available);
+        auto context = std::make_shared<Picture>();
+        context->profile = VAProfileJPEGBaseline;
+        context->encode = std::make_shared<EncodeSession>(16, 16);
+
+        const auto source = target(display);
+        source.surface->layout = {16, 16, 256};
+        source.surface->backing = display.allocate(source.surface->layout);
+        context->destination = source.surface;
+        auto coded = std::make_shared<Buffer>();
+        coded->type = VAEncCodedBufferType;
+        coded->owner = context;
+        coded->bytes.resize(1024);
+        const auto coded_id = display.buffers.insert(coded);
+
+        auto &input = context->jpeg_encode.emplace();
+        auto &params = input.picture.emplace();
+        params.reconstructed_picture = VA_INVALID_SURFACE;
+        params.picture_width = params.picture_height = 16;
+        params.coded_buf = coded_id;
+        params.sample_bit_depth = 8;
+        params.num_scan = 1;
+        params.num_components = 3;
+        params.quality = 75;
+        params.pic_flags.bits.huffman = 1;
+        params.pic_flags.bits.interleaved = 1;
+        auto &scan = input.scan.emplace();
+        scan.num_components = 3;
+        for (unsigned i = 0; i < 3; ++i) {
+            params.component_id[i] = scan.components[i].component_selector = i;
+            params.quantiser_table_selector[i] = scan.components[i].dc_table_selector =
+                scan.components[i].ac_table_selector = (i != 0);
+        }
+
+        std::unique_lock lock(display.mutex);
+        const auto encode = [&] {
+            CHECK(display.enqueue_jpeg_encode(*context) == VA_STATUS_SUCCESS);
+            return display.wait_coded(*coded, lock, wait_ns);
+        };
+        const auto packet = [&] {
+            CHECK(coded->segment.size && coded->segment.buf);
+            const auto *data = static_cast<const std::byte *>(coded->segment.buf);
+            return std::vector<std::byte>(data, data + coded->segment.size);
+        };
+
+        CHECK(encode() == VA_STATUS_SUCCESS);
+        const auto original = packet();
+        const auto image = parse_baseline_jpeg(original);
+        CHECK(image.width == 16 && image.height == 16 && image.sampling == JpegSampling::yuv420);
+
+        for (const auto failure : {Outcome::failed_submit, Outcome::timeout, Outcome::no_status}) {
+            const auto submits = fake.submits.load(), waits = fake.waits.load();
+            fake.outcome = failure;
+            CHECK(encode() == VA_STATUS_ERROR_ENCODING_ERROR);
+            CHECK(!coded->segment.buf && !coded->segment.size);
+            CHECK(fake.last_job_unmapped() && !source.surface->poisoned());
+            CHECK(fake.submits == submits + 1 && fake.waits == waits + unsigned(failure != Outcome::failed_submit));
+
+            fake.outcome = Outcome::success;
+            CHECK(encode() == VA_STATUS_SUCCESS && packet() == original);
+        }
+        CHECK(fake.submits == 7 && fake.vic_submits == 0 && fake.nvdec_submits == 0);
+    }
+    CHECK(fake.empty());
+}
+
 void check_vp9_encode_recovery()
 {
     FakeDrm fake;
@@ -1131,6 +1202,7 @@ int main()
     check_imported_vpp_alias();
     check_imported_vpp_timeout();
     check_vp9_encode_recovery();
+    check_jpeg_encode_recovery();
     check_hevc_main10_staging(478);
     check_hevc_main10_staging(480);
     check_hevc_main10_staging(478, true);

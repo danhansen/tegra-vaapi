@@ -2445,6 +2445,14 @@ the failed output as LAST. Require a new keyframe
 followed by an accepted inter frame on the same context.
 The fake payload tests driver state and packet assembly.
 
+In the VA worker JPEG case reuse the same source and
+previously populated coded buffer. A mock ambiguous submit,
+fence timeout, and invalid completion must each yield
+an encoding error with no coded payload. Require the
+next encode to produce the same parsed baseline JPEG.
+Check that the per-picture mappings retire and the copied
+input remains usable in the mock transport.
+
 Run `va-prime-xavier DRM_RENDER_NODE --poll-copy` against
 the installed release. For eight ordinary VIC jobs, make
 a zero-timeout `vaSyncSurface2` call, then wait on the

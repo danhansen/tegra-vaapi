@@ -28,7 +28,8 @@ enum class Outcome { success, failed_submit, timeout, no_status, macroblock_erro
 
 class FakeDrm {
 public:
-    FakeDrm() : fd_(memfd_create("tegra-drm-test", MFD_CLOEXEC)) { CHECK(fd_ >= 0); }
+    explicit FakeDrm(bool enable_nvjpg = false)
+        : fd_(memfd_create("tegra-drm-test", MFD_CLOEXEC)), nvjpg_enabled_(enable_nvjpg) { CHECK(fd_ >= 0); }
     ~FakeDrm() { close(fd_); }
 
     std::shared_ptr<tegra::DrmDevice> device()
@@ -97,6 +98,14 @@ public:
             if (!mappings_.count(binding.mapping))
                 return false;
         return !submitted_bindings_.empty();
+    }
+
+    bool last_job_unmapped() const
+    {
+        std::lock_guard lock(mutex_);
+        return !submitted_bindings_.empty() &&
+            std::none_of(submitted_bindings_.begin(), submitted_bindings_.end(),
+                         [&](const auto &binding) { return mappings_.count(binding.mapping); });
     }
 
     bool empty() const
@@ -170,11 +179,12 @@ private:
             return 0;
         case DRM_IOCTL_TEGRA_CHANNEL_OPEN: {
             auto &value = *static_cast<drm_tegra_channel_open *>(data);
-            if (value.host1x_class == 0xc0) {
+            if (value.host1x_class == 0xc0 && !nvjpg_enabled_) {
                 errno = ENODEV;
                 return -1;
             }
-            CHECK(value.host1x_class == 0xf0 || value.host1x_class == 0x21 || value.host1x_class == 0x5d);
+            CHECK(value.host1x_class == 0xf0 || value.host1x_class == 0x21 ||
+                  value.host1x_class == 0x5d || value.host1x_class == 0xc0);
             value.context = ++next_channel_;
             channels_[value.context] = value.host1x_class;
             value.version = 0x19;
@@ -293,6 +303,11 @@ private:
                 complete_nvenc();
             return 0;
         }
+        if (engine == 0xc0) {
+            if (mode == Outcome::success)
+                complete_nvjpg_encode();
+            return 0;
+        }
         CHECK(status >= 0);
         if (mode == Outcome::success || mode == Outcome::macroblock_error ||
             mode == Outcome::statistics_only) {
@@ -334,6 +349,25 @@ private:
             CHECK(pwrite(fd_, report.data(), report.size(), status) == static_cast<ssize_t>(report.size()));
         }
         return 0;
+    }
+
+    void complete_nvjpg_encode()
+    {
+        CHECK(submitted_words_.size() >= 3 && submitted_words_[0] == 0x10100002 &&
+              submitted_words_[1] == 0x200 / 4 && submitted_words_[2] == 2);
+        const auto setup = binding_locked(0x708);
+        std::uint32_t geometry = 0;
+        CHECK(pread(fd_, &geometry, sizeof(geometry), checked_offset(setup, 0x14, sizeof(geometry))) ==
+              sizeof(geometry));
+        CHECK(geometry == (16U << 16 | 16U));
+
+        // One 4:2:0 MCU with zero coefficients in all six blocks.
+        constexpr std::array<unsigned char, 4> scan{0x28, 0xa2, 0x8a, 0x00};
+        constexpr std::array<std::uint32_t, 3> report{scan.size(), 0, 1};
+        const auto status = checked_offset(binding_locked(0x70c), 0, sizeof(report));
+        const auto payload = checked_offset(binding_locked(0x710), 0, scan.size());
+        CHECK(pwrite(fd_, report.data(), sizeof(report), status) == sizeof(report));
+        CHECK(pwrite(fd_, scan.data(), scan.size(), payload) == static_cast<ssize_t>(scan.size()));
     }
 
     void complete_nvenc()
@@ -430,6 +464,7 @@ private:
 
     std::atomic<Outcome> nvenc_outcome_{Outcome::success};
     int fd_;
+    const bool nvjpg_enabled_;
     off_t next_offset_ = 0;
     mutable std::mutex mutex_;
     std::condition_variable condition_;

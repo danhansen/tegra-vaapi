@@ -8208,3 +8208,24 @@ pass under AddressSanitizer and UndefinedBehaviorSanitizer.
 The test uses an opaque mock tile to exercise packet
 assembly. The [Xavier mixed transcode qualification](references.md#vp9-in-concurrent-avc-and-hevc-hardware-transcodes)
 covers decodable output under ordinary hardware work.
+
+### Host-only NVJPG encode failure and retry
+
+`nvjpg-host-recovery-20261208-EfyX9a/` adds JPEG to
+the host recovery coverage for all four encoder families.
+The fake DRM backend verifies the NVJPG encode application
+and returns a scan for one 16×16 4:2:0 MCU. The VA worker
+first produces a parsed baseline JPEG with the expected
+geometry and sampling.
+
+The same coded buffer is reused for an ambiguous submit,
+a timed-out wait and a successful wait with an invalid
+completion record. Each failure returns an encoding error,
+clears the payload pointer and length, and releases all
+the mock job's channel mappings. The source backing
+remains usable because NVJPG reads private copies. An
+ordinary retry on the same VA context reproduces the
+baseline JPEG after each failure. All 28 host tests pass
+under AddressSanitizer and UndefinedBehaviorSanitizer.
+Real NVJPG output has separate hardware qualification.
+The fake mappings establish userspace cleanup only.
