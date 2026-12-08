@@ -27,7 +27,7 @@ public:
     explicit NvjpgDecoder(std::shared_ptr<const DrmDevice> device) : device_(std::move(device)) {}
 
     NvjpgDecoded decode(const std::vector<std::byte> &packet, const JpegDecodeImage &image,
-                        bool native_nv12 = false);
+                        std::size_t nv12_uv_offset = 0);
 
 private:
     std::shared_ptr<const DrmDevice> device_;

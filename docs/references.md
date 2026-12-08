@@ -9389,3 +9389,24 @@ tiled input while NVENC reads the current one. Source epochs, retained
 VA references, failed dependencies and cancellation must follow the
 queued input. Encoder packet/status checks still precede publication
 of the reconstructed reference and prediction-state updates.
+
+### Private NV12 producer-prepared HEVC padding
+
+`root-nv12-padding-bckWvH/` compares the native candidate against an
+identically compiled main at 8457bdc. Private eligible NV12 uploads
+populate the coded footprint once. VIC-produced surfaces extend just the
+uninitialized edges before tiling. The original P010 eligibility is retained.
+
+Two concurrent 144-frame HEVC Main CBR I/P encodes improved from median
+77.85 to 88.50 aggregate fps for 1920×1080 uploads. For VPP to 1280×720,
+the medians were 107.16 and 112.07 fps; one of three pairs favored the
+baseline. Every candidate bitstream matched its corresponding control.
+Separate traced 48-frame runs per worker eliminated 96 VIC jobs across
+the pair in both workloads. Median steady encoder completion-to-next-submit
+gaps were 6.14 and 7.92 ms for baseline and candidate uploads, and 8.17
+and 8.50 ms after VPP. Those single traced trials retain material feed
+gaps despite the aggregate throughput improvement.
+
+All 29 default tests passed, including byte-wise cropped upload and edge
+oracles for NV12 and P010. The 8-bit split PRIME, cropped 10-bit split
+PRIME and JPEG table-reuse hardware controls matched the baseline.

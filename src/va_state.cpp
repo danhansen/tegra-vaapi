@@ -356,15 +356,15 @@ std::shared_ptr<GemBuffer> Display::pad_hevc_source(const Surface &source, Nv12L
                                                     std::shared_ptr<GemBuffer> &staging)
 {
     const auto visible = source.layout;
-    const auto prepared = source.private_p010_encode_layout();
+    const auto prepared = source.private_hevc_encode_layout();
     if (prepared && source.backing && !source.tiled && source.backing->size() >= coded.size() &&
         prepared->width == coded.width && prepared->height == coded.height) {
-        if (!source.p010_edges_ready) {
+        if (!source.hevc_edges_ready) {
             // The display worker owns this unexported surface until encode
             // completes. VPP wrote its visible rows; extend only the edges.
             auto map = source.backing->map_cpu(GemBuffer::CpuAccess::read_write);
             copy_hevc_420_edges(map.data(), source.backing->size(), visible, map.data(),
-                                source.backing->size(), coded, true, false);
+                                source.backing->size(), coded, source.format == SurfaceFormat{Pixel420::p010}, false);
             map.finish();
         }
         return source.backing;
@@ -1719,7 +1719,7 @@ void Display::process()
                     NvjpgDecoder decoder(device);
                     const bool nv12 = !project && jpeg.image.sampling == JpegSampling::yuv420 &&
                         jpeg.image.height % 16 == 0;
-                    auto decoded = decoder.decode(jpeg.packet, jpeg.image, nv12);
+                    auto decoded = decoder.decode(jpeg.packet, jpeg.image, nv12 ? job.destination->layout.uv_offset() : 0);
                     if (decoded.nv12) {
                         output = std::move(decoded.nv12);
                     } else if (jpeg.image.sampling == JpegSampling::yuv420) {
@@ -1943,7 +1943,7 @@ void Display::process()
                     if (needs_storage && job.destination->prime_shared())
                         throw std::runtime_error("DMA-BUF destination has unresolved work");
                     if (needs_storage || native_target) {
-                        if (const auto coded = job.destination->private_p010_encode_layout())
+                        if (const auto coded = job.destination->private_hevc_encode_layout())
                             output = allocate(*coded, GemBuffer::Usage::cpu_read);
                         else {
                             const auto usage = !native_target && !job.destination->prime_shared() &&
@@ -2069,7 +2069,7 @@ void Display::process()
         }
         lock.lock();
         if (job.destination)
-            job.destination->p010_edges_ready = false;
+            job.destination->hevc_edges_ready = false;
         if (job.destination && result == VA_STATUS_SUCCESS) {
             if (early_vpp_job && early_vpp_error)
                 early_vpp_job->early_vpp_status = VA_STATUS_ERROR_OPERATION_FAILED;
@@ -2090,7 +2090,7 @@ void Display::process()
         }
         if (job.second_view) {
             auto &surface = *job.second_view;
-            surface.p010_edges_ready = false;
+            surface.hevc_edges_ready = false;
             if (result == VA_STATUS_SUCCESS) {
                 surface.padded_444_upload = false;
                 surface.tiled = std::move(second_tiled);

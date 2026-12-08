@@ -64,12 +64,14 @@ void check_padding(Nv12Layout visible, Nv12Layout coded, unsigned bytes_per_samp
         }
     }
 }
-void check_prepared_p010(unsigned width, unsigned height)
+void check_prepared_420(unsigned width, unsigned height, bool high_depth)
 {
-    const auto coded = tegra::NvencHevc::source_layout_420(width, height, tegra::Pixel420::p010);
+    const auto coded = tegra::NvencHevc::source_layout_420(width, height,
+        high_depth ? tegra::Pixel420::p010 : tegra::Pixel420::nv12);
     Nv12Layout visible{width, height, coded.stride, 0, coded.uv_offset()};
-    visible.align_plane_rows();
-    const unsigned pitch = 2 * width;
+    if (high_depth)
+        visible.align_plane_rows();
+    const unsigned pitch = (high_depth ? 2 : 1) * width;
     std::vector<std::byte> image(std::size_t(pitch) * height * 3 / 2);
     std::vector<std::byte> vpp(coded.size(), untouched);
     auto upload = vpp;
@@ -83,18 +85,20 @@ void check_prepared_p010(unsigned width, unsigned height)
                     image[image_offset + y * pitch + x] = pattern(plane, x, y);
     }
     // The former two-buffer path is the oracle, including untouched pitch bytes.
-    copy_hevc_420_edges(vpp.data(), vpp.size(), visible, expected.data(), expected.size(), coded, true, true);
-    tegra::copy_hevc_p010_upload(image.data(), pitch, width, height, upload.data(), coded);
+    copy_hevc_420_edges(vpp.data(), vpp.size(), visible, expected.data(), expected.size(), coded, high_depth, true);
+    tegra::copy_hevc_420_upload(image.data(), pitch, width, height, upload.data(), coded, high_depth);
     CHECK(upload == expected);
-    copy_hevc_420_edges(vpp.data(), vpp.size(), visible, vpp.data(), vpp.size(), coded, true, false);
+    copy_hevc_420_edges(vpp.data(), vpp.size(), visible, vpp.data(), vpp.size(), coded, high_depth, false);
     CHECK(vpp == expected);
 }
 }  // namespace
 
 int main()
 {
-    check_prepared_p010(854, 478);
-    check_prepared_p010(1920, 1080);
+    for (bool high_depth : {false, true}) {
+        check_prepared_420(854, 478, high_depth);
+        check_prepared_420(1920, 1080, high_depth);
+    }
     // Captured Main10 surface pitches with both right and bottom padding.
     check_padding({854, 478, 1792}, {864, 480, 1792}, 2, true);
     // Distinct plane offsets, byte pitches, and no right padding.

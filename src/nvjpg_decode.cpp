@@ -135,7 +135,7 @@ NvjpgDecodeSetup nvjpg_decode_setup(const JpegDecodeImage &image)
 }
 
 NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const JpegDecodeImage &image,
-                                  bool native_nv12)
+                                  std::size_t nv12_uv_offset)
 {
     auto setup = nvjpg_decode_setup(image);
     const auto layout = nvjpg_decode_layout(image);
@@ -157,15 +157,17 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
         align(layout.uv_pitch * rows * image.planes[1].vertical * 8, plane_alignment));
     // A private MCU-height 4:2:0 target can use the ordinary VA NV12
     // layout directly. NVJPG writes interleaved U/V in memory mode zero.
-    const unsigned uv_offset = layout.y_pitch * layout.height;
+    const bool native_nv12 = nv12_uv_offset != 0;
+    const unsigned visible_y_bytes = layout.y_pitch * layout.height;
     if (native_nv12) {
-        if (image.sampling != JpegSampling::yuv420 || layout.height % 16 || layout.width % 2)
+        if (image.sampling != JpegSampling::yuv420 || layout.height % 16 || layout.width % 2 ||
+            nv12_uv_offset < visible_y_bytes || nv12_uv_offset % 256 || nv12_uv_offset > UINT32_MAX - visible_y_bytes / 2 - plane_alignment)
             throw std::invalid_argument("invalid native NVJPG NV12 target");
         put(setup, 0xaf0, layout.y_pitch);
         put(setup, 0xb18, 0);
     }
     constexpr auto readback = GemBuffer::Usage::cpu_read;
-    Buffer y(device_, channel, native_nv12 ? align(uv_offset + uv_offset / 2, plane_alignment) : luma_size,
+    Buffer y(device_, channel, native_nv12 ? align(nv12_uv_offset + visible_y_bytes / 2, plane_alignment) : luma_size,
              write, readback);
     std::optional<Buffer> u, v;
     if (!native_nv12) {
@@ -189,8 +191,8 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
     bind(gather, 0x708, config.range());
     bind(gather, 0x710, input.range());
     bind(gather, 0x70c, status.range());
-    bind(gather, 0x714, native_nv12 ? y.mapping.range(0, uv_offset) : y.range());
-    bind(gather, 0x718, native_nv12 ? y.mapping.range(uv_offset, uv_offset / 2) : u->range());
+    bind(gather, 0x714, native_nv12 ? y.mapping.range(0, visible_y_bytes) : y.range());
+    bind(gather, 0x718, native_nv12 ? y.mapping.range(nv12_uv_offset, visible_y_bytes / 2) : u->range());
     if (!native_nv12)
         bind(gather, 0x71c, v->range());
     method(gather, 0x300, 0x100);

@@ -12,8 +12,8 @@ namespace tegra {
 using NvencHevcFormat = std::variant<Pixel420, Pixel444>;
 
 // Upload a tightly packed CPU image directly into the coded Main10 footprint.
-void copy_hevc_p010_upload(const std::byte *input, unsigned pitch, unsigned width, unsigned height,
-                           std::byte *output, Nv12Layout coded);
+void copy_hevc_420_upload(const std::byte *input, unsigned pitch, unsigned width, unsigned height,
+                           std::byte *output, Nv12Layout coded, bool high_depth);
 // Extend the visible edges to the coded size. If VIC copied the visible
 // pixels already, leave that rectangle in the destination intact.
 void copy_hevc_420_edges(const std::byte *input, std::size_t input_length, Nv12Layout visible,

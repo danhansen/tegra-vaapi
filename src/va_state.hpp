@@ -106,7 +106,7 @@ struct Surface {
     bool imported_linear = false;
     bool encoder_vpp_output = false;
     // True only after a private CPU upload initialized the full coded extent.
-    bool p010_edges_ready = false;
+    bool hevc_edges_ready = false;
     struct PackedPlane {
         unsigned pitch, offset;
     };
@@ -122,12 +122,14 @@ struct Surface {
     enum class Sharing { private_surface, exported_linear, imported, exported_projection, native_allocation };
     Sharing sharing = Sharing::private_surface;
     bool prime_shared() const { return sharing != Sharing::private_surface; }
-    std::optional<Nv12Layout> private_p010_encode_layout() const
+    std::optional<Nv12Layout> private_hevc_encode_layout() const
     {
-        if (prime_shared() || native_layout || split || format != SurfaceFormat{Pixel420::p010} ||
-            layout.height % 32 == 0 || !NvencHevc::valid_extent(layout.width, layout.height))
+        const auto *pixels = std::get_if<Pixel420>(&format);
+        if (prime_shared() || native_layout || split || !pixels || *pixels == Pixel420::p012 ||
+            (layout.height % 32 == 0 && (*pixels == Pixel420::p010 || layout.width % 32 == 0)) ||
+            !NvencHevc::valid_extent(layout.width, layout.height))
             return {};
-        const auto coded = NvencHevc::source_layout_420(layout.width, layout.height, Pixel420::p010);
+        const auto coded = NvencHevc::source_layout_420(layout.width, layout.height, *pixels);
         if (layout.luma_offset || layout.stride != coded.stride || layout.uv_offset() != coded.uv_offset())
             return {};
         return coded;

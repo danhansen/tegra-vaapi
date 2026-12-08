@@ -40,10 +40,10 @@ void copy_hevc_420_rows(const std::byte *input, Nv12Layout visible, std::byte *o
 }
 }  // namespace
 
-void copy_hevc_p010_upload(const std::byte *input, unsigned pitch, unsigned width, unsigned height,
-                           std::byte *output, Nv12Layout coded)
+void copy_hevc_420_upload(const std::byte *input, unsigned pitch, unsigned width, unsigned height,
+                           std::byte *output, Nv12Layout coded, bool high_depth)
 {
-    copy_hevc_420_rows(input, {width, height, pitch}, output, coded, true, true);
+    copy_hevc_420_rows(input, {width, height, pitch}, output, coded, high_depth, true);
 }
 
 void copy_hevc_420_edges(const std::byte *input, std::size_t input_length, Nv12Layout visible,
