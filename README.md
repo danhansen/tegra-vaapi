@@ -118,7 +118,12 @@ workload. The nvmpi figures below are one run per tested count.
 | 16 | 3167 / 341.8 | 1 | — |
 
 Six streams varied from 262 to 385 fps across three trials.
-The knee applies to this fixture and benchmark setup.
+Use **7 streams** as the comparison ceiling for this workload.
+A separate repeat with other services active put the knee at **6 streams**,
+at 317.1 fps versus 330.9 fps at 8. Use six as the starting ceiling for
+this workload on the shared host. This is a scheduling recommendation
+for the measured transcode. The driver does not impose a stream cap.
+[Shared-host repeat](docs/references.md#stream-count-confirmation-on-the-shared-host)
 
 ![VA-API throughput by stream count with the measured knee](docs/benchmarks/stream-sweep.svg)
 

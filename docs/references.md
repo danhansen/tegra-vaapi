@@ -8856,6 +8856,37 @@ and reports first output at 2,626 ms. Both backends have
 the same 336-frame source and 480p target in that
 comparison. The knee concerns this tested workload.
 
+### Stream-count confirmation on the shared host
+
+`stream-ceiling-20261208-npQ1O3/` repeats the same 336-frame
+720p AVC to 480p AVC workload, VA-API runtime, and 1,800 MiB
+available-memory guard. It runs three passes with counts ordered
+5/6/7/8/9, 7/9/6/5/8, and 8/5/9/7/6. Each pass includes the
+exact command and per-worker progress. Nextcloud and the other
+services stayed active. A spot check recorded CPU pressure and
+active database work. An unrelated file search from this session
+also overlapped part of the first pass. Host load varied across
+trials, so this repeat measures the shared host under variable load.
+
+| Streams | Median aggregate fps | Range in fps | Median first output in ms |
+|---:|---:|---:|---:|
+| 5 | 311.2 | 308.7–317.2 | 1368 |
+| 6 | 317.1 | 205.3–343.3 | 1752 |
+| 7 | 287.8 | 281.6–301.8 | 1752 |
+| 8 | 330.9 | 118.7–347.6 | 2025 |
+| 9 | 292.2 | 135.5–351.5 | 2857 |
+
+Six is the smallest tested count within 5% of the peak median in
+this repeat. It reports first output 273 ms earlier than eight.
+The 7-stream comparison ceiling comes from the initial sweep.
+For this transcode on the shared host, six is the initial operating
+ceiling. The spread at six and eight warrants remeasuring if the
+workload or host configuration changes.
+
+All 105 workers completed their expected 336 frames. The kernel
+logged waits for busy media memory contexts. It logged no media fault,
+timeout, or out-of-memory kill during the repeat.
+
 ### Full Apple MV-HEVC clip on Xavier
 
 `mvhevc-full-clip-20261208-TCKP5b/` uses the Apple sample
