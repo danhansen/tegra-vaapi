@@ -2724,3 +2724,30 @@ after the incident controls. Retain the same output and teardown
 comparisons used in the [qualified soak](references.md#repeated-concurrent-transcodes-on-the-hardened-module).
 Physical retirement after a genuine stall remains open until a
 live before/after record establishes that result.
+
+## Direct CPU mapping of engine-written NvMap surfaces
+
+Qualify the prototype on a known single-object, pitch-linear surface.
+Record the actual allocation policy; the cpu_read allocator has fallbacks.
+Check the reported FourCC, visible dimensions, offsets and pitches against
+the backing length, including the final visible byte of each plane.
+
+- Write two distinct patterns with the engine into successive uses of the
+  surface. Read and verify every visible byte each time. Warm the CPU cache
+  by reading the first pattern before the engine produces the second.
+- A read map must observe successful producer completion and a successful
+  DMA-BUF START before exposing a pointer. A write map must also exclude
+  outstanding readers. Hold the backing and its access reservation for the
+  whole mapping interval, including through other local aliases. Decline
+  direct mapping when the backing lifetime or ownership cannot be enforced.
+- Match START and END direction. Honor explicit read/write flags and use
+  read-write for a legacy map with unknown intent. Report an END failure to
+  the caller and keep the affected backing unavailable for engine reuse.
+  Cover START and END failures with host tests.
+- Verify competing submissions, repeated mapping, image/surface destruction
+  and reuse. A derived image retains the promised backing and same-surface
+  GetImage/PutImage report surface busy while that image exists. Ineligible
+  layouts must remain usable through the existing image transfer path.
+- Time a real CPU consumer reading the pixels, including its synchronization.
+  Report whether the run used cacheable backing and whether detiling or a
+  copy occurred. Keep mapping latency separate from pixel-consumption time.
