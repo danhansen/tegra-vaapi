@@ -2440,6 +2440,18 @@ trace after hardware work. Require a truncated response with a
 decodable prefix, a clean retry without the fault, and an exact
 comparison of the triggering fragment and the decoded prefix.
 
+Run `check-go-vod-vaapi.py --kind hls --interrupt-hls-allocation`
+with the same observer and fixture. After segment zero decodes,
+wait for the healthy rendition worker to pause with segment five
+still pending. Deny both allocation paths and request segment five
+once. Require empty HTTP 408, both refusals in the paused worker's
+trace after successful hardware work, and worker exit. The same
+client must recover the failed segment, a backward seek, and the
+final segment via fresh hardware workers. Compare the original
+segment zero and init byte for byte with the backward seek. Compare
+the recovered segment five's decoded video and audio hashes and
+timestamps with the no-fault `--hls-idle-seconds 1` control.
+
 ## Userspace completion-error recovery
 
 Run the host-only `tegra-vic-faults` CTest. Its fake DRM

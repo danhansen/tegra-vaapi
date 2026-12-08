@@ -8360,3 +8360,30 @@ still recovers all 336 pictures after aborting at
 passes under ASan/UBSan. The kernel window shows no
 matching media fault or OOM signature. The observer
 simulates allocator refusal in these tests.
+
+### Allocation refusal after HLS publication
+
+`go-vod-hls-allocation-20261208-YZAeiF/` uses the same
+stock package, daemon and observer as the progressive
+gate. The no-fault control proves the original paused
+worker can resume and deliver segment five. The fault
+run first delivers segment zero, then arms both
+allocation refusals with segment five still pending.
+The same worker had accepted 257 NVDEC, 491 VIC and
+244 NVENC jobs before the first refusal. Segment five
+returned empty HTTP 408 in 61 ms in this run, and
+the worker exited.
+
+The original client then retrieved segments five, zero
+and six with fresh hardware workers. Segment zero and
+its initialization bytes matched the earlier response
+exactly. Segment five's 48 video frames and decoded
+stereo AAC matched the no-fault control in hashes and
+timestamps. The regenerated MP4 wrapper differs after
+the seek. The evidence includes both command lines,
+request records, engine traces, and the A/V comparison
+command. The HLS origin truncation and progressive
+allocation interruption controls also passed with the
+updated harness. No media-engine fault or OOM appears
+in the HLS kernel window. The fault is a test observer's
+allocation refusal.
