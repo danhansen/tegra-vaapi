@@ -2,7 +2,7 @@
 
 #include "h264_packed.hpp"
 #include "nvenc_rate_control.hpp"
-#include "vic.hpp"
+#include "nvenc_input_pipeline.hpp"
 
 #include <array>
 #include <memory>
@@ -74,7 +74,7 @@ public:
     NvencH264Result encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                     NvencH264Source source_layout,
                                     const NvencIdrParameters &parameters,
-                                    std::shared_ptr<GemBuffer> reconstruction);
+                                    std::shared_ptr<GemBuffer> reconstruction, const NvencInputPipeline *pipeline = nullptr);
 
     NvencH264Result encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                             NvencH264Source source_layout, const NvencIdrParameters &parameters,
@@ -84,7 +84,7 @@ private:
     enum class PictureType : unsigned { p = 0, b = 1, idr = 3 };
     NvencH264Result encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                   NvencH264Source source_layout, const NvencIdrParameters &parameters,
-                                  std::shared_ptr<GemBuffer> reconstruction, PictureType type);
+                                  std::shared_ptr<GemBuffer> reconstruction, PictureType type, const NvencInputPipeline *pipeline = nullptr);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;

@@ -1640,6 +1640,56 @@ std::optional<TiledSurface> Display::prepare_vpp_encoder_input(const Job &job)
     return output;
 }
 
+NvencNextInput Display::next_nvenc_input(const Job &job)
+{
+    std::lock_guard guard(mutex);
+    if (stopping_ || jobs_.empty())
+        return {};
+    auto &next = jobs_.front();
+    if (!next.encode || next.encode->session != job.encode->session ||
+        !next.encode->reference || next.encode->past_anchor || !next.source ||
+        next.source == job.destination || next.encode->parameters.index() != job.encode->parameters.index())
+        return {};
+    const auto &s = *next.source;
+    if (s.format != job.source->format || s.prime_shared() || s.native_layout || s.split || s.cpu_busy ||
+        !s.backing || s.tiled || s.backing_status() != VA_STATUS_SUCCESS)
+        return {};
+    auto layout = s.layout;
+    const auto &params = next.encode->parameters;
+    if (auto *p = std::get_if<HevcEncodeParameters>(&params)) {
+        const auto &current = std::get<HevcEncodeParameters>(job.encode->parameters);
+        const auto coded = s.private_hevc_encode_layout();
+        if (p->order || p->width != current.width ||
+            p->height != current.height || p->level != current.level || p->coding != current.coding ||
+            layout.width != p->width || layout.height != p->height)
+            return {};
+        if (coded && s.hevc_edges_ready) {
+            layout = *coded;
+        } else {
+            const auto expected = NvencHevc::source_layout_420(p->width, p->height, std::get<Pixel420>(s.format));
+            if (layout.width != expected.width || layout.height != expected.height ||
+                layout.stride != expected.stride || layout.luma_offset || layout.uv_offset() != expected.uv_offset())
+                return {};
+        }
+    } else if (auto *p = std::get_if<NvencIdrParameters>(&params)) {
+        const auto &current = std::get<NvencIdrParameters>(job.encode->parameters);
+        if (p->display_order || p->headers.lossless_444() || p->headers.width != current.headers.width ||
+            p->headers.height != current.headers.height || layout.width != p->headers.width ||
+            layout.height != p->headers.height)
+            return {};
+    } else if (auto *p = std::get_if<Vp9EncodeParameters>(&params)) {
+        const auto &current = std::get<Vp9EncodeParameters>(job.encode->parameters);
+        if (p->key || current.width != p->width || current.height != p->height ||
+            layout.width != p->width || layout.height != p->height)
+            return {};
+    } else {
+        return {};
+    }
+    if (s.backing->size() < layout.size())
+        return {};
+    return {s.backing, &next.nvenc_input, layout};
+}
+
 void Display::process()
 {
     std::unique_lock lock(mutex);
@@ -1693,6 +1743,9 @@ void Display::process()
             const auto failed = job.decode ? VA_STATUS_ERROR_DECODING_ERROR :
                 job.encode ? VA_STATUS_ERROR_ENCODING_ERROR : VA_STATUS_ERROR_OPERATION_FAILED;
             try {
+                if (job.nvenc_input.failure)
+                    std::rethrow_exception(job.nvenc_input.failure);
+                NvencInputPipeline pipeline{job.nvenc_input.ready, [&] { return next_nvenc_input(job); }};
                 if (job.second_view) {
                     auto &decode_job = *job.decode;
                     auto &session = *decode_job.session;
@@ -1802,7 +1855,7 @@ void Display::process()
                     }
                     auto output = params.key
                         ? session.vp9_encoder->encode_keyframe(vic_, linear, source.layout, controls.filter, controls.qindex, params.sharpness)
-                        : session.vp9_encoder->encode_inter(vic_, linear, source.layout, controls.filter, controls.qindex, params.sharpness);
+                        : session.vp9_encoder->encode_inter(vic_, linear, source.layout, controls.filter, controls.qindex, params.sharpness, &pipeline);
                     packet = std::move(output.packet);
                     average_qp = controls.qindex;
                     if (params.rate)
@@ -1841,31 +1894,6 @@ void Display::process()
                     if ((encoded.reference && !matches(encoded.reference, session.hevc_reference)) ||
                         (encoded.past_anchor && !matches(encoded.past_anchor, session.hevc_past_reference)))
                         throw std::invalid_argument("HEVC encode reference does not match the retained anchor");
-                    if (job.hevc_input.failure)
-                        std::rethrow_exception(job.hevc_input.failure);
-                    HevcInputPipeline pipeline{job.hevc_input.ready, [&]() -> HevcNextInput {
-                        std::lock_guard guard(mutex);
-                        if (stopping_ || jobs_.empty())
-                            return {};
-                        auto &next = jobs_.front();
-                        if (!next.encode || next.encode->session != encoded.session ||
-                            !next.encode->reference || next.encode->past_anchor ||
-                            !std::holds_alternative<HevcEncodeParameters>(next.encode->parameters) ||
-                            !next.source || next.source == job.destination)
-                            return {};
-                        const auto &p = std::get<HevcEncodeParameters>(next.encode->parameters);
-                        const auto &s = *next.source;
-                        if (p.width != params.width || p.height != params.height || p.level != params.level ||
-                            p.coding != params.coding || s.format != SurfaceFormat{Pixel420::nv12} ||
-                            s.prime_shared() || s.cpu_busy || !s.hevc_edges_ready || !s.backing ||
-                            s.tiled || s.backing_status() != VA_STATUS_SUCCESS)
-                            return {};
-                        const auto layout = s.private_hevc_encode_layout();
-                        if (!layout || s.layout.width != params.width || s.layout.height != params.height ||
-                            s.backing->size() < layout->size() || p.order)
-                            return {};
-                        return {s.backing, &next.hevc_input};
-                    }};
                     auto &encoder = *session.hevc_encoder;
                     auto linear = source.full_chroma()
                         ? pad_444_source(source, encoder.source_layout_444(), session.encode_upload)
@@ -1875,7 +1903,7 @@ void Display::process()
                         : encoded.reference
                             ? encoder.encode_p(vic_, linear, params.qp, params.rate, params.reset_rate, params.order,
                                                params.prefix, params.client_headers.get(),
-                                               source.format == SurfaceFormat{Pixel420::nv12} && !params.order ? &pipeline : nullptr)
+                                               !source.full_chroma() && !params.order ? &pipeline : nullptr)
                             : encoder.encode_idr(vic_, linear, params.qp, params.rate, params.reset_rate,
                                                  params.frame_rate, params.order, params.vui, params.prefix, params.client_headers.get());
                     packet = std::move(picture.packet);
@@ -1952,7 +1980,7 @@ void Display::process()
                     auto output = encoded.past_anchor
                         ? encoder->encode_b(vic_, pixels, input_layout, parameters, reconstructed.pixels)
                         : encoded.reference
-                            ? encoder->encode_p(vic_, pixels, input_layout, parameters, reconstructed.pixels)
+                            ? encoder->encode_p(vic_, pixels, input_layout, parameters, reconstructed.pixels, &pipeline)
                             : encoder->encode_idr(vic_, pixels, input_layout, parameters, reconstructed.pixels);
                     packet = std::move(output.packet);
                     average_qp = output.average_qp;

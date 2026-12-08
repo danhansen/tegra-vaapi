@@ -201,6 +201,7 @@ struct NvencVp9::Workspace {
     const Geometry geom;
     std::shared_ptr<EngineChannel> channel;
     Syncpoint sync;
+    NvencInputSlots<Buffer> inputs;
     Buffer input, setup, status, rate, packet, history;
     Buffer aux_y, aux_uv, motion_a, motion_b, counters, probabilities;
     Buffer edge, segments_a, segments_b, mode_data, me_a, me_b;
@@ -224,7 +225,12 @@ struct NvencVp9::Workspace {
     {
         if (sync.id() >= 1024)
             throw std::invalid_argument("incompatible Xavier VP9 encode syncpoint");
-        const auto mapped = input.pixels->map_cpu();
+        initialize_input(input);
+    }
+
+    void initialize_input(Buffer &slot) const
+    {
+        const auto mapped = slot.pixels->map_cpu();
         std::fill_n(mapped.data(), geom.luma, std::byte{16});
         std::fill_n(mapped.data() + geom.luma, geom.chroma, std::byte{128});
     }
@@ -247,13 +253,13 @@ NvencVp9Picture NvencVp9::encode_keyframe(Vic42 &vic, std::shared_ptr<GemBuffer>
 }
 
 NvencVp9Picture NvencVp9::encode_inter(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                     Nv12Layout source_layout, unsigned filter, unsigned qindex, unsigned sharpness)
+                                     Nv12Layout source_layout, unsigned filter, unsigned qindex, unsigned sharpness, const NvencInputPipeline *pipeline)
 {
-    return encode(vic, std::move(source), source_layout, filter, qindex, sharpness, false);
+    return encode(vic, std::move(source), source_layout, filter, qindex, sharpness, false, pipeline);
 }
 
 NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                               Nv12Layout source_layout, unsigned filter, unsigned qindex, unsigned sharpness, bool key)
+                               Nv12Layout source_layout, unsigned filter, unsigned qindex, unsigned sharpness, bool key, const NvencInputPipeline *pipeline)
 {
     const auto width = source_layout.width, height = source_layout.height;
     if (!qindex || qindex > 255 || filter > 63 || sharpness > 7)
@@ -270,7 +276,10 @@ NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     const auto &g = w.geom;
     // VIC covers the visible rectangle. Keep the full backing for padded reads.
     const BlockLinear420 upload{width, height, g.width, 1, g.luma, false};
-    vic.tile_420(std::move(source), source_layout, w.input.pixels, upload);
+    auto *prepared = w.inputs.take(pipeline, source);
+    auto &input = prepared ? *prepared : w.input;
+    if (!prepared)
+        vic.tile_420(std::move(source), source_layout, input.pixels, upload);
     auto reconstruction = std::make_unique<Workspace::Reconstruction>(device_, w.channel, g);
     {
         const auto data = picture_setup(width, height, w.index, filter, qindex, sharpness);
@@ -292,8 +301,8 @@ NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     bind(gather, 0x724, w.rate.range());
     bind(gather, 0x71c, w.packet.range());
     bind(gather, 0x720, w.history.range());
-    bind(gather, 0x734, w.input.mapping.range(0, g.luma), sector);
-    const auto input_uv = w.input.mapping.range(g.luma, g.chroma);
+    bind(gather, 0x734, input.mapping.range(0, g.luma), sector);
+    const auto input_uv = input.mapping.range(g.luma, g.chroma);
     bind(gather, 0x740, input_uv, sector);
     bind(gather, 0x744, input_uv, sector);
     const bool odd = w.index & 1;
@@ -338,10 +347,18 @@ NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         reference_uv.emplace(w.previous->uv.pixels->access_.reserve());
     }
     w.failed = true;
+    const auto next = select_nvenc_input(pipeline);
     w.pending = std::move(reconstruction);
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit VP9 NVENC picture");
+        w.inputs.prepare(next, w.input, input, [&] {
+            auto spare = std::make_unique<Buffer>(device_, w.channel, g.luma + g.chroma, read);
+            w.initialize_input(*spare);
+            return spare;
+        }, [&](Buffer &dest) {
+            vic.tile_420(next.linear, next.layout, dest.pixels, upload);
+        });
         if (!w.sync.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("VP9 NVENC picture timed out");
     } catch (...) {

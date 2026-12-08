@@ -132,13 +132,13 @@ void check_hevc_lookahead(Outcome current_failure, bool fail_tile, bool no_spare
         const auto source = std::make_shared<GemBuffer>(device, encoder.source_layout().size());
         const auto next = std::make_shared<GemBuffer>(device, encoder.source_layout().size());
         encoder.encode_idr(vic, source, 25);
-        HevcInputPreparation preparation;
-        HevcInputPipeline pipeline{false, [&] {
+        NvencInputPreparation preparation;
+        NvencInputPipeline pipeline{false, [&] {
             if (no_spare)
                 fake.fail_acquisition(DRM_IOCTL_TEGRA_CHANNEL_MAP, 1);
             if (fail_tile)
                 fake.fail_next_vic(Outcome::failed_submit);
-            return HevcNextInput{next, &preparation};
+            return NvencNextInput{next, &preparation};
         }};
         fake.fail_next_nvenc(current_failure);
         const auto encode = [&] {
@@ -155,10 +155,61 @@ void check_hevc_lookahead(Outcome current_failure, bool fail_tile, bool no_spare
         CHECK(next->poisoned() == fail_tile);
         if (!fail_tile && current_failure == Outcome::success) {
             const auto uploads = fake.vic_submits.load();
-            HevcInputPipeline consume{preparation.ready, [] { return HevcNextInput{}; }};
+            NvencInputPipeline consume{preparation.ready, [] { return NvencNextInput{}; }};
             CHECK(!encoder.encode_p(vic, next, 25, {}, false, {}, {}, nullptr, &consume).packet.empty());
             CHECK(fake.vic_submits == uploads + unsigned(no_spare));
         }
+    }
+    CHECK(fake.empty());
+}
+
+// Run through two slot exchanges and then change the source identity. The
+// last picture must retile even though its queued job carries a ready bit.
+template<class Encode>
+void check_slot_exchange(FakeDrm &fake, const std::shared_ptr<DrmDevice> &device, Nv12Layout layout, Encode encode)
+{
+    auto a = std::make_shared<GemBuffer>(device, layout.size());
+    auto b = std::make_shared<GemBuffer>(device, layout.size());
+    NvencInputPreparation first, second, third;
+    NvencInputPipeline stage{false, [&] { return NvencNextInput{b, &first, layout}; }};
+    encode(a, &stage);
+    CHECK(first.ready && !first.failure);
+    const auto uploads = fake.vic_submits.load();
+    NvencInputPipeline swap{true, [&] { return NvencNextInput{a, &second, layout}; }};
+    encode(b, &swap);
+    CHECK(second.ready && !second.failure && fake.vic_submits == uploads + 1);
+    NvencInputPipeline reuse{true, [&] { return NvencNextInput{b, &third, layout}; }};
+    encode(a, &reuse);
+    CHECK(third.ready && !third.failure && fake.vic_submits == uploads + 2);
+    NvencInputPipeline changed{true, [] { return NvencNextInput{}; }};
+    encode(a, &changed);
+    CHECK(fake.vic_submits == uploads + 3);
+}
+
+void check_staging()
+{
+    FakeDrm fake;
+    const auto device = fake.device();
+    constexpr Nv12Layout linear{320, 240, 512};
+    {
+        Vic42 vic(device);
+        auto source = std::make_shared<GemBuffer>(device, linear.size());
+        NvencH264 avc(device);
+        NvencIdrParameters params;
+        params.headers.max_references = params.headers.default_l0_references = 1;
+        auto reconstruction = [&] {
+            return std::make_shared<GemBuffer>(device, NvencH264::reconstruction_size(NvencH264::input_layout()));
+        };
+        avc.encode_idr(vic, source, linear, params, reconstruction());
+        check_slot_exchange(fake, device, linear, [&](auto pixels, auto pipeline) {
+            avc.encode_p(vic, pixels, linear, params, reconstruction(), pipeline);
+        });
+
+        NvencVp9 vp9(device);
+        vp9.encode_keyframe(vic, source, linear);
+        check_slot_exchange(fake, device, linear, [&](auto pixels, auto pipeline) {
+            vp9.encode_inter(vic, pixels, linear, 11, 80, 0, pipeline);
+        });
     }
     CHECK(fake.empty());
 }
@@ -209,6 +260,7 @@ void check_vp9(Outcome failure)
 
 int main()
 {
+    check_staging();
     check_hevc_lookahead(Outcome::success, false);
     check_hevc_lookahead(Outcome::success, true);
     check_hevc_lookahead(Outcome::success, false, true);

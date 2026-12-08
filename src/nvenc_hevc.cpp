@@ -585,9 +585,7 @@ struct NvencHevc::Workspace {
 
     const Layout layout;
     Buffer setup, status, packet, history, rate, input;
-    std::unique_ptr<Buffer> alternate_input;
-    Buffer *prepared_slot = nullptr;
-    std::shared_ptr<GemBuffer> prepared_source;
+    NvencInputSlots<Buffer> inputs;
     std::array<std::unique_ptr<Reconstruction>, 3> recon;
     // A client can retain a reconstruction after it leaves the prediction chain.
     // Keep a few mapped pairs so subsequent pictures can reuse them after release.
@@ -721,10 +719,7 @@ std::vector<std::byte> NvencHevc::download_reconstruction(Vic42 &vic,
         throw std::logic_error("HEVC encoder has no validated reconstruction");
     auto &work = *work_;
     // CPU reconstruction readback uses the primary input as staging.
-    if (work.prepared_slot == &work.input) {
-        work.prepared_slot = nullptr;
-        work.prepared_source.reset();
-    }
+    work.inputs.invalidate(work.input);
     const auto &latest = work.latest();
     const auto &configured = work.layout;
     const NvencHevcSurface current(latest.y.backing, latest.uv.backing,
@@ -779,7 +774,7 @@ NvencHevcResult NvencHevc::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> sou
 NvencHevcResult NvencHevc::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp,
                                      const std::optional<NvencRateControl> &rate, bool reset_rate,
                                      std::optional<NvencHevcOrder> order, const HevcPackedPrefix &prefix,
-                                     const HevcCqpClientHeaders *client, const HevcInputPipeline *pipeline)
+                                     const HevcCqpClientHeaders *client, const NvencInputPipeline *pipeline)
 {
     return encode(vic, std::move(source), qp, PictureType::p, rate, reset_rate, 0, order, std::nullopt, prefix, client, pipeline);
 }
@@ -795,7 +790,7 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                         int qp, PictureType type,
                                const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
                                std::optional<NvencHevcOrder> order, std::optional<NvencHevcVui> vui,
-                               const HevcPackedPrefix &prefix_headers, const HevcCqpClientHeaders *client, const HevcInputPipeline *pipeline)
+                               const HevcPackedPrefix &prefix_headers, const HevcCqpClientHeaders *client, const NvencInputPipeline *pipeline)
 {
     const bool predicted = type != PictureType::idr;
     const bool bidirectional = type == PictureType::b;
@@ -881,24 +876,21 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         result.insert(result.end(), headers.begin(), headers.end());
     }
     result.insert(result.end(), prefix_headers.sei().begin(), prefix_headers.sei().end());
-    Buffer *input_slot = &work.input;
-    const bool prepared = pipeline && pipeline->prepared && work.prepared_slot &&
-                          work.prepared_source == source;
-    if (prepared)
-        input_slot = work.prepared_slot;
-    work.prepared_slot = nullptr;
-    work.prepared_source.reset();
-    if (layout.full_chroma()) {
-        vic.tile_444(std::move(source), source_layout_444(), work.input.backing, layout.tiled_444(false));
-    } else if (!prepared) {
+    auto *prepared = work.inputs.take(pipeline, source);
+    auto *input_slot = prepared ? prepared : &work.input;
+    auto tile_420 = [&](std::shared_ptr<GemBuffer> linear, Buffer &dest) {
         const auto geometry = source_layout();
         const auto input = layout.tiled_420(false);
         if (input.format == Pixel420::p010)
-            vic.tile_p010(std::move(source), {geometry.width, geometry.height, geometry.stride},
-                          work.input.backing, input);
+            vic.tile_p010(std::move(linear), {geometry.width, geometry.height, geometry.stride},
+                          dest.backing, input);
         else
-            vic.tile_420(std::move(source), geometry, work.input.backing, input);
-    }
+            vic.tile_420(std::move(linear), geometry, dest.backing, input);
+    };
+    if (layout.full_chroma())
+        vic.tile_444(std::move(source), source_layout_444(), work.input.backing, layout.tiled_444(false));
+    else if (!prepared)
+        tile_420(std::move(source), work.input);
     {
         const auto mapped = work.setup.backing->map_cpu();
         setup_picture(mapped.data(), work.setup.backing->size(), layout, qp, poc,
@@ -965,43 +957,21 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     submit.syncpt.increments = 1;
     if (rate && (rate != rate_ || work.ip_period != ip_period || reset_rate))
         initialize_rate(work.rate, *rate, ip_period);
-    if (pipeline && layout.format != NvencHevcFormat{Pixel420::nv12})
-        throw std::invalid_argument("HEVC lookahead requires NV12 input");
+    if (pipeline && layout.full_chroma())
+        throw std::invalid_argument("HEVC lookahead requires 4:2:0 input");
     // Select before handing the job to NVENC so a selection failure
     // cannot interrupt the producer's wait after a successful submit.
-    const auto next = pipeline ? pipeline->next() : HevcNextInput{};
-    if (next.linear && !next.result)
-        throw std::invalid_argument("missing HEVC input preparation state");
+    const auto next = select_nvenc_input(pipeline);
     failed_ = true;
     work.pending = std::move(replacement);
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit HEVC NVENC picture");
-        if (next.linear) {
-            if (!work.alternate_input) {
-                // Memory pressure can disable lookahead before any VIC work
-                // is submitted. The next job can still use its normal slot.
-                try {
-                    work.alternate_input = std::make_unique<Buffer>(device_, channel_, work.input.backing->size(), read);
-                } catch (const std::bad_alloc &) {
-                } catch (const std::system_error &error) {
-                    if (error.code() != std::errc::not_enough_memory)
-                        next.result->failure = std::current_exception();
-                }
-            }
-            if (work.alternate_input) {
-                try {
-                    auto *dest = input_slot == &work.input ? work.alternate_input.get() : &work.input;
-                    vic.tile_420(next.linear, source_layout(), dest->backing, layout.tiled_420(false));
-                    work.prepared_slot = dest;
-                    work.prepared_source = next.linear;
-                    next.result->ready = true;
-                } catch (...) {
-                    // Retire and validate the current encode independently.
-                    next.result->failure = std::current_exception();
-                }
-            }
-        }
+        work.inputs.prepare(next, work.input, *input_slot, [&] {
+            return std::make_unique<Buffer>(device_, channel_, work.input.backing->size(), read);
+        }, [&](Buffer &dest) {
+            tile_420(next.linear, dest);
+        });
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("HEVC NVENC picture timed out");
     } catch (...) {

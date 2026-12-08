@@ -378,6 +378,7 @@ struct NvencH264::Workspace {
     Sizes sizes;
     Buffer config, status, packet, history, rate_control, colocated;
     std::shared_ptr<GemBuffer> tiled, private_reconstruction;
+    NvencInputSlots<std::shared_ptr<GemBuffer>> inputs;
     std::shared_ptr<GemBuffer> padded_input;
     std::unique_ptr<Buffer> second_colocated, disposable_colocated;
     std::array<std::unique_ptr<Buffer>, 2> me;
@@ -525,9 +526,9 @@ NvencH264Result NvencH264::encode_idr(Vic42 &vic, std::shared_ptr<GemBuffer> sou
 NvencH264Result NvencH264::encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                           NvencH264Source source_layout,
                                           const NvencIdrParameters &parameters,
-                                          std::shared_ptr<GemBuffer> reconstruction)
+                                          std::shared_ptr<GemBuffer> reconstruction, const NvencInputPipeline *pipeline)
 {
-    return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), PictureType::p);
+    return encode(vic, std::move(source), source_layout, parameters, std::move(reconstruction), PictureType::p, pipeline);
 }
 
 NvencH264Result NvencH264::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source,
@@ -540,7 +541,7 @@ NvencH264Result NvencH264::encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> sourc
 NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                         NvencH264Source source_layout,
                                         const NvencIdrParameters &parameters,
-                                        std::shared_ptr<GemBuffer> reconstruction, PictureType type)
+                                        std::shared_ptr<GemBuffer> reconstruction, PictureType type, const NvencInputPipeline *pipeline)
 {
     const bool predicted = type != PictureType::idr;
     const bool bidirectional = type == PictureType::b;
@@ -682,10 +683,17 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
         if (gop_frame_ == 0)
             memory.me[0]->fill(std::byte{0});
     }
-    auto input_pixels = prepared ? source : memory.tiled;
+    const bool can_pipeline = pipeline && subsampled && !full && !cropped_uhd && !reordered;
+    auto *staged = memory.inputs.take(can_pipeline ? pipeline : nullptr, source);
+    auto &slot = staged ? *staged : memory.tiled;
+    auto input_pixels = prepared ? source : slot;
     if (input_pixels->poisoned())
         throw std::logic_error("NVENC input backing has an unresolved operation");
-    if (!prepared) {
+    auto tile_linear = [&](const std::shared_ptr<GemBuffer> &linear, Nv12Layout geometry,
+                           const std::shared_ptr<GemBuffer> &dest) {
+        vic.tile_420(linear, geometry, dest, layout, VicRect{0, 0, layout.width - 1, layout.height - 1});
+    };
+    if (!prepared && !staged) {
         if (full)
             vic.tile_444(std::move(source), *full, memory.tiled, *layout_444_);
         else if (cropped_uhd)
@@ -694,8 +702,7 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
             vic.blit_tiled_nv12(std::move(source), *tiled_nv12, memory.tiled, layout,
                                 VicRect{0, 0, layout.width - 1, layout.height - 1});
         else
-            vic.tile_420(std::move(source), *subsampled, memory.tiled, layout,
-                         VicRect{0, 0, layout.width - 1, layout.height - 1});
+            tile_linear(source, *subsampled, memory.tiled);
     }
     auto input_use = input_pixels->access_.reserve();
     auto input = std::make_unique<ChannelMapping>(channel_, std::move(input_pixels), read);
@@ -749,12 +756,18 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     submit.syncpt.increments = 1;
     if (rate && (active_rate_ != rate || active_ip_period_ != parameters.ip_period || parameters.reset_rate))
         initialize_rate(memory.rate_control, *rate, parameters.ip_period);
+    const auto next = select_nvenc_input(can_pipeline ? pipeline : nullptr);
     pending_input_ = std::move(input);
     pending_reconstruction_ = std::move(reconstructed);
     pending_references_ = std::move(references);
     try {
         if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
             throw std::system_error(errno, std::generic_category(), "submit H.264 NVENC picture");
+        memory.inputs.prepare(next, memory.tiled, slot, [&] {
+            return std::make_unique<std::shared_ptr<GemBuffer>>(allocate_prepared_input(device_, layout));
+        }, [&](auto &dest) {
+            tile_linear(next.linear, next.layout, dest);
+        });
         if (!sync_.wait(submit.syncpt.value, std::chrono::seconds(2)))
             throw std::runtime_error("H.264 NVENC picture timed out");
     } catch (...) {

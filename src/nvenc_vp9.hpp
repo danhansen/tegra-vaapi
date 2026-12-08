@@ -1,6 +1,6 @@
 #pragma once
 
-#include "vic.hpp"
+#include "nvenc_input_pipeline.hpp"
 
 #include <array>
 #include <mutex>
@@ -31,11 +31,11 @@ public:
     NvencVp9Picture encode_keyframe(Vic42 &vic, std::shared_ptr<GemBuffer> source,
                                     Nv12Layout source_layout, unsigned filter = 7, unsigned qindex = 80, unsigned sharpness = 0);
     NvencVp9Picture encode_inter(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                                 Nv12Layout source_layout, unsigned filter = 11, unsigned qindex = 80, unsigned sharpness = 0);
+                                 Nv12Layout source_layout, unsigned filter = 11, unsigned qindex = 80, unsigned sharpness = 0, const NvencInputPipeline *pipeline = nullptr);
 
 private:
     NvencVp9Picture encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
-                           Nv12Layout source_layout, unsigned filter, unsigned qindex, unsigned sharpness, bool key);
+                           Nv12Layout source_layout, unsigned filter, unsigned qindex, unsigned sharpness, bool key, const NvencInputPipeline *pipeline = nullptr);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<CodecPlacement> placement_;
