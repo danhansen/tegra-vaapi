@@ -1,0 +1,99 @@
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -3193,0 +3194,28 @@
++static int mov_attach_lhvc(AVStream *st, const AVBufferRef *config)
++{
++    AVCodecParameters *par = st->codecpar;
++    const uint8_t *layered = config->data;
++    const size_t array_size = config->size - 6;
++    uint8_t *merged;
++    size_t size;
++
++    if (par->extradata_size < 23 || par->extradata[0] != 1 ||
++        layered[0] != 1 || (par->extradata[21] & 3) != (layered[4] & 3) ||
++        par->extradata[22] + layered[5] > 255 ||
++        array_size + par->extradata_size > INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE)
++        return AVERROR_INVALIDDATA;
++
++    size = par->extradata_size + array_size;
++    merged = av_realloc(par->extradata, size + AV_INPUT_BUFFER_PADDING_SIZE);
++    if (!merged)
++        return AVERROR(ENOMEM);
++
++    memcpy(merged + par->extradata_size, layered + 6, array_size);
++    memset(merged + size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
++    merged[22] += layered[5];
++    par->extradata = merged;
++    par->extradata_size = size;
++    st->disposition |= AV_DISPOSITION_MULTILAYER;
++    return 0;
++}
++
+@@ -3287 +3315,6 @@
+-            if ((ret = mov_read_default(c, pb, a)) < 0)
++            ret = mov_read_default(c, pb, a);
++            // The layered configuration may occur before the base configuration.
++            if (ret >= 0 && sc->lhvc)
++                ret = mov_attach_lhvc(st, sc->lhvc);
++            av_buffer_unref(&sc->lhvc);
++            if (ret < 0)
+@@ -8887,2 +8920,3 @@
+-    uint8_t *buf;
+-    int ret, old_size, num_arrays;
++    MOVStreamContext *sc;
++    AVBufferRef *config;
++    int ret;
+@@ -8892,4 +8926,2 @@
+-    st = c->fc->streams[c->fc->nb_streams-1];
+-
+-    if (!st->codecpar->extradata_size)
+-        // TODO: handle lhvC when present before hvcC
++    st = c->fc->streams[c->fc->nb_streams - 1];
++    if (st->codecpar->codec_id != AV_CODEC_ID_HEVC)
+@@ -8896,0 +8929 @@
++    sc = st->priv_data;
+@@ -8898,2 +8931,2 @@
+-    if (atom.size < 6 || st->codecpar->extradata_size < 23 ||
+-        atom.size > INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE) {
++    if (sc->lhvc || atom.size < 6 ||
++        atom.size > INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE)
+@@ -8901 +8933,0 @@
+-    }
+@@ -8903,2 +8935,2 @@
+-    buf = av_malloc(atom.size + AV_INPUT_BUFFER_PADDING_SIZE);
+-    if (!buf)
++    config = av_buffer_alloc(atom.size);
++    if (!config)
+@@ -8906 +8937,0 @@
+-    memset(buf + atom.size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+@@ -8908 +8939 @@
+-    ret = ffio_read_size(pb, buf, atom.size);
++    ret = ffio_read_size(pb, config->data, atom.size);
+@@ -8910 +8941 @@
+-        av_free(buf);
++        av_buffer_unref(&config);
+@@ -8915,17 +8946 @@
+-    num_arrays = buf[5];
+-    old_size = st->codecpar->extradata_size;
+-    atom.size -= 8 /* account for mov_realloc_extradata offsetting */
+-               + 6 /* lhvC bytes before the arrays*/;
+-
+-    ret = mov_realloc_extradata(st->codecpar, atom);
+-    if (ret < 0) {
+-        av_free(buf);
+-        return ret;
+-    }
+-
+-    st->codecpar->extradata[22] += num_arrays;
+-    memcpy(st->codecpar->extradata + old_size, buf + 6, atom.size + 8);
+-
+-    st->disposition |= AV_DISPOSITION_MULTILAYER;
+-
+-    av_free(buf);
++    sc->lhvc = config;
+@@ -10341,0 +10357 @@
++    av_buffer_unref(&sc->lhvc);
+--- a/libavformat/isom.h
++++ b/libavformat/isom.h
+@@ -261,0 +262 @@
++    AVBufferRef *lhvc;

@@ -87,11 +87,11 @@ completed-fence error tests cover distinct conditions.
 The [full Apple MV-HEVC clip](references.md#full-apple-mv-hevc-clip-on-xavier)
 matches both software eyes on Xavier, including reordered pictures
 and concurrent playback. The [opt-in libva client](references.md#opt-in-libva-multiview-on-xavier)
-matches the same sequence. The [experimental FFmpeg path](references.md#ffmpeg-view-selection-through-the-opt-in-tegra-hook)
+matches the same sequence. The [experimental FFmpeg path](references.md#original-apple-mov-through-ffmpeg)
 verifies ordinary view selection using the versioned hook with
-the prepared MOV. Reading the enhancement parameter sets from
-the original Apple MOV and exposing the path in unmodified
-FFmpeg remain open.
+the original Apple MOV. Both orders of the MOV configuration
+boxes pass. Unmodified FFmpeg still needs integration with the
+VA driver for two-view hardware decode.
 
 ## Direct capture and unit tests
 

@@ -9046,6 +9046,33 @@ The source archive digest, build command and ARM64 binary
 are recorded with the results. The checked-in patch applies
 without fuzz to the same source and produces byte-identical
 `vaapi_hevc.c`. The test uses the prepared MOV with enhancement
-parameter sets added to `hvcC`. Support for direct ingestion
-of the Apple `lhvC` atom and integration into stock FFmpeg
-remain open.
+parameter sets added to `hvcC`. The follow-up below tests
+the original MOV and both configuration box orders.
+
+### Original Apple MOV through FFmpeg
+
+`ffmpeg-direct-apple-mov-20261208-CLCZal/` retains the
+prior build's failing run on the original MOV. The sample
+description puts `lhvC` before `hvcC`. FFmpeg 9.0.2
+discards the early layered record, then reports the missing
+dependent PPS on the first access unit. This run submits no
+NVDEC jobs.
+
+`tools/ffmpeg-mov-lhvc-box-order.patch` retains the layered
+record until the sample description has been parsed. It
+appends the additional NAL arrays to the base extradata after
+checking the record version, sample length size and array
+count. The FFmpeg software decoder and the opt-in VA decoder
+share this MOV change. The test also swaps the two boxes in
+a local control copy while preserving the media bytes and
+offsets.
+
+The software control on the untouched MOV and both hardware
+runs match the archived hashes and presentation timestamps for
+122 frames per eye. Each hardware run completes 248 NVDEC
+jobs and 244 VIC readbacks. On the default driver, the original
+MOV's base-only run matches 122 software frames and completes
+124 NVDEC jobs. The ordinary Main10 control matches 24
+frames. The kernel window reports no media fault or OOM
+signature. The original MOV retains its archived SHA-256.
+[Apple HEVC Stereo Video Interoperability Profile](https://developer.apple.com/av-foundation/HEVC-Stereo-Video-Profile.pdf#page=9)
