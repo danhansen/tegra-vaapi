@@ -8473,3 +8473,32 @@ windows. This run verifies the corrected VIC upload
 with synthesized padding. The integrated test covers
 the encoder staging copy. The precise historical fault
 trigger and the hardware's read extent remain open.
+
+### Standalone VP9 segment-map incident control
+
+`vp9-segment-incident-20261208-6oYnSO/` replays the first
+eight packets of the incident fixtures through the current
+direct decoder on Xavier. The prefix retains the keyframe,
+five reuses, the first temporal update and its consumer.
+Each 8-bit and 10-bit run reports eight successful NVDEC
+and VIC waits without observer-inserted waits. All visible
+pixels match the archived native software output. A separate
+snapshot run at each depth gives the same output.
+
+`tools/check-vp9-segment-history.py` links each full 4,096-byte
+snapshot to the corresponding gather, mapped backing and
+reached threshold. Both depths reuse the keyframe's map for
+five pictures. The temporal update writes a separate backing
+with new bytes, and picture seven consumes that backing
+unchanged. The input bytes match across every recorded fence.
+The verifier rejects a modified input, a mismatched threshold,
+and an input mapping made read-only in copies of the trace.
+
+Across the faulted, NVIDIA and current first submissions,
+the 19 relocation method positions, flags, offsets, and shifts
+match. The faulted trace uses read-only mappings for the
+probability table, segment input and tile data. NVIDIA and the
+current direct decoder use read-write for all three. The
+partial historical evidence does not resolve the faulting
+address to a backing or isolate the permissions as the cause.
+The corrected runs show no matching kernel fault.

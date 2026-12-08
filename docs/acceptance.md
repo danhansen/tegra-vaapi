@@ -2566,11 +2566,17 @@ the engine produced valid pixels. An unobserved exact
 threshold can also mean a poll was omitted or a later
 threshold covered multiple jobs.
 
-- For the VP9 segmentation fault, reduce to the shortest input/map
-  sequence that exercises the suspect mapping. Vary permissions,
-  initialization and reuse after the fence independently. Compare
-  the methods, ranges and relocation flags against the known-good
-  vendor submission and corrected direct submission.
+- For the VP9 segmentation fault, replay the eight-picture
+  [incident control](references.md#standalone-vp9-segment-map-incident-control).
+  The retained prefix includes the first temporal map update and
+  the next reuse. Require exact software output with no diagnostic
+  waits. In a separate snapshot run, use
+  `tools/check-vp9-segment-history.py` to verify the submitted
+  controls, mapping permissions, matched wait, and committed
+  map identities and bytes. The archived fault trace supports
+  permission comparisons without resubmitting the original gather.
+  Isolating the historic trigger still requires evidence that varies
+  permissions, initial state and reuse independently.
 - For the 3834×2150 H.264 fault, run
   `tegra-vic-probe --uhd-upload DRM_RENDER_NODE full` and
   `tegra-vic-probe --uhd-upload DRM_RENDER_NODE cropped`. Each
