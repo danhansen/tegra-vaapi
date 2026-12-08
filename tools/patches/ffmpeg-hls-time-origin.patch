@@ -1,0 +1,60 @@
+Subject: [PATCH] avformat/hls: permit an explicit segment timing origin
+
+A restarted HLS muxer currently derives its timing origin from the
+initial packets. When a seek starts between VFR pictures, this can
+skip an otherwise correctly placed keyframe at the next segment
+boundary. Allow the caller to set the split origin independently
+of the first packets, preserving the existing default.
+---
+diff --git a/libavformat/hlsenc.c b/libavformat/hlsenc.c
+--- a/libavformat/hlsenc.c
++++ b/libavformat/hlsenc.c
+@@ -204,6 +204,7 @@
+
+     int64_t time;          // Set by a private option.
+     int64_t init_time;     // Set by a private option.
++    int64_t time_origin;   // Optional absolute origin for segment timing.
+     int max_nb_segments;   // Set by a private option.
+     int hls_delete_threshold; // Set by a private option.
+     uint32_t flags;        // enum HLSFlags
+@@ -2514,8 +2515,9 @@
+     }
+
+     can_split = can_split && (pkt->pts - vs->end_pts > 0);
+-    if (vs->packets_written && can_split && (av_rescale_q(pkt->pts, st->time_base, AV_TIME_BASE_Q) - vs->start_pts
+-                                                          >= end_pts)) {
++    const int64_t origin = hls->time_origin == AV_NOPTS_VALUE ? vs->start_pts : hls->time_origin;
++    if (vs->packets_written && can_split &&
++        av_sat_sub64(av_rescale_q(pkt->pts, st->time_base, AV_TIME_BASE_Q), origin) >= end_pts) {
+         int64_t new_start_pos;
+         int byterange_mode = (hls->flags & HLS_SINGLE_FILE) || (hls->max_seg_size > 0);
+         double cur_duration;
+@@ -3132,6 +3134,7 @@
+     {"start_number",  "set first number in the sequence",        OFFSET(start_sequence),AV_OPT_TYPE_INT64,  {.i64 = 0},     0, INT64_MAX, E},
+     {"hls_time",      "set segment length",                      OFFSET(time),          AV_OPT_TYPE_DURATION, {.i64 = 2000000}, 0, INT64_MAX, E},
+     {"hls_init_time", "set segment length at init list",         OFFSET(init_time),     AV_OPT_TYPE_DURATION, {.i64 = 0},       0, INT64_MAX, E},
++    {"hls_time_origin", "set the timestamp origin for segment cuts", OFFSET(time_origin), AV_OPT_TYPE_DURATION, {.i64 = AV_NOPTS_VALUE}, INT64_MIN, INT64_MAX, E},
+     {"hls_list_size", "set maximum number of playlist entries",  OFFSET(max_nb_segments),    AV_OPT_TYPE_INT,    {.i64 = 5},     0, INT_MAX, E},
+     {"hls_delete_threshold", "set number of unreferenced segments to keep before deleting",  OFFSET(hls_delete_threshold),    AV_OPT_TYPE_INT,    {.i64 = 1},     1, INT_MAX, E},
+     {"hls_vtt_options","set hls vtt list of options for the container format used for hls", OFFSET(vtt_format_options_str), AV_OPT_TYPE_STRING, {.str = NULL},  0, 0,    E},
+diff --git a/doc/muxers.texi b/doc/muxers.texi
+--- a/doc/muxers.texi
++++ b/doc/muxers.texi
+@@ -1938,6 +1938,17 @@
+ @var{duration} must be a time duration specification,
+ see @ref{time duration syntax,,the Time duration section in the ffmpeg-utils(1) manual,ffmpeg-utils}.
+ Segment will be cut on the next key frame after this time has passed.
++
++@item hls_time_origin @var{timestamp}
++Set the timestamp from which the HLS muxer measures segment intervals.
++By default the muxer derives this origin from the initial packets. An
++explicit origin allows a restarted muxer, for example after an input seek,
++to use the same segment grid even if its first frame is delayed.
++Pass the intended start timestamp of the first segment in the new run.
++For example, use 6 seconds with @option{start_number} set to 3 on a
++two-second grid that starts at zero. @var{timestamp} is expressed in
++seconds on the muxed packet timeline and accepts the time duration
++syntax. Set keyframe placement and sequence numbers separately.
+
+ @item hls_list_size @var{size}
+ Set the maximum number of playlist entries. If set to 0 the list file

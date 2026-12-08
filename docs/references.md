@@ -7609,3 +7609,44 @@ honor the source timeline after a seek.
 The cold-seek boundary remains open in Go-VOD. The tests
 use the unchanged packaged driver and record no matching
 media-engine fault or OOM signature.
+
+### Explicit segment timing origin in FFmpeg HLS
+
+`hls-grid-origin-20261208-oHfus5/` contains matched
+ARM64 FFmpeg 9.0.2 builds with and without the prototype in
+`tools/patches/ffmpeg-hls-time-origin.patch`. The option
+`-hls_time_origin` sets the split clock independently of the
+first incoming timestamp. The caller passes the intended
+start of the first segment in that run. For a seek to
+sequence three on a two-second grid, the origin is six
+seconds. The encoder separately receives absolute keyframes
+at 6, 8, 10 and 12 seconds. The target segment length stays
+two seconds.
+
+The unpatched 9.0.2 control already restores the expected
+cuts when the VFR fixture's audio supplies the early
+timestamp anchor. This version normalizes stream time bases
+in the HLS origin calculation. The published Jellyfin
+8.1.3 control from the prior test skipped the eight-second
+keyframe even when it existed. With audio removed, unpatched
+9.0.2 uses the later video origin and still first cuts at
+ten seconds. Both tests produce byte-identical output in the
+prototype when the option is omitted.
+[FFmpeg mixed-time-base fix](https://www.mail-archive.com/ffmpeg-devel%40ffmpeg.org/msg188482.html)
+[FFmpeg 9.0 HLS timestamp handling](https://ffmpeg.org/doxygen/9.0/hlsenc_8c_source.html)
+
+With explicit origin enabled, all 267 timestamps match the
+source in playback from zero. The cold runs with and without
+AAC each produce the expected 141 timestamps across segments
+three through six. Segment four starts at 8.000 s and
+contains the intended 15 pictures in both runs. The test
+records NVDEC, VIC and NVENC jobs in every variant. Stock
+Jellyfin independently decodes all 15 prototype segments.
+No matching media-engine fault or OOM signature appears in
+the recorded kernel window.
+
+This prototype verifies the muxer behavior separately from
+Go-VOD. A caller still needs matching absolute keyframes.
+Empty intervals, playlist appends and discontinuities
+remain outside the demonstrated case. The published
+Go-VOD image continues to use its unmodified FFmpeg.

@@ -688,6 +688,17 @@ Each output segment must contain the exact source presentation
 timestamps in its two-second interval. The current cold-seek
 control reproduces a failed timestamp comparison for index four.
 
+To qualify the FFmpeg HLS timing-origin prototype, apply
+`tools/patches/ffmpeg-hls-time-origin.patch` to FFmpeg 9.0.2
+and run `tools/check-ffmpeg-hls-time-origin` against a matched
+unpatched binary. Use the VFR fixture above. Verify the
+unset option preserves the control and that explicit origins
+produce the source timeline from zero and after a cold seek,
+with audio and with video alone. Supply matching absolute
+encoder keyframes. Decode each generated segment in the
+unmodified stock Jellyfin image. This tests the muxer option
+independently of Go-VOD integration.
+
 Use `tools/check-nvjpg-decode` with the SDK decoder captures and
 extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical
 4:2:2, 4:4:4, grayscale, restart markers on a cropped picture, and

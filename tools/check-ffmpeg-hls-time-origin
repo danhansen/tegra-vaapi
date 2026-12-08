@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Compare a stock HLS muxer with an opt-in segment timing origin on the VFR fixture."""
+
+import argparse
+from fractions import Fraction
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+
+
+def packets(ffprobe, path):
+    result = subprocess.check_output([
+        ffprobe, "-v", "error", "-select_streams", "v:0", "-show_packets", "-show_streams",
+        "-show_entries", "stream=time_base:packet=pts,flags", "-of", "json", path,
+    ])
+    parsed = json.loads(result)
+    tick = Fraction(parsed["streams"][0]["time_base"])
+    return [int(item["pts"]) * tick for item in parsed["packets"]], parsed["packets"][0]["flags"]
+
+
+def transcode(args, env, name, ffmpeg, start, with_audio, origin):
+    dest = args.output / name
+    dest.mkdir()
+    absolute_keys = ",".join(str(second) for second in range(start, 14, 2))
+    audio = ["-map", "0:a:0", "-c:a", "copy"] if with_audio else ["-an"]
+    origin_args = ["-hls_time_origin", str(start)] if origin else []
+    command = [
+        "timeout", "-k", "2", "35", str(ffmpeg), "-nostdin", "-hide_banner", "-v", "warning",
+        "-xerror", "-ss", str(start), "-init_hw_device", "vaapi=tegra:/dev/dri/renderD128",
+        "-filter_hw_device", "tegra", "-hwaccel", "vaapi", "-hwaccel_device", "tegra",
+        "-hwaccel_output_format", "vaapi", "-threads", "1", "-i", str(args.input), "-copyts",
+        "-map", "0:v:0", "-vf", "scale_vaapi=w=854:h=480:format=nv12",
+        "-c:v", "h264_vaapi", "-global_quality", "22", *audio, "-fps_mode", "passthrough",
+        "-bf", "0", "-force_key_frames", absolute_keys, "-start_number", str(start // 2),
+        "-avoid_negative_ts", "disabled", "-f", "hls", "-hls_time", "2", *origin_args,
+        "-hls_list_size", "0", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.m4s",
+        "-hls_segment_options", "movflags=+frag_discont+negative_cts_offsets:use_editlist=0",
+        "-hls_segment_filename", str(dest/"part-%d.m4s"), str(dest/"index.m3u8"),
+    ]
+    (dest/"run.command").write_text(shlex.join(command)+"\n")
+    traced = dict(env, LD_PRELOAD=str(args.observer), TEGRA_DRM_TRACE=str(dest/"run.drm"))
+    with (dest/"run.log").open("wb") as log:
+        subprocess.run(command, env=traced, stdout=log, stderr=log, check=True)
+    result = {}
+    initialization = (dest/"init.m4s").read_bytes()
+    for segment in sorted(dest.glob("part-*.m4s")):
+        index = int(segment.stem.split("-")[1])
+        media = segment.with_suffix(".mp4")
+        media.write_bytes(initialization + segment.read_bytes())
+        stamps, flags = packets(args.ffprobe, media)
+        if "K" not in flags:
+            raise ValueError(f"{name} segment {index} does not start with a keyframe")
+        result[index] = stamps
+    if not result:
+        raise ValueError(f"{name} generated no media")
+    counter = Path(__file__).with_name("count-engine-submits")
+    for engine in ("0xf0", "0x5d", "0x21"):
+        count = int(subprocess.check_output([counter, engine, dest/"run.drm", "--exclude-fence-only"]))
+        if count <= 0:
+            raise ValueError(f"{name} has no hardware submissions for class {engine}")
+    print(name + ": " + ", ".join(f"{index}={len(stamps)} @ {float(stamps[0]):.6f}s"
+                                  for index, stamps in sorted(result.items())), flush=True)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("driver", "control", "candidate", "ffprobe", "observer", "input", "output"):
+        parser.add_argument(name, type=lambda value: Path(value).resolve())
+    args = parser.parse_args()
+    args.output.mkdir(mode=0o700)
+    scratch = args.output / "tmp"
+    scratch.mkdir(mode=0o700)
+    env = dict(os.environ, LIBVA_DRIVER_NAME="tegra_direct", LIBVA_DRIVERS_PATH=str(args.driver), TMPDIR=str(scratch))
+
+    original, _ = packets(args.ffprobe, args.input)
+    expected = {index: [pts for pts in original if index * 2 <= pts < (index + 1) * 2]
+                for index in range(7)}
+    cold = {index: expected[index] for index in range(3, 7)}
+    for label, with_audio in (("audio", True), ("video-only", False)):
+        control = transcode(args, env, f"control-{label}", args.control, 6, with_audio, False)
+        unchanged = transcode(args, env, f"default-{label}", args.candidate, 6, with_audio, False)
+        if control != unchanged:
+            raise ValueError(f"{label}: unset origin changed the control's timing")
+        if not with_audio and control == cold:
+            raise ValueError("video-only control failed to reproduce the cold-seek drift")
+    for name, start, with_audio, timeline in (
+        ("cold-audio", 6, True, cold),
+        ("cold-video-only", 6, False, cold),
+        ("from-zero", 0, True, expected),
+    ):
+        output = transcode(args, env, name, args.candidate, start, with_audio, True)
+        if output != timeline:
+            raise ValueError(f"{name}: segment presentation timestamps differ from the source grid")
+
+
+if __name__ == "__main__":
+    main()
