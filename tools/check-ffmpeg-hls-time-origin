@@ -56,7 +56,7 @@ def transcode(args, env, name, ffmpeg, start, with_audio, origin):
     if not result:
         raise ValueError(f"{name} generated no media")
     counter = Path(__file__).with_name("count-engine-submits")
-    for engine in ("0xf0", "0x5d", "nvenc"):
+    for engine in ("nvdec", "0x5d", "nvenc"):
         count = int(subprocess.check_output([counter, engine, dest/"run.drm", "--exclude-fence-only"]))
         if count <= 0:
             raise ValueError(f"{name} has no hardware submissions for class {engine}")

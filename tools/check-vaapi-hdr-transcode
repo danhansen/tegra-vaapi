@@ -58,7 +58,7 @@ for decode in sw va; do
                 TEGRA_DRM_BLOCK_SUBMIT=1 TEGRA_DRM_TRACE="$run/guard.drm" \
                 "${command[@]}" -frames:v 1 -f null - > "$run/guard.log" 2>&1; then exit 1; fi
             grep -q 'submit.return .*blocked=1' "$run/guard.drm"
-            test "$("$tools/count-engine-submits" 0xf0 "$run/guard.drm")" -eq 0
+            test "$("$tools/count-engine-submits" nvdec "$run/guard.drm")" -eq 0
         fi
         cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
         test -n "$cursor"
@@ -70,7 +70,7 @@ for decode in sw va; do
             exit 1
         fi
         if (( rc )); then tail -45 "$run/encode.log" >&2; exit "$rc"; fi
-        test "$("$tools/count-engine-submits" 0xf0 "$run/encode.drm")" -eq "$dec_jobs"
+        test "$("$tools/count-engine-submits" nvdec "$run/encode.drm")" -eq "$dec_jobs"
         test "$("$tools/count-engine-submits" 0x5d "$run/encode.drm")" -eq "$((dec_jobs + enc_jobs))"
         test "$("$tools/count-engine-submits" nvenc "$run/encode.drm")" -eq "$enc_jobs"
         probe "$run/output.h264" > "$run/output.stream"

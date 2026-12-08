@@ -35,7 +35,7 @@ for depth in 8 10; do
         -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$stem.hardware" \
         > "$stem.log" 2>&1 || { tail -50 "$stem.log" >&2; exit 1; }
     grep -q 'pixfmt:vaapi' "$stem.log"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$coded"
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq "$coded"
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -ge 1
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
              awk '{ sum += $1 } END { print sum }')" -eq "$coded"

@@ -431,7 +431,7 @@ struct NvencH264::Workspace {
 };
 
 NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, bool lossless_444,
-                     std::optional<NvencH264RateControl> rate, std::shared_ptr<NvencPlacement> placement)
+                     std::optional<NvencH264RateControl> rate, std::shared_ptr<CodecPlacement> placement)
     : device_(std::move(device)), channel_(EngineChannel::open_nvenc(device_, std::move(placement))), sync_(device_->ioctl()),
       layout_(input_layout(width, height)),
       layout_444_(lossless_444 ? std::optional{lossless_layout(width, height)} : std::nullopt),

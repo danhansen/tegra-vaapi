@@ -29,7 +29,7 @@ timeout --kill-after=2 45 env -u TEGRA_DRM_BUFFERS LD_PRELOAD="$observer" TEGRA_
     "$probe" "$node" "$input" > "$out/direct.nv12" 2> "$out/direct.log" \
     || { tail -40 "$out/direct.log" >&2; exit 1; }
 grep -Fxq "VP8 decoded $coded pictures and presented $shown" "$out/direct.log"
-test "$("$tools/count-engine-submits" 0xf0 "$out/direct.drm.log")" -eq "$coded"
+test "$("$tools/count-engine-submits" nvdec "$out/direct.drm.log")" -eq "$coded"
 test "$("$tools/count-engine-submits" 0x5d "$out/direct.drm.log")" -eq "$shown"
 cmp "$out/direct.nv12" "$out/reference.nv12"
 sha256sum "$out/direct.nv12" "$out/reference.nv12" "$out/direct.drm.log" >> "$out/manifest.txt"

@@ -106,7 +106,7 @@ using H264EarlyDetileSelector = std::function<std::optional<H264EarlyDetile>()>;
 class NvdecH264 {
 public:
     NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
-              unsigned width, unsigned height, bool frame_mbs_only = true, bool mvc = false);
+              unsigned width, unsigned height, bool frame_mbs_only = true, bool mvc = false, std::shared_ptr<CodecPlacement> placement = {});
     ~NvdecH264();
     bool requires_reset() const;
     NvdecH264(const NvdecH264 &) = delete;

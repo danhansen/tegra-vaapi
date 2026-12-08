@@ -60,7 +60,7 @@ validate() {
     grep -Fxq "#dimensions 0: $dimensions" "$run/output.framehash"
     "$tools/count-engine-submits" "$engine" "$run/drm.log" --exclude-fence-only --timestamps > "$run/jobs"
     local decode vic application
-    decode=$("$tools/count-engine-submits" 0xf0 "$run/drm.log" --exclude-fence-only)
+    decode=$("$tools/count-engine-submits" nvdec "$run/drm.log" --exclude-fence-only)
     vic=$("$tools/count-engine-submits" 0x5d "$run/drm.log" --exclude-fence-only)
     (( vic >= frames ))
     if [[ $media == video ]]; then

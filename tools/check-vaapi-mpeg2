@@ -69,7 +69,7 @@ if [[ $mode == dry ]]; then
         grep -q 'submit.return .*blocked=1' "$stem.drm.log"
         grep -q 'config.before .*method=0x404' "$stem.drm.log"
         printf '%s at %s reached a guarded MPEG-2 gather\n' "$fixture" "$size"
-        test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 0
+        test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq 0
     done
     exit 0
 fi
@@ -80,7 +80,7 @@ for fixture in "${live_fixtures[@]}"; do
         "${decode[@]}" -i "$capture/$fixture.$extension" -an -vf hwdownload,format=nv12 \
         -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$stem.nv12" > "$stem.log" 2>&1
     test "$(stat -c %s "$stem.nv12")" -eq "$((width * height * 3 / 2 * 12))"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$pictures"
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq "$pictures"
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 12
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
              awk '{sum += $1} END {print sum}')" -eq "$pictures"

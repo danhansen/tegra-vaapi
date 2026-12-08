@@ -29,7 +29,7 @@ private:
 
 class NvdecMpeg2 {
 public:
-    explicit NvdecMpeg2(std::shared_ptr<const DrmDevice> device);
+    explicit NvdecMpeg2(std::shared_ptr<const DrmDevice> device, std::shared_ptr<CodecPlacement> placement = {});
     ~NvdecMpeg2();
 
     static constexpr unsigned min_width = 320, min_height = 240;

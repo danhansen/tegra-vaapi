@@ -50,7 +50,7 @@ check_rotation() {
         exit 1
     fi
     if ! grep -q 'blocked=1' "$name.guard.drm"; then cat "$name.guard.log" >&2; exit 1; fi
-    for engine in 0xf0 0x5d; do test "$(bash "$tools/count-engine-submits" "$engine" "$name.guard.drm")" -eq 0; done
+    for engine in nvdec 0x5d; do test "$(bash "$tools/count-engine-submits" "$engine" "$name.guard.drm")" -eq 0; done
     if [[ $decodes == 0 ]]; then
         python3 -B - "$name.guard.drm" "$mode" "$depth" "$width" "$height" <<'PY'
 from pathlib import Path
@@ -84,7 +84,7 @@ PY
     journalctl -k -b --after-cursor "$cursor" --no-pager > "$name.kernel"
     if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel"; then exit 1; fi
     if [[ $code != 0 ]]; then cat "$name.log" >&2; exit "$code"; fi
-    test "$(bash "$tools/count-engine-submits" 0xf0 "$name.drm")" -eq "$decodes"
+    test "$(bash "$tools/count-engine-submits" nvdec "$name.drm")" -eq "$decodes"
     test "$(bash "$tools/count-engine-submits" 0x5d "$name.drm")" -eq 1
 
     python3 -B - "$input" "$name.raw" "$width" "$height" "$depth" "$mode" <<'PY'

@@ -53,7 +53,7 @@ public:
     static constexpr std::size_t max_frame_bytes = 16 * 1024 * 1024 - 4096;
     static bool supports_extent(unsigned width, unsigned height);
 
-    explicit NvdecVp9(std::shared_ptr<const DrmDevice> device);
+    explicit NvdecVp9(std::shared_ptr<const DrmDevice> device, std::shared_ptr<CodecPlacement> placement = {});
     ~NvdecVp9();
 
     // A packet can present zero, one, or several pictures in display order.

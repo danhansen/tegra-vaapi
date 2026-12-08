@@ -222,14 +222,12 @@ struct NvdecH264::Job {
 };
 
 NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_references,
-                     unsigned width, unsigned height, bool frame_mbs_only, bool mvc)
-    : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
+                     unsigned width, unsigned height, bool frame_mbs_only, bool mvc, std::shared_ptr<CodecPlacement> placement)
+    : device_(std::move(device)), channel_(EngineChannel::open_nvdec(device_, std::move(placement))),
       syncpoint_(std::make_shared<Syncpoint>(device_->ioctl())), max_references_(max_references), frame_mbs_only_(frame_mbs_only), mvc_(mvc),
       layout_(decode_layout(width, height, frame_mbs_only, mvc))
 {
-    if (channel_->channel().version() != 0x19 ||
-        !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
-        syncpoint_->id() >= (1U << 10))
+    if (syncpoint_->id() >= (1U << 10))
         throw std::invalid_argument("NVDEC is not the qualified Tegra194 channel");
     if (max_references_ >= H264Slots::slot_count)
         throw std::invalid_argument("H.264 reference limit exceeds decoder slots");

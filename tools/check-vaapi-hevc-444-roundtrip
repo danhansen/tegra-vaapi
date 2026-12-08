@@ -86,9 +86,9 @@ for format in yuv444p xv30le; do
         decode=("$native" -nostdin -hide_banner -v verbose -xerror -threads 1 -hwaccel vaapi
             -hwaccel_output_format vaapi -hwaccel_device "$node" -c:v hevc -i "$stem.hevc"
             -vf "hwdownload,format=$format" -fps_mode passthrough)
-        guarded "$stem.guard-decode" 0xf0 "${decode[@]}"
+        guarded "$stem.guard-decode" nvdec "${decode[@]}"
         live "$stem.decode" "${decode[@]}" -f framemd5 "$stem.va.frames"
-        test "$("$tools/count-engine-submits" 0xf0 "$stem.decode.drm")" -eq 8
+        test "$("$tools/count-engine-submits" nvdec "$stem.decode.drm")" -eq 8
         test "$("$tools/count-engine-submits" 0x5d "$stem.decode.drm")" -eq 8
         "$native" -nostdin -v error -xerror -threads 1 -c:v hevc -i "$stem.hevc" -pix_fmt "$format" \
             -fps_mode passthrough -f framemd5 "$stem.software.frames"

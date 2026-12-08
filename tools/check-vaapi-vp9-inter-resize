@@ -42,7 +42,7 @@ if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.p
     exit 1
 fi
 grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
-test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+test "$("$tools/count-engine-submits" nvdec "$out/guard.drm.log")" -eq 0
 
 journalctl -k -n 1 --show-cursor --no-pager > "$out/kernel.cursor"
 cursor=$(sed -n 's/^-- cursor: //p' "$out/kernel.cursor")
@@ -62,7 +62,7 @@ if (( result != 0 )); then
     tail -40 "$out/va.log" >&2
     exit "$result"
 fi
-for engine in 0xf0 0x5d; do
+for engine in nvdec 0x5d; do
     test "$("$tools/count-engine-submits" "$engine" "$out/va.drm.log")" -eq 24
 done
 if [[ -v TEGRA_DRM_FAIL_FIRST_GEM ]]; then

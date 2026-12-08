@@ -42,7 +42,7 @@ while read -r size depth columns rows; do
         exit 1
     fi
     grep -q 'submit.return .*blocked=1' "$run/guard.drm.log" || { tail -30 "$run/guard.log" >&2; exit 1; }
-    test "$("$tools/count-engine-submits" 0xf0 "$run/guard.drm.log")" -eq 0
+    test "$("$tools/count-engine-submits" nvdec "$run/guard.drm.log")" -eq 0
 
     journalctl -k -n 1 --show-cursor --no-pager > "$run/kernel.cursor"
     cursor=$(sed -n 's/^-- cursor: //p' "$run/kernel.cursor")
@@ -60,7 +60,7 @@ while read -r size depth columns rows; do
         exit "$result"
     fi
 
-    for engine in 0xf0 0x5d; do
+    for engine in nvdec 0x5d; do
         test "$("$tools/count-engine-submits" "$engine" "$run/va.drm.log")" -eq 6
     done
     for marker in "log2_tile_columns = $columns" "log2_tile_rows = $rows" 'vaEndPicture ret = VA_STATUS_SUCCESS'; do

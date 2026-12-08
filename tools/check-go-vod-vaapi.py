@@ -544,7 +544,7 @@ def verify_concurrent_cancellation(args, base, quality, profile):
             raise RuntimeError(f"unexpected second {role} progressive worker")
         trace = args.output / f"ffmpeg-{pid}.drm.log"
         counts[role] = [int(subprocess.check_output([counter, engine, trace]))
-                        for engine in ("0xf0", "0x5d", "nvenc")]
+                        for engine in ("nvdec", "0x5d", "nvenc")]
         if role == "peer":
             with trace.open() as records:
                 peer_jobs = [float(line.split()[0]) for line in records if "submit.return rc=0" in line]
@@ -621,7 +621,7 @@ def verify_progressive_overlap(output):
         if "-f" not in argv or argv[argv.index("-f") + 1] != "mp4":
             continue
         trace = args_path.with_name(args_path.name.replace(".args.json", ".drm.log"))
-        counts = [int(subprocess.check_output([counter, engine, trace])) for engine in ("0xf0", "0x5d", "nvenc")]
+        counts = [int(subprocess.check_output([counter, engine, trace])) for engine in ("nvdec", "0x5d", "nvenc")]
         filters = argv[argv.index("-vf") + 1].split(",") if "-vf" in argv else []
         rotations = sum(stage.startswith("transpose_vaapi=") for stage in filters)
         if counts != [336, 336 * (2 + rotations), 336]:
@@ -672,7 +672,7 @@ def rendition_engine_counts(output, required_workers=(), software_decode=False, 
             continue
         counts = [
             int(subprocess.check_output([counter, engine, trace]))
-            for engine in ("0xf0", "0x5d", "nvenc")
+            for engine in ("nvdec", "0x5d", "nvenc")
         ]
         if kind in required_workers and (bool(counts[0]) == software_decode or not all(counts[1:])):
             raise RuntimeError(f"{kind} worker {args_path.name}: NVDEC/VIC/NVENC counts {counts}")
@@ -759,7 +759,7 @@ def verify_blocked_renditions(output, expected):
             continue
         if "h264_vaapi" not in argv:
             raise RuntimeError(f"{args_path}: unexpected software retry in the pinned Go-VOD build")
-        blocked_jobs[kind] += sum(engine == "class=0xf0" and
+        blocked_jobs[kind] += sum(engine in ("class=0xf0", "class=0xf5") and
                                   any(gathers[job][i:i+3] == ["10100002", "00000080", "00000003"]
                                       for i in range(len(gathers.get(job, []))))
                                   for job, engine in begins.items())
@@ -882,7 +882,7 @@ def verify_allocation_failure(output, muxer):
     counter = Path(__file__).with_name("count-engine-submits")
     before = "".join(lines[:faults[0]])
     counts = [int(subprocess.check_output([counter, engine, "/dev/stdin"], input=before, text=True))
-              for engine in ("0xf0", "0x5d", "nvenc")]
+              for engine in ("nvdec", "0x5d", "nvenc")]
     if not all(counts):
         raise RuntimeError(f"{workers[0]}: allocation failed before hardware work was observed")
     for trace in (output / "recovered").glob("ffmpeg-*.drm.log"):

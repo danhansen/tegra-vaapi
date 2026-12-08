@@ -45,7 +45,7 @@ journalctl -k -b --after-cursor "$cursor" --no-pager > "$out/kernel.log"
 if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then exit 1; fi
 if ((status)); then tail -35 "$out/export.log" >&2; exit "$status"; fi
 grep -Fq 'Y412 DMA-BUF remained valid after VA surface destruction.' "$out/export.log"
-jobs=$("$tools/count-engine-submits" 0xf0 "$out/export.drm")
+jobs=$("$tools/count-engine-submits" nvdec "$out/export.drm")
 test "$jobs" -gt 0
 test "$("$tools/count-engine-submits" 0x5d "$out/export.drm")" -eq 0
 test "$(grep -c '^[0-9]' "$out/software.frames")" -eq "$jobs"

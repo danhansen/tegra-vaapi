@@ -164,6 +164,7 @@ struct Config {
 struct DecodeSession {
     DecodeSession(unsigned width, unsigned height) : width(width), height(height) {}
     const unsigned width, height;
+    const std::shared_ptr<CodecPlacement> placement = std::make_shared<CodecPlacement>();
     std::shared_ptr<Vp9DecodeStream> vp9;
     // Access restricted to the display worker.
     std::unique_ptr<NvdecH264> decoder;
@@ -184,7 +185,7 @@ struct EncodeSession {
     const unsigned coded_width, coded_height, rc_mode;
 
     // These fields are used only by the display worker.
-    const std::shared_ptr<NvencPlacement> placement = std::make_shared<NvencPlacement>();
+    const std::shared_ptr<CodecPlacement> placement = std::make_shared<CodecPlacement>();
     std::unique_ptr<NvencH264> encoder;
     std::unique_ptr<NvencHevc> hevc_encoder;
     std::unique_ptr<NvencVp9> vp9_encoder;

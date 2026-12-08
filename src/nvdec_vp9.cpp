@@ -266,13 +266,11 @@ struct NvdecVp9::StreamState {
     std::array<std::shared_ptr<Output>, 8> pictures;
 };
 
-NvdecVp9::NvdecVp9(std::shared_ptr<const DrmDevice> device)
-    : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
+NvdecVp9::NvdecVp9(std::shared_ptr<const DrmDevice> device, std::shared_ptr<CodecPlacement> placement)
+    : device_(std::move(device)), channel_(EngineChannel::open_nvdec(device_, std::move(placement))),
       sync_(device_->ioctl()), state_(std::make_unique<StreamState>())
 {
-    if (channel_->channel().version() != 0x19 ||
-        !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
-        sync_.id() >= (1U << 10))
+    if (sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVDEC channel does not match Xavier VP9 ABI");
 }
 

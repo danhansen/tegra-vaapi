@@ -42,7 +42,7 @@ for item in 'main 8 nv12' 'main10 10 p010le'; do
         -an -frames:v 12 -vf "hwdownload,format=$format" -c:v rawvideo -threads:v 1 -f "$output" "$run.hardware" \
         > "$run.hardware.log" 2>&1 || { tail -40 "$run.hardware.log" >&2; exit 1; }
     grep -q 'pixfmt:vaapi' "$run.hardware.log"
-    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" nvdec "$run.drm.log")" -eq 12
     test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 12
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$run.va".* |
              awk '{ sum += $1 } END { print sum }')" -eq 12

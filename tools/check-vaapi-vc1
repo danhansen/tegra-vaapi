@@ -53,7 +53,7 @@ if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.p
     exit 1
 fi
 grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
-test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+test "$("$tools/count-engine-submits" nvdec "$out/guard.drm.log")" -eq 0
 
 decode_output() {
     local output=$1 log=$2
@@ -89,7 +89,7 @@ for row in "${fixtures_to_check[@]}"; do
     decode_output "$accelerated" "$stem.log" timeout -k 2 35 env LD_PRELOAD="$observer" \
         TEGRA_DRM_TRACE="$stem.drm.log" LIBVA_TRACE="$stem.va" "${decode[@]}" -i "$input" \
         -an -vf hwdownload,format=nv12 -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$pictures"
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq "$pictures"
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$frames"
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
              awk '{sum += $1} END {print sum}')" -eq "$pictures"

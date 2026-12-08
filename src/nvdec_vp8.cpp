@@ -112,13 +112,11 @@ bool NvdecVp8::supports_extent(unsigned width, unsigned height)
            width % 2 == 0 && height % 2 == 0;
 }
 
-NvdecVp8::NvdecVp8(std::shared_ptr<const DrmDevice> device)
-    : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
+NvdecVp8::NvdecVp8(std::shared_ptr<const DrmDevice> device, std::shared_ptr<CodecPlacement> placement)
+    : device_(std::move(device)), channel_(EngineChannel::open_nvdec(device_, std::move(placement))),
       sync_(device_->ioctl())
 {
-    if (channel_->channel().version() != 0x19 ||
-        !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
-        sync_.id() >= (1U << 10))
+    if (sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVDEC channel does not match the Xavier ABI");
 }
 

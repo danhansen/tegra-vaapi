@@ -99,13 +99,13 @@ private:
     std::optional<DrmDevice::PrimeIdentity> prime_identity_;
 };
 
-// An encode session retains its placement across IDRs and workspace resets.
-class NvencPlacement {
+// A codec session retains its placement across IDRs and workspace resets.
+class CodecPlacement {
 public:
-    NvencPlacement() = default;
-    ~NvencPlacement();
-    NvencPlacement(const NvencPlacement &) = delete;
-    NvencPlacement &operator=(const NvencPlacement &) = delete;
+    CodecPlacement() = default;
+    ~CodecPlacement();
+    CodecPlacement(const CodecPlacement &) = delete;
+    CodecPlacement &operator=(const CodecPlacement &) = delete;
 private:
     friend class EngineChannel;
     std::mutex mutex_;
@@ -117,15 +117,20 @@ private:
 class EngineChannel {
 public:
     static std::shared_ptr<EngineChannel> open_nvenc(const std::shared_ptr<const DrmDevice> &device,
-                                                     std::shared_ptr<NvencPlacement> placement = {});
+                                                     std::shared_ptr<CodecPlacement> placement = {});
+    static std::shared_ptr<EngineChannel> open_nvdec(const std::shared_ptr<const DrmDevice> &device,
+                                                     std::shared_ptr<CodecPlacement> placement = {});
     EngineChannel(std::shared_ptr<const DrmDevice> device, std::uint32_t class_id);
 
     const DrmDevice &device() const { return *device_; }
     const Channel &channel() const { return channel_; }
 
 private:
+    enum class CodecEngine { encode, decode };
+    static std::shared_ptr<EngineChannel> open_codec(const std::shared_ptr<const DrmDevice> &device,
+                                                     std::shared_ptr<CodecPlacement> placement, CodecEngine type);
     std::shared_ptr<const DrmDevice> device_;
-    std::shared_ptr<NvencPlacement> placement_;
+    std::shared_ptr<CodecPlacement> placement_;
     Channel channel_;
 };
 

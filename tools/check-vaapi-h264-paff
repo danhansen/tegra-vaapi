@@ -56,14 +56,14 @@ for row in "${rows[@]}"; do
         exit 1
     fi
     grep -q 'submit.return .*blocked=1' "$stem.guard.drm.log"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm.log")" -eq 0
+    test "$("$tools/count-engine-submits" nvdec "$stem.guard.drm.log")" -eq 0
     timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.live.drm.log" LIBVA_TRACE="$stem.va" \
         "${decode[@]}" -i "$input" -an -vf "$download" -fps_mode passthrough \
         -threads:v 1 -c:v rawvideo -f rawvideo "$stem.$pixfmt" > "$stem.live.log" 2>&1
     grep -aq 'field_pic_flag[[:space:]]*=[[:space:]]*1' "$stem.va".*
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
              awk '{sum += $1} END {print sum}')" -eq "$pictures"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.live.drm.log")" -eq "$pictures"
+    test "$("$tools/count-engine-submits" nvdec "$stem.live.drm.log")" -eq "$pictures"
     test "$("$tools/count-engine-submits" 0x5d "$stem.live.drm.log")" -eq "$frames"
     cmp "$stem.$pixfmt" "$stem.software.$pixfmt"
     if [[ $fixture == bottom ]]; then

@@ -41,7 +41,7 @@ for size in 320x240 854x480; do
             exit 1
         fi
         if ((status)); then tail -35 "$name.log" >&2; exit "$status"; fi
-        test "$("$tools/count-engine-submits" 0xf0 "$name.drm.log")" -eq 8
+        test "$("$tools/count-engine-submits" nvdec "$name.drm.log")" -eq 8
         test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 8
         python3 - "$size" "$depth" "$name.yuv" "$direct/$size-$format.raw" <<'PY'
 from array import array

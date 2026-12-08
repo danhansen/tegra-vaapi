@@ -239,14 +239,12 @@ bool NvdecHevc::valid_extent(unsigned width, unsigned height, Extent maximum)
 }
 
 NvdecHevc::NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth,
-                     unsigned width, unsigned height, unsigned chroma_format)
-    : device_(std::move(device)), channel_(std::make_shared<EngineChannel>(device_, 0xf0)),
+                     unsigned width, unsigned height, unsigned chroma_format, std::shared_ptr<CodecPlacement> placement)
+    : device_(std::move(device)), channel_(EngineChannel::open_nvdec(device_, std::move(placement))),
       sync_(device_->ioctl()), depth_(depth), layout_(hevc_layout(depth, width, height, chroma_format)),
       layout_444_(hevc_full_chroma_layout(chroma_format, depth, layout_))
 {
-    if (channel_->channel().version() != 0x19 ||
-        !(channel_->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) ||
-        sync_.id() >= (1U << 10))
+    if (sync_.id() >= (1U << 10))
         throw std::invalid_argument("NVDEC channel does not match the Xavier HEVC ABI");
     workspace_ = std::make_unique<Workspace>(device_, channel_, layout_);
 }

@@ -73,7 +73,7 @@ for test_case in "${cases[@]}"; do
             -vf "hwdownload,format=$format" -c:v rawvideo -threads:v 1 -f null - \
             > "$stem.guard.log" 2>&1; then exit 1; fi
         grep -q 'submit.return .*blocked=1' "$stem.guard.drm"
-        test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm")" -eq 0
+        test "$("$tools/count-engine-submits" nvdec "$stem.guard.drm")" -eq 0
         python3 -I -B - "$stem.guard.drm" "$fixture" <<'PY444'
 from collections import Counter
 from pathlib import Path
@@ -110,7 +110,7 @@ PY444
     journalctl -k -b --after-cursor "$cursor" --no-pager > "$stem.kernel"
     if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then exit 1; fi
     if (( status != 0 )); then tail -35 "$stem.va.log" >&2; exit "$status"; fi
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq "$frames"
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm")" -eq "$frames"
     vic_frames=$frames
     if [[ $format == xv36le ]]; then vic_frames=0; fi
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq "$vic_frames"

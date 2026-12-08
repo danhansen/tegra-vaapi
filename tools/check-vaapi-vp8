@@ -49,7 +49,7 @@ BLOCKER
     fi
     grep -q 'submit.return .*blocked=1' "$out/ffmpeg.drm.log"
     grep -q 'gather 10100002 00000080 00000005' "$out/ffmpeg.drm.log"
-    test "$("$tools/count-engine-submits" 0xf0 "$out/ffmpeg.drm.log")" -eq 0
+    test "$("$tools/count-engine-submits" nvdec "$out/ffmpeg.drm.log")" -eq 0
     test "$("$tools/count-engine-submits" 0x5d "$out/ffmpeg.drm.log")" -eq 0
     printf 'Stock FFmpeg reached the VP8 gather with hardware submits blocked\n'
     exit 0
@@ -58,7 +58,7 @@ fi
 "${run[@]}" -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$out/hardware.nv12" \
     > "$out/ffmpeg.log" 2>&1 || { tail -40 "$out/ffmpeg.log" >&2; exit 1; }
 grep -q 'pixfmt:vaapi' "$out/ffmpeg.log"
-test "$("$tools/count-engine-submits" 0xf0 "$out/ffmpeg.drm.log")" -eq "$coded"
+test "$("$tools/count-engine-submits" nvdec "$out/ffmpeg.drm.log")" -eq "$coded"
 test "$("$tools/count-engine-submits" 0x5d "$out/ffmpeg.drm.log")" -ge 1
 "$ffmpeg" -nostdin -v error -xerror -f rawvideo -pixel_format yuv420p -video_size "$size" \
     -i "$software" -c:v rawvideo -threads:v 1 -pix_fmt nv12 -f rawvideo "$out/reference.nv12"

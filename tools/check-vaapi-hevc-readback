@@ -32,7 +32,7 @@ timeout --kill-after=2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/drm.l
     -map 0:v:0 -an -frames:v 12 -vf 'hwdownload,format=nv12' -f rawvideo "$out/320.hardware" \
     -map 1:v:0 -an -frames:v 12 -vf 'hwdownload,format=p010le' -f rawvideo "$out/640.hardware" \
     > "$out/hardware.log" 2>&1 || { tail -40 "$out/hardware.log" >&2; exit 1; }
-test "$("$tools/count-engine-submits" 0xf0 "$out/drm.log")" -eq 24
+test "$("$tools/count-engine-submits" nvdec "$out/drm.log")" -eq 24
 test "$("$tools/count-engine-submits" 0x5d "$out/drm.log")" -eq 24
 test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out/va".* |
          awk '{ sum += $1 } END { print sum }')" -eq 24

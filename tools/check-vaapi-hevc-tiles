@@ -38,7 +38,7 @@ if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.p
     exit 1
 fi
 grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
-test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+test "$("$tools/count-engine-submits" nvdec "$out/guard.drm.log")" -eq 0
 
 for fixture in "${fixtures_to_check[@]}"; do
     stem="$out/$fixture"
@@ -59,7 +59,7 @@ for fixture in "${fixtures_to_check[@]}"; do
     "${native[@]}" -hwaccel none -f hevc -c:v hevc -i "$fixtures/$fixture.hevc" -vf "format=$format" \
         "${output[@]}" "$stem.software.framemd5" > "$stem.software.log" 2>&1
     test "$(grep -c '^0,' "$stem.va.framemd5")" -eq "$frames"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$frames"
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq "$frames"
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$frames"
     test "$(grep -ahc 'slice_segment_address = ' "$stem.va".* |
         awk '{sum += $1} END {print sum}')" -eq "$((frames * slices))"

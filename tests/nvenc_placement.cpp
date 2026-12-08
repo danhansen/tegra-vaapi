@@ -29,14 +29,15 @@ struct FakeChannels {
                 std::memcpy(v->name, "tegra", sizeof("tegra"));
             } else if (request == DRM_IOCTL_TEGRA_CHANNEL_OPEN) {
                 auto *v = static_cast<drm_tegra_channel_open *>(arg);
-                CHECK(v->host1x_class == 0x21 || v->host1x_class == 0x22);
-                if (v->host1x_class == 0x22 && secondary_errno) {
+                const bool primary = v->host1x_class == 0x21 || v->host1x_class == 0xf0;
+                CHECK(primary || v->host1x_class == 0x22 || v->host1x_class == 0xf5);
+                if (!primary && secondary_errno) {
                     errno = secondary_errno;
                     return -1;
                 }
                 v->context = ++next;
                 open.emplace(v->context, v->host1x_class);
-                v->version = v->host1x_class == 0x21 ? 0x19 : secondary_version;
+                v->version = primary ? 0x19 : secondary_version;
                 v->capabilities = DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT;
             } else if (request == DRM_IOCTL_TEGRA_CHANNEL_CLOSE) {
                 CHECK(open.erase(static_cast<drm_tegra_channel_close *>(arg)->context) == 1);
@@ -64,7 +65,15 @@ int main()
     auto other_open = fake.device(fd);
     {
         auto first = EngineChannel::open_nvenc(device);
-        auto stable = std::make_shared<tegra::NvencPlacement>();
+        auto decoder = EngineChannel::open_nvdec(device);
+        auto dec_placement = std::make_shared<tegra::CodecPlacement>();
+        auto second_decoder = EngineChannel::open_nvdec(other_open, dec_placement);
+        CHECK(fake.is(decoder, 0xf0));
+        CHECK(fake.is(second_decoder, 0xf5));
+        second_decoder.reset();
+        decoder.reset();
+        CHECK(fake.is(EngineChannel::open_nvdec(other_open, dec_placement), 0xf5));
+        auto stable = std::make_shared<tegra::CodecPlacement>();
         auto second = EngineChannel::open_nvenc(other_open, stable);
         auto third = EngineChannel::open_nvenc(device);
         CHECK(fake.is(first, 0x21));
@@ -81,7 +90,9 @@ int main()
     CHECK(fake.open.empty());
     {
         auto first = EngineChannel::open_nvenc(device);
+        auto decoder = EngineChannel::open_nvdec(device);
         fake.secondary_errno = ENODEV;
+        CHECK(fake.is(EngineChannel::open_nvdec(other_open), 0xf0));
         CHECK(fake.is(EngineChannel::open_nvenc(other_open), 0x21));
         fake.secondary_errno = 0;
         fake.secondary_version = 0x18;

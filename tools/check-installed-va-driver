@@ -104,7 +104,7 @@ fi
 if (( status != 0 )); then tail -35 "$out/decode.log" >&2; exit "$status"; fi
 grep -Fq "Trying to open $module" "$out/decode.log"
 test "$(grep -c '^[0-9]' "$out/decode.frames")" -eq 12
-test "$("$tools/count-engine-submits" 0xf0 "$out/decode.drm")" -eq 12
+test "$("$tools/count-engine-submits" nvdec "$out/decode.drm")" -eq 12
 test "$("$tools/count-engine-submits" 0x5d "$out/decode.drm")" -eq 12
 "${base[@]}" -hwaccel none -c:v hevc -i "$fixture" -pix_fmt p012le \
     "${output[@]}" "$out/software.frames" > "$out/software.log" 2>&1

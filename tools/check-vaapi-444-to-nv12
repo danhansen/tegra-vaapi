@@ -103,7 +103,7 @@ PY
             -an -vf "$filters" -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5 "$name.frames"
         test "$(grep -c '^[0-9]' "$name.frames")" -eq 4
         grep -Fxq '#dimensions 0: 160x120' "$name.frames"
-        test "$("$tools/count-engine-submits" 0xf0 "$name.drm")" -eq "$nvdec"
+        test "$("$tools/count-engine-submits" nvdec "$name.drm")" -eq "$nvdec"
         test "$("$tools/count-engine-submits" 0x5d "$name.drm")" -eq 4
     done
     cmp "$stem.tiled.frames" "$stem.linear.frames"

@@ -454,18 +454,17 @@ GemBuffer::CpuMap::~CpuMap()
     end();
 }
 
-NvencPlacement::~NvencPlacement()
+CodecPlacement::~CodecPlacement()
 {
     if (lease_fd_ >= 0)
         close(lease_fd_);
 }
 
 namespace {
-int claim_encoder_slot(int fd)
+int claim_codec_slot(int fd, off_t first_byte)
 {
-    // Consecutive bytes alternate between NVENC and NVENC1. The OS releases
+    // Consecutive bytes alternate between the two engines. The OS releases
     // an OFD lock at the last close, including on unexpected process exit.
-    constexpr off_t first_byte = 0x4e56454e0000LL; // "NVEN"
     for (int slot = 0; fd >= 0 && slot < 64; ++slot) {
         struct flock lock{};
         lock.l_type = F_WRLCK;
@@ -484,7 +483,7 @@ int claim_encoder_slot(int fd)
     return -1;
 }
 
-bool nvenc_compatible(const EngineChannel &engine)
+bool codec_channel_compatible(const EngineChannel &engine)
 {
     const auto &channel = engine.channel();
     return channel.version() == 0x19 && (channel.capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT);
@@ -492,42 +491,58 @@ bool nvenc_compatible(const EngineChannel &engine)
 } // namespace
 
 std::shared_ptr<EngineChannel> EngineChannel::open_nvenc(const std::shared_ptr<const DrmDevice> &device,
-                                                         std::shared_ptr<NvencPlacement> placement)
+                                                         std::shared_ptr<CodecPlacement> placement)
 {
+    return open_codec(device, std::move(placement), CodecEngine::encode);
+}
+
+std::shared_ptr<EngineChannel> EngineChannel::open_nvdec(const std::shared_ptr<const DrmDevice> &device,
+                                                         std::shared_ptr<CodecPlacement> placement)
+{
+    return open_codec(device, std::move(placement), CodecEngine::decode);
+}
+
+std::shared_ptr<EngineChannel> EngineChannel::open_codec(const std::shared_ptr<const DrmDevice> &device,
+                                                         std::shared_ptr<CodecPlacement> placement, CodecEngine type)
+{
+    const bool encode = type == CodecEngine::encode;
+    const unsigned primary = encode ? 0x21 : 0xf0;
+    const unsigned secondary = encode ? 0x22 : 0xf5;
+    const off_t first_byte = encode ? 0x4e56454e0000LL : 0x4e5644450000LL; // "NVEN", "NVDE"
     if (!placement)
-        placement = std::make_shared<NvencPlacement>();
+        placement = std::make_shared<CodecPlacement>();
     std::lock_guard lock(placement->mutex_);
     std::shared_ptr<EngineChannel> channel;
     PrimeFd lease{-1};
     unsigned engine = placement->engine_;
-    if (engine && placement->device_.lock() != device)
-        throw std::invalid_argument("encoder placement belongs to another DRM device");
+    if (engine && (placement->device_.lock() != device || (engine != primary && engine != secondary)))
+        throw std::invalid_argument("placement belongs to another codec engine or device");
     if (!engine) {
         // dup() would share lock ownership among sessions on the same display.
         const auto path = "/proc/self/fd/" + std::to_string(device->fd_);
         lease.value = open(path.c_str(), O_RDWR | O_CLOEXEC);
-        const int slot = claim_encoder_slot(lease.value);
-        engine = 0x21;
+        const int slot = claim_codec_slot(lease.value, first_byte);
+        engine = primary;
         if (slot >= 0 && slot % 2) {
             try {
-                channel = std::make_shared<EngineChannel>(device, 0x22);
+                channel = std::make_shared<EngineChannel>(device, secondary);
             } catch (const std::system_error &e) {
                 const int err = e.code().value();
                 if (err != ENODEV && err != EINVAL && err != ENOENT && err != ENXIO && err != EOPNOTSUPP)
                     throw;
             }
-            if (channel && nvenc_compatible(*channel))
-                engine = 0x22;
+            if (channel && codec_channel_compatible(*channel))
+                engine = secondary;
             else
                 channel.reset();
         }
-        if (lease.value >= 0 && (slot < 0 || (slot % 2 && engine == 0x21)))
+        if (lease.value >= 0 && (slot < 0 || (slot % 2 && engine == primary)))
             close(std::exchange(lease.value, -1));
     }
     if (!channel)
         channel = std::make_shared<EngineChannel>(device, engine);
-    if (!nvenc_compatible(*channel))
-        throw std::invalid_argument("NVENC channel does not match the qualified Xavier ABI");
+    if (!codec_channel_compatible(*channel))
+        throw std::invalid_argument("codec channel does not match the qualified Xavier ABI");
     if (!placement->engine_) {
         placement->engine_ = engine;
         placement->device_ = device;

@@ -36,14 +36,14 @@ for fixture in "${fixtures_to_check[@]}"; do
         exit 1
     fi
     grep -q 'submit.return .*blocked=1' "$stem.guard.drm.log"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm.log")" -eq 0
+    test "$("$tools/count-engine-submits" nvdec "$stem.guard.drm.log")" -eq 0
     timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.live.drm.log" LIBVA_TRACE="$stem.va" \
         "${decode[@]}" -i "$input" -an -vf hwdownload,format=nv12 -fps_mode passthrough \
         -threads:v 1 -c:v rawvideo -f rawvideo "$stem.nv12" > "$stem.live.log" 2>&1
     grep -aq 'mb_adaptive_frame_field_flag[[:space:]]*=[[:space:]]*1' "$stem.va".*
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
              awk '{sum += $1} END {print sum}')" -eq 12
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.live.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" nvdec "$stem.live.drm.log")" -eq 12
     test "$("$tools/count-engine-submits" 0x5d "$stem.live.drm.log")" -eq 12
     cmp "$stem.nv12" "$software"
     sha256sum "$input" "$software" "$stem.nv12" "$stem.live.drm.log" >> "$out/manifest.txt"

@@ -29,7 +29,7 @@ private:
 // Xavier VP8 decode with per-stream firmware history and reference pictures.
 class NvdecVp8 {
 public:
-    explicit NvdecVp8(std::shared_ptr<const DrmDevice> device);
+    explicit NvdecVp8(std::shared_ptr<const DrmDevice> device, std::shared_ptr<CodecPlacement> placement = {});
     ~NvdecVp8();
 
     static constexpr unsigned min_width = 48, min_height = 16;

@@ -49,7 +49,7 @@ for depth in "${depths[@]}"; do
         exit 1
     fi
     if ((status)); then tail -35 "$stem.hardware.log" >&2; exit "$status"; fi
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 18
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq 18
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 18
     test "$(grep -ahc 'vaCreateContext ret = VA_STATUS_SUCCESS' "$stem.va".* |
          awk '{ sum += $1 } END { print sum }')" -eq 3

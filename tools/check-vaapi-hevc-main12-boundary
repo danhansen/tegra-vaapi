@@ -36,7 +36,7 @@ for row in '1920x1080-12 1080' '1920x1088-12 1088' '1920x1088-12-crop1080 1080';
         exit 1
     fi
     grep -q 'submit.return .*blocked=1' "$stem.guard.drm"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm")" -eq 0
+    test "$("$tools/count-engine-submits" nvdec "$stem.guard.drm")" -eq 0
 
     cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
     test -n "$cursor"
@@ -50,7 +50,7 @@ for row in '1920x1080-12 1080' '1920x1088-12 1088' '1920x1088-12-crop1080 1080';
     fi
     if (( status != 0 )); then tail -40 "$stem.va.log" >&2; exit "$status"; fi
 
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 12
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm")" -eq 12
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 12
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
         awk '{ sum += $1 } END { print sum }')" -eq 12

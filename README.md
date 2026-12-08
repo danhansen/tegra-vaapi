@@ -48,9 +48,10 @@ Xavier NX (Tegra194) is the board-verified implementation. The Orin
 to validate command submission, output correctness and engine capabilities.
 Orin entries in the capacity catalog are published manufacturer ratings.
 
-### Concurrent encoder sessions
+### Concurrent codec sessions
 
-AVC, HEVC and VP9 sessions share both Xavier encoders. Each session keeps one
+Xavier has two NVDEC engines and two NVENC engines. Decoder and encoder
+sessions independently share their respective engine pairs. Each session keeps one
 engine for its lifetime, including keyframes and encoder reconfiguration.
 Sessions independently reserve the first available slot using a nonblocking
 Linux open-file-description lock on their DRM node. Successive slots alternate
@@ -61,7 +62,7 @@ device nodes have independent scheduling.
 
 The driver falls back to the primary engine if locking is unavailable, all
 64 placement slots are held, or the second channel is absent or incompatible.
-A single session uses the primary when both engines are free. Slot assignments
+A single session uses its primary when both engines in its pair are free. Slot assignments
 reflect active sessions, so real workloads with different frame sizes or rates
 can still produce unequal engine loads.
 
@@ -70,7 +71,11 @@ input reached **69.82 aggregate fps** with automatic placement versus **57.97
 fps** with the previous primary-only driver (medians of three paired runs,
 144 pictures per worker). Short traced controls produced byte-identical HEVC
 outputs. Two further six-worker AVC/HEVC/VP9 transcode runs each split three
-sessions per engine and preserved software-decoded output.
+sessions per encoder and preserved software-decoded output. With dual decoder
+placement enabled, the same workload also split three sessions per decoder in
+both rounds. Each decoder stayed on its assigned engine. AVC, HEVC Main12,
+VP8, VP9, MPEG-2, MPEG-4 Part 2 and VC-1 fixtures decoded on NVDEC1 produced
+byte-identical output to their archived NVDEC0 controls. JPEG uses NVJPG.
 
 ### Query processing capacity
 

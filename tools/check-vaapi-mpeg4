@@ -36,7 +36,7 @@ for fixture in mpeg4-simple mpeg4-asp; do
         fi
         grep -q 'submit.return .*blocked=1' "$stem.drm.log"
         grep -q 'config.before .*method=0x404' "$stem.drm.log"
-        test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 0
+        test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq 0
         printf '%s: guarded VA reached the MPEG-4 gather\n' "$fixture"
         continue
     fi
@@ -47,7 +47,7 @@ for fixture in mpeg4-simple mpeg4-asp; do
     width=${extent%x*}
     height=${extent#*x}
     test "$(stat -c %s "$stem.nv12")" -eq "$((width * height * 3 / 2 * 12))"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq 12
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 12
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
              awk '{sum += $1} END {print sum}')" -eq 12

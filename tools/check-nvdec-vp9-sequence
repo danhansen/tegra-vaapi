@@ -57,7 +57,7 @@ PY
         printf 'observer inserted a fence wait in the direct decode\n' >&2
         exit 1
     fi
-    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq "$coded"
+    test "$("$tools/count-engine-submits" nvdec "$run.drm.log")" -eq "$coded"
     test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq "$visible"
     cmp "$run.direct" "$software/vp9-$depth.software"
     sha256sum "$run.direct" "$software/vp9-$depth.software" "$run.probabilities" "$run.drm.log" >> "$out/manifest.txt"

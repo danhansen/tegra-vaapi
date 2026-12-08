@@ -109,12 +109,12 @@ validate() {
         -i "$video" -map 0:v:0 \
         -f framehash "$directory/video.framehash"
     [[ $(awk '!/^#/ {n++} END {print n+0}' "$directory/video.framehash") == "$frames" ]]
-    for engine in 0xf0 nvenc; do
+    for engine in nvdec nvenc; do
         "$tools/count-engine-submits" "$engine" "$directory/drm.log" \
             --exclude-fence-only --timestamps > "$directory/jobs-$engine"
         count=$(wc -l < "$directory/jobs-$engine")
         # Decoder input may run past the output-frame limit while draining.
-        if [[ $engine == 0xf0 ]]; then
+        if [[ $engine == nvdec ]]; then
             (( count >= frames ))
         else
             (( count == frames ))
@@ -141,7 +141,7 @@ validate() {
         )
     fi
     printf '%s decode=%s scale-and-copy=%s encode=%s\n' "$directory" \
-        "$(wc -l < "$directory/jobs-0xf0")" "$count" "$(wc -l < "$directory/jobs-nvenc")"
+        "$(wc -l < "$directory/jobs-nvdec")" "$count" "$(wc -l < "$directory/jobs-nvenc")"
 }
 
 mkdir "$output/serial"

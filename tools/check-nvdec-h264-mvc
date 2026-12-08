@@ -28,11 +28,11 @@ if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.p
     exit 1
 fi
 grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
-test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+test "$("$tools/count-engine-submits" nvdec "$out/guard.drm.log")" -eq 0
 
 timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/live.drm.log" \
     "$probe" mvc "$input" "$software" "$out/views.nv12" "$out/mvc.plan" "$node" | tee "$out/live.log"
-test "$("$tools/count-engine-submits" 0xf0 "$out/live.drm.log")" -eq 24
+test "$("$tools/count-engine-submits" nvdec "$out/live.drm.log")" -eq 24
 test "$("$tools/count-engine-submits" 0x5d "$out/live.drm.log")" -eq 24
 cmp "$out/views.nv12" "$software"
 

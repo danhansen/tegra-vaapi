@@ -237,7 +237,7 @@ def batch(args, backend, label, clips, trace):
         if trace:
             counts = engine_counts(run)
             result["engine_submits"] = counts
-            if backend == "vaapi" and (counts["0xf0"], counts["0x5d"], counts["0x21"] + counts["0x22"]) != (
+            if backend == "vaapi" and (counts["0xf0"] + counts["0xf5"], counts["0x5d"], counts["0x21"] + counts["0x22"]) != (
                     args.frames, 2 * args.frames, args.frames):
                 raise RuntimeError(f"{run} did not use the expected VA-API pipeline: {counts}")
             if not (counts["0xf0"] + counts["0xf5"] and counts["0x5d"] and counts["0x21"] + counts["0x22"]):

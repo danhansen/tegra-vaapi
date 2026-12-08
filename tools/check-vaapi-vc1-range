@@ -33,7 +33,7 @@ if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.p
     exit 1
 fi
 grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
-test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+test "$("$tools/count-engine-submits" nvdec "$out/guard.drm.log")" -eq 0
 
 for row in 'luma SA00040 176 144 15 15 0 -' 'chroma SA00040 176 144 15 15 - 7' \
     'combined SA00040 176 144 15 15 7 7' 'wide SA10091 720 480 30 30 2 5' \
@@ -78,7 +78,7 @@ PY
     timeout -k 2 35 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$stem.drm.log" TEGRA_DRM_BUFFERS=1 \
         TEGRA_DRM_VC1_SETUP=1 LIBVA_TRACE="$stem.va" "${decode[@]}" -i "$stem.vc1" \
         -vf hwdownload,format=nv12 "${output[@]}" "$stem.nv12" > "$stem.log" 2>&1
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq "$jobs"
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq "$jobs"
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$frames"
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
              awk '{sum += $1} END {print sum}')" -eq "$jobs"

@@ -31,7 +31,7 @@ for row in '3840x2160-12 3840 2160 2160' '7680x4352-12 7680 4352 4352' '7680x435
         exit 1
     fi
     grep -q 'submit.return .*blocked=1' "$stem.guard.drm"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm")" -eq 0
+    test "$("$tools/count-engine-submits" nvdec "$stem.guard.drm")" -eq 0
     python3 -I -B - "$stem.guard.drm" "$width" "$coded_height" <<'PY'
 from collections import Counter
 from pathlib import Path
@@ -68,7 +68,7 @@ PY
         exit 1
     fi
     if (( status != 0 )); then tail -35 "$stem.va.log" >&2; exit "$status"; fi
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 6
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm")" -eq 6
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 6
     "${base[@]}" -hwaccel none -c:v hevc -i "$input" -pix_fmt p012le "${output[@]}" \
         -f framemd5 "$stem.software.frames" > "$stem.software.log" 2>&1

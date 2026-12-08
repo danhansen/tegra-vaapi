@@ -34,7 +34,7 @@ for view in 0 1; do
         printf 'MV-HEVC view %s unexpectedly completed guarded hardware decode\n' "$view" >&2
         exit 1
     fi
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 0
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq 0
     if [[ $view == 0 ]]; then
         grep -q 'submit.return .*blocked=1' "$stem.drm.log"
     else
@@ -54,7 +54,7 @@ timeout -k 2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/live.drm.log" L
     "${native[@]}" "${hardware[@]}" -view_ids 0 -i "$input" -an -vf hwdownload,format=nv12 \
     -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$out/base.nv12" > "$out/live.log" 2>&1
 grep -aq 'num_extra_slice_header_bits[[:space:]]*=[[:space:]]*2' "$out/live.va".*
-test "$("$tools/count-engine-submits" 0xf0 "$out/live.drm.log")" -eq 12
+test "$("$tools/count-engine-submits" nvdec "$out/live.drm.log")" -eq 12
 test "$("$tools/count-engine-submits" 0x5d "$out/live.drm.log")" -eq 12
 cmp "$out/base.nv12" "$out/view0.software.nv12"
 sha256sum "$out"/*.software.nv12 "$out/base.nv12" "$out/live.drm.log" >> "$out/manifest.txt"

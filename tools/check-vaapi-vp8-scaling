@@ -44,7 +44,7 @@ for size in 1280x720 640x360; do
         if (( status != 0 )); then cat "$stem.log" >&2; exit "$status"; fi
         test "$(grep -c '^[0-9]' "$stem.frames")" -eq 24
         grep -Fxq '#dimensions 0: 854x480' "$stem.frames"
-        test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq "$nvdec"
+        test "$("$tools/count-engine-submits" nvdec "$stem.drm")" -eq "$nvdec"
         test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 24
     done
     cmp "$out/$size-tiled.frames" "$out/$size-linear.frames"

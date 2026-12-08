@@ -21,7 +21,7 @@ struct NvencVp9Picture {
 
 class NvencVp9 {
 public:
-    explicit NvencVp9(std::shared_ptr<const DrmDevice> device, std::shared_ptr<NvencPlacement> placement = {});
+    explicit NvencVp9(std::shared_ptr<const DrmDevice> device, std::shared_ptr<CodecPlacement> placement = {});
     ~NvencVp9();
 
     static constexpr unsigned min_width = 320, min_height = 240;
@@ -38,7 +38,7 @@ private:
                            Nv12Layout source_layout, unsigned filter, unsigned qindex, unsigned sharpness, bool key);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
-    std::shared_ptr<NvencPlacement> placement_;
+    std::shared_ptr<CodecPlacement> placement_;
     std::unique_ptr<Workspace> work_;
     std::mutex mutex_;
 };

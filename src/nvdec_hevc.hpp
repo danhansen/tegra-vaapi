@@ -68,7 +68,7 @@ struct HevcDecoded {
 class NvdecHevc {
 public:
     NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth,
-              unsigned width = 1280, unsigned height = 720, unsigned chroma_format = 1);
+              unsigned width = 1280, unsigned height = 720, unsigned chroma_format = 1, std::shared_ptr<CodecPlacement> placement = {});
     static constexpr unsigned min_width = 136, max_width = 7680;
     static constexpr unsigned min_height = 104, max_coded_height = 4352;
     struct Extent {

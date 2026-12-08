@@ -1334,7 +1334,7 @@ TiledSurface Display::decode(const Decode &job, const H264EarlyDetileSelector &s
             }
         }
         if (!session.mpeg2)
-            session.mpeg2 = std::make_unique<NvdecMpeg2>(device);
+            session.mpeg2 = std::make_unique<NvdecMpeg2>(device, session.placement);
         const auto decode_picture = [&] {
             if (mpeg4)
                 return session.mpeg2->decode(mpeg4->picture, mpeg4->vop.data(), mpeg4->vop.size(),
@@ -1369,7 +1369,7 @@ TiledSurface Display::decode(const Decode &job, const H264EarlyDetileSelector &s
                     throw std::invalid_argument("VA VP8 input is not a VP8 reference backing");
             }
         if (!session.vp8)
-            session.vp8 = std::make_unique<NvdecVp8>(device);
+            session.vp8 = std::make_unique<NvdecVp8>(device, session.placement);
         auto output = std::make_shared<Vp8Decoded>(session.vp8->decode_coded(vp8->partitions, vp8->frame, inputs));
         session.failed = false;
         return {nullptr, output->layout, nullptr, nullptr, std::move(output)};
@@ -1391,7 +1391,7 @@ TiledSurface Display::decode(const Decode &job, const H264EarlyDetileSelector &s
                 throw std::invalid_argument("VA VP9 input is not a VP9 reference backing");
         }
         if (!stream.decoder)
-            stream.decoder = std::make_unique<NvdecVp9>(device);
+            stream.decoder = std::make_unique<NvdecVp9>(device, job.session->placement);
         const auto check_header = [&](const Vp9Frame &frame) { vp9->check_header(frame); };
         auto output = std::make_shared<Vp9Decoded>(stream.decoder->decode_coded(vp9->packet, references, check_header));
         stream.failed = false;
@@ -1406,7 +1406,7 @@ TiledSurface Display::decode(const Decode &job, const H264EarlyDetileSelector &s
             session.hevc.reset();
             session.hevc = std::make_unique<NvdecHevc>(device, hevc->sequence.depth,
                                                       hevc->sequence.width, hevc->sequence.height,
-                                                      hevc->sequence.chroma_format);
+                                                      hevc->sequence.chroma_format, session.placement);
             session.failed = false;
         }
         if (!session.hevc || session.failed)
@@ -1482,7 +1482,7 @@ TiledSurface Display::decode(const Decode &job, const H264EarlyDetileSelector &s
             session.decoder.reset();
             session.decoder = std::make_unique<NvdecH264>(device, data.max_references,
                                                          session.width, session.height,
-                                                         picture.controls.frame_mbs_only, picture.mvc.has_value());
+                                                         picture.controls.frame_mbs_only, picture.mvc.has_value(), session.placement);
             session.max_references = data.max_references;
             session.h264_frame_mbs_only = picture.controls.frame_mbs_only;
             session.failed = false;
@@ -1635,7 +1635,7 @@ void Display::process()
                             throw std::invalid_argument("HEVC multiview reference generation was replaced");
                     if (pair.pictures[0].idr) {
                         session.hevc.reset();
-                        session.hevc = std::make_unique<NvdecHevc>(device, 10, session.width, session.height);
+                        session.hevc = std::make_unique<NvdecHevc>(device, 10, session.width, session.height, 1, session.placement);
                         session.failed = false;
                     }
                     if (session.failed || !session.hevc)

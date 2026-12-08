@@ -40,7 +40,7 @@ for codec in h264 hevc; do
         exit 1
     fi
     grep -q 'blocked=1' "$name.guard.drm"
-    test "$("$tools/count-engine-submits" 0xf0 "$name.guard.drm")" -eq 0
+    test "$("$tools/count-engine-submits" nvdec "$name.guard.drm")" -eq 0
     test "$("$tools/count-engine-submits" 0x5d "$name.guard.drm")" -eq 0
 
     cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
@@ -62,7 +62,7 @@ for codec in h264 hevc; do
     exports=$(grep -ahc 'vaExportSurfaceHandle ret = VA_STATUS_SUCCESS' "$name.va".* |
         awk '{ sum += $1 } END { print sum }')
     test "$exports" -eq "$frames"
-    test "$("$tools/count-engine-submits" 0xf0 "$name.drm")" -eq "$frames"
+    test "$("$tools/count-engine-submits" nvdec "$name.drm")" -eq "$frames"
     test "$("$tools/count-engine-submits" 0x5d "$name.drm")" -eq "$frames"
     printf '%s %s DRM PRIME2 mapping matched %s decoded frames\n' "$codec" "$format" "$frames"
 done

@@ -37,7 +37,7 @@ for row in 'main nv12' 'main10 p010le' 'main12 p012le' 'main444-8 yuv444p' 'main
         exit 1
     fi
     grep -q 'submit.return .*blocked=1' "$stem.guard.drm" || { tail -30 "$stem.guard.log" >&2; exit 1; }
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm")" -eq 0
+    test "$("$tools/count-engine-submits" nvdec "$stem.guard.drm")" -eq 0
     python3 -I -B - "$stem.guard.drm" "$weighted_p" <<'PY'
 from pathlib import Path
 import sys
@@ -59,7 +59,7 @@ PY
         exit 1
     fi
     if (( status != 0 )); then tail -35 "$stem.va.log" >&2; exit "$status"; fi
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 24
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm")" -eq 24
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 24
     "${common[@]}" -hwaccel none -c:v hevc -i "$input" -pix_fmt "$format" "${output[@]}" "$stem.software.frames" \
         > "$stem.software.log" 2>&1

@@ -209,7 +209,7 @@ struct NvencVp9::Workspace {
     bool failed = false;
 
     Workspace(const std::shared_ptr<const DrmDevice> &device, unsigned visible_width, unsigned visible_height,
-              const std::shared_ptr<NvencPlacement> &placement)
+              const std::shared_ptr<CodecPlacement> &placement)
         : width(visible_width), height(visible_height), geom(geometry(width, height)),
           channel(EngineChannel::open_nvenc(device, placement)), sync(device->ioctl()),
           input(device, channel, geom.luma + geom.chroma, read),
@@ -230,8 +230,8 @@ struct NvencVp9::Workspace {
     }
 };
 
-NvencVp9::NvencVp9(std::shared_ptr<const DrmDevice> device, std::shared_ptr<NvencPlacement> placement)
-    : device_(std::move(device)), placement_(placement ? std::move(placement) : std::make_shared<NvencPlacement>()) {}
+NvencVp9::NvencVp9(std::shared_ptr<const DrmDevice> device, std::shared_ptr<CodecPlacement> placement)
+    : device_(std::move(device)), placement_(placement ? std::move(placement) : std::make_shared<CodecPlacement>()) {}
 NvencVp9::~NvencVp9() = default;
 
 bool NvencVp9::supports_extent(unsigned width, unsigned height)

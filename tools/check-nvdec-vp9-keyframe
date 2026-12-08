@@ -60,7 +60,7 @@ PY
     timeout --kill-after=2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
         "$probe" "$node" "$capture/key-$depth.vp9" "$run.probabilities" "$run.direct" > "$run.decode.log" 2>&1 \
         || { cat "$run.decode.log" >&2; exit 1; }
-    test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 2
+    test "$("$tools/count-engine-submits" nvdec "$run.drm.log")" -eq 2
     test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 2
     cmp "$run.probabilities" "$run.captured-probabilities"
     cmp "$run.direct" "$run.software"

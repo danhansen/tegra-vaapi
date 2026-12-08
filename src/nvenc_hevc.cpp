@@ -638,7 +638,7 @@ bool NvencHevc::valid_level(unsigned level, unsigned width, unsigned height, uns
 
 NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, NvencHevcFormat format,
                      unsigned level, std::optional<NvencRateControl> rate, NvencHevcCoding coding, unsigned intra_period,
-                     std::shared_ptr<NvencPlacement> placement)
+                     std::shared_ptr<CodecPlacement> placement)
     : device_(std::move(device)), channel_(EngineChannel::open_nvenc(device_, std::move(placement))),
       sync_(device_->ioctl()), width_(width), height_(height), level_(level), intra_period_(intra_period),
       coding_(coding), rate_(std::move(rate))

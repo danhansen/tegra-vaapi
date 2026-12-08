@@ -31,7 +31,7 @@ for codec in hevc vp9; do
         -hwaccel vaapi -hwaccel_device "$node" -hwaccel_output_format vaapi -threads 1 -c:v "$codec" -i "$input" \
         -an -frames:v 12 -vf hwdownload,format=p012le -c:v rawvideo -threads:v 1 -f rawvideo "$stem.raw" > "$stem.log" 2>&1
     test "$(stat -c %s "$stem.raw")" -eq 33177600
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq 12
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 12
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
              awk '{ sum += $1 } END { print sum }')" -eq 12

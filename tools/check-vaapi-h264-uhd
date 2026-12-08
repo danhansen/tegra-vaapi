@@ -32,7 +32,7 @@ for entry in 'baseline 3840x2160' 'main 3840x2160' 'high60 3840x2160' 'cropped 3
         exit 1
     fi
     grep -q 'submit.return .*blocked=1' "$stem.guard.drm" || { tail -30 "$stem.guard.log" >&2; exit 1; }
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.guard.drm")" -eq 0
+    test "$("$tools/count-engine-submits" nvdec "$stem.guard.drm")" -eq 0
 
     python3 -I -B - "$reference/$name.vendor.drm" "$stem.guard.drm" <<'PY'
 from pathlib import Path
@@ -78,7 +78,7 @@ PY
     if [[ $name == baseline ]]; then expected_b_slices=0; fi
     actual_b_slices=$(awk '/slice_type = 1[[:space:]]*$/ { ++n } END { print n+0 }' "$stem.va".*)
     test "$actual_b_slices" -eq "$expected_b_slices"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 16
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm")" -eq 16
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 16
     sha256sum "$stem.hardware.md5" "$stem.drm" >> "$out/manifest.txt"
     printf '%s %s matches software across all 16 pictures\n' "$name" "$size"

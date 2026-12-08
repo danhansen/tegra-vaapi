@@ -149,7 +149,7 @@ for depth in "${depths[@]}"; do
         run_traced "$stem" "${base[@]}" "${device[@]}" "${input[@]}" -c:v hevc -i "$fixtures/$depth.hevc" \
             -an -vf "$filter" -fps_mode passthrough -c:v rawvideo -threads:v 1 -f framemd5 "$stem.frames"
         test "$(grep -c '^[0-9]' "$stem.frames")" -eq 4
-        test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq "$nvdec"
+        test "$("$tools/count-engine-submits" nvdec "$stem.drm")" -eq "$nvdec"
         test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 4
     done
     cmp "$out/hevc-$depth-tiled.frames" "$out/hevc-$depth-linear.frames"

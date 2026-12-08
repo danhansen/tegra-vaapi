@@ -62,7 +62,7 @@ for name in "${sizes[@]}" asymmetric-crop; do
                 exit 1
             }
         grep -q 'pix_fmt: vaapi' "$run.log"
-        test "$("$tools/count-engine-submits" 0xf0 "$run.drm.log")" -eq 4
+        test "$("$tools/count-engine-submits" nvdec "$run.drm.log")" -eq 4
         test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 4
         if [[ "$mode" == vpp ]]; then
             grep -aq 'entrypoint = 10, VAEntrypointVideoProc' "$run.va".*

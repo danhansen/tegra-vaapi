@@ -38,7 +38,7 @@ PACKET
         "$probe" --decode "$node" "$fixtures/$depth.ivf" "$stem.bad-packet" \
         > "$stem.direct" 2> "$stem.log" || { cat "$stem.log" >&2; exit 1; }
     grep -Fxq 'rejected inserted packet: nonzero VP9 compressed-header padding' "$stem.log"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq 12
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 12
     cmp "$stem.direct" "$capture/vp9-$depth.software"
     printf '%s-bit VP9 rejected the malformed superframe without submitting work or losing its references\n' "$depth"

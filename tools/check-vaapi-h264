@@ -44,7 +44,7 @@ for profile in baseline main high; do
     grep -q 'pix_fmt: vaapi' "$out/$profile.log"
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$out/$profile.va".* |
              awk '{ sum += $1 } END { print sum }')" -eq 12
-    test "$("$tools/count-engine-submits" 0xf0 "$out/$profile.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" nvdec "$out/$profile.drm.log")" -eq 12
     python3 "$tools/check-h264-oracle.py" "$out/$profile.nv12" "$pinned_software" "$pinned_vendor"
     sha256sum "$out/$profile.nv12" "$out/$profile.drm.log" >> "$out/manifest.txt"
 done

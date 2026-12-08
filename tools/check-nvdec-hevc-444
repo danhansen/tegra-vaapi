@@ -41,7 +41,7 @@ for extent in '320 256 320 240' '864 480 854 480'; do
         if ((status)); then cat "$name.log" >&2; exit "$status"; fi
         "$native" -nostdin -hide_banner -v error -xerror -threads 1 -c:v hevc -i "$ref/$format.hevc" \
             -pix_fmt "$format" -f rawvideo "$name.software"
-        test "$("$tools/count-engine-submits" 0xf0 "$name.drm.log")" -eq 8
+        test "$("$tools/count-engine-submits" nvdec "$name.drm.log")" -eq 8
         test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 8
         cmp "$name.raw" "$name.software"
         if [[ "$format" == p410le ]]; then

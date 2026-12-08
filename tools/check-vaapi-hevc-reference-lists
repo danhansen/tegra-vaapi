@@ -44,7 +44,7 @@ for case in original reordered; do
     journalctl -k -b --after-cursor "$cursor" --no-pager > "$out/kernel.log"
     if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then exit 1; fi
     if (( status != 0 )); then tail -30 "$stem.va.log" >&2; exit "$status"; fi
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm")" -eq 24
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm")" -eq 24
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm")" -eq 24
     "${common[@]}" -hwaccel none -f hevc -c:v hevc -i "$input" -pix_fmt nv12 "${output[@]}" \
         "$stem.software.frames" > "$stem.software.log" 2>&1

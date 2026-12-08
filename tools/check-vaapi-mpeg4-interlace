@@ -33,7 +33,7 @@ if timeout -k 2 20 env -u LD_PRELOAD python3 -I -B "$tools/block-tegra-submits.p
     exit 1
 fi
 grep -q 'submit.return .*blocked=1' "$out/guard.drm.log"
-test "$("$tools/count-engine-submits" 0xf0 "$out/guard.drm.log")" -eq 0
+test "$("$tools/count-engine-submits" nvdec "$out/guard.drm.log")" -eq 0
 
 for fixture in 320x240-top-b0 320x240-bottom-b0 720x486-top-b0 \
     320x240-top-b2 320x240-bottom-b2 320x240-fractional-b2 854x480-top-b2 854x480-bottom-b2; do
@@ -47,7 +47,7 @@ for fixture in 320x240-top-b0 320x240-bottom-b0 720x486-top-b0 \
         "${decode[@]}" -i "$fixtures/$fixture.mkv" -an -vf hwdownload,format=nv12 \
         -fps_mode passthrough -c:v rawvideo -threads:v 1 -f rawvideo "$stem.nv12" > "$stem.log" 2>&1
     test "$(stat -c %s "$stem.nv12")" -eq "$((width * height * 18))"
-    test "$("$tools/count-engine-submits" 0xf0 "$stem.drm.log")" -eq 12
+    test "$("$tools/count-engine-submits" nvdec "$stem.drm.log")" -eq 12
     test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq 12
     test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
         awk '{sum += $1} END {print sum}')" -eq 12
