@@ -1162,6 +1162,39 @@ Preserve the depth in the NVDEC picture record and reject unsupported
 range-extension tools. P012 scaling and encoding remain outside
 this measured readback path.
 
+## VA image transfers on Xavier NX
+
+For linear 4:2:0 uploads, each plane whose pitch equals its visible row size
+can use one contiguous copy. Each plane retains its own mapping, offset and
+pitch, including split PRIME layouts. Padded planes and downloads still copy
+only visible rows. Reads from write-combined NvMap memory are sensitive to
+copy size. A trial that also coalesced reads raised median 4K readback time
+from 9.11 to 92.29 ms on the same board.
+
+The [VA image microbenchmark](../tools/benchmark-va-image-transfer.c) uses a
+reusable ordinary VA surface, a tight NV12 image and 16 calls per operation
+after warm-up. Each round checks all output bytes. Four interleaved runs of
+each driver on Xavier NX gave these median latencies in milliseconds.
+
+| NV12 size | Pitch | Previous upload | Contiguous upload enabled | Previous readback | Final readback |
+|---|---|---:|---:|---:|---:|
+| 854×480 | Padded | 0.92 | 0.93 | 1.61 | 1.54 |
+| 1280×720 | Tight | 1.68 | 1.37 | 2.06 | 1.84 |
+| 1920×1080 | Padded | 3.71 | 3.60 | 3.35 | 3.23 |
+| 3840×2160 | Tight | 13.11 | 11.96 | 8.24 | 7.85 |
+
+Pool reuse and direct mapping have different ownership requirements. A mapped
+VAImage can outlive a transfer, a surface can be overwritten or destroyed, and
+PRIME clients can hold exported aliases. Reusing a previous upload based only
+on a buffer address can return stale pixels. A direct mapped-image path needs
+to carry the backing, CPU access reservation, layout and any dirty state from
+map through unmap, including when an original public ID has been destroyed.
+For queued encode handoffs, the current per-session input and status scratch
+can be overwritten only after their previous firmware job retires. Pipelining
+would require separate in-flight scratch and ordered status/error retirement
+before publishing reference pictures or recycling coded buffers. The current
+image-copy fast path preserves these lifetimes.
+
 ## H.264 encoder upload at 4K
 
 The 4:2:0 encoder's 4K picture setup uses the existing macroblock,

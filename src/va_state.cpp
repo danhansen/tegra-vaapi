@@ -566,9 +566,17 @@ void Display::transfer_linear_image(const Linear420View &view, Buffer &image, un
         auto *base = split_uv ? uv->data() + layout.chroma_offset
                               : y.data() + (plane ? layout.uv_offset() : layout.luma_offset);
         const auto pitch = split_uv ? view.chroma_pitch : layout.stride;
-        for (unsigned row = 0; row < (layout.height >> plane); ++row) {
-            auto *mapped = base + row * pitch;
-            auto *pixel = image.bytes.data() + (plane * layout.height + row) * row_bytes;
+        const auto rows = layout.height >> plane;
+        auto *pixels = image.bytes.data() + std::size_t(plane) * layout.height * row_bytes;
+        // Large writes suit contiguous planes. Keep reads row-sized: wide
+        // copies from write-combined NvMap memory are much slower on Xavier.
+        if (upload && pitch == row_bytes) {
+            std::memcpy(base, pixels, std::size_t(rows) * row_bytes);
+            continue;
+        }
+        for (unsigned row = 0; row < rows; ++row) {
+            auto *mapped = base + std::size_t(row) * pitch;
+            auto *pixel = pixels + std::size_t(row) * row_bytes;
             if (upload)
                 std::memcpy(mapped, pixel, row_bytes);
             else
