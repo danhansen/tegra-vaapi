@@ -8000,3 +8000,35 @@ pending after VA ID removal. The physical retirement
 inventory still needs local sudo authentication. The
 `--pending-copy` shorthand selects the previously
 qualified release, probe and observer on raptorbox.
+
+### Cropped UHD VIC incident trace comparison
+
+The offline `vic-upload-trace-comparison.txt` in
+`h264-encode-4k-20261206T131121Z/` joins the first VIC
+job's plane geometry and relocation records with its
+active channel mappings. The faulted job advertised
+3834×2150 with a 3,840-byte pitch. Its declared
+linear input ended at 12,384,000 bytes in a
+12,386,304-byte backing. The recorded source mappings
+permitted reads, destination mappings permitted writes,
+and both destination relocations used the tiled sector
+layout. The declared linear extents fit the mapping.
+
+The corrected guard and live jobs use 3840×2160,
+with 2160 luma and 1080 chroma rows. The NVIDIA reference
+uses the same coded geometry, with a larger gap before
+chroma and distinct output backings for the two planes.
+The corrected direct trace uses one tiled output backing.
+The archived guard checks confirm the expected visible
+input and neutral padding at the sampled rows.
+
+The matching VIC syncpoint wait returned success in
+both the faulted and corrected runs. The earlier memory
+controller log establishes that the faulted operation
+raised hardware errors despite that successful wait.
+The traces associate the fault with the VIC stage before
+NVENC and exclude a nominal linear-plane extent
+overflow. They do not establish the actual DMA access
+extent or isolate which coupled layout change resolved
+the incident. No hardware work was submitted for this
+trace comparison.
