@@ -1945,8 +1945,12 @@ void Display::process()
                     if (needs_storage || native_target) {
                         if (const auto coded = job.destination->private_p010_encode_layout())
                             output = allocate(*coded, GemBuffer::Usage::cpu_read);
-                        else
-                            output = allocate(job.destination->layout);
+                        else {
+                            const auto usage = !native_target && !job.destination->prime_shared() &&
+                                !job.destination->encoder_vpp_output && job.destination->format == SurfaceFormat{Pixel420::nv12}
+                                ? GemBuffer::Usage::cpu_read : GemBuffer::Usage::general;
+                            output = allocate(job.destination->layout, usage);
+                        }
                     }
                     const auto &source = *job.source;
                     const auto region = job.source_region.value_or(

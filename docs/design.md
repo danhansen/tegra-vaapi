@@ -1183,6 +1183,21 @@ each driver on Xavier NX gave these median latencies in milliseconds.
 | 1920×1080 | Padded | 3.71 | 3.60 | 3.35 | 3.23 |
 | 3840×2160 | Tight | 13.11 | 11.96 | 8.24 | 7.85 |
 
+Private linear NV12 VideoProc destinations without an encoder usage hint
+prefer a cacheable NvMap allocation before VIC first writes their pixels.
+DMA-BUF synchronization still brackets CPU access. This allocation preference
+can fall back to write-combined NvMap or native GEM under allocation pressure.
+Existing backings retain their original mapping policy. Images used only as
+encoder inputs and split/imported surfaces follow their existing policies.
+Tiled decoder frames still require detiling before ordinary CPU image access.
+
+On Xavier NX, stock FFmpeg decoding AVC, resizing on VIC, downloading 1920×1080
+NV12 and hashing every visible byte improved from 38.16 to 49.95 fps. FFmpeg
+user and system time fell from 46.31 to 27.04 ms per frame (three paired
+96-frame runs). Both versions used `vaGetImage` for the download and produced
+identical hashes. The input decoded frames remained hardware-resident until
+the VIC operation.
+
 ### Cropped Main10 input on Xavier NX
 
 A private linear P010 surface can satisfy both the visible VA layout and the
