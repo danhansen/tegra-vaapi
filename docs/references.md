@@ -8107,3 +8107,40 @@ process and supplies the next requested segment.
 The kernel window contains no matching media fault
 or OOM signature. A process that the kernel cannot
 reap after a device hang remains outside this test.
+
+### Progressive MP4 read and process-exit deadlines
+
+`progressive-pipe-deadline-20261208-9sjwDK/` records
+Go-VOD commit `1359549`. The worker pipe has a startup
+deadline and a 30-second idle read deadline after media
+is published. The read deadline starts after HTTP writes,
+so client backpressure is outside that interval. The
+final wait after stdout EOF is also bounded. If a
+pre-commit attempt fails, the daemon waits for reaping
+within the original startup budget before trying
+another mode.
+
+The host tests cover no startup output, a silent worker
+after a complete video prefix, stdout closing before
+exit, both pipes closing before exit, and regular bytes
+arriving over a longer total interval. They verify that
+the committed timeout aborts the body and permits a
+fresh request, and that the failed startup worker is
+reaped before retry. Go unit and race suites pass.
+
+On the final ARM64 binary with stock Jellyfin FFmpeg,
+the 720p input interruption aborted an HTTP 200 body
+after 144 decodable pictures. The same client retried
+and received all 336 pictures, with five matching
+initial fragments and all 144 earlier timestamps
+unchanged. The independent 8K control returned all
+336 pictures with stereo AAC and recorded 336 NVDEC,
+672 VIC and 336 NVENC jobs. The captured kernel window
+has no matching media fault or OOM signature. The
+initial interruption test used the 267-picture VFR
+fixture and was repeated with the pinned 336-picture
+source required by its oracle.
+
+This qualifies the HTTP and process boundaries with
+controlled faults and normal hardware work. Recovery
+when the kernel cannot reap a worker remains unverified.
