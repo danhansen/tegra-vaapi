@@ -141,6 +141,7 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
     if (image.scan_offset > packet.size() || image.scan_size > packet.size() - image.scan_offset)
         throw std::invalid_argument("NVJPG scan lies outside the compressed buffer");
 
+    const auto *scan = packet.data() + image.scan_offset;
     auto channel = std::make_shared<EngineChannel>(device_, 0xc0);
     Syncpoint sync(device_->ioctl());
     if (channel->channel().version() != 0x19 ||
@@ -161,7 +162,7 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
     }
     {
         const auto map = input.pixels->map_cpu();
-        std::copy_n(packet.data() + image.scan_offset, image.scan_size, map.data());
+        std::copy_n(scan, image.scan_size, map.data());
         map.data()[image.scan_size] = std::byte{0xff};
         map.data()[image.scan_size + 1] = std::byte{0xd9};
     }
@@ -197,7 +198,11 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
     if (!sync.wait(submit.syncpt.value, std::chrono::seconds(2)))
         throw std::runtime_error("NVJPG decode timed out");
     const auto report = status.pixels->map_cpu();
-    if (word(report.data(), 0) != image.scan_size || word(report.data(), 4) || word(report.data(), 8))
+    const auto consumed = word(report.data(), 0);
+    // NVJPG can stop its byte count before the final stuffing byte.
+    const bool terminal_stuffing = image.scan_size >= 2 && consumed == image.scan_size - 1 &&
+        scan[image.scan_size - 2] == std::byte{0xff} && scan[image.scan_size - 1] == std::byte{0};
+    if ((consumed != image.scan_size && !terminal_stuffing) || word(report.data(), 4) || word(report.data(), 8))
         throw std::runtime_error("invalid NVJPG decode completion record");
     if (!layout.chroma_width)
         return {layout, y.pixels, {}, {}};

@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Compare NVJPG and video transcodes in isolation and on overlapping workers.
+set -euo pipefail
+
+if (( $# != 4 )); then
+    printf 'usage: %s FFMPEG DRM_OBSERVER AVC_INPUT NEW_OUTPUT\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$1 observer=$2 avc=$3 out=$4
+tools=$(dirname "$(readlink -f "$0")")
+frames=144
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+
+common=(-nostdin -hide_banner -v warning -xerror -filter_threads 1)
+hardware=(-init_hw_device vaapi=tegra:/dev/dri/renderD128 -filter_hw_device tegra
+    -hwaccel vaapi -hwaccel_device tegra -hwaccel_output_format vaapi -threads 1)
+jpeg="$out/input.mjpg"
+generate=("$ffmpeg" "${common[@]}" -f lavfi -i testsrc2=size=854x480:rate=24
+    -frames:v "$frames" -c:v mjpeg -threads:v 1 -q:v 4 -pix_fmt yuvj420p -f mjpeg "$jpeg")
+printf '%q ' "${generate[@]}" > "$out/generate.command"
+"${generate[@]}" > "$out/generate.log" 2>&1
+sha256sum "$ffmpeg" "$observer" "$avc" "$jpeg" > "$out/inputs.sha256"
+
+worker() {
+    local media=$1 run=$2
+    local -a settings
+    case "$media" in
+        video)
+            settings=(-v info -benchmark -c:v h264 -i "$avc" -map 0:v:0 -an
+                -vf scale_vaapi=w=854:h=480:format=nv12
+                -frames:v "$frames" -c:v h264_vaapi -profile:v main -g 24 -bf 0 -refs 1
+                -rc_mode CQP -qp 24 -f mpegts "$run/video.ts")
+            ;;
+        jpeg)
+            settings=(-f mjpeg -c:v mjpeg -i "$jpeg" -map 0:v:0 -an
+                -vf scale_vaapi=w=640:h=360:format=nv12
+                -frames:v "$frames" -c:v mjpeg_vaapi -color_range pc -global_quality 85
+                -jfif 1 -huffman 1 -f mjpeg "$run/jpeg.mjpg")
+            ;;
+    esac
+    mkdir "$run"
+    local -a command=("$ffmpeg" "${common[@]}" "${hardware[@]}" "${settings[@]}")
+    printf '%q ' "${command[@]}" > "$run/transcode.command"
+    printf '\n' >> "$run/transcode.command"
+    LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run/drm.log" \
+        "${command[@]}" > "$run/transcode.log" 2>&1
+}
+
+validate() {
+    local media=$1 run=$2 reference=$3 engine input dimensions
+    local -a demuxer=()
+    case "$media" in
+        video) engine=0x21; input="$run/video.ts"; dimensions=854x480 ;;
+        jpeg) engine=0xc0; input="$run/jpeg.mjpg"; dimensions=640x360; demuxer=(-f mjpeg) ;;
+    esac
+    "$ffmpeg" -nostdin -hide_banner -v error -xerror -threads 1 -hwaccel none \
+        "${demuxer[@]}" -i "$input" -an -f framehash "$run/output.framehash"
+    [[ $(awk '!/^#/ {n++} END {print n+0}' "$run/output.framehash") == "$frames" ]]
+    grep -Fxq "#dimensions 0: $dimensions" "$run/output.framehash"
+    "$tools/count-engine-submits" "$engine" "$run/drm.log" --exclude-fence-only --timestamps > "$run/jobs"
+    local decode vic application
+    decode=$("$tools/count-engine-submits" 0xf0 "$run/drm.log" --exclude-fence-only)
+    vic=$("$tools/count-engine-submits" 0x5d "$run/drm.log" --exclude-fence-only)
+    (( vic >= frames ))
+    if [[ $media == video ]]; then
+        (( decode >= frames ))
+        [[ $(wc -l < "$run/jobs") == "$frames" ]]
+    else
+        (( decode == 0 ))
+        [[ $(wc -l < "$run/jobs") == "$((2 * frames))" ]]
+        for application in 1 2; do
+            [[ $("$tools/count-engine-submits" 0xc0 "$run/drm.log" --exclude-fence-only "" "$application") == "$frames" ]]
+        done
+    fi
+    if [[ -n $reference ]]; then
+        cmp "$reference/output.framehash" "$run/output.framehash"
+    fi
+}
+
+solo() {
+    worker video "$out/solo-$1"
+    validate video "$out/solo-$1" "$reference"
+    reference="$out/solo-1"
+}
+
+mixed() {
+    local trial=$1 jpeg_pid failed=0
+    worker jpeg "$out/mixed-$trial-jpeg" &
+    jpeg_pid=$!
+    worker video "$out/mixed-$trial-video" || failed=1
+    wait "$jpeg_pid" || failed=1
+    (( failed == 0 )) || return 1
+    validate jpeg "$out/mixed-$trial-jpeg" "$out/serial-jpeg"
+    validate video "$out/mixed-$trial-video" "$reference"
+    awk '
+        FNR == 1 {first[++worker]=$1}
+        {stamp[worker,FNR]=$1; n[worker]=FNR; last[worker]=$1}
+        END {
+            start=(first[1] > first[2] ? first[1] : first[2])
+            end=(last[1] < last[2] ? last[1] : last[2])
+            if (end <= start) exit 1
+            for (w=1; w<=2; w++) {
+                for (i=1; i<=n[w]; i++)
+                    if (stamp[w,i] >= start && stamp[w,i] <= end) matches[w]++
+                if (matches[w] < 2) exit 1
+            }
+            printf "Overlap %.3f s, NVJPG %d, NVENC %d\n", end-start, matches[1], matches[2]
+        }
+    ' "$out/mixed-$trial-jpeg/jobs" "$out/mixed-$trial-video/jobs"
+}
+
+worker jpeg "$out/serial-jpeg"
+validate jpeg "$out/serial-jpeg" ""
+reference=''
+for trial in 1 2 3 4; do
+    if (( trial % 2 == 1 )); then
+        solo "$trial"
+        mixed "$trial"
+    else
+        mixed "$trial"
+        solo "$trial"
+    fi
+    printf 'Round %d: both decoded outputs match their isolated controls\n' "$trial"
+done

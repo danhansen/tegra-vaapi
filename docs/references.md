@@ -7255,3 +7255,43 @@ AVC frames with stereo AAC. Each worker submits 336 NVDEC,
 These tests use the packaged driver with the render node and
 NvMap exposed. The test kernel window contains no matched
 media fault or OOM signature.
+
+### NVJPG terminal stuffing and concurrent JPEG/video playback
+
+`jpeg-video-stock-20261208-I3V7Mb/` reproduces a decode
+completion error while stock Jellyfin FFmpeg processes a valid
+baseline MJPEG sequence. It reaches the encoder as a failed
+dependency through VIC. Software decode with the same MJPEG
+input followed by VA encode completes 24 output pictures.
+Changing the hardware-scaling destination height from 360 to
+368 leaves the problem intact.
+
+In `report-360.drm`, NVJPG decode jobs 324, 354 and 511
+complete with both error words zero. Each compressed scan
+ends in `FF 00` immediately before EOI, and the status byte
+count is exactly one smaller than the submitted scan size.
+The other captured decode jobs report the full scan size.
+The seven captured encode completion records have valid
+byte and MCU row counts. The decoder now accepts the observed
+one-byte difference for that terminal escape sequence and
+retains the other completion checks.
+
+The rebuilt driver directly decodes the first 24 images
+within one code value of the stock software IDCT in every
+plane. That comparison includes frames 6, 7 and 11 with
+terminal stuffing. The complete 144-image fixture has 36
+such frames. All four concurrent batches decode and encode
+144 JPEG pictures with NVJPG, scale with VIC, and independently
+decode their output to exactly the serial frame hashes.
+Each AVC worker uses NVDEC, VIC and NVENC and matches its
+isolated 144-frame control. The common submission windows
+span 2.155–2.337 seconds, with 30–34 NVJPG and 144 NVENC
+submissions observed in each. No media fault or OOM
+signature appears in the recorded kernel window.
+
+For the four alternating trials, median video worker elapsed
+time changes from 2.228 to 2.296 seconds. Within-trial p99
+NVENC submission gaps are 18.5–23.4 ms alone and 29.4–37.8 ms
+alongside JPEG processing. These are ioctl submission
+intervals and FFmpeg worker runtimes. The test has no
+browser or transport latency measurement.

@@ -669,6 +669,23 @@ and a libva client that queues the second image without any table
 buffers. VA and direct NVJPG outputs must agree byte for byte after
 repacking 4:2:0 as NV12.
 
+Run `tools/check-vaapi-jpeg-video-concurrency` in the stock
+Go-VOD image with the qualified driver and synthetic AVC input.
+It generates a baseline MJPEG sequence and compares four concurrent
+NVJPG and AVC transcodes with isolated references. Require exact
+frame hashes and dimensions for each output, separate NVJPG encode
+and decode submission counts, and successful submissions from both
+workers in their common time window. Capture FFmpeg elapsed times
+and distinguish engine submission intervals from media delivery.
+
+For terminal JPEG byte stuffing, verify that the generated sequence
+includes an entropy scan ending in `FF 00` immediately before EOI.
+Capture the NVJPG report to confirm that the hardware's byte count
+omits only the final stuffing byte and both error words are zero.
+Compare the decoded pixels of those pictures directly against a
+native software oracle within the existing one-code-value IDCT
+tolerance.
+
 Use `tools/generate-jpeg-boundary-fixtures` and
 `tools/check-vaapi-jpeg-boundary` for minimum-size, MCU-cropped
 and maximum-size quality-90 baseline 4:2:0 roundtrips, plus the
