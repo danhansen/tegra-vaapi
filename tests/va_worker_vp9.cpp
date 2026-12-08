@@ -1095,6 +1095,70 @@ void check_hevc_past_anchor_readback()
 }
 #endif
 
+#ifdef DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT
+void check_h264_early_vic_publication(Outcome outcome)
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        const auto session = std::make_shared<DecodeSession>(width, height);
+        const auto key = target(display), decoded = target(display), output = target(display);
+        const auto submit = [&](const Target &destination, const Target *reference) {
+            Picture pic;
+            pic.profile = VAProfileH264Main;
+            pic.decode = session;
+            pic.destination = destination.surface;
+            pic.destination_id = destination.id;
+            H264DecodeData data;
+            data.max_references = 1;
+            data.picture.idr = !reference;
+            data.picture.frame_number = reference ? 1 : 0;
+            if (reference) {
+                VAPictureH264 record{};
+                record.picture_id = reference->id;
+                record.flags = VA_PICTURE_H264_SHORT_TERM_REFERENCE;
+                data.references.push_back(record);
+                pic.retained.push_back({reference->surface, reference->surface->scheduled, reference->id});
+            }
+            const std::array header{std::byte(reference ? 0x41 : 0x65), std::byte{0x80}};
+            H264Slices slices(64, 2);
+            slices.append(SlicePiece::complete, header.data(), header.size(), 0, header.size());
+            data.stream = slices.finish();
+            CHECK(display.enqueue_h264(pic, std::move(data)) == VA_STATUS_SUCCESS);
+        };
+        fake.hold_wait(1);
+        {
+            std::lock_guard lock(display.mutex);
+            submit(key, nullptr);
+        }
+        fake.await_held_wait();
+        {
+            std::lock_guard lock(display.mutex);
+            submit(decoded, &key);
+            Picture copy;
+            copy.source = decoded.surface;
+            copy.destination = output.surface;
+            CHECK(display.enqueue(copy) == VA_STATUS_SUCCESS);
+        }
+        CHECK(wait(display, output, 0) == VA_STATUS_ERROR_TIMEDOUT);
+        fake.fail_next_nvdec(outcome);
+        fake.release_wait();
+
+        const bool success = outcome == Outcome::success;
+        CHECK(wait(display, decoded) == (success ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_DECODING_ERROR));
+        const auto result = wait(display, output);
+        CHECK(success ? result == VA_STATUS_SUCCESS : result != VA_STATUS_SUCCESS);
+        CHECK(wait(display, key) == (outcome == Outcome::statistics_only
+                                     ? VA_STATUS_ERROR_OPERATION_FAILED : VA_STATUS_SUCCESS));
+        CHECK(fake.nvdec_submits == 2 && fake.vic_submits == 1 && fake.early_vic_waits == 1);
+        CHECK(bool(decoded.surface->resident) == success);
+        CHECK(bool(decoded.surface->tiled) == success);
+        CHECK(bool(output.surface->backing) == success);
+    }
+    CHECK(fake.empty());
+}
+#endif
+
 void check_vp9_incomplete_status()
 {
     FakeDrm fake;
@@ -1336,6 +1400,11 @@ int main()
     check_generations();
     check_context_replacement();
     check_failed_dependency();
+#ifdef DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT
+    check_h264_early_vic_publication(Outcome::success);
+    check_h264_early_vic_publication(Outcome::statistics_only);
+    check_h264_early_vic_publication(Outcome::firmware_error_only);
+#endif
     check_vp9_incomplete_status();
     check_poisoned_readback();
     check_vic_plane_storage(Pixel420::p010, false);

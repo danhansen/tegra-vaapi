@@ -8551,3 +8551,24 @@ windows contain no matching media faults or OOM. The two
 progressive runs use synchronous completion. They do not
 qualify failure handling while an early dependent VIC job
 is active.
+
+### H.264 status gates early VIC publication
+
+`h264-vic-early-status-20261208-XgtGuU/` confirms the
+absolute wait ABI is enabled in the sanitizer build. The
+VA worker queues a predictive H.264 picture and its VIC
+consumer behind the held initial decode. The fake DRM
+transport checks the actual WAIT_SYNCPT plus gather
+command and its NVDEC syncpoint and threshold. VIC's
+mock wait completes before the producer's own CPU wait.
+
+Successful decode publishes both surfaces after exactly
+one VIC submission. A status containing only statistics
+and an explicit firmware error each suppress both
+outputs, even though VIC has completed. The prior
+reference becomes unusable only in the statistics-only
+case. All 28 ASan/UBSan tests pass, including 30
+repetitions each of the NVDEC and VA worker tests.
+The test covers publication and ordering in userspace.
+A genuine stalled engine and physical buffer retirement
+remain separate hardware conditions.

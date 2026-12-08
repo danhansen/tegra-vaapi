@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <optional>
+#include <utility>
 
 #include <sys/mman.h>
 #include <unistd.h>
@@ -158,10 +160,11 @@ public:
         condition_.notify_all();
     }
 
+    void fail_next_nvdec(Outcome failure) { nvdec_outcome_ = failure; }
     void fail_next_nvenc(Outcome failure) { nvenc_outcome_ = failure; }
 
     std::atomic<Outcome> outcome{Outcome::success};
-    std::atomic<unsigned> submits{0}, waits{0}, nvdec_submits{0}, vic_submits{0};
+    std::atomic<unsigned> submits{0}, waits{0}, nvdec_submits{0}, vic_submits{0}, early_vic_waits{0};
 
 private:
     Binding binding_locked(unsigned method) const
@@ -267,6 +270,16 @@ private:
                 errno = ETIMEDOUT;
                 return -1;
             }
+            if (submission.dependency) {
+                const auto &[id, threshold] = *submission.dependency;
+                const auto &producer = syncpoints_.at(id);
+                CHECK(producer.index == threshold && producer.outcome != Outcome::timeout &&
+                      producer.outcome != Outcome::failed_submit);
+                if (!producer.wait_observed)
+                    ++early_vic_waits;
+            }
+            CHECK(syncpoints_.at(value.id).index == submission.index);
+            syncpoints_.at(value.id).wait_observed = true;
             value.value = value.threshold;
             return 0;
         }
@@ -277,16 +290,34 @@ private:
     int submit(drm_tegra_channel_submit &job)
     {
         const auto engine = channels_.at(job.context);
-        const auto nvenc_outcome = engine == 0x21
-            ? nvenc_outcome_.exchange(Outcome::success) : Outcome::success;
-        const auto mode = nvenc_outcome == Outcome::success ? outcome.load() : nvenc_outcome;
-        CHECK(job.num_cmds == 1 && job.syncpt.increments == 1);
+        auto override_outcome = Outcome::success;
+        if (engine == 0x21)
+            override_outcome = nvenc_outcome_.exchange(Outcome::success);
+        if (engine == 0xf0)
+            override_outcome = nvdec_outcome_.exchange(Outcome::success);
+        const auto mode = override_outcome == Outcome::success ? outcome.load() : override_outcome;
+        CHECK(job.syncpt.increments == 1);
+        std::optional<std::pair<unsigned, unsigned>> dependency;
+        const auto *commands = reinterpret_cast<const drm_tegra_submit_cmd *>(job.cmds_ptr);
+#ifdef DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT
+        if (job.num_cmds == 2) {
+            CHECK(engine == 0x5d && commands[0].type == DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT);
+            const auto &wait = commands[0].wait_syncpt;
+            const auto &producer = syncpoints_.at(wait.id);
+            CHECK(producer.engine == 0xf0 && producer.index == wait.value && wait.value &&
+                  producer.outcome != Outcome::failed_submit);
+            dependency = {wait.id, wait.value};
+        }
+#endif
+        CHECK(job.num_cmds == (dependency ? 2U : 1U));
+        const auto &gather = commands[job.num_cmds - 1];
+        CHECK(gather.type == DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR && gather.gather_uptr.words == job.gather_data_words);
         const auto index_of_job = ++submits;
         if (engine == 0x5d)
             ++vic_submits;
         else if (engine == 0xf0)
             ++nvdec_submits;
-        syncpoints_.at(job.syncpt.id) = {index_of_job, mode};
+        syncpoints_.at(job.syncpt.id) = {index_of_job, mode, engine, dependency};
         const auto *words = reinterpret_cast<const std::uint32_t *>(job.gather_data_ptr);
         const auto *relocs = reinterpret_cast<const drm_tegra_submit_buf *>(job.bufs_ptr);
         submitted_words_.assign(words, words + job.gather_data_words);
@@ -502,6 +533,9 @@ private:
     struct Submission {
         unsigned index = 0;
         Outcome outcome = Outcome::success;
+        unsigned engine = 0;
+        std::optional<std::pair<unsigned, unsigned>> dependency;
+        bool wait_observed = false;
     };
 
     struct Memory {
@@ -514,7 +548,7 @@ private:
         Memory buffer;
     };
 
-    std::atomic<Outcome> nvenc_outcome_{Outcome::success};
+    std::atomic<Outcome> nvdec_outcome_{Outcome::success}, nvenc_outcome_{Outcome::success};
     int fd_;
     const bool nvjpg_enabled_;
     std::array<unsigned char, 2> jpeg_quantizers_{};

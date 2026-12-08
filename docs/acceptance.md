@@ -2515,6 +2515,15 @@ picture. Poison participating references only when completion is
 ambiguous. Run valid progressive, MBAFF and PAFF pictures on
 hardware to cover full-picture and field-adjusted counts.
 
+In the VA worker test, queue a P picture and its VIC consumer
+behind a held bootstrap wait. Require VIC to wait on that
+picture's exact NVDEC threshold and finish its mock wait before
+the decoder checks status. A valid status publishes both surfaces
+with one VIC submission. With statistics-only status or an explicit
+firmware error, reject both outputs. The statistics-only case also
+poisons the prior participating reference. This test requires
+headers that expose the absolute Host1x wait command.
+
 For HEVC, inject an explicit firmware picture error with
 and without complete block counters in the host NVDEC
 test. Require the failed output and per-picture reference
