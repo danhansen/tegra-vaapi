@@ -9271,3 +9271,16 @@ inventory, so it validates pending completion and pixel output.
 For the outstanding gate, correlate an actual failed worker's
 kernel job and fault with its same-boot exported buffer
 identities before and after retirement.
+
+### Six-stream soak after the CPU synchronization repair
+
+`repaired-six-stream-soak-20261208-oB7jWE/` records 16 batches
+of six workers using the repaired default module mounted in the
+stock-image harness. All 9,216 concurrent frames and all encoded
+files matched the serial controls. Across the 96 concurrent workers
+and three controls, all 99 trace archives verified. The workers
+balanced 28,481 GEM handles, 97,573 mappings, 693 channels and
+396 syncpoints. Host sampling covered 192 seconds. The lowest
+available RAM was 3,731.9 MiB. No media fault or OOM was logged.
+The `--compact` option compresses verified traces and hard-links
+byte-identical encoded outputs to their serial controls.

@@ -2,8 +2,14 @@
 # Replay three distinct hardware pipelines against serial controls.
 set -euo pipefail
 
+compact=false
+if [[ ${1-} == --compact ]]; then
+    compact=true
+    shift
+    command -v gzip >/dev/null
+fi
 if (( $# < 5 || $# > 8 )); then
-    echo "Usage: $0 FFMPEG DRM_OBSERVER AVC_INPUT HEVC_44412_INPUT NEW_OUTPUT [ROUNDS [VP9_INPUT [COPIES_PER_PIPELINE]]]" >&2
+    echo "Usage: $0 [--compact] FFMPEG DRM_OBSERVER AVC_INPUT HEVC_44412_INPUT NEW_OUTPUT [ROUNDS [VP9_INPUT [COPIES_PER_PIPELINE]]]" >&2
     exit 2
 fi
 ffmpeg=$1 observer=$2 avc=$3 hevc=$4 output=$5 rounds=${6:-8} vp9=${7-} copies=${8:-1}
@@ -119,8 +125,21 @@ validate() {
     if [[ -n $reference ]]; then
         cmp "$reference/video.framehash" "$directory/video.framehash"
         cmp "$reference/video.$extension" "$video"
+        if $compact; then
+            ln -- "$reference/video.$extension" "$video.matched"
+            mv -f -- "$video.matched" "$video"
+        fi
     fi
     verify_releases "$directory/drm.log" > "$directory/resource-counts.txt"
+    if $compact; then
+        (
+            cd "$directory"
+            sha256sum drm.log > drm-uncompressed.sha256
+            gzip -n -1 -c -- drm.log > drm.log.gz
+            gzip -dc -- drm.log.gz | cmp -s -- drm.log -
+            rm -- drm.log
+        )
+    fi
     printf '%s decode=%s scale-and-copy=%s encode=%s\n' "$directory" \
         "$(wc -l < "$directory/jobs-0xf0")" "$count" "$(wc -l < "$directory/jobs-0x21")"
 }
