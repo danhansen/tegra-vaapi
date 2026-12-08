@@ -96,10 +96,26 @@ static void print_entry(VADisplay display, VAProfile profile, VAEntrypoint entry
     check(vaDestroyConfig(display, config), "vaDestroyConfig");
 }
 
+static void print_rate(VADisplay display, VAProfile profile, VAEntrypoint entry)
+{
+    VAConfigAttrib attr = {.type = VAConfigAttribProcessingRate};
+    check(vaGetConfigAttributes(display, profile, entry, &attr, 1), "get processing-rate attribute");
+    if (attr.value == VA_ATTRIB_NOT_SUPPORTED || !attr.value)
+        return;
+
+    VAConfigID config;
+    unsigned rate;
+    check(vaCreateConfig(display, profile, entry, NULL, 0, &config), "vaCreateConfig");
+    check(vaQueryProcessingRate(display, config, NULL, &rate), "vaQueryProcessingRate");
+    printf("%s\t%s\t%u\n", vaProfileStr(profile), vaEntrypointStr(entry), rate);
+    check(vaDestroyConfig(display, config), "vaDestroyConfig");
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2 && (argc != 3 || strcmp(argv[2], "--check-bounds"))) {
-        fprintf(stderr, "usage: %s DRM_RENDER_NODE [--check-bounds]\n", argv[0]);
+    const int rates = argc == 3 && !strcmp(argv[2], "--processing-rates");
+    if (argc != 2 && !rates && (argc != 3 || strcmp(argv[2], "--check-bounds"))) {
+        fprintf(stderr, "usage: %s DRM_RENDER_NODE [--check-bounds|--processing-rates]\n", argv[0]);
         return 2;
     }
     const int fd = open(argv[1], O_RDWR | O_CLOEXEC);
@@ -130,13 +146,20 @@ int main(int argc, char **argv)
     }
     int profile_count;
     check(vaQueryConfigProfiles(display, profiles, &profile_count), "vaQueryConfigProfiles");
-    puts("profile_id\tprofile\tentrypoint\tmin_width\tmin_height\tmax_width\tmax_height\trt_formats\trate_modes\tmax_references\tmax_slices\tpixels");
+    if (rates)
+        puts("profile\tentrypoint\tprocessing_rate");
+    else
+        puts("profile_id\tprofile\tentrypoint\tmin_width\tmin_height\tmax_width\tmax_height\trt_formats\trate_modes\tmax_references\tmax_slices\tpixels");
     for (int p = 0; p < profile_count; ++p) {
         int entry_count;
         check(vaQueryConfigEntrypoints(display, profiles[p], entries, &entry_count),
               "vaQueryConfigEntrypoints");
-        for (int e = 0; e < entry_count; ++e)
-            print_entry(display, profiles[p], entries[e], argc == 3);
+        for (int e = 0; e < entry_count; ++e) {
+            if (rates)
+                print_rate(display, profiles[p], entries[e]);
+            else
+                print_entry(display, profiles[p], entries[e], argc == 3);
+        }
     }
     free(entries);
     free(profiles);

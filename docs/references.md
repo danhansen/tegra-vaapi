@@ -9322,3 +9322,15 @@ These are short end-to-end measurements on a shared Xavier.
 They include launch time. The decode case includes CPU readback
 and rawvideo output. The rates, trial intervals, power states and
 frequency limits are retained with the run.
+
+### Xavier NX processing-rate query
+
+`va-rate-o48tfr/` records the ARM64 module, probe and query results.
+The stock libva host client and Jellyfin libva container client
+returned identical default rates on 16 profile/entrypoint pairs. The
+existing bounds check passed for all 30 default pairs. A masked
+module identity in the container suppressed model-specific reporting.
+The public API checks also cover a zero-initialized query, unsupported
+quality settings, video processing, and a destroyed config ID. This
+qualification exercises the reported hardware estimates and API
+behavior on Xavier NX.

@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 #include <limits>
+#include <string>
 #include <memory>
 #include <unistd.h>
 
@@ -330,7 +332,8 @@ VAStatus supported_config(Display &state, VAProfile profile, VAEntrypoint entryp
 constexpr std::array config_types{VAConfigAttribRTFormat, VAConfigAttribDecSliceMode,
                                   VAConfigAttribRateControl, VAConfigAttribEncMaxRefFrames,
                                   VAConfigAttribEncPackedHeaders, VAConfigAttribEncMaxSlices,
-                                  VAConfigAttribEncHEVCFeatures, VAConfigAttribEncHEVCBlockSizes, VAConfigAttribEncJPEG};
+                                  VAConfigAttribEncHEVCFeatures, VAConfigAttribEncHEVCBlockSizes, VAConfigAttribEncJPEG,
+                                  VAConfigAttribProcessingRate};
 
 bool packed_hevc_cqp_profile(VAProfile profile)
 {
@@ -342,8 +345,82 @@ bool packed_hevc_cqp_profile(VAProfile profile)
 #endif
 }
 
+// Xavier NX data sheet DS-10184-001, tables 7 and 8. A VA configuration
+// currently uses one codec engine. Encode uses the lower published HP rate.
+unsigned processing_rate(VAProfile profile, VAEntrypoint entrypoint)
+{
+    static const bool xavier_nx = [] {
+        std::ifstream file("/sys/firmware/devicetree/base/compatible");
+        std::string id;
+        while (std::getline(file, id, '\0'))
+            if (id.rfind("nvidia,p3668-", 0) == 0 || id.find("+p3668-") != std::string::npos)
+                return true;
+        // Containers commonly mask the device tree. The Tegra SoC device
+        // also publishes the board model through ordinary read-only sysfs.
+        std::ifstream machine("/sys/devices/soc0/machine");
+        std::getline(machine, id);
+        const std::string model = "NVIDIA Jetson Xavier NX";
+        return id == model || id.rfind(model + " ", 0) == 0;
+    }();
+    if (!xavier_nx)
+        return 0;
+
+    unsigned megapixels = 0;
+    if (entrypoint == VAEntrypointVLD) {
+        if (h264_profile(profile))
+            megapixels = 740;
+        else if (profile == VAProfileH264StereoHigh)
+            megapixels = 370;
+        else if (hevc_uhd_profile(profile) || profile == VAProfileHEVCMain12)
+            megapixels = 1300;
+        else if (profile == VAProfileHEVCMain444_12)
+            megapixels = 650;
+        else if (vp9_profile(profile))
+            megapixels = 1000;
+    } else if (entrypoint == VAEntrypointEncSlice) {
+        if (h264_profile(profile))
+            megapixels = 370;
+        else if (hevc_uhd_profile(profile))
+            megapixels = 350;
+        else if (profile == VAProfileVP9Profile0)
+            megapixels = 410;
+    }
+    // VA processing rates in 16x16 luma macroblock equivalents per second.
+    return megapixels * 1000000U / 256;
+}
+
+VAStatus query_processing_rate(VADriverContextP ctx, VAConfigID id,
+                               VAProcessingRateParameter *params, unsigned *rate)
+{
+    const auto config = display(ctx).configs.lookup(id);
+    if (!config)
+        return VA_STATUS_ERROR_INVALID_CONFIG;
+    if (!rate)
+        return VA_STATUS_ERROR_INVALID_PARAMETER;
+    const unsigned peak = processing_rate(config->profile, config->entrypoint);
+    if (!peak)
+        return VA_STATUS_ERROR_UNIMPLEMENTED;
+    if (params) {
+        if (config->entrypoint == VAEntrypointVLD) {
+            if (params->proc_buf_dec.level_idc)
+                return VA_STATUS_ERROR_UNIMPLEMENTED;
+        } else {
+            const auto &enc = params->proc_buf_enc;
+            if (enc.level_idc || enc.quality_level || enc.intra_period || enc.ip_period)
+                return VA_STATUS_ERROR_UNIMPLEMENTED;
+        }
+    }
+    *rate = peak;
+    return VA_STATUS_SUCCESS;
+}
+
 unsigned config_value(VAProfile profile, VAEntrypoint entrypoint, VAConfigAttribType type)
 {
+    if (type == VAConfigAttribProcessingRate) {
+        if (!processing_rate(profile, entrypoint))
+            return VA_ATTRIB_NOT_SUPPORTED;
+        return entrypoint == VAEntrypointVLD ? VA_PROCESSING_RATE_DECODE : VA_PROCESSING_RATE_ENCODE;
+    }
     if (type == VAConfigAttribRTFormat) {
         if (entrypoint == VAEntrypointVideoProc)
             return VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10 | (p012_exposed ? VA_RT_FORMAT_YUV420_12 : 0);
@@ -1986,6 +2063,7 @@ VAStatus TEGRA_VA_INIT_SYMBOL(VA_MAJOR_VERSION, VA_MINOR_VERSION)(VADriverContex
         table.vaCreateConfig = Guard<create_config>::call;
         table.vaDestroyConfig = Guard<destroy_config>::call;
         table.vaQueryConfigAttributes = Guard<query_config>::call;
+        table.vaQueryProcessingRate = Guard<query_processing_rate>::call;
         table.vaCreateSurfaces = Guard<create_legacy_surfaces>::call;
         table.vaCreateSurfaces2 = Guard<create_surfaces>::call;
         table.vaQuerySurfaceAttributes = Guard<query_surfaces>::call;

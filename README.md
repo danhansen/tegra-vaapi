@@ -41,6 +41,27 @@ See the acceptance matrix for exact profile, pixel format and resolution
 limits, VP8 resize behavior, and paths that need further qualification.
 [Codec matrix](docs/acceptance.md#xavier-nx-capability-audit)
 
+### Query processing capacity
+
+Run `tegra-va-capabilities /dev/dri/renderD128 --processing-rates`
+to list the supported default rates. Applications can check
+`VAConfigAttribProcessingRate`, create a VA config and call
+`vaQueryProcessingRate` with a null parameter pointer. The driver
+normalizes published Xavier NX per-engine pixel rates to **16×16 luma
+macroblock equivalents per second** for all reported codecs, including
+HEVC. It uses the HP row for encode. A configuration currently uses
+one codec engine, so doubling that rate would overstate its capacity.
+
+The query returns a nominal hardware ceiling. For example, HEVC Main
+encode returns 1,367,187 blocks/s (350 million pixels/s divided by 256,
+rounded down). To estimate a stream's demand use
+`ceil(width/16) × ceil(height/16) × fps`. Scaling, upload, readback,
+memory bandwidth and scheduling can reduce achievable throughput.
+The present query supports the default parameter set (null or zeroed)
+on identified Xavier NX modules. Other module identities, undocumented
+profiles and non-default parameterizations have no published driver
+estimate. [libva processing-rate API](https://intel.github.io/libva/group__api__core.html) · [Xavier NX data sheet, Tables 7–8](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/8/9/0/890d3371f62c86c5cebab090387c784ef83b98a2.pdf#page=16)
+
 ### Opt-in MV-HEVC
 
 Configure with `-DTEGRA_EXPERIMENTAL_MV_HEVC=ON` to enable
