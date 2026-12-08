@@ -25,6 +25,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
+HLS_SEGMENT_SECONDS = 2
+
 ORIGIN_REQUESTS = (
     ("hls", "480p-000003.m4s", "0123456789abcdef", 408),
     ("mp4", "480p.mp4", "1123456789abcdef", 500),
@@ -277,18 +279,18 @@ def verify_initial_avc_sample(ffprobe, path, output):
     print("Initial AVC SPS/PPS exactly match the first encoded video sample")
 
 
-def rendition_request(base, leaf, client, vaapi, transpose):
+def rendition_request(base, leaf, client, vaapi, transpose, *, use_gop_size=True):
     spec = {"client": client, "fileid": 1, "etag": "fixture1", "serviceToken": "fixture",
-            "profile": leaf, "config": {"chunkSize": 2, "qf": 22, "vaapi": vaapi,
-                                         "useGopSize": True}}
+            "profile": leaf, "config": {"chunkSize": HLS_SEGMENT_SECONDS, "qf": 22, "vaapi": vaapi,
+                                         "useGopSize": use_gop_size}}
     if transpose:
         spec["config"].update(useTranspose=True, forceSwTranspose=transpose == "software")
     return Request(f"{base}/vod", data=json.dumps(spec).encode(),
                    headers={"Content-Type": "application/json"})
 
 
-def fetch(base, leaf, client, quality, vaapi, out, reject_status=None, attempts=3, timeout=30, transpose=None):
-    request = rendition_request(base, leaf, client, vaapi, transpose)
+def fetch(base, leaf, client, quality, vaapi, out, reject_status=None, attempts=3, timeout=30, transpose=None, *, use_gop_size=True):
+    request = rendition_request(base, leaf, client, vaapi, transpose, use_gop_size=use_gop_size)
     for attempt in range(1, attempts + 1):
         started = time.monotonic()
         try:
@@ -364,6 +366,11 @@ def video_packets(ffprobe, path):
                                 or "pts" not in packet for packet in packets):
         raise RuntimeError("missing video packet hashes, timestamps or time base")
     return Fraction(streams[0]["time_base"]), packets
+
+
+def video_pts(ffprobe, path):
+    time_base, packets = video_packets(ffprobe, path)
+    return sorted(int(packet["pts"]) * time_base for packet in packets)
 
 
 def frames_by_pts(digest):
@@ -889,6 +896,10 @@ def main():
     parser.add_argument("--kind", choices=("hls", "mp4", "both"), default="both")
     parser.add_argument("--expect-progressive-frames", type=int,
                         help="expected video frame count for an ordinary single MP4 request")
+    parser.add_argument("--timestamp-keyframes", action="store_true",
+                        help="request time-based keyframes for the ordinary HLS checks")
+    parser.add_argument("--verify-hls-timestamps", action="store_true",
+                        help="require each HLS segment to match the source presentation timestamps in its interval")
     parser.add_argument("--hls-segment", dest="hls_segments", action="append", type=int,
                         nargs=2, metavar=("INDEX", "FRAMES"),
                         help="request an HLS segment and check its expected video frame count")
@@ -909,6 +920,9 @@ def main():
     interrupt_origin = args.interrupt_progressive_origin or args.interrupt_hls_origin
     origin_test = args.origin_fault or interrupt_origin
     recover_origin = args.recover_origin or interrupt_origin
+    if (args.timestamp_keyframes or args.verify_hls_timestamps) and (
+            args.kind == "mp4" or args.hls_idle_seconds or origin_test or args.blocked_va):
+        parser.error("timestamp keyframes and timestamp verification require ordinary HLS")
     if args.hls_segments and (args.kind == "mp4" or args.hls_idle_seconds or origin_test or
                               args.blocked_va or any(index < 0 or frames < 1 for index, frames in args.hls_segments)):
         parser.error("--hls-segment requires ordinary HLS and nonnegative indices with positive frame counts")
@@ -1114,13 +1128,14 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                 elif args.kind != "mp4" and not (args.blocked_va or origin_test):
                     try:
                         request = lambda leaf: fetch(base, leaf, "0123456789abcdef", quality, vaapi, out,
-                                                     transpose=args.transpose)
+                                                     transpose=args.transpose, use_gop_size=not args.timestamp_keyframes)
                         master = request("index.m3u8")
                         (out / "index.m3u8").write_bytes(master)
                         playlist = request(f"{quality}.m3u8")
                         (out / f"{quality}.m3u8").write_bytes(playlist)
                         if f"{quality}.m3u8".encode() not in master:
                             raise RuntimeError("missing requested rendition")
+                        source_pts = video_pts(args.ffprobe, args.clip) if args.verify_hls_timestamps else None
                         segments = args.hls_segments or [(index, 48) for index in (3, 0, 5, 1, 6)]
                         for index, expected_frames in segments:
                             leaf = f"{quality}-{index:06d}.m4s"
@@ -1133,6 +1148,11 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                             segment.write_bytes(init + media)
                             check_media(args.ffmpeg, args.ffprobe, segment, args.expect_height, expected_frames, profile,
                                         hdr10=args.expect_hdr10_tonemap, expected_width=args.expect_width)
+                            if source_pts is not None:
+                                start = index * HLS_SEGMENT_SECONDS
+                                expected_pts = [pts for pts in source_pts if start <= pts < start + HLS_SEGMENT_SECONDS]
+                                if video_pts(args.ffprobe, segment) != expected_pts:
+                                    raise RuntimeError(f"{leaf}: presentation timestamps differ from the source interval")
                         completed.append("hls")
                         print(f"HLS: {len(segments)} requested segments decoded with the expected frame counts and stereo AAC")
                     except (RuntimeError, subprocess.CalledProcessError) as error:

@@ -7571,3 +7571,41 @@ fractional-rate clip and its seek restart. Fixed-GOP
 segmentation on variable-rate and long sources requires
 separate acceptance. No matching media fault or OOM
 signature appears in the recorded kernel windows.
+
+### VFR HLS segment alignment after a cold seek
+
+`vfr-hls-20261208-EK1eOj/` generates a reproducible
+1280×720 AVC/AAC fixture with 267 pictures and a deliberate
+gap after the six-second seek point. Go-VOD 2467b5d with
+timestamp keyframes and the unchanged Jellyfin FFmpeg passes
+all seven segments sequentially. Together they match every
+source video presentation timestamp.
+
+A fresh client requesting segment four begins encoding at
+187/30 s, the first picture at or after six seconds. The
+returned segment contains 20 pictures from 8.267 to 10.200 s.
+The same segment from the continuous run contains the
+15 expected pictures from 8.000 to 9.867 s. The cold
+segment omits the first two expected pictures and includes
+seven pictures from the following interval. The
+`--verify-hls-timestamps` negative control rejects it even
+when the test is configured to accept 20 frames.
+
+FFmpeg evaluates the keyframe expression's `t` relative to
+the first frame passed to the encoder. The HLS muxer has
+its own timestamp origin for periodic cuts. Replaying the
+cold command with absolute forced keyframes at 6, 8, 10 and
+12 seconds still misses the first expected split. The
+muxer skips the eight-second keyframe and first splits at
+ten seconds. Combining absolute keyframes with a shorter
+1.6-second HLS threshold recovers the exact presentation
+timestamps for all four segments in this fixture. This
+threshold is a diagnostic setting for the observed restart.
+A general fix needs both keyframe and muxer schedules to
+honor the source timeline after a seek.
+[FFmpeg 8.1 encoder timestamp reference](https://ffmpeg.org/doxygen/8.1/ffmpeg__enc_8c_source.html)
+[FFmpeg 8.1 HLS muxer cut condition](https://ffmpeg.org/doxygen/8.1/hlsenc_8c_source.html)
+
+The cold-seek boundary remains open in Go-VOD. The tests
+use the unchanged packaged driver and record no matching
+media-engine fault or OOM signature.

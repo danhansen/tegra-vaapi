@@ -678,6 +678,16 @@ decode, scaling and encode. Confirm the fixed-GOP worker
 uses 60 pictures on two-second segments. This qualifies
 monoscopic delivery when a source has Apple spatial metadata.
 
+Use `tools/make-go-vod-vfr-fixture` for variable-frame-rate
+HLS seeks with a first frame at 187/30 s after a six-second
+restart. Request `--timestamp-keyframes --verify-hls-timestamps`
+and pass the expected segment indices and counts from
+`source-segments.tsv`. Request all seven indices in order for
+one client. Request index four first for a separate client.
+Each output segment must contain the exact source presentation
+timestamps in its two-second interval. The current cold-seek
+control reproduces a failed timestamp comparison for index four.
+
 Use `tools/check-nvjpg-decode` with the SDK decoder captures and
 extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical
 4:2:2, 4:4:4, grayscale, restart markers on a cropped picture, and

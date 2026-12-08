@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Generate an AVC/AAC fixture whose first frame after the six-second seek is late.
+set -euo pipefail
+if (( $# != 3 )); then
+    printf 'usage: %s STOCK_FFMPEG STOCK_FFPROBE NEW_OUTPUT\n' "$0" >&2
+    exit 2
+fi
+ffmpeg=$(realpath -e -- "$1")
+ffprobe=$(realpath -e -- "$2")
+out=$(realpath -m -- "$3")
+mkdir -m 700 -- "$out" "$out/tmp"
+export TMPDIR="$out/tmp"
+clip="$out/vfr-720.mp4"
+command=("$ffmpeg" -nostdin -hide_banner -v warning -xerror
+    -f lavfi -i testsrc2=size=1280x720:rate=30:duration=14
+    -f lavfi -i sine=frequency=440:sample_rate=48000:duration=14
+    -vf "select='if(between(n,120,239),eq(mod(n,10),7),if(between(n,240,299),not(mod(n,4)),1))'"
+    -fps_mode passthrough -c:v libx264 -preset ultrafast -crf 32 -bf 0 -g 60 -threads:v 2
+    -video_track_timescale 30000 -c:a aac -ac 2 -t 14 -movflags +faststart "$clip")
+printf '%q ' "${command[@]}" > "$out/generate.command"
+printf '\n' >> "$out/generate.command"
+"${command[@]}" > "$out/generate.log" 2>&1
+"$ffprobe" -v error -select_streams v:0 -show_packets -show_streams -show_entries stream=time_base:packet=pts \
+    -of json "$clip" > "$out/source-timeline.json"
+python3 -I -B - "$out/source-timeline.json" <<'PY' > "$out/source-segments.tsv"
+from fractions import Fraction
+from pathlib import Path
+import json
+import sys
+
+data = json.loads(Path(sys.argv[1]).read_text())
+tick = Fraction(data["streams"][0]["time_base"])
+pts = [packet["pts"] * tick for packet in data["packets"]]
+expected = (60, 60, 6, 6, 15, 60, 60)
+assert len(pts) == sum(expected) and pts == sorted(set(pts))
+assert min(time for time in pts if time >= 6) == Fraction(187, 30)
+for index, frames in enumerate(expected):
+    count = sum(index * 2 <= time < (index + 1) * 2 for time in pts)
+    assert frames == count
+    print(f"{index}\t{count}")
+PY
+sha256sum "$clip" > "$out/source.sha256"
