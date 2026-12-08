@@ -2521,11 +2521,15 @@ For VP9 segmentation, exercise map creation, reuse and
 a temporal update in the host NVDEC test. Check the
 submitted temporal control, the previously committed
 input map and the distinct destination map. Report
-either a completed decode error or an unresolved wait
-after the mock writes the destination. Require rejection
-of inter pictures until a clean keyframe starts a new
-chain. The timeout case replaces the decoder. Confirm
-the next reuse reads the new map.
+a completed decode error, an unresolved wait, or a reached
+fence with statistics-only status after the mock writes the
+destination. A completed error retires the mappings and
+permits a fresh keyframe. The other cases retain mappings,
+poison the actual input reference and require decoder
+replacement even for a keyframe. At the VA worker boundary
+require the failed surface and participating reference to
+report errors, and a keyframe on a new context to succeed.
+Confirm the next map reuse reads the newly committed map.
 
 Run `va-prime-xavier DRM_RENDER_NODE --poll-copy` against
 the installed release. For eight ordinary VIC jobs, make

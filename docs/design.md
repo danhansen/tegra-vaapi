@@ -626,6 +626,13 @@ map until that picture succeeds. This permits an allocation or
 validation failure to leave the preceding decode chain intact.
 Each map has 32 bytes per coded superblock, rounded to a page.
 
+After a reached fence, require a firmware error or a picture-count
+total within the coded bounds before retiring the submitted job.
+A record containing only statistics leaves the output, map buffers
+and scratch retained and poisons participating reference backings.
+The VA decoder then requires context replacement. After a confirmed
+picture error the existing context can accept an independent keyframe.
+
 The read and write bindings at methods `0x5c8` and `0x5cc` use the
 vendor-observed read-write channel permissions. The zero buffer
 never holds the committed map and can be cleared after the preceding

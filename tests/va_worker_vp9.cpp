@@ -1095,6 +1095,32 @@ void check_hevc_past_anchor_readback()
 }
 #endif
 
+void check_vp9_incomplete_status()
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        const auto session = std::make_shared<DecodeSession>(width, height);
+        const auto key = target(display), failed = target(display), retry = target(display);
+        queue(display, picture(session, key, true));
+        CHECK(wait(display, key) == VA_STATUS_SUCCESS);
+
+        fake.outcome = Outcome::statistics_only;
+        queue(display, picture(session, failed, false, key.id));
+        CHECK(wait(display, failed) == VA_STATUS_ERROR_DECODING_ERROR);
+        CHECK(wait(display, key) == VA_STATUS_ERROR_OPERATION_FAILED);
+        CHECK(fake.last_job_mapped() && fake.nvdec_submits == 2);
+
+        fake.outcome = Outcome::success;
+        queue(display, picture(session, retry, true));
+        CHECK(wait(display, retry) == VA_STATUS_ERROR_DECODING_ERROR && fake.nvdec_submits == 2);
+        const auto replacement = std::make_shared<DecodeSession>(width, height);
+        queue(display, picture(replacement, retry, true));
+        CHECK(wait(display, retry) == VA_STATUS_SUCCESS && fake.nvdec_submits == 3);
+    }
+    CHECK(fake.empty());
+}
+
 void check_poisoned_readback()
 {
     FakeDrm fake;
@@ -1310,6 +1336,7 @@ int main()
     check_generations();
     check_context_replacement();
     check_failed_dependency();
+    check_vp9_incomplete_status();
     check_poisoned_readback();
     check_vic_plane_storage(Pixel420::p010, false);
     check_vic_plane_storage(Pixel420::p012, true);

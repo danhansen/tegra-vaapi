@@ -8502,3 +8502,30 @@ current direct decoder use read-write for all three. The
 partial historical evidence does not resolve the faulting
 address to a backing or isolate the permissions as the cause.
 The corrected runs show no matching kernel fault.
+
+### VP9 incomplete firmware status retains submitted buffers
+
+`vp9-incomplete-status-20261208-zsyOL1/` reproduces an
+early userspace retirement with the previous decoder.
+The mock returns a successful wait and a status record
+containing a statistic but no picture count or firmware
+error. The old decoder frees its job mappings and leaves
+the submitted reference readable through the VA worker.
+
+The updated decoder retains the job and scratch mappings
+and poisons the participating reference. A key queued on
+the old VA context returns a decode error without another
+NVDEC submission. It succeeds on a new context. The
+temporal-map test holds the updated map through a
+statistics-only failure and confirms that the subsequent
+decode chain consumes only its fresh map. A reported
+firmware error without picture counters still retires the
+job and allows keyframe recovery on the original decoder.
+
+All 28 host tests pass with ASan/UBSan. The NVDEC and VA
+worker regressions each pass 30 repetitions. On Xavier
+the direct decoder matches eight segmented frames at each
+of 8 and 10 bits. The stock FFmpeg VA replay matches the
+same 16 frames and six 12-bit P012 frames. Valid live
+streams cover the success path. The ambiguous firmware
+status and buffer retention checks use the mock transport.

@@ -35,7 +35,7 @@ void check_vp9(Outcome failure)
         reject<std::runtime_error>([&] { decoder.decode(inter); });
         CHECK(fake.submits == 2);
         fake.outcome = Outcome::success;
-        if (failure == Outcome::macroblock_error || failure == Outcome::statistics_only) {
+        if (failure == Outcome::macroblock_error || failure == Outcome::firmware_error_only) {
             CHECK(!first.front().poisoned());
             reject<std::invalid_argument>([&] { decoder.decode(inter); });
             CHECK(decoder.decode(key).size() == 1 && fake.submits == 3);
@@ -89,7 +89,7 @@ void check_vp9_segment_map_recovery(Outcome failure)
             fake.write_binding_byte(write_map, 0, std::byte{0x11});
         });
         CHECK(first.size() == 1 && !first.front().poisoned());
-        observe_vp9_job(fake, *decoder, reuse, [&] {
+        const auto previous = observe_vp9_job(fake, *decoder, reuse, [&] {
             check_segment_controls(false, false);
             CHECK(fake.binding(read_map).mapping == initial_map);
             CHECK(fake.read_binding(read_map, 1).front() == std::byte{0x11});
@@ -110,12 +110,13 @@ void check_vp9_segment_map_recovery(Outcome failure)
         });
         CHECK(fake.submits == 3);
 
-        if (failure == Outcome::timeout) {
-            CHECK(fake.last_job_mapped());
+        if (failure != Outcome::macroblock_error) {
+            CHECK(fake.last_job_mapped() && previous.front().poisoned());
+            CHECK(!first.front().poisoned());
             reject<std::logic_error>([&] { decoder->decode(reuse); });
             decoder = std::make_unique<tegra::NvdecVp9>(device);
         } else {
-            CHECK(fake.last_job_unmapped());
+            CHECK(fake.last_job_unmapped() && !previous.front().poisoned());
             reject<std::invalid_argument>([&] { decoder->decode(reuse); });
         }
         CHECK(fake.submits == 3);
@@ -333,9 +334,11 @@ int main()
     check_vp9(Outcome::timeout);
     check_vp9(Outcome::no_status);
     check_vp9(Outcome::macroblock_error);
+    check_vp9(Outcome::firmware_error_only);
     check_vp9(Outcome::statistics_only);
     check_vp9_segment_map_recovery(Outcome::macroblock_error);
     check_vp9_segment_map_recovery(Outcome::timeout);
+    check_vp9_segment_map_recovery(Outcome::statistics_only);
     check_h264();
     check_partial_acquisition(DRM_IOCTL_TEGRA_SYNCPOINT_ALLOCATE, 1);
     check_partial_acquisition(DRM_IOCTL_TEGRA_CHANNEL_MAP, 3);

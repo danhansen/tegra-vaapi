@@ -525,6 +525,13 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
         const auto status = work.status.pixels->map_cpu();
         report = NvdecStatus::read(status.data());
         report.require_writeback();
+        const auto blocks = std::uint64_t(report.intra_blocks) + report.inter_blocks;
+        const auto visible_blocks = ((geometry.width + 7) / 8) * ((geometry.height + 7) / 8);
+        // Statistics can be written without a complete picture result.
+        if (!report.failed() && (blocks < visible_blocks || blocks > geometry.sb_count * 64))
+            throw std::runtime_error("incomplete NVDEC VP9 picture status: intra=" +
+                                     std::to_string(report.intra_blocks) +
+                                     " inter=" + std::to_string(report.inter_blocks));
     } catch (...) {
         for (auto &reservation : reference_uses)
             reservation.poison();
@@ -533,10 +540,7 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     const auto intra = report.intra_blocks;
     const auto inter = report.inter_blocks;
     try {
-        const auto blocks = std::uint64_t(intra) + inter;
-        const auto visible_blocks = ((geometry.width + 7) / 8) * ((geometry.height + 7) / 8);
-        if (report.failed() || (frame.is_intra() && inter) ||
-            blocks < visible_blocks || blocks > geometry.sb_count * 64)
+        if (report.failed() || (frame.is_intra() && inter))
             throw std::runtime_error("invalid NVDEC VP9 picture status: error=" + std::to_string(report.error) +
                                      " mb_errors=" + std::to_string(report.macroblock_errors) +
                                      " slice_error=" + std::to_string(report.slice_error) +
