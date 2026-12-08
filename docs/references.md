@@ -8163,3 +8163,27 @@ syncpoint and threshold. The verifier also exercises a
 synthetic ID reuse during an outstanding wait. It reports
 that observation as ambiguous and does not credit the new
 job. No new hardware workload runs in this comparison.
+
+### Host-only NVENC failure and IDR recovery
+
+`nvenc-host-recovery-20261208-pJK1I6/` records direct
+H.264 and HEVC tests using the fake DRM transport.
+Each encoder exercises an ambiguous submit, a
+completion timeout and a reached threshold with an
+invalid completion record. The unresolved cases poison
+participating backings and retain mappings. The
+invalid-record cases retire the encoder without poisoning
+backings for unresolved DMA. A fresh encoder reproduces
+the valid mock IDR packet in every case.
+
+The VA worker reuses a previously populated HEVC coded
+buffer and imported output. A mock encoder timeout
+returns an encoding error with a zero-length coded
+segment and no payload pointer. It leaves the previous
+projection in the imported backing, but the failed
+surface cannot be used as a prediction reference.
+The next IDR replaces the encoder in the same VA
+context and publishes a new reconstruction and coded
+packet. All 28 host tests pass under AddressSanitizer
+and UndefinedBehaviorSanitizer. These tests exercise
+userspace cleanup and recovery without a render device.

@@ -556,7 +556,47 @@ void check_hevc_main10_staging(unsigned visible_height, bool imported = false)
             reconstructed.surface->sharing = Surface::Sharing::exported_projection;
             CHECK(display.enqueue_hevc_encode(*context) == VA_STATUS_SUCCESS);
             CHECK(display.wait_coded(*buffer, lock, wait_ns) == VA_STATUS_SUCCESS);
+            CHECK(buffer->segment.size > 0 && buffer->segment.buf);
             CHECK(fake.vic_submits == 4 && fake.submits == 6);
+            check_projection();
+
+            // Reuse the coded buffer and imported reconstruction. The
+            // timeout must not publish the previous packet as this result.
+            const auto prior = reconstructed.surface->tiled->hevc_reconstruction;
+            fake.fail_next_nvenc(Outcome::timeout);
+            CHECK(display.enqueue_hevc_encode(*context) == VA_STATUS_SUCCESS);
+            CHECK(display.wait_coded(*buffer, lock, wait_ns) == VA_STATUS_ERROR_ENCODING_ERROR);
+            CHECK(!buffer->segment.size && !buffer->segment.buf);
+            CHECK(display.wait(*reconstructed.surface, lock, wait_ns) == VA_STATUS_ERROR_ENCODING_ERROR);
+            CHECK(reconstructed.surface->backing == foreign && !foreign->poisoned());
+            CHECK(reconstructed.surface->tiled->hevc_reconstruction == prior);
+            CHECK(fake.vic_submits == 5 && fake.submits == 8);
+
+            const auto idr_picture = pic;
+            const auto idr_slice = slice;
+            const auto dependent = target(display);
+            dependent.surface->layout = coded_layout;
+            dependent.surface->format = Pixel420::p010;
+            pic.decoded_curr_pic = {dependent.id, 1, 0, {}};
+            pic.nal_unit_type = 1;
+            pic.pic_fields.bits.coding_type = 2;
+            pic.pic_fields.bits.idr_pic_flag = 0;
+            for (unsigned slot = 0; slot < 15; ++slot)
+                slice.ref_pic_list0[slot].picture_id = slice.ref_pic_list1[slot].picture_id = VA_INVALID_SURFACE;
+            pic.reference_frames[0] = slice.ref_pic_list0[0] = {reconstructed.id, 0, 0, {}};
+            slice.slice_type = 1;
+            CHECK(display.enqueue_hevc_encode(*context) == VA_STATUS_ERROR_INVALID_SURFACE);
+            CHECK(fake.submits == 8);
+            pic = idr_picture;
+            slice = idr_slice;
+
+            // A fresh IDR replaces the retired encoder on the same VA context.
+            CHECK(display.enqueue_hevc_encode(*context) == VA_STATUS_SUCCESS);
+            CHECK(display.wait_coded(*buffer, lock, wait_ns) == VA_STATUS_SUCCESS);
+            CHECK(buffer->segment.size > 0 && buffer->segment.buf);
+            CHECK(display.wait(*reconstructed.surface, lock, wait_ns) == VA_STATUS_SUCCESS);
+            CHECK(reconstructed.surface->tiled->hevc_reconstruction != prior);
+            CHECK(fake.vic_submits == 7 && fake.submits == 11);
             check_projection();
         }
     }

@@ -134,6 +134,8 @@ public:
         condition_.notify_all();
     }
 
+    void fail_next_nvenc(Outcome failure) { nvenc_outcome_ = failure; }
+
     std::atomic<Outcome> outcome{Outcome::success};
     std::atomic<unsigned> submits{0}, waits{0}, nvdec_submits{0}, vic_submits{0};
 
@@ -250,7 +252,9 @@ private:
     int submit(drm_tegra_channel_submit &job)
     {
         const auto engine = channels_.at(job.context);
-        const auto mode = outcome.load();
+        const auto nvenc_outcome = engine == 0x21
+            ? nvenc_outcome_.exchange(Outcome::success) : Outcome::success;
+        const auto mode = nvenc_outcome == Outcome::success ? outcome.load() : nvenc_outcome;
         CHECK(job.num_cmds == 1 && job.syncpt.increments == 1);
         const auto index_of_job = ++submits;
         if (engine == 0x5d)
@@ -404,6 +408,7 @@ private:
         Memory buffer;
     };
 
+    std::atomic<Outcome> nvenc_outcome_{Outcome::success};
     int fd_;
     off_t next_offset_ = 0;
     mutable std::mutex mutex_;

@@ -1,0 +1,132 @@
+#include "fake_nvdec.hpp"
+#include "nvenc_h264.hpp"
+#include "nvenc_hevc.hpp"
+
+#include <stdexcept>
+#include <string_view>
+#include <system_error>
+
+namespace {
+
+using namespace tegra;
+using namespace tegra::test;
+
+template<class Run>
+void expect_picture_failure(Outcome outcome, const char *timeout, const char *invalid, Run run)
+{
+    try {
+        run();
+        std::abort();
+    } catch (const std::system_error &error) {
+        CHECK(outcome == Outcome::failed_submit && error.code() == std::errc::bad_address);
+    } catch (const std::runtime_error &error) {
+        const std::string_view message(error.what());
+        CHECK((outcome == Outcome::timeout && message == timeout) ||
+              (outcome == Outcome::no_status && message.substr(0, std::char_traits<char>::length(invalid)) == invalid));
+    }
+}
+
+template<class Run>
+void expect_retired_session(Run run)
+{
+    try {
+        run();
+        std::abort();
+    } catch (const std::logic_error &) {}
+}
+
+void check_h264(Outcome failure)
+{
+    FakeDrm fake;
+    const auto device = fake.device();
+    const auto layout = NvencH264::input_layout();
+    const NvencH264PreparedInput prepared{layout};
+    const auto allocate_input = [&] { return NvencH264::allocate_prepared_input(device, layout); };
+    const auto allocate_reconstruction = [&] {
+        return std::make_shared<GemBuffer>(device, NvencH264::reconstruction_size(layout));
+    };
+    NvencIdrParameters params;
+    params.headers.max_references = params.headers.default_l0_references = 1;
+    const bool unresolved = failure != Outcome::no_status;
+    {
+        Vic42 vic(device);
+        NvencH264 encoder(device);
+        const auto reference = allocate_reconstruction();
+        const auto first = encoder.encode_idr(vic, allocate_input(), prepared, params, reference);
+        CHECK(!first.packet.empty() && !reference->poisoned() && fake.submits == 1);
+
+        auto source = allocate_input();
+        auto reconstruction = allocate_reconstruction();
+        const std::weak_ptr<GemBuffer> held_source = source, held_reconstruction = reconstruction;
+        fake.fail_next_nvenc(failure);
+        expect_picture_failure(failure, "H.264 NVENC picture timed out", "invalid NVENC packet status", [&] {
+            encoder.encode_p(vic, source, prepared, params, reconstruction);
+        });
+        CHECK(fake.submits == 2 && fake.waits == (failure == Outcome::failed_submit ? 1U : 2U));
+        CHECK(fake.vic_submits == 0);
+        for (const auto &buffer : {source, reconstruction, reference})
+            CHECK(buffer->poisoned() == unresolved);
+        source.reset();
+        reconstruction.reset();
+        CHECK(!held_source.expired());
+        CHECK(held_reconstruction.expired() != unresolved);
+        CHECK(fake.last_job_mapped() == unresolved);
+
+        expect_retired_session([&] {
+            encoder.encode_idr(vic, allocate_input(), prepared, params, allocate_reconstruction());
+        });
+        CHECK(fake.submits == 2);
+
+        NvencH264 replacement(device);
+        const auto recovered = replacement.encode_idr(vic, allocate_input(), prepared, params, allocate_reconstruction());
+        CHECK(recovered.packet == first.packet && fake.submits == 3);
+    }
+    CHECK(fake.empty());
+}
+
+void check_hevc(Outcome failure)
+{
+    FakeDrm fake;
+    const auto device = fake.device();
+    constexpr auto format = Pixel420::nv12;
+    const bool unresolved = failure != Outcome::no_status;
+    {
+        Vic42 vic(device);
+        NvencHevc encoder(device, 320, 240, format);
+        auto source = std::make_shared<GemBuffer>(device, encoder.source_layout().size());
+        const auto first = encoder.encode_idr(vic, source, 25);
+        CHECK(!first.packet.empty() && !first.reconstruction->poisoned());
+        CHECK(fake.submits == 2 && fake.vic_submits == 1);
+
+        fake.fail_next_nvenc(failure);
+        expect_picture_failure(failure, "HEVC NVENC picture timed out", "invalid HEVC picture status", [&] {
+            encoder.encode_p(vic, source, 25);
+        });
+        CHECK(fake.submits == 4 && fake.vic_submits == 2);
+        CHECK(fake.waits == (failure == Outcome::failed_submit ? 3U : 4U));
+        CHECK(first.reconstruction->poisoned() == unresolved);
+        // The VIC upload has completed. NVENC reads its private backing.
+        CHECK(!source->poisoned());
+        CHECK(fake.last_job_mapped());
+
+        expect_retired_session([&] { encoder.snapshot_reconstruction(); });
+        expect_retired_session([&] { encoder.encode_idr(vic, source, 25); });
+        CHECK(fake.submits == 4);
+
+        NvencHevc replacement(device, 320, 240, format);
+        const auto recovered = replacement.encode_idr(vic, source, 25);
+        CHECK(recovered.packet == first.packet && fake.submits == 6);
+        CHECK(!recovered.reconstruction->poisoned());
+    }
+    CHECK(fake.empty());
+}
+
+}  // namespace
+
+int main()
+{
+    for (const auto failure : {Outcome::failed_submit, Outcome::timeout, Outcome::no_status}) {
+        check_h264(failure);
+        check_hevc(failure);
+    }
+}
