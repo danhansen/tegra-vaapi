@@ -72,7 +72,7 @@ for decode in sw va; do
         if (( rc )); then tail -45 "$run/encode.log" >&2; exit "$rc"; fi
         test "$("$tools/count-engine-submits" 0xf0 "$run/encode.drm")" -eq "$dec_jobs"
         test "$("$tools/count-engine-submits" 0x5d "$run/encode.drm")" -eq "$((dec_jobs + enc_jobs))"
-        test "$("$tools/count-engine-submits" 0x21 "$run/encode.drm")" -eq "$enc_jobs"
+        test "$("$tools/count-engine-submits" nvenc "$run/encode.drm")" -eq "$enc_jobs"
         probe "$run/output.h264" > "$run/output.stream"
         for field in 'width=320' 'height=240' 'pix_fmt=yuv420p' \
                      'color_range=tv' 'color_space=bt709' 'color_transfer=bt709' 'color_primaries=bt709'; do

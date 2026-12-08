@@ -51,7 +51,7 @@ validate() {
     local media=$1 run=$2 reference=$3 engine input dimensions
     local -a demuxer=()
     case "$media" in
-        video) engine=0x21; input="$run/video.ts"; dimensions=854x480 ;;
+        video) engine=nvenc; input="$run/video.ts"; dimensions=854x480 ;;
         jpeg) engine=0xc0; input="$run/jpeg.mjpg"; dimensions=640x360; demuxer=(-f mjpeg) ;;
     esac
     "$ffmpeg" -nostdin -hide_banner -v error -xerror -threads 1 -hwaccel none \

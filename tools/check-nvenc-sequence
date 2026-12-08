@@ -37,7 +37,7 @@ PY
 timeout --kill-after=2 15 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/sequence.drm.log" \
     "$probe" "$node" "$out/sequence.264" "$out/input.nv12" | tee "$out/encode.log"
 test "$("$tools/count-engine-submits" 0x5d "$out/sequence.drm.log")" -eq 3
-test "$("$tools/count-engine-submits" 0x21 "$out/sequence.drm.log")" -eq 3
+test "$("$tools/count-engine-submits" nvenc "$out/sequence.drm.log")" -eq 3
 
 python3 - "$out" <<'PY'
 from pathlib import Path

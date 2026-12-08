@@ -67,7 +67,7 @@ encode() {
         index=${selected[0]}
         grep -Eq "^\[${codecs[index]}_vaapi @ .* RC mode: ${rc_modes[index]}\.$" "$run/encode.log"
     fi
-    test "$("$tools/count-engine-submits" 0x21 "$run/encode.drm" --exclude-fence-only)" -eq "$((frames * ${#selected[@]}))"
+    test "$("$tools/count-engine-submits" nvenc "$run/encode.drm" --exclude-fence-only)" -eq "$((frames * ${#selected[@]}))"
     for index in "${selected[@]}"; do
         local codec=${codecs[index]} stem="$run/${codecs[index]}"
         local clip="$stem.${extensions[index]}"
@@ -157,7 +157,7 @@ with (shared / "encode.drm").open() as trace:
         elif event == "submit.return":
             stamp, fd, context, channel = pending.pop(job)
             if job in gathers:
-                if args[0] != "rc=0" or not channel or channel[1] != 0x21:
+                if args[0] != "rc=0" or not channel or channel[1] not in (0x21, 0x22):
                     raise SystemExit(f"missing or failed NVENC channel for submission {job}")
                 groups[gathers.pop(job)].append((stamp, fd, context, channel[0]))
 

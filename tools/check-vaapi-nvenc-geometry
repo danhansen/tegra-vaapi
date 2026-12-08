@@ -58,7 +58,7 @@ PY
         continue
     fi
 
-    test "$("$tools/count-engine-submits" 0x21 "$run.drm.log")" -eq 4
+    test "$("$tools/count-engine-submits" nvenc "$run.drm.log")" -eq 4
     test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 4
     "$reference" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \
         -c:v h264 -i "$run.264" -an -pix_fmt nv12 -f rawvideo "$run.decoded.nv12" > "$run.decode.log" 2>&1

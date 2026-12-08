@@ -36,7 +36,7 @@ timeout --kill-after=2 25 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/encod
         tail -45 "$out/encode.log" >&2
         exit 1
     }
-test "$("$tools/count-engine-submits" 0x21 "$out/encode.drm.log")" -eq "$frames"
+test "$("$tools/count-engine-submits" nvenc "$out/encode.drm.log")" -eq "$frames"
 test "$("$tools/count-engine-submits" 0x5d "$out/encode.drm.log")" -eq "$frames"
 grep -aq 'VAEntrypointEncSlice' "$out/encode.va".*
 "$reference" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \

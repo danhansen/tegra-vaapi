@@ -1476,7 +1476,7 @@ width. For 854×480 that is 1728 bytes, with an 896-byte luma pitch.
 The submit binds the interleaved UV plane at both source methods,
 as in AVC 4:2:0.
 
-The direct encoder uses engine class 0x21 and writes High 4:4:4
+The initial direct encoder qualification used engine class 0x21. It writes High 4:4:4
 Predictive SPS/PPS with transform bypass and CAVLC at QP zero.
 Its I/P stream leaves constraint set 3 clear. The SDK trace sets
 that intra-only constraint even though the SDK emits P slices.

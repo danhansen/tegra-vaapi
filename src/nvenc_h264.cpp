@@ -301,15 +301,6 @@ void address(Gather &gather, unsigned reg, const Buffer &buffer, unsigned flags 
     address(gather, reg, buffer.mapping.range(0, buffer.backing->size()), flags);
 }
 
-std::shared_ptr<EngineChannel> open_encoder(const std::shared_ptr<const DrmDevice> &device)
-{
-    auto channel = std::make_shared<EngineChannel>(device, 0x21);
-    if (channel->channel().version() != 0x19 ||
-        !(channel->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT))
-        throw std::invalid_argument("NVENC channel does not match the qualified Xavier ABI");
-    return channel;
-}
-
 }  // namespace
 
 std::array<std::byte, 0xa8> pack_nvenc_h264_references(
@@ -440,8 +431,8 @@ struct NvencH264::Workspace {
 };
 
 NvencH264::NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, bool lossless_444,
-                     std::optional<NvencH264RateControl> rate)
-    : device_(std::move(device)), channel_(open_encoder(device_)), sync_(device_->ioctl()),
+                     std::optional<NvencH264RateControl> rate, std::shared_ptr<NvencPlacement> placement)
+    : device_(std::move(device)), channel_(EngineChannel::open_nvenc(device_, std::move(placement))), sync_(device_->ioctl()),
       layout_(input_layout(width, height)),
       layout_444_(lossless_444 ? std::optional{lossless_layout(width, height)} : std::nullopt),
       rate_(validate_rate(rate, lossless_444)), workspace_(std::make_unique<Workspace>(device_, channel_, layout_,

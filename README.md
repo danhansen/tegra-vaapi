@@ -48,6 +48,30 @@ Xavier NX (Tegra194) is the board-verified implementation. The Orin
 to validate command submission, output correctness and engine capabilities.
 Orin entries in the capacity catalog are published manufacturer ratings.
 
+### Concurrent encoder sessions
+
+AVC, HEVC and VP9 sessions share both Xavier encoders. Each session keeps one
+engine for its lifetime, including keyframes and encoder reconfiguration.
+Sessions independently reserve the first available slot using a nonblocking
+Linux open-file-description lock on their DRM node. Successive slots alternate
+between the primary and secondary engines. Closing the session or process
+releases its slot. Independent processes and containers can coordinate when
+they open the same device inode. Other media stacks and separately created
+device nodes have independent scheduling.
+
+The driver falls back to the primary engine if locking is unavailable, all
+64 placement slots are held, or the second channel is absent or incompatible.
+A single session uses the primary when both engines are free. Slot assignments
+reflect active sessions, so real workloads with different frame sizes or rates
+can still produce unequal engine loads.
+
+On Xavier NX, two stock FFmpeg containers encoding the same 1080p HEVC Main
+input reached **69.82 aggregate fps** with automatic placement versus **57.97
+fps** with the previous primary-only driver (medians of three paired runs,
+144 pictures per worker). Short traced controls produced byte-identical HEVC
+outputs. Two further six-worker AVC/HEVC/VP9 transcode runs each split three
+sessions per engine and preserved software-decoded output.
+
 ### Query processing capacity
 
 The [Jetson capacity catalog](docs/benchmarks/jetson-media-capacity.md) provides JSON and CSV ratings by module, codec, direction and operating point.

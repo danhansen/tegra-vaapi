@@ -31,7 +31,7 @@ while read -r name mode avg peak vbv fps; do
         exit 1
     fi
     grep -q 'submit.return .*blocked=1' "$run/guard.drm.log"
-    test "$("$tools/count-engine-submits" 0x21 "$run/guard.drm.log")" -eq 0
+    test "$("$tools/count-engine-submits" nvenc "$run/guard.drm.log")" -eq 0
 
     journalctl -k -n 1 --show-cursor --no-pager > "$run/kernel.cursor"
     cursor=$(sed -n 's/^-- cursor: //p' "$run/kernel.cursor")
@@ -49,7 +49,7 @@ while read -r name mode avg peak vbv fps; do
         tail -25 "$run/native.log" >&2
         exit "$result"
     fi
-    test "$("$tools/count-engine-submits" 0x21 "$run/native.drm.log")" -eq 96
+    test "$("$tools/count-engine-submits" nvenc "$run/native.drm.log")" -eq 96
     test "$("$tools/count-engine-submits" 0x5d "$run/native.drm.log")" -eq 192
     "$ffmpeg" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$run/native.h264" \
         -an -fps_mode passthrough -c:v rawvideo -threads:v 1 -pix_fmt nv12 -f rawvideo "$run/software.nv12"

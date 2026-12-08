@@ -39,7 +39,7 @@ PY
 
 timeout --kill-after=2 20 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/encode.drm.log" \
     "$probe" "$node" "$out/ip.264" "$out/input.nv12" --ip "$out/reconstructed.nv12" | tee "$out/encode.log"
-test "$("$tools/count-engine-submits" 0x21 "$out/encode.drm.log")" -eq 12
+test "$("$tools/count-engine-submits" nvenc "$out/encode.drm.log")" -eq 12
 test "$("$tools/count-engine-submits" 0x5d "$out/encode.drm.log")" -eq 24
 "$header_ffmpeg" -nostdin -hide_banner -v info -i "$out/ip.264" -map 0:v:0 -c:v copy \
     -bsf:v trace_headers -f null - > "$out/headers.log" 2>&1

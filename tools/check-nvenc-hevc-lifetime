@@ -34,7 +34,7 @@ for depth in 8 10; do
     test "$(wc -c < "$name.linear")" -eq "$((6 * bytes))"
     cmp "$name.linear" "$name.software"
     cmp --bytes="$((4 * bytes))" "$name.retained" "$name.software"
-    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 6
+    test "$("$tools/count-engine-submits" nvenc "$name.drm.log")" -eq 6
     test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 16
     timeout -k 2 15 "$probe" "$node" "$name.control.hevc" 320 240 "$depth" 17 "$name.control" 6 4 \
         > "$name.control.log" 2>&1

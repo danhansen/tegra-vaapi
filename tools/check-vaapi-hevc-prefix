@@ -32,7 +32,7 @@ encode() {
     journalctl -k -b --after-cursor="$cursor" --no-pager > "$stem.kernel"
     if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$stem.kernel"; then exit 1; fi
     if ((rc)); then tail -n 28 "$stem.log"; exit "$rc"; fi
-    test "$("$tools/count-engine-submits" 0x21 "$stem.drm" --exclude-fence-only)" -eq "$frames"
+    test "$("$tools/count-engine-submits" nvenc "$stem.drm" --exclude-fence-only)" -eq "$frames"
 }
 
 for profile in 8 10 444 444-10; do

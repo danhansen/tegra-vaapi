@@ -29,6 +29,7 @@ public:
 
 private:
     friend class GemBuffer;
+    friend class EngineChannel;
     void verify_device();
     int fd_ = -1;
     Ioctl ioctl_;
@@ -98,8 +99,25 @@ private:
     std::optional<DrmDevice::PrimeIdentity> prime_identity_;
 };
 
+// An encode session retains its placement across IDRs and workspace resets.
+class NvencPlacement {
+public:
+    NvencPlacement() = default;
+    ~NvencPlacement();
+    NvencPlacement(const NvencPlacement &) = delete;
+    NvencPlacement &operator=(const NvencPlacement &) = delete;
+private:
+    friend class EngineChannel;
+    std::mutex mutex_;
+    std::weak_ptr<const DrmDevice> device_;
+    unsigned engine_ = 0;
+    int lease_fd_ = -1;
+};
+
 class EngineChannel {
 public:
+    static std::shared_ptr<EngineChannel> open_nvenc(const std::shared_ptr<const DrmDevice> &device,
+                                                     std::shared_ptr<NvencPlacement> placement = {});
     EngineChannel(std::shared_ptr<const DrmDevice> device, std::uint32_t class_id);
 
     const DrmDevice &device() const { return *device_; }
@@ -107,6 +125,7 @@ public:
 
 private:
     std::shared_ptr<const DrmDevice> device_;
+    std::shared_ptr<NvencPlacement> placement_;
     Channel channel_;
 };
 

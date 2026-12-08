@@ -34,7 +34,7 @@ timeout --kill-after=2 30 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$out/trans
     -an -vf scale_vaapi=w=320:h=240:format=nv12 -c:v h264_vaapi -profile:v main -level:v 2.1 \
     -coder cabac "${gop[@]}" -bf 0 -qp 25 -rc_mode CQP -f h264 "$out/transcode.264" \
     > "$out/transcode.log" 2>&1 || { tail -45 "$out/transcode.log" >&2; exit 1; }
-for pair in "0xf0 $frames" "0x5d $((2 * frames))" "0x21 $frames"; do
+for pair in "0xf0 $frames" "0x5d $((2 * frames))" "nvenc $frames"; do
     read -r engine jobs <<< "$pair"
     actual=$("$tools/count-engine-submits" "$engine" "$out/transcode.drm.log")
     printf '%s: %s submissions\n' "$engine" "$actual"

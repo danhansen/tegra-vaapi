@@ -43,7 +43,7 @@ run() {
 
 run control
 test "$(cat "$out/control.status")" -eq 0
-test "$("$tools/count-engine-submits" 0x21 "$out/control.drm")" -eq 4
+test "$("$tools/count-engine-submits" nvenc "$out/control.drm")" -eq 4
 
 run injected
 test "$(cat "$out/injected.status")" -eq 251 # FFmpeg reports AVERROR(EIO), or -5.
@@ -89,7 +89,7 @@ printf 'Withheld one successful VIC fence result. The driver made no NVENC submi
 
 run recovered
 test "$(cat "$out/recovered.status")" -eq 0
-test "$("$tools/count-engine-submits" 0x21 "$out/recovered.drm")" -eq 4
+test "$("$tools/count-engine-submits" nvenc "$out/recovered.drm")" -eq 4
 cmp "$out/control.h264" "$out/recovered.h264"
 timeout -k 2 15 "$native" -nostdin -v error -xerror -threads 1 -hwaccel none -c:v h264 \
     -i "$out/recovered.h264" -an -f framemd5 "$out/recovered.frames"

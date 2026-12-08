@@ -73,7 +73,7 @@ for size in "${sizes[@]}"; do
                 test "$(grep -c 'HEVC P ' "$name.probe.log")" -eq "$((frames - 1))"
             fi
         fi
-        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
+        test "$("$tools/count-engine-submits" nvenc "$name.drm.log")" -eq "$frames"
         test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$((2 * frames))"
         test "$(wc -c < "$name.linear")" -eq "$((bytes * frames))"
         cmp "$name.linear" "$name.software"

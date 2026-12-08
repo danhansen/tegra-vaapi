@@ -33,7 +33,7 @@ check() {
         -pix_fmt "$format" -f rawvideo "$name.yuv"
     ffmpeg -nostdin -hide_banner -v info -xerror -i "$name.hevc" -c copy -bsf:v trace_headers \
         -f null - > "$name.headers.log" 2>&1
-    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 1
+    test "$("$tools/count-engine-submits" nvenc "$name.drm.log")" -eq 1
     test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq 1
     local field
     field=$(awk '/ general_profile_idc / && !seen++ { print $NF }' "$name.headers.log")

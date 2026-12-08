@@ -63,7 +63,7 @@ if [[ ${7:-} == --444 ]]; then
             grep -Eq "Video: hevc [(]Rext[)], $format[(,].* $size," "$name.decode.log"
             cmp "$name.reconstruction" "$name.software"
             test "$(wc -c < "$name.software")" -eq "$((width * height * 3 * sample * 4))"
-            test "$("$tools/count-engine-submits" 0x21 "$name.sdk.drm.log")" -eq 4
+            test "$("$tools/count-engine-submits" nvenc "$name.sdk.drm.log")" -eq 4
             test "$("$tools/count-engine-submits" 0x5d "$name.sdk.drm.log")" -eq 8
 
             "$ffmpeg" -nostdin -v error -f lavfi -i "testsrc2=size=$size:rate=24" \
@@ -79,7 +79,7 @@ if [[ ${7:-} == --444 ]]; then
                 -f framemd5 "$name.stock.framemd5" > "$name.stock.decode.log" 2>&1
             grep -Eq "Video: hevc [(]Rext[)], $format[(,].* $size," "$name.stock.decode.log"
             test "$(grep -c '^[0-9]' "$name.stock.framemd5")" -eq 4
-            test "$("$tools/count-engine-submits" 0x21 "$name.stock.drm.log")" -eq 4
+            test "$("$tools/count-engine-submits" nvenc "$name.stock.drm.log")" -eq 4
             journalctl -k -b --after-cursor="$cursor" --no-pager > "$name.kernel.log"
             if rg -i 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' \
                   "$name.kernel.log"; then
@@ -137,7 +137,7 @@ for size in "${sizes[@]}"; do
                 TEGRA_DRM_TRACE="$name.guard.drm" TEGRA_DRM_BLOCK_SUBMIT=1 \
                 "${encode[@]}" -frames:v 1 -f null - > "$name.guard.log" 2>&1; then exit 1; fi
             grep -q 'submit.return .*blocked=1' "$name.guard.drm"
-            test "$("$tools/count-engine-submits" 0x21 "$name.guard.drm")" -eq 0
+            test "$("$tools/count-engine-submits" nvenc "$name.guard.drm")" -eq 0
         fi
         cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
         test -n "$cursor"
@@ -149,7 +149,7 @@ for size in "${sizes[@]}"; do
             "$name.kernel.log"; then exit 1; fi
         if (( rc )); then tail -40 "$name.ffmpeg.log" >&2; exit "$rc"; fi
 
-        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
+        test "$("$tools/count-engine-submits" nvenc "$name.drm.log")" -eq "$frames"
         vic_jobs=$frames
         # Bottom-padded P010 uses CPU staging before its single VIC upload.
         if ((!full_chroma && (width % 32 || height % 32) && !(depth == 10 && height % 32))); then
@@ -257,7 +257,7 @@ for depth in 8 10; do
         -pix_fmt "$format" -f rawvideo "$name.software"
     cmp "$name.reconstruction" "$name.software"
     test "$(wc -c < "$name.reconstruction")" -eq "$bytes"
-    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 4
+    test "$("$tools/count-engine-submits" nvenc "$name.drm.log")" -eq 4
     test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$vic_jobs"
     sha256sum "$name.hevc" "$name.reconstruction" "$name.software" "$name.drm.log" >> "$out/manifest.txt"
     printf 'VA SDK %s-bit reconstructions match all coded rows after context teardown\n' "$depth"

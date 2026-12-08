@@ -1715,7 +1715,7 @@ void Display::process()
                     auto &session = *encoded.session;
                     const auto &params = std::get<Vp9EncodeParameters>(encoded.parameters);
                     if (!session.vp9_encoder)
-                        session.vp9_encoder = std::make_unique<NvencVp9>(device);
+                        session.vp9_encoder = std::make_unique<NvencVp9>(device, session.placement);
                     if (!params.key && (session.needs_idr || !encoded.reference || !encoded.reference->tiled ||
                         encoded.reference->tiled->pixels != session.vp9_encode_reference.lock()))
                         throw std::invalid_argument("VP9 encode session requires the previous reconstruction");
@@ -1756,7 +1756,7 @@ void Display::process()
                         session.hevc_encoder.reset();
                         session.hevc_encoder = std::make_unique<NvencHevc>(
                             device, params.width, params.height, source.hevc_format(), params.level,
-                            std::nullopt, params.coding, params.intra_period);
+                            std::nullopt, params.coding, params.intra_period, session.placement);
                         session.encoder_width = params.width;
                         session.encoder_height = params.height;
                         session.hevc_level = params.level;
@@ -1807,7 +1807,7 @@ void Display::process()
                         encoded.session->encode_upload.reset();
                         encoder.reset();
                         encoder = std::make_unique<NvencH264>(device, headers.width, headers.height,
-                                                             headers.lossless_444());
+                                                             headers.lossless_444(), std::nullopt, encoded.session->placement);
                         encoded.session->encoder_width = headers.width;
                         encoded.session->encoder_height = headers.height;
                     }

@@ -95,7 +95,7 @@ run "$out/transcode" "${base[@]}" "${hardware[@]}" -c:v hevc -i "$main12" \
     -f h264 "$out/transcode.h264"
 test "$("$tools/count-engine-submits" 0xf0 "$out/transcode.drm")" -eq 6
 test "$("$tools/count-engine-submits" 0x5d "$out/transcode.drm")" -eq 12
-test "$("$tools/count-engine-submits" 0x21 "$out/transcode.drm")" -eq 6
+test "$("$tools/count-engine-submits" nvenc "$out/transcode.drm")" -eq 6
 "$ffmpeg" -nostdin -v info -xerror -threads 1 -c:v h264 -i "$out/transcode.h264" \
     "${readback[@]}" "$out/transcode.software.frames" > "$out/transcode.software.log" 2>&1
 grep -Fq 'Video: h264 (Main)' "$out/transcode.software.log"

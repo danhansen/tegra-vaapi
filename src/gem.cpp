@@ -454,6 +454,89 @@ GemBuffer::CpuMap::~CpuMap()
     end();
 }
 
+NvencPlacement::~NvencPlacement()
+{
+    if (lease_fd_ >= 0)
+        close(lease_fd_);
+}
+
+namespace {
+int claim_encoder_slot(int fd)
+{
+    // Consecutive bytes alternate between NVENC and NVENC1. The OS releases
+    // an OFD lock at the last close, including on unexpected process exit.
+    constexpr off_t first_byte = 0x4e56454e0000LL; // "NVEN"
+    for (int slot = 0; fd >= 0 && slot < 64; ++slot) {
+        struct flock lock{};
+        lock.l_type = F_WRLCK;
+        lock.l_whence = SEEK_SET;
+        lock.l_start = first_byte + slot;
+        lock.l_len = 1;
+        int result;
+        do {
+            result = fcntl(fd, F_OFD_SETLK, &lock);
+        } while (result < 0 && errno == EINTR);
+        if (result == 0)
+            return slot;
+        if (errno != EACCES && errno != EAGAIN)
+            break;
+    }
+    return -1;
+}
+
+bool nvenc_compatible(const EngineChannel &engine)
+{
+    const auto &channel = engine.channel();
+    return channel.version() == 0x19 && (channel.capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT);
+}
+} // namespace
+
+std::shared_ptr<EngineChannel> EngineChannel::open_nvenc(const std::shared_ptr<const DrmDevice> &device,
+                                                         std::shared_ptr<NvencPlacement> placement)
+{
+    if (!placement)
+        placement = std::make_shared<NvencPlacement>();
+    std::lock_guard lock(placement->mutex_);
+    std::shared_ptr<EngineChannel> channel;
+    PrimeFd lease{-1};
+    unsigned engine = placement->engine_;
+    if (engine && placement->device_.lock() != device)
+        throw std::invalid_argument("encoder placement belongs to another DRM device");
+    if (!engine) {
+        // dup() would share lock ownership among sessions on the same display.
+        const auto path = "/proc/self/fd/" + std::to_string(device->fd_);
+        lease.value = open(path.c_str(), O_RDWR | O_CLOEXEC);
+        const int slot = claim_encoder_slot(lease.value);
+        engine = 0x21;
+        if (slot >= 0 && slot % 2) {
+            try {
+                channel = std::make_shared<EngineChannel>(device, 0x22);
+            } catch (const std::system_error &e) {
+                const int err = e.code().value();
+                if (err != ENODEV && err != EINVAL && err != ENOENT && err != ENXIO && err != EOPNOTSUPP)
+                    throw;
+            }
+            if (channel && nvenc_compatible(*channel))
+                engine = 0x22;
+            else
+                channel.reset();
+        }
+        if (lease.value >= 0 && (slot < 0 || (slot % 2 && engine == 0x21)))
+            close(std::exchange(lease.value, -1));
+    }
+    if (!channel)
+        channel = std::make_shared<EngineChannel>(device, engine);
+    if (!nvenc_compatible(*channel))
+        throw std::invalid_argument("NVENC channel does not match the qualified Xavier ABI");
+    if (!placement->engine_) {
+        placement->engine_ = engine;
+        placement->device_ = device;
+        placement->lease_fd_ = std::exchange(lease.value, -1);
+    }
+    channel->placement_ = placement;
+    return channel;
+}
+
 EngineChannel::EngineChannel(std::shared_ptr<const DrmDevice> device, std::uint32_t class_id)
     : device_(std::move(device)), channel_(device_->ioctl(), class_id) {}
 

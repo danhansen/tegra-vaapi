@@ -48,7 +48,8 @@ class NvencH264 {
 public:
     explicit NvencH264(std::shared_ptr<const DrmDevice> device, unsigned width = 320,
                        unsigned height = 240, bool lossless_444 = false,
-                       std::optional<NvencH264RateControl> rate = std::nullopt);
+                       std::optional<NvencH264RateControl> rate = std::nullopt,
+                       std::shared_ptr<NvencPlacement> placement = {});
     ~NvencH264();
 
     static constexpr unsigned min_width = 320, min_height = 240;

@@ -64,7 +64,7 @@ for size in "${sizes[@]}"; do
                 "$probe" "$node" "$name.guard.hevc" "$width" "$height" "$depth" 17 "$name.guard" \
                 "$frames" "$gop" "${probe_options[@]}" > "$name.guard.log" 2>&1; then exit 1; fi
             grep -q 'submit.return .*blocked=1' "$name.guard.drm"
-            test "$("$tools/count-engine-submits" 0x21 "$name.guard.drm")" -eq 0
+            test "$("$tools/count-engine-submits" nvenc "$name.guard.drm")" -eq 0
         fi
         cursor=$(journalctl -k -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
         test -n "$cursor"
@@ -84,7 +84,7 @@ for size in "${sizes[@]}"; do
             -pix_fmt "$format" -f "$software_format" "$name.software"
         ffmpeg -nostdin -hide_banner -v info -xerror -i "$name.hevc" -c copy -bsf:v trace_headers \
             -f null - > "$name.headers.log" 2>&1
-        test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
+        test "$("$tools/count-engine-submits" nvenc "$name.drm.log")" -eq "$frames"
         test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$((2 * frames))"
         test "$(grep -Ec 'HEVC [PB] .* inter_cells=[1-9][0-9]*$' "$name.probe.log")" -eq "$((frames - 2))"
         test "$(wc -c < "$name.linear")" -eq "$((frame_bytes * frames))"

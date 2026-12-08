@@ -25,7 +25,7 @@ for n in 1 2 3; do
     run="$out/idr-$n"
     timeout --kill-after=2 10 env LD_PRELOAD="$observer" TEGRA_DRM_TRACE="$run.drm.log" \
         "$probe" "$node" "$run.264" | tee "$run.encode.log"
-    test "$("$tools/count-engine-submits" 0x21 "$run.drm.log")" -eq 1
+    test "$("$tools/count-engine-submits" nvenc "$run.drm.log")" -eq 1
     "$ffmpeg" -nostdin -hide_banner -v verbose -xerror -err_detect explode -threads 1 \
         -c:v h264 -i "$run.264" -an -pix_fmt yuv420p -f rawvideo "$run.yuv" \
         > "$run.decode.log" 2>&1 || { tail -30 "$run.decode.log" >&2; exit 1; }

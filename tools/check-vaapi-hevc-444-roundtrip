@@ -67,9 +67,9 @@ for format in yuv444p xv30le; do
             -filter_hw_device tegra -f lavfi -i "testsrc2=size=${width}x${height}:rate=24,format=$format"
             -an -vf hwupload -c:v hevc_vaapi -profile:v rext -level:v "$level" -g 8 -bf 2 -b_depth 1
             -refs 1 -rc_mode "$mode" "${rate[@]}" -async_depth 1)
-        guarded "$stem.guard-encode" 0x21 "${encode[@]}"
+        guarded "$stem.guard-encode" nvenc "${encode[@]}"
         live "$stem.encode" "${encode[@]}" -frames:v 8 -f hevc "$stem.hevc"
-        test "$("$tools/count-engine-submits" 0x21 "$stem.encode.drm")" -eq 8
+        test "$("$tools/count-engine-submits" nvenc "$stem.encode.drm")" -eq 8
         test "$("$tools/count-engine-submits" 0x5d "$stem.encode.drm")" -eq 8
         test "$(grep -Ec " gather .*10100002 000001c0 ${firmware_rate}[[:xdigit:]]{6}( |$)" "$stem.encode.drm")" -eq 8
         "$ffmpeg" -nostdin -hide_banner -v info -xerror -i "$stem.hevc" -c copy -bsf:v trace_headers \

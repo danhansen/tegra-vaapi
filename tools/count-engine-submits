@@ -12,7 +12,9 @@ awk -v engine_class="$1" -v exclude="${3:-}" -v timestamps="${4:-}" -v jpeg_app=
             }
             if (engine) engines[fd, ctx]=engine
             if (/request=0xc0086451 /) delete engines[fd, ctx]
-            if (/request=0xc0(40|48)6454 / && engines[fd, ctx] == "class=" engine_class &&
+            class = engines[fd, ctx]
+            selected = class == "class=" engine_class || (engine_class == "nvenc" && (class == "class=0x21" || class == "class=0x22"))
+            if (/request=0xc0(40|48)6454 / && selected &&
                 (exclude != "--exclude-fence-only" || !($3 in fence_only)) &&
                 (jpeg_app == "" || (engine_class == "0xc0" && app[$3] == jpeg_app))) {
                 count++

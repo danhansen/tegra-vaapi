@@ -199,7 +199,7 @@ private:
             return 0;
         case DRM_IOCTL_TEGRA_CHANNEL_OPEN: {
             auto &value = *static_cast<drm_tegra_channel_open *>(data);
-            if (value.host1x_class == 0xc0 && !nvjpg_enabled_) {
+            if (value.host1x_class == 0x22 || (value.host1x_class == 0xc0 && !nvjpg_enabled_)) {
                 errno = ENODEV;
                 return -1;
             }

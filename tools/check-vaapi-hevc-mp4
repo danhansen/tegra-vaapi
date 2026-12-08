@@ -76,7 +76,7 @@ for profile in "${profiles[@]}"; do
             exit 1
         fi
         if ((status)); then tail -n 30 "$stem.log"; exit "$status"; fi
-        test "$("$tools/count-engine-submits" 0x21 "$stem.drm" --exclude-fence-only)" -eq "$frames"
+        test "$("$tools/count-engine-submits" nvenc "$stem.drm" --exclude-fence-only)" -eq "$frames"
         "$native" -nostdin -v error -xerror -err_detect explode -threads 1 -c:v hevc -i "$media" \
             -fps_mode passthrough -threads:v 1 -f framemd5 "$stem.frames"
         test "$("$ffprobe" -v error -select_streams v:0 -show_entries stream=profile,pix_fmt \

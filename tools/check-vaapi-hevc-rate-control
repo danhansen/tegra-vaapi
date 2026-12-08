@@ -100,7 +100,7 @@ for codec in hevc hevc10; do
             seen && /nal_unit_type/ {if ($NF == 19 || $NF == 20) print n+0; ++n; seen=0}' \
             "$run.headers.log" | paste -sd,)
         test "$idrs" = "$(seq 0 "$gop" "$((frames - 1))" | paste -sd,)"
-        test "$("$tools/count-engine-submits" 0x21 "$run.drm")" -eq "$frames"
+        test "$("$tools/count-engine-submits" nvenc "$run.drm")" -eq "$frames"
         vic_jobs=$frames
         width=${size%x*}
         height=${size#*x}

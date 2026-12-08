@@ -109,7 +109,7 @@ validate() {
         -i "$video" -map 0:v:0 \
         -f framehash "$directory/video.framehash"
     [[ $(awk '!/^#/ {n++} END {print n+0}' "$directory/video.framehash") == "$frames" ]]
-    for engine in 0xf0 0x21; do
+    for engine in 0xf0 nvenc; do
         "$tools/count-engine-submits" "$engine" "$directory/drm.log" \
             --exclude-fence-only --timestamps > "$directory/jobs-$engine"
         count=$(wc -l < "$directory/jobs-$engine")
@@ -141,7 +141,7 @@ validate() {
         )
     fi
     printf '%s decode=%s scale-and-copy=%s encode=%s\n' "$directory" \
-        "$(wc -l < "$directory/jobs-0xf0")" "$count" "$(wc -l < "$directory/jobs-0x21")"
+        "$(wc -l < "$directory/jobs-0xf0")" "$count" "$(wc -l < "$directory/jobs-nvenc")"
 }
 
 mkdir "$output/serial"
@@ -195,5 +195,5 @@ for ((round=1; round<=rounds; round++)); do
             }
             printf "Common NVENC submission window: %.3f s, job counts:%s\n", end-start, overlap
         }
-    ' "$run"/*/jobs-0x21
+    ' "$run"/*/jobs-nvenc
 done

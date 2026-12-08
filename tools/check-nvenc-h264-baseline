@@ -45,7 +45,7 @@ for shape in '320 240 21' '854 480 30'; do
             test "$(grep -ahc 'vaEndPicture ret = VA_STATUS_SUCCESS' "$stem.va".* |
                      awk '{ sum += $1 } END { print sum }')" -eq 8
         fi
-        test "$("$tools/count-engine-submits" 0x21 "$stem.drm.log")" -eq 8
+        test "$("$tools/count-engine-submits" nvenc "$stem.drm.log")" -eq 8
         test "$("$tools/count-engine-submits" 0x5d "$stem.drm.log")" -eq "$((8 + readbacks))"
         "$software" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$stem.264" \
             -c:v rawvideo -threads:v 1 -pix_fmt nv12 -f rawvideo "$stem.decoded"

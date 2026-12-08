@@ -73,7 +73,7 @@ PY
             "$probe" "$node" "${size%x*}" "${size#*x}" "$reference/$size.nv12" \
             "$name.guard.ivf" "$name.guard.recon" "$frames" "$gop" > "$name.guard.log" 2>&1; then exit 1; fi
         grep -q 'submit.return .*blocked=1' "$name.guard.drm"
-        test "$("$tools/count-engine-submits" 0x21 "$name.guard.drm")" -eq 0
+        test "$("$tools/count-engine-submits" nvenc "$name.guard.drm")" -eq 0
         if "$wide"; then
             python3 -I -B - "$reference/$size.drm.log" "$name.guard.drm" <<'PYVIC'
 from pathlib import Path
@@ -114,7 +114,7 @@ PYVIC
         -pix_fmt nv12 -f rawvideo "$name.software" > "$name.decode.log" 2>&1
     grep -Eq "Video: vp9 [(]Profile 0[)].*, yuv420p[(,].* $size," "$name.decode.log"
     cmp "$name.recon" "$name.software"
-    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq "$frames"
+    test "$("$tools/count-engine-submits" nvenc "$name.drm.log")" -eq "$frames"
     test "$("$tools/count-engine-submits" 0x5d "$name.drm.log")" -eq "$((2 * frames))"
     PYTHONDONTWRITEBYTECODE=1 python3 - "$tools" "$reference/$size" "$name" "$frames" "$gop" "$wide" <<'PY'
 from pathlib import Path

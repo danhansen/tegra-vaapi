@@ -31,7 +31,7 @@ guarded_encode() {
     fi
     grep -q 'blocked=1' "$name.guard.drm"
     test "$(bash "$tools/count-engine-submits" 0x5d "$name.guard.drm")" -eq 0
-    test "$(bash "$tools/count-engine-submits" 0x21 "$name.guard.drm")" -eq 0
+    test "$(bash "$tools/count-engine-submits" nvenc "$name.guard.drm")" -eq 0
 
     cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
     test -n "$cursor"
@@ -40,7 +40,7 @@ guarded_encode() {
     journalctl -k -b --after-cursor "$cursor" --no-pager > "$name.kernel.log"
     if grep -Ei 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$name.kernel.log"; then exit 1; fi
     if [[ $code != 0 ]]; then cat "$name.log" >&2; exit "$code"; fi
-    test "$(bash "$tools/count-engine-submits" 0x21 "$name.drm")" -eq "$frames"
+    test "$(bash "$tools/count-engine-submits" nvenc "$name.drm")" -eq "$frames"
 }
 
 for spec in 'h264 constrained_baseline nv12 0' 'h264 main nv12 0' 'h264 main nv12 2' 'h264 high nv12 2' \

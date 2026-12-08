@@ -58,7 +58,7 @@ check_stream()
     else
         test "$(wc -c < "$name.software")" -eq "$((width * height * 3 / 2 * 8))"
     fi
-    test "$("$tools/count-engine-submits" 0x21 "$name.drm.log")" -eq 8
+    test "$("$tools/count-engine-submits" nvenc "$name.drm.log")" -eq 8
     PYTHONDONTWRITEBYTECODE=1 python3 - "$tools" "$name.ivf" <<'PY'
 from pathlib import Path
 import runpy

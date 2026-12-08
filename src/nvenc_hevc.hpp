@@ -96,7 +96,8 @@ class NvencHevc {
 public:
     NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, unsigned height, NvencHevcFormat format,
               unsigned level = 153, std::optional<NvencRateControl> rate = std::nullopt,
-              NvencHevcCoding coding = NvencHevcCoding::cu8, unsigned intra_period = 0);
+              NvencHevcCoding coding = NvencHevcCoding::cu8, unsigned intra_period = 0,
+              std::shared_ptr<NvencPlacement> placement = {});
     ~NvencHevc();
 
     static constexpr unsigned min_width = 320, min_height = 240;

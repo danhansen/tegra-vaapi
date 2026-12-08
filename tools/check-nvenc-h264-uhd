@@ -138,7 +138,7 @@ for spec in 'baseline constrained_baseline 3840x2160 60 52 66 cavlc high' \
     run_guarded "$direct" "$reference/$source/vendor.drm" "$probe" "$node" "$direct.264" --geometry "$width" "$height" "$level" \
         "${direct_opts[@]}" "$input" "$direct_mode" "$direct.reconstruction"
     if ! "$guard_only"; then
-        test "$("$tools/count-engine-submits" 0x21 "$direct.drm")" -eq 8
+        test "$("$tools/count-engine-submits" nvenc "$direct.drm")" -eq 8
         test "$("$tools/count-engine-submits" 0x5d "$direct.drm")" -eq 16
         test "$(stat -c %s "$direct.reconstruction")" -eq "$((width * height * 12))"
         "$native" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$direct.264" \
@@ -163,7 +163,7 @@ for spec in 'baseline constrained_baseline 3840x2160 60 52 66 cavlc high' \
         -an -vf hwupload -c:v h264_vaapi -profile:v "$profile" -level:v "$level" -coder "$coder" \
         -async_depth 1 "${va_gop[@]}" -refs 1 -qp 25 -rc_mode CQP -f h264 "$va.264"
     if "$guard_only"; then continue; fi
-    test "$("$tools/count-engine-submits" 0x21 "$va.drm")" -eq 8
+    test "$("$tools/count-engine-submits" nvenc "$va.drm")" -eq 8
     test "$("$tools/count-engine-submits" 0x5d "$va.drm")" -eq 8
     "$native" -nostdin -v error -xerror -threads 1 -c:v h264 -i "$va.264" \
         -an -pix_fmt nv12 -c:v rawvideo -threads:v 1 -f framemd5 "$va.md5"

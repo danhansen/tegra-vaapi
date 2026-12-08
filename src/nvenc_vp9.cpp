@@ -208,18 +208,10 @@ struct NvencVp9::Workspace {
     unsigned index = 0;
     bool failed = false;
 
-    static std::shared_ptr<EngineChannel> open(const std::shared_ptr<const DrmDevice> &device)
-    {
-        auto channel = std::make_shared<EngineChannel>(device, 0x21);
-        if (channel->channel().version() != 0x19 ||
-            !(channel->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT))
-            throw std::invalid_argument("incompatible Xavier VP9 encode channel");
-        return channel;
-    }
-
-    Workspace(const std::shared_ptr<const DrmDevice> &device, unsigned visible_width, unsigned visible_height)
+    Workspace(const std::shared_ptr<const DrmDevice> &device, unsigned visible_width, unsigned visible_height,
+              const std::shared_ptr<NvencPlacement> &placement)
         : width(visible_width), height(visible_height), geom(geometry(width, height)),
-          channel(open(device)), sync(device->ioctl()),
+          channel(EngineChannel::open_nvenc(device, placement)), sync(device->ioctl()),
           input(device, channel, geom.luma + geom.chroma, read),
           setup(device, channel, page, read), status(device, channel, page), rate(device, channel, page),
           packet(device, channel, align(geom.capacity, page)), history(device, channel, align(geom.history, page)),
@@ -238,7 +230,8 @@ struct NvencVp9::Workspace {
     }
 };
 
-NvencVp9::NvencVp9(std::shared_ptr<const DrmDevice> device) : device_(std::move(device)) {}
+NvencVp9::NvencVp9(std::shared_ptr<const DrmDevice> device, std::shared_ptr<NvencPlacement> placement)
+    : device_(std::move(device)), placement_(placement ? std::move(placement) : std::make_shared<NvencPlacement>()) {}
 NvencVp9::~NvencVp9() = default;
 
 bool NvencVp9::supports_extent(unsigned width, unsigned height)
@@ -268,7 +261,7 @@ NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     std::lock_guard lock(mutex_);
     if (key) {
         work_.reset();
-        work_ = std::make_unique<Workspace>(device_, width, height);
+        work_ = std::make_unique<Workspace>(device_, width, height, placement_);
     } else if (!work_ || work_->failed || !work_->previous || work_->width != width ||
                work_->height != height || work_->index > 255) {
         throw std::invalid_argument("VP9 inter frame requires a current reference chain");

@@ -59,7 +59,7 @@ def media_timestamps(trace, engine):
 
 def verify_trace(output):
     stamps = {}
-    for worker, engine in (("encode", "0x21"), ("scale", "0x5d")):
+    for worker, engine in (("encode", "nvenc"), ("scale", "0x5d")):
         trace = output / f"{worker}.drm"
         stamps[worker] = media_timestamps(trace, engine)
         total = len(stamps[worker])

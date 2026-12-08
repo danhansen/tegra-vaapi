@@ -38,7 +38,7 @@ for size in 320x240 854x480; do
             -f rawvideo "$run.software"
         cmp "$run.reconstruction" "$run.software"
         test "$(wc -c < "$run.software")" -eq "$((width * height * 3 / 2 * 8))"
-        test "$("$tools/count-engine-submits" 0x21 "$run.drm.log")" -eq 8
+        test "$("$tools/count-engine-submits" nvenc "$run.drm.log")" -eq 8
         test "$("$tools/count-engine-submits" 0x5d "$run.drm.log")" -eq 16
         ffmpeg -nostdin -v info -xerror -i "$run.264" -c copy -bsf:v trace_headers -f null - > "$run.headers.log" 2>&1
         grep -qE 'profile_idc +[01]+ = 100$' "$run.headers.log"

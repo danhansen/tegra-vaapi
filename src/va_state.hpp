@@ -184,6 +184,7 @@ struct EncodeSession {
     const unsigned coded_width, coded_height, rc_mode;
 
     // These fields are used only by the display worker.
+    const std::shared_ptr<NvencPlacement> placement = std::make_shared<NvencPlacement>();
     std::unique_ptr<NvencH264> encoder;
     std::unique_ptr<NvencHevc> hevc_encoder;
     std::unique_ptr<NvencVp9> vp9_encoder;
