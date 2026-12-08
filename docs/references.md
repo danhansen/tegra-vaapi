@@ -8572,3 +8572,43 @@ repetitions each of the NVDEC and VA worker tests.
 The test covers publication and ordering in userspace.
 A genuine stalled engine and physical buffer retirement
 remain separate hardware conditions.
+
+### MV-HEVC firmware layout and Apple software oracle
+
+`mvhevc-abi-audit-20261208-AZaI6F/` archives the public
+NVIDIA header at `9fdf5c406` and the AArch64 offset probe.
+The HEVC record places the four-byte multiview v2 word at
+`0xfc`, between the v1 filter controls and the v3 slice
+controls. This agrees with the neighboring fields in the
+Xavier setup. All 12 archived NVIDIA jobs on the two-layer
+fixture had zero at that offset and nonzero neighboring
+filter and slice-edge offsets. That capture exercises
+base-view decode. Xavier NX's hardware datasheet lists
+HEVC multiview, and the header documents the v2 word.
+Acceptance of an enabled v2 record by the specific
+installed Xavier firmware remains unverified.
+[NVIDIA Xavier NX datasheet, Table 7](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/8/9/0/890d3371f62c86c5cebab090387c784ef83b98a2.pdf#page=16) · [Pinned NVDEC header](https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/9fdf5c4062007929d9f4e6cbad9c9771fe61b880/classes/video/nvdec_drv.h)
+
+FFmpeg's SDK 13.1 CUDA NVDEC backend derives the inter-layer
+sets from the VPS and tracks references by identity across
+layers that may share POCs. That backend provides a reference
+for ordering and surface lifetimes. Stock libva's HEVC
+profile and picture structures lack the corresponding layer
+and inter-layer-reference interface. A direct transport
+qualification and a standard VA client extension are distinct
+requirements.
+[FFmpeg multiview NVDEC commit](https://github.com/FFmpeg/FFmpeg/commit/a51bb69b0978b1360304aef49354f6283504b52e) · [libva profiles](https://raw.githubusercontent.com/intel/libva/master/va/va.h) · [libva HEVC parameters](https://raw.githubusercontent.com/intel/libva/master/va/va_dec_hevc.h)
+
+The Apple sample's layer-one SPS and PPS live in `lhvC`.
+The stock MOV decoder path used in the earlier study did
+not pass them to the selected dependent view.
+`prepare-mvhevc-software-fixture.py` adds those units to
+`hvcC` in a separate, same-size test copy. The compressed
+media bytes and all top-level atom positions are unchanged.
+Stock Jellyfin FFmpeg then decodes 122 frames per eye. All
+base-eye hashes and timestamps match the unmodified sample
+oracle. All 122 dependent-eye hashes differ from the base
+eye at the matching timestamps. Repeated preparation
+reproduces the test copy byte for byte. The source MOV is
+preserved.
+[Apple HEVC Stereo Video Profile](https://developer.apple.com/av-foundation/HEVC-Stereo-Video-Profile.pdf)

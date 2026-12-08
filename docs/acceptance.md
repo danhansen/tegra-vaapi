@@ -675,8 +675,12 @@ software oracle. Require the base view to reach a blocked gather,
 then decode 12 pictures through NVDEC and VIC with exact visible
 pixels. The fixture exercises two PPS extra header bits. The
 guarded dependent-view request must fail before a hardware gather.
-Test dependent-view hardware decoding separately if a firmware
-interface becomes available.
+Use the [firmware ABI audit](references.md#mv-hevc-firmware-layout-and-apple-software-oracle)
+to compare the installed firmware's picture setup with the published
+multiview fields. A dependent-view hardware test must bind the
+matching base-layer reference and match the independent dependent-eye
+software output. Standard VA-API client support also requires a
+documented multiview picture and reference interface.
 
 Use `tools/make-go-vod-mvhevc-fixture` to repeat the
 twelve-picture two-layer MP4 and add stereo AAC. Require 336
@@ -699,6 +703,12 @@ presentation timestamps at 30000/1001 fps and require GPU
 decode, scaling and encode. Confirm the fixed-GOP worker
 uses 60 pictures on two-second segments. This qualifies
 monoscopic delivery when a source has Apple spatial metadata.
+For a two-eye software oracle, run
+`tools/prepare-mvhevc-software-fixture.py SOURCE OUTPUT` on a copy
+of the Apple sample. Stock FFmpeg must decode 122 frames per eye,
+with identical timing and distinct frame hashes. The base-eye
+hashes must match software decoding of the untouched sample.
+Keep the original compressed media bytes and timing intact.
 
 Use `tools/make-go-vod-vfr-fixture` for variable-frame-rate
 HLS seeks with a first frame at 187/30 s after a six-second
