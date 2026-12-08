@@ -9410,3 +9410,23 @@ gaps despite the aggregate throughput improvement.
 All 29 default tests passed, including byte-wise cropped upload and edge
 oracles for NV12 and P010. The 8-bit split PRIME, cropped 10-bit split
 PRIME and JPEG table-reuse hardware controls matched the baseline.
+
+### HEVC lookahead input availability after private NV12 padding
+
+`hevc-lookahead-KnT7UV/` correlates successful return from the public
+vaEndPicture call with the already qualified direct HEVC Main CBR
+upload path. Two independent FFmpeg processes encoded 96 pictures each
+on separate NVENC instances. Both encoded outputs matched byte for byte.
+The process-local recorder and DRM observer use CLOCK_MONOTONIC.
+Each process recorded exactly one VA context and 96 successful admissions,
+matching 96 encode jobs in order for the I/P workload.
+
+For pictures 5 through 95 in each stream, the next picture had already
+returned successfully from vaEndPicture before the current NVENC submit
+returned in all 182 cases. The median interval from submit return to the
+worker observing the reached threshold was 13.0 ms on each engine.
+This establishes queue availability for a one-picture preparation
+experiment. The interval includes host wakeup latency. It does not
+measure firmware service time or guarantee that VIC preparation can
+overlap its full duration. The worker must still check the next job's
+source generation and readiness before using its backing.
