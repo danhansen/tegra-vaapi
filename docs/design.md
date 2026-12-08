@@ -455,13 +455,16 @@ A VA reconstruction surface will retain the facade for its own picture generatio
 ## NVDEC completion evidence
 
 Each NVDEC submission clears its private 56-byte status record
-before queuing the job. A successful Host1x wait and an entirely
-unwritten status record leave the job unresolved. H.264, HEVC and
-VP9 keep their pending buffers and mappings through context
-teardown, poison any participating references, and reject further
-submission in that decoder. Once a status write is observed, the
-codec's count, macroblock error, firmware error and slice error
-checks determine whether the result can be published. A written
+before queuing the job. A reached Host1x threshold with missing
+or incomplete picture status leaves an H.264, HEVC or VP9 job
+unresolved. These decoders require a credible picture count or
+an explicit firmware error. When completion remains unresolved
+they keep their pending buffers and mappings through context
+teardown, poison participating references, and reject further
+submission in that decoder. A completed VIC copy does not
+establish the producer's picture status. The codec's count,
+macroblock error, firmware error and slice error checks determine
+whether the decoded picture and any dependent output can be published. A written
 error report does not authorize publication or reference refresh.
 VP9 can discard the broken prediction chain and recover with an
 independently initialized intra picture after a completed error.

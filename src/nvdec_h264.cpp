@@ -462,6 +462,8 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     // All storage is private and retained on ambiguity. Publish only the
     // completed, verified output backing after the OP_DONE increment.
     pending_ = std::move(job);
+    const auto expected = h264_macroblocks(layout_.width) * h264_macroblocks(layout_.height) /
+        (picture.field ? 2 : 1);
     NvdecStatus report{};
     std::exception_ptr consumer_error;
     std::exception_ptr *detile_failure = nullptr;
@@ -487,6 +489,10 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
         const auto status = workspace.status.buffer->map_cpu();
         report = NvdecStatus::read(status.data());
         report.require_writeback();
+        // A statistics write alone does not establish picture completion.
+        if (!report.failed() && report.macroblocks != expected)
+            throw std::runtime_error("incomplete NVDEC H.264 picture status: macroblocks=" +
+                                     std::to_string(report.macroblocks) + " expected=" + std::to_string(expected));
     } catch (...) {
         for (auto &reservation : reference_uses)
             reservation.poison();
@@ -497,9 +503,7 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
     // Do not clear pending until status is accepted. A failed picture may
     // have changed the destination COLOC slot, so this session cannot
     // continue with the previous reference state.
-    const auto expected = h264_macroblocks(layout_.width) * h264_macroblocks(layout_.height) /
-        (picture.field ? 2 : 1);
-    if (report.macroblocks != expected || report.failed())
+    if (report.failed())
         throw std::runtime_error("NVDEC H.264 status: macroblocks=" + std::to_string(report.macroblocks) +
                                  " mb_errors=" + std::to_string(report.macroblock_errors) +
                                  " firmware_error=" + std::to_string(report.error) +

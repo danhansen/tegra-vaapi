@@ -8529,3 +8529,25 @@ of 8 and 10 bits. The stock FFmpeg VA replay matches the
 same 16 frames and six 12-bit P012 frames. Valid live
 streams cover the success path. The ambiguous firmware
 status and buffer retention checks use the mock transport.
+
+### H.264 incomplete firmware status poisons participating references
+
+`h264-incomplete-status-20261208-VRAu6R/` reproduces the
+old decoder's behavior after a reached fence and a status
+record with only statistics. It retained the submitted job
+but left the reference in that job usable. The fixed path
+retains the job and poisons that reference. A decoder with a
+failed picture rejects another submission. An explicit
+firmware error, including an error without macroblock
+counters, preserves the prior reference's own result.
+
+All 28 host tests pass under ASan/UBSan. The NVDEC and VA
+worker checks each pass 30 repetitions. The board replay
+matches the prior progressive encode bytes for 12 and 144
+output pictures. Six MBAFF fixtures produce 72 exact frames.
+The four PAFF fixtures produce 182 exact frames, and the
+bottom-first control adds four exact frames. The trace
+windows contain no matching media faults or OOM. The two
+progressive runs use synchronous completion. They do not
+qualify failure handling while an early dependent VIC job
+is active.

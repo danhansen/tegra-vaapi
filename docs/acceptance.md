@@ -2507,6 +2507,14 @@ no downstream VIC submission, and unchanged cached
 JPEG tables. An abbreviated JPEG on the same surface
 must then succeed and program both last-good quantizers.
 
+For H.264, exercise ambiguous submit, timeout, missing status,
+statistics-only status, and explicit firmware errors with and
+without complete macroblock counters. Keep the job mappings
+and reject another submission in that decoder for every failed
+picture. Poison participating references only when completion is
+ambiguous. Run valid progressive, MBAFF and PAFF pictures on
+hardware to cover full-picture and field-adjusted counts.
+
 For HEVC, inject an explicit firmware picture error with
 and without complete block counters in the host NVDEC
 test. Require the failed output and per-picture reference

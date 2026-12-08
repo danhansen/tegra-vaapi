@@ -141,31 +141,43 @@ void check_vp9_segment_map_recovery(Outcome failure)
     CHECK(fake.empty());
 }
 
-void check_h264()
+tegra::H264SliceStream h264_slice(std::byte nal)
 {
-    const auto stream = [](std::byte nal) {
-        const std::array header{nal, std::byte{0x80}};
-        tegra::H264Slices slices(64, 2);
-        slices.append(tegra::SlicePiece::complete, header.data(), header.size(), 0, header.size());
-        return slices.finish();
-    };
+    const std::array header{nal, std::byte{0x80}};
+    tegra::H264Slices slices(64, 2);
+    slices.append(tegra::SlicePiece::complete, header.data(), header.size(), 0, header.size());
+    return slices.finish();
+}
+
+void check_h264(Outcome failure)
+{
+    const auto key = h264_slice(std::byte{0x65});
+    const auto inter = h264_slice(std::byte{0x41});
     FakeDrm fake;
     {
         tegra::NvdecH264 decoder(fake.device(), 2, 320, 240);
-        const auto first = decoder.decode(stream(std::byte{0x65}), {});
+        const auto first = decoder.decode(key, {});
         CHECK(first.macroblocks == 300 && !first.pixels->poisoned());
         tegra::H264Picture predictive;
         predictive.id = 2;
         predictive.idr = false;
         predictive.frame_number = 1;
         predictive.refs.push_back({1, first.pixels, 0, 0, 0, false});
-        fake.outcome = Outcome::no_status;
-        reject<std::runtime_error>([&] { decoder.decode(stream(std::byte{0x41}), predictive); });
-        CHECK(first.pixels->poisoned() && fake.last_job_mapped() && decoder.requires_reset());
-        CHECK(fake.submits == 2 && fake.waits == 2);
+        fake.outcome = failure;
+        reject<std::runtime_error>([&] { decoder.decode(inter, predictive); });
+        const bool unresolved = failure != Outcome::macroblock_error && failure != Outcome::firmware_error_only;
+        CHECK(first.pixels->poisoned() == unresolved);
+        CHECK(fake.last_job_mapped() && decoder.requires_reset());
+        fake.outcome = Outcome::success;
+        reject<std::logic_error>([&] { decoder.decode(key, {}); });
+        CHECK(fake.submits == 2 && fake.waits == (failure == Outcome::failed_submit ? 1 : 2));
     }
     CHECK(fake.empty());
-    fake.outcome = Outcome::success;
+}
+
+void check_h264_fields()
+{
+    FakeDrm fake;
     {
         tegra::NvdecH264 decoder(fake.device(), 0, 320, 240, false);
         tegra::H264Picture top;
@@ -175,8 +187,8 @@ void check_h264()
         bottom.field = 2;
         bottom.idr = false;
         bottom.refs.push_back({1, nullptr, 0, 0, 0, false, 1, true});
-        const auto first_stream = stream(std::byte{0x65});
-        const auto second_stream = stream(std::byte{0x41});
+        const auto first_stream = h264_slice(std::byte{0x65});
+        const auto second_stream = h264_slice(std::byte{0x41});
         const auto before = fake.nvdec_submits.load();
         reject<std::invalid_argument>([&] { decoder.decode(first_stream, top); });
         auto wrong_parity = bottom;
@@ -339,7 +351,13 @@ int main()
     check_vp9_segment_map_recovery(Outcome::macroblock_error);
     check_vp9_segment_map_recovery(Outcome::timeout);
     check_vp9_segment_map_recovery(Outcome::statistics_only);
-    check_h264();
+    check_h264(Outcome::failed_submit);
+    check_h264(Outcome::timeout);
+    check_h264(Outcome::no_status);
+    check_h264(Outcome::macroblock_error);
+    check_h264(Outcome::firmware_error_only);
+    check_h264(Outcome::statistics_only);
+    check_h264_fields();
     check_partial_acquisition(DRM_IOCTL_TEGRA_SYNCPOINT_ALLOCATE, 1);
     check_partial_acquisition(DRM_IOCTL_TEGRA_CHANNEL_MAP, 3);
     check_h264_mvc();
