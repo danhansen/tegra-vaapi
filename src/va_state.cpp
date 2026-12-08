@@ -212,7 +212,7 @@ Display::Display(std::shared_ptr<DrmDevice> drm)
     : device(std::move(drm)), h264_available(engine_available(device, 0xf0)),
       encode_available(engine_available(device, 0x21)),
       jpeg_available(engine_available(device, 0xc0)), vic_(device),
-      worker_(&Display::process, this) {}
+      worker_(&Display::process, this, false) {}
 
 Display::~Display()
 {
@@ -222,6 +222,8 @@ Display::~Display()
     }
     ready_.notify_all();
     worker_.join();
+    if (encode_worker_.joinable())
+        encode_worker_.join();
 }
 
 std::shared_ptr<GemBuffer> Display::allocate(Nv12Layout layout, GemBuffer::Usage usage)
@@ -697,6 +699,19 @@ VAStatus Display::queue(Job job)
             ++queued.encode->reference->pending;
         if (queued.encode->past_anchor)
             ++queued.encode->past_anchor->pending;
+    }
+    const bool already_mixed = seen_avc_decode_ && seen_avc_encode_;
+    seen_avc_decode_ |= bool(queued.decode && std::holds_alternative<H264DecodeData>(queued.decode->data));
+    seen_avc_encode_ |= bool(queued.encode && std::holds_alternative<NvencIdrParameters>(queued.encode->parameters));
+    if (!already_mixed && seen_avc_decode_ && seen_avc_encode_) {
+        try {
+            encode_worker_ = std::thread(&Display::process, this, true);
+            split_workers_ = true;
+        } catch (const std::bad_alloc &) {
+            // The queued job still belongs to the serial worker.
+        } catch (const std::system_error &) {
+            // Thread creation is optional for a mixed display.
+        }
     }
     ready_.notify_all();
     return VA_STATUS_SUCCESS;
@@ -1643,7 +1658,9 @@ std::optional<TiledSurface> Display::prepare_vpp_encoder_input(const Job &job)
 NvencNextInput Display::next_nvenc_input(const Job &job)
 {
     std::lock_guard guard(mutex);
-    if (stopping_ || jobs_.empty())
+    // Speculative tiling reserves a future input outside the active job.
+    // A mixed display already overlaps whole jobs with tracked surfaces.
+    if (stopping_ || jobs_.empty() || split_workers_)
         return {};
     auto &next = jobs_.front();
     if (!next.encode || next.encode->session != job.encode->session ||
@@ -1690,7 +1707,28 @@ NvencNextInput Display::next_nvenc_input(const Job &job)
     return {s.backing, &next.nvenc_input, layout};
 }
 
-void Display::process()
+bool Display::can_overlap(const Job &encode, const Job &other)
+{
+    if (!encode.encode || !std::holds_alternative<NvencIdrParameters>(encode.encode->parameters) ||
+        other.encode || other.second_view ||
+        (other.decode && !std::holds_alternative<H264DecodeData>(other.decode->data)))
+        return false;
+    // Private codec surfaces can only intersect here through a VA surface.
+    // PRIME and native modifier surfaces keep their established serial order.
+    const std::array encoded{encode.source.get(), encode.destination.get(),
+                             encode.encode->reference.get(), encode.encode->past_anchor.get()};
+    for (const auto *s : encoded)
+        if (s && s->prime_shared())
+            return false;
+    const auto independent = [&](const auto &s) {
+        return !s || (!s->prime_shared() && std::find(encoded.begin(), encoded.end(), s.get()) == encoded.end());
+    };
+    return independent(other.source) && independent(other.destination) &&
+        (!other.decode || std::all_of(other.decode->refs.begin(), other.decode->refs.end(),
+                                      [&](const auto &ref) { return independent(ref.surface); }));
+}
+
+void Display::process(bool encode_worker)
 {
     std::unique_lock lock(mutex);
     for (;;) {
@@ -1698,6 +1736,11 @@ void Display::process()
             if (jobs_.empty())
                 return stopping_;
             const auto &job = jobs_.front();
+            if (split_workers_ && bool(job.encode) != encode_worker)
+                return false;
+            const auto *other = encode_worker ? active_media_ : active_encode_;
+            if (other && !(encode_worker ? can_overlap(job, *other) : can_overlap(*other, job)))
+                return false;
             if ((job.destination && job.destination->cpu_busy) || (job.source && job.source->cpu_busy) ||
                 (job.second_view && job.second_view->cpu_busy))
                 return false;
@@ -1711,6 +1754,10 @@ void Display::process()
             return;
         auto job = std::move(jobs_.front());
         jobs_.pop_front();
+        auto &active = encode_worker ? active_encode_ : active_media_;
+        active = &job;
+        if (split_workers_)
+            ready_.notify_all();
         VAStatus result = job.early_vpp_status;
         const auto check_source = [&](const Surface &surface) {
             if (result == VA_STATUS_SUCCESS)
@@ -1798,6 +1845,8 @@ void Display::process()
                                 if (jobs_.empty())
                                     return std::nullopt;
                                 auto &next = jobs_.front();
+                                if (active_encode_ && !can_overlap(*active_encode_, next))
+                                    return std::nullopt;
                                 if (next.source != job.destination || !next.destination ||
                                     next.destination == job.destination || next.decode || next.encode ||
                                     next.transform || next.transform.color || next.transform.padding ||
@@ -1810,7 +1859,7 @@ void Display::process()
                                     early_vpp_output = next.destination->backing;
                                 region = next.source_region.value_or(VicRect{
                                     0, 0, job.destination->layout.width - 1, job.destination->layout.height - 1});
-                                // Only this worker removes jobs. Pushes preserve deque references.
+                                // Only the media worker pops VPP jobs. Appends preserve deque references.
                                 early_vpp_job = &next;
                             }
                             try {
@@ -2191,6 +2240,7 @@ void Display::process()
                 --ref.surface->pending;
         if (job.destination)
             --job.destination->pending;
+        active = nullptr;
         ready_.notify_all();
         lock.unlock();
         job = {};

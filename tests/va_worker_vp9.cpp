@@ -1101,6 +1101,32 @@ void check_hevc_past_anchor_readback()
 }
 #endif
 
+void queue_avc_decode(Display &display, const std::shared_ptr<DecodeSession> &session,
+                      const Target &destination, const Target *reference = nullptr)
+{
+    Picture pic;
+    pic.profile = VAProfileH264Main;
+    pic.decode = session;
+    pic.destination = destination.surface;
+    pic.destination_id = destination.id;
+    H264DecodeData data;
+    data.max_references = 1;
+    data.picture.idr = !reference;
+    data.picture.frame_number = reference ? 1 : 0;
+    if (reference) {
+        VAPictureH264 record{};
+        record.picture_id = reference->id;
+        record.flags = VA_PICTURE_H264_SHORT_TERM_REFERENCE;
+        data.references.push_back(record);
+        pic.retained.push_back({reference->surface, reference->surface->scheduled, reference->id});
+    }
+    const std::array header{std::byte(reference ? 0x41 : 0x65), std::byte{0x80}};
+    H264Slices slices(64, 2);
+    slices.append(SlicePiece::complete, header.data(), header.size(), 0, header.size());
+    data.stream = slices.finish();
+    CHECK(display.enqueue_h264(pic, std::move(data)) == VA_STATUS_SUCCESS);
+}
+
 #ifdef DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT
 void check_h264_early_vic_publication(Outcome outcome)
 {
@@ -1109,38 +1135,15 @@ void check_h264_early_vic_publication(Outcome outcome)
         Display display(fake.device());
         const auto session = std::make_shared<DecodeSession>(width, height);
         const auto key = target(display), decoded = target(display), output = target(display);
-        const auto submit = [&](const Target &destination, const Target *reference) {
-            Picture pic;
-            pic.profile = VAProfileH264Main;
-            pic.decode = session;
-            pic.destination = destination.surface;
-            pic.destination_id = destination.id;
-            H264DecodeData data;
-            data.max_references = 1;
-            data.picture.idr = !reference;
-            data.picture.frame_number = reference ? 1 : 0;
-            if (reference) {
-                VAPictureH264 record{};
-                record.picture_id = reference->id;
-                record.flags = VA_PICTURE_H264_SHORT_TERM_REFERENCE;
-                data.references.push_back(record);
-                pic.retained.push_back({reference->surface, reference->surface->scheduled, reference->id});
-            }
-            const std::array header{std::byte(reference ? 0x41 : 0x65), std::byte{0x80}};
-            H264Slices slices(64, 2);
-            slices.append(SlicePiece::complete, header.data(), header.size(), 0, header.size());
-            data.stream = slices.finish();
-            CHECK(display.enqueue_h264(pic, std::move(data)) == VA_STATUS_SUCCESS);
-        };
         fake.hold_wait(1);
         {
             std::lock_guard lock(display.mutex);
-            submit(key, nullptr);
+            queue_avc_decode(display, session, key);
         }
         fake.await_held_wait();
         {
             std::lock_guard lock(display.mutex);
-            submit(decoded, &key);
+            queue_avc_decode(display, session, decoded, &key);
             Picture copy;
             copy.source = decoded.surface;
             copy.destination = output.surface;
@@ -1164,6 +1167,87 @@ void check_h264_early_vic_publication(Outcome outcome)
     CHECK(fake.empty());
 }
 #endif
+
+// A decode held at its fence must not stall an independent private AVC
+// encode. Reusing that destination or a shared source preserves FIFO order.
+void check_mixed_avc(bool use_decoded_source, bool shared_source, bool fail_decode)
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        const auto decoded = target(display), input = target(display), reconstructed = target(display);
+        input.surface->backing = display.allocate(input.surface->layout);
+        if (shared_source)
+            input.surface->sharing = Surface::Sharing::exported_linear;
+        auto dec = std::make_shared<DecodeSession>(width, height);
+        fake.hold_wait(1);
+        if (fail_decode)
+            fake.fail_next_nvdec(Outcome::firmware_error_only);
+        {
+            std::lock_guard lock(display.mutex);
+            queue_avc_decode(display, dec, decoded);
+        }
+        fake.await_held_wait();
+        auto enc = std::make_shared<Picture>();
+        enc->profile = VAProfileH264Main;
+        enc->encode = std::make_shared<EncodeSession>(width, height);
+        enc->destination = use_decoded_source ? decoded.surface : input.surface;
+        auto coded = std::make_shared<Buffer>();
+        coded->type = VAEncCodedBufferType;
+        coded->element_size = 4096;
+        coded->owner = enc;
+        auto &params = enc->h264_encode.emplace();
+        auto &seq = params.sequence.emplace();
+        seq.level_idc = 21;
+        seq.intra_period = seq.intra_idr_period = seq.ip_period = 1;
+        seq.max_num_ref_frames = 1;
+        seq.picture_width_in_mbs = width / 16;
+        seq.picture_height_in_mbs = height / 16;
+        seq.seq_fields.bits.chroma_format_idc = seq.seq_fields.bits.frame_mbs_only_flag = 1;
+        seq.seq_fields.bits.direct_8x8_inference_flag = 1;
+        seq.seq_fields.bits.log2_max_frame_num_minus4 = seq.seq_fields.bits.log2_max_pic_order_cnt_lsb_minus4 = 4;
+        auto &pic = params.picture.emplace();
+        pic.CurrPic.picture_id = reconstructed.id;
+        pic.coded_buf = display.buffers.insert(coded);
+        pic.pic_init_qp = 26;
+        pic.pic_fields.bits.idr_pic_flag = pic.pic_fields.bits.reference_pic_flag = 1;
+        pic.pic_fields.bits.entropy_coding_mode_flag = pic.pic_fields.bits.deblocking_filter_control_present_flag = 1;
+        for (auto &ref : pic.ReferenceFrames)
+            ref.picture_id = VA_INVALID_SURFACE;
+        auto &slice = params.slice.emplace();
+        slice.num_macroblocks = width * height / 256;
+        slice.macroblock_info = VA_INVALID_ID;
+        slice.slice_type = 2;
+        slice.slice_qp_delta = -1;
+        for (auto &ref : slice.RefPicList0)
+            ref.picture_id = VA_INVALID_SURFACE;
+        for (auto &ref : slice.RefPicList1)
+            ref.picture_id = VA_INVALID_SURFACE;
+        {
+            std::unique_lock lock(display.mutex);
+            CHECK(display.enqueue_encode(*enc) == VA_STATUS_SUCCESS);
+            const bool independent = !use_decoded_source && !shared_source;
+            const auto status = display.wait_coded(*coded, lock, independent ? 2'000'000'000 : 10'000'000);
+            CHECK(status == (independent ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_TIMEDOUT));
+            CHECK(fake.submits == fake.nvdec_submits + fake.vic_submits + unsigned(independent));
+        }
+        fake.release_wait();
+        CHECK((wait(display, decoded) == VA_STATUS_SUCCESS) == !fail_decode);
+        CHECK((wait(display, reconstructed) == VA_STATUS_SUCCESS) == !(use_decoded_source && fail_decode));
+        if (!use_decoded_source && !shared_source && !fail_decode) {
+            Picture scale;
+            scale.source = decoded.surface;
+            scale.destination = input.surface;
+            {
+                std::lock_guard lock(display.mutex);
+                CHECK(display.enqueue(scale) == VA_STATUS_SUCCESS);
+            }
+            CHECK(wait(display, input) == VA_STATUS_SUCCESS);
+            CHECK(input.surface->tiled && input.surface->tiled->h264_prepared && !input.surface->backing);
+        }
+    }
+    CHECK(fake.empty());
+}
 
 void check_hevc_multiview_worker(Outcome outcome)
 {
@@ -1510,6 +1594,12 @@ void check_queued_read_before_field_pair()
 
 int main()
 {
+    check_mixed_avc(false, false, false);
+    check_mixed_avc(true, false, false);
+    check_mixed_avc(false, true, false);
+    check_mixed_avc(false, false, true);
+    check_mixed_avc(true, false, true);
+
     check_generations();
     check_context_replacement();
     check_failed_dependency();

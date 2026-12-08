@@ -8,7 +8,7 @@
 
 namespace tegra {
 
-// The sole display worker owns the following queued job until it is popped.
+// The serial worker retains the following encode job during speculative tiling.
 struct NvencInputPreparation {
     bool ready = false;
     std::exception_ptr failure;
