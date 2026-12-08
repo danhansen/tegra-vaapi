@@ -43,6 +43,8 @@ limits, VP8 resize behavior, and paths that need further qualification.
 
 ### Query processing capacity
 
+The [Jetson capacity catalog](docs/benchmarks/jetson-media-capacity.md) provides JSON and CSV ratings by module, codec, direction and operating point.
+
 Run `tegra-va-capabilities /dev/dri/renderD128 --processing-rates`
 to list the supported default rates. Applications can check
 `VAConfigAttribProcessingRate`, create a VA config and call

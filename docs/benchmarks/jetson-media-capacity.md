@@ -31,7 +31,7 @@ A VA query is constrained by its processing parameters. Select only a
 matching operating point and qualify the driver configuration separately.
 Memory, reference/reorder depth, surface layouts, host upload/readback,
 VIC use and shared workload affect achieved application capacity.
-[libva processing-rate contract](https://github.com/intel/libva/blob/master/va/va.h) · [Xavier encoder placement measurements](hevc-engine-comparison.md)
+[libva processing-rate contract](https://github.com/intel/libva/blob/master/va/va.h) · [Measured media clocks](../references.md#media-clocks-during-matched-decode-and-encode)
 
 HP, UHP and HQ are source encoder performance/quality operating points.
 The corresponding HEVC syntax profile is unspecified wherever the encode
