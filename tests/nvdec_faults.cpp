@@ -569,7 +569,7 @@ void check_apple_fixture(const std::filesystem::path &path, bool temporal)
             CHECK(fake.binding(0x43c).backing_offset != dst_y.backing_offset);
             CHECK(fake.binding(0x43c).backing_offset != base4.backing_offset);
             const auto setup4 = fake.read_binding(0x404, 0x100);
-            CHECK(setup4[0x70] == std::byte{1} && setup4[0x73] == std::byte{0x20});
+            CHECK(setup4[0x70] == std::byte{2} && setup4[0x73] == std::byte{0x20});
             CHECK(setup4[0x74] == std::byte{1} && setup4[0x75] == std::byte{2});
             CHECK(setup4[0x84] == std::byte{1} && setup4[0x85] == std::byte{2});
             CHECK(setup4[0x96] == std::byte{4} && setup4[0x98] == std::byte{0});

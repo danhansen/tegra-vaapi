@@ -113,7 +113,7 @@ void validate(const HevcSequence &p, const HevcPicture &picture, const HevcSlice
 void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
           const H264Slots::Plan &plan, const HevcSlice &slice,
           const BlockLinear420 &layout, const HevcScratch &scratch, unsigned stream_bytes,
-          unsigned long_term_mask)
+          unsigned long_term_mask, bool inter_layer_reference)
 {
     // C5B0 nvdec_hevc_pic_s. Encryption is disabled.
     put(out, 0x30, stream_bytes);
@@ -154,7 +154,10 @@ void pack(std::byte *out, const HevcSequence &p, const HevcPicture &picture,
     const auto used = [](const auto &ref) { return ref.used; };
     const auto active = std::count_if(slice.short_term.begin(), slice.short_term.end(), used) +
                         std::count_if(slice.long_term.begin(), slice.long_term.end(), used);
-    put(out, 0x70, static_cast<unsigned>(active) | (long_term_mask << 16));
+    // For a mixed temporal/inter-layer list, Xavier uses the combined
+    // candidate count to parse the slice's list modification flags.
+    const auto count = active + (active > 0 && inter_layer_reference);
+    put(out, 0x70, static_cast<unsigned>(count) | (long_term_mask << 16));
     put(out, 0xb4, unsigned(picture.idr) | (unsigned(picture.idr || picture.cra) << 8) |
                    (plan.destination() << 16) | (2U << 24));
     put(out, 0xb8, slice.skip_bits);
@@ -488,7 +491,8 @@ HevcDecoded NvdecHevc::submit(const HevcSequence &sequence, const HevcPicture &p
     {
         const auto memory = work.setup.pixels->map_cpu();
         std::fill_n(memory.data(), page, std::byte{0});
-        pack(memory.data(), sequence, picture, plan, slice, layout_, work.sizes, annex_b.size(), long_term_mask);
+        pack(memory.data(), sequence, picture, plan, slice, layout_, work.sizes, annex_b.size(),
+             long_term_mask, inter_layer_slot.has_value());
         put(memory.data(), 0xfc, view_setup);
         std::copy(lists.begin(), lists.end(), memory.data() + 0x74);
         if (!picture.idr)

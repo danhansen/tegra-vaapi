@@ -721,10 +721,10 @@ access unit. Use `sequence` to test the first two Apple access units
 in coded order, POC zero then POC four. Require four exact P010 frames
 and four NVDEC and VIC completions. The
 [temporal experiment](references.md#first-apple-mv-hevc-temporal-access-unit)
-passes both initial eyes and the second base picture. The dependent
-B picture remains an open firmware qualification case. A longer
-sequence test must verify temporal prediction, layer-aware reference
-retirement and both output timelines.
+isolated a reference-count error on the dependent B picture. The
+[corrected replay](references.md#mv-hevc-mixed-reference-count-on-xavier)
+matches both eyes at both POCs. A longer sequence test must verify
+reference retirement and both output timelines.
 
 Use `tools/make-go-vod-mvhevc-fixture` to repeat the
 twelve-picture two-layer MP4 and add stereo AAC. Require 336

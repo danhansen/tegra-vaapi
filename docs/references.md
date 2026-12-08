@@ -8788,3 +8788,22 @@ in L0 and enhancement POC 0 in L1 after slice-list
 modification. The trace pins the failure to the
 dependent temporal picture. Its firmware cause and
 multi-picture dependent-eye output remain unverified.
+
+### MV-HEVC mixed reference count on Xavier
+
+`mvhevc-refcount-20261208-zkTjIl/` varies the dependent
+B picture's byte 0x70 from one to two. Its two candidates
+are temporal enhancement POC 0 and inter-layer base POC 4.
+The failing picture's captured 4,096-byte setup differs at
+that one byte. Two leading captures match exactly. The
+first base capture differs in five length and picture flag
+bytes despite the source change being conditional on the
+dependent B picture. Both runs match the leading pixels.
+
+The corrected driver counts the inter-layer candidate
+when the picture also uses temporal references. Both
+Apple access units now match the CPU references at POC
+0 and POC 4 for both eyes. The exact source replay uses
+the driver's ordinary waits and records four successful
+NVDEC waits and four VIC waits. The 28 sanitizer tests
+pass. Longer sequences and VA client support remain open.
