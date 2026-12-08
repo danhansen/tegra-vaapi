@@ -523,7 +523,7 @@ void check_jpeg_encode_recovery(bool shared_input)
         auto coded = std::make_shared<Buffer>();
         coded->type = VAEncCodedBufferType;
         coded->owner = context;
-        coded->bytes.resize(1024);
+        coded->element_size = 1024;
         const auto coded_id = display.buffers.insert(coded);
 
         auto &input = context->jpeg_encode.emplace();
@@ -597,7 +597,7 @@ void check_vp9_encode_recovery(unsigned mode)
         auto coded = std::make_shared<Buffer>();
         coded->type = VAEncCodedBufferType;
         coded->owner = context;
-        coded->bytes.resize(1024);
+        coded->element_size = 1024;
         const auto coded_id = display.buffers.insert(coded);
 
         const auto submit = [&](const Target &destination, VASurfaceID reference = VA_INVALID_SURFACE) {
@@ -738,7 +738,7 @@ void check_hevc_main10_staging(unsigned visible_height, bool imported = false)
         auto buffer = std::make_shared<Buffer>();
         buffer->type = VAEncCodedBufferType;
         buffer->owner = context;
-        buffer->bytes.resize(1024);
+        buffer->element_size = 1024;
         auto &input = context->hevc_encode.emplace();
         auto &seq = input.sequence.emplace();
         seq.general_profile_idc = 2;
@@ -909,7 +909,7 @@ void check_hevc_packed_cqp(bool high_depth)
             auto coded = std::make_shared<Buffer>();
             coded->type = VAEncCodedBufferType;
             coded->owner = context;
-            coded->bytes.resize(1024);
+            coded->element_size = 1024;
             auto &input = context->hevc_encode.emplace();
             if (!poc) {
                 auto &seq = input.sequence.emplace();
@@ -1031,7 +1031,7 @@ void check_hevc_past_anchor_readback()
             auto coded = std::make_shared<Buffer>();
             coded->type = VAEncCodedBufferType;
             coded->owner = context;
-            coded->bytes.resize(capacity);
+            coded->element_size = capacity;
             auto &input = context->hevc_encode.emplace();
             auto &pic = input.picture.emplace();
             pic.decoded_curr_pic = {dest.id, static_cast<int>(poc), 0, {}};

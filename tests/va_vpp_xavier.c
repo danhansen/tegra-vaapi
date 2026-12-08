@@ -380,6 +380,8 @@ int main(int argc, char **argv)
     VA(vaDestroyImage(va, image.image_id));
     VA(vaCreateImage(va, &format, 64, 32, &image));
     VA(vaMapBuffer(va, image.buf, &pixels));
+    for (unsigned i = 0; i < image.data_size; ++i)
+        CHECK(((unsigned char *)pixels)[i] == 0);
     memset(pixels, 0xff, image.data_size);
     VA(vaUnmapBuffer(va, image.buf));
     VA(vaGetImage(va, surfaces[2], 0, 0, 64, 32, image.image_id));

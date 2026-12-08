@@ -1286,7 +1286,10 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
         buffer->owner = picture;
         buffer->element_size = size;
         buffer->type = type;
-        buffer->bytes.resize(std::size_t(size) * elements);
+        // A coded buffer publishes the encoder's finished packet. Keep the
+        // requested capacity in element_size until the packet arrives.
+        if (type != VAEncCodedBufferType)
+            buffer->bytes.resize(std::size_t(size) * elements);
         if (data)
             std::memcpy(buffer->bytes.data(), data, buffer->bytes.size());
         *out = state.buffers.insert(std::move(buffer));
@@ -1306,7 +1309,7 @@ VAStatus buffer_info(VADriverContextP ctx, VABufferID id, VABufferType *type,
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     *type = buffer->type;
     *size = buffer->element_size;
-    *count = buffer->bytes.size() / buffer->element_size;
+    *count = buffer->type == VAEncCodedBufferType ? 1 : buffer->bytes.size() / buffer->element_size;
     return VA_STATUS_SUCCESS;
 }
 
@@ -1776,6 +1779,10 @@ VAStatus create_image(VADriverContextP ctx, VAImageFormat *format, int width, in
             image->layout.data_size = pitch * height * 3 / 2;
         }
         image->buffer = std::make_shared<Buffer>();
+        if (state.image_storage.capacity() == image->layout.data_size)
+            image->buffer->bytes.swap(state.image_storage);
+        else
+            std::vector<std::byte>().swap(state.image_storage);
         image->buffer->bytes.resize(image->layout.data_size);
         image->buffer->element_size = image->layout.data_size;
         image->buffer->type = VAImageBufferType;
@@ -1802,6 +1809,9 @@ VAStatus destroy_image(VADriverContextP ctx, VAImageID id)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     state.images.remove(id);
     state.buffers.remove(image->layout.buf);
+    // Clear before reuse so resize value-initializes every byte of the new image.
+    image->buffer->bytes.clear();
+    state.image_storage = std::move(image->buffer->bytes);
     return VA_STATUS_SUCCESS;
 }
 

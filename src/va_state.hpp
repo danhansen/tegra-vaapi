@@ -345,6 +345,9 @@ public:
     ObjectRegistry<Surface, ObjectKind::surface> surfaces;
     ObjectRegistry<Buffer, ObjectKind::buffer> buffers;
     ObjectRegistry<Image, ObjectKind::image> images;
+    // FFmpeg creates and destroys a VAImage per transfer. Reuse at most
+    // one allocation on this display, under mutex, across equal sizes.
+    std::vector<std::byte> image_storage;
 
     std::shared_ptr<DrmDevice> device;
     const bool h264_available;

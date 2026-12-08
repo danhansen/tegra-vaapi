@@ -2054,7 +2054,7 @@ void Display::process()
                         copy_visible_high_depth(target_view, destination_view);
                 }
                 // A reconstruction is only publishable with its complete coded packet.
-                if (job.encode && packet.size() > job.encode->coded->bytes.size())
+                if (job.encode && packet.size() > job.encode->coded->element_size)
                     throw CodedBufferOverflow{};
 
                 // AVC and HEVC decode give each picture its own GEM. Keep
@@ -2168,8 +2168,8 @@ void Display::process()
             auto &coded = *job.encode->coded;
             job.encode->session->needs_idr = result != VA_STATUS_SUCCESS;
             if (result == VA_STATUS_SUCCESS) {
-                std::copy(packet.begin(), packet.end(), coded.bytes.data());
-                coded.segment.size = packet.size();
+                coded.bytes = std::move(packet);
+                coded.segment.size = coded.bytes.size();
                 coded.segment.buf = coded.bytes.data();
                 coded.segment.status = average_qp;
             } else if (result == VA_STATUS_ERROR_NOT_ENOUGH_BUFFER) {
