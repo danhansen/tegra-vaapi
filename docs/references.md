@@ -8075,3 +8075,35 @@ AddressSanitizer and UndefinedBehaviorSanitizer, including
 leak detection. This covers the userspace transport
 contract. Physical recovery from a real engine stall
 remains unverified.
+
+### Go-VOD recovery after HLS publication stalls
+
+`hls-progress-recovery-20261208-lcnziN/` verifies the
+local Go-VOD change at `7d84a3f`. When a segment request
+times out on a worker that has already confirmed media
+on its current run, the daemon checks whether encoded
+frames or muxed time have advanced. A worker with no
+progress for the request interval is stopped. Retries
+wait for reaping and removal of its unpublished media
+files before starting a replacement.
+
+The synthetic worker tests cover a repeated heartbeat
+with no frame progress, an immediate retry for a
+different segment than the unannounced partial file,
+and an advancing frame count during a slow segment.
+The first request returns an empty 408 and the retry
+gets complete media from a fresh worker. The slow
+worker survives the request deadline and serves the
+next segment from the same process. These tests use
+ordinary shell processes and no media hardware.
+Go unit and race suites pass.
+
+The same ARM64 binary passes two isolated controls on
+Xavier with the stock Jellyfin package and the 426a321
+driver. The cold VFR seek returns all 135 requested
+pictures on the source grid. An 8K worker stays
+paused for 22 seconds, then resumes in the same
+process and supplies the next requested segment.
+The kernel window contains no matching media fault
+or OOM signature. A process that the kernel cannot
+reap after a device hang remains outside this test.
