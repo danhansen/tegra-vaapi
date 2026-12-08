@@ -680,7 +680,13 @@ to compare the installed firmware's picture setup with the published
 multiview fields. A dependent-view hardware test must bind the
 matching base-layer reference and match the independent dependent-eye
 software output. Standard VA-API client support also requires a
-documented multiview picture and reference interface.
+documented multiview picture and reference interface. Start with the
+[one-access-unit Apple fixture](references.md#mv-hevc-layer-and-slice-reference-oracle).
+It has one base IDR and one dependent P picture with only the base
+picture in L0. Preserve separate layer identities despite their
+equal POC. Confirm both software frame digests and use the submit
+guard for preparation checks until the target firmware's multiview
+record and slot bindings are established.
 
 Use `tools/make-go-vod-mvhevc-fixture` to repeat the
 twelve-picture two-layer MP4 and add stereo AAC. Require 336

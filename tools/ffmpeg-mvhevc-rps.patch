@@ -1,0 +1,54 @@
+--- a/libavcodec/hevc/refs.c
++++ b/libavcodec/hevc/refs.c
+@@ -344,0 +345,17 @@
++static void trace_mv_ref(HEVCContext *s, const char *usage, const HEVCFrame *frame)
++{
++    for (int layer = 0; layer < s->vps->nb_layers; layer++) {
++        const HEVCLayerContext *ctx = &s->layers[layer];
++        for (int slot = 0; slot < FF_ARRAY_ELEMS(ctx->DPB); slot++) {
++            if (frame == &ctx->DPB[slot]) {
++                av_log(s->avctx, AV_LOG_INFO,
++                       "MV_REFERENCE use=%s layer=%d slot=%d poc=%d unavailable=%d corrupt=%d\n",
++                       usage, s->vps->layer_id_in_nuh[layer], slot, frame->poc,
++                       !!(frame->flags & HEVC_FRAME_FLAG_UNAVAILABLE), !!(frame->flags & HEVC_FRAME_FLAG_CORRUPT));
++                return;
++            }
++        }
++    }
++    av_log(s->avctx, AV_LOG_INFO, "MV_UNRESOLVED use=%s\n", usage);
++}
++
+@@ -435,0 +453,8 @@
++    if (s->vps->nb_layers == 2) {
++        av_log(s->avctx, AV_LOG_INFO, "MV_SLICE layer=%d poc=%d address=%u\n",
++               s->nuh_layer_id, s->poc, sh->slice_segment_addr);
++        for (int list = 0; list < nb_list; list++)
++            for (int ref = 0; ref < s->cur_frame->refPicList[list].nb_refs; ref++)
++                trace_mv_ref(s, list ? "L1" : "L0", s->cur_frame->refPicList[list].ref[ref]);
++    }
++
+@@ -606,0 +632,24 @@
++    }
++
++    if (s->vps->nb_layers == 2) {
++        static const char *const names[NB_RPS_TYPE] = {
++            [ST_CURR_BEF] = "short-before",
++            [ST_CURR_AFT] = "short-after",
++            [ST_FOLL] = "short-following",
++            [LT_CURR] = "long-current",
++            [LT_FOLL] = "long-following",
++            [INTER_LAYER0] = "inter-layer0",
++            [INTER_LAYER1] = "inter-layer1",
++        };
++        const unsigned layer = s->vps->layer_idx[s->nuh_layer_id];
++        av_log(s->avctx, AV_LOG_INFO,
++               "MV_PICTURE layer=%d view=%u poc=%d nal=%d type=%d default_layers=%u "
++               "direct_layers=%u max_one=%u poc_lsb_absent=%u inter_pred=%u\n",
++               s->nuh_layer_id, s->vps->view_id[layer], s->poc, s->nal_unit_type, s->sh.slice_type,
++               s->vps->default_ref_layers_active, s->vps->num_direct_ref_layers[layer],
++               s->vps->max_one_active_ref_layer, (s->vps->poc_lsb_not_present >> layer) & 1,
++               s->sh.inter_layer_pred);
++        trace_mv_ref(s, "current", s->cur_frame);
++        for (int set = 0; set < NB_RPS_TYPE; set++)
++            for (int ref = 0; ref < rps[set].nb_refs; ref++)
++                trace_mv_ref(s, names[set], rps[set].ref[ref]);

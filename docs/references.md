@@ -8612,3 +8612,36 @@ eye at the matching timestamps. Repeated preparation
 reproduces the test copy byte for byte. The source MOV is
 preserved.
 [Apple HEVC Stereo Video Profile](https://developer.apple.com/av-foundation/HEVC-Stereo-Video-Profile.pdf)
+
+### MV-HEVC layer and slice reference oracle
+
+`mvhevc-rps-oracle-20261208-kWn6z2/` builds the CPU-only
+FFmpeg 9.0.2 reference decoder with `ffmpeg-mvhevc-rps.patch`.
+It traces layer IDs, view IDs, POCs, VPS flags and picture
+reference sets after construction. It also traces each final
+L0/L1 list after slice ordering and list modification. The
+checker follows layer and slot identities across decode
+generations and rejects missing or corrupt reference entries.
+The media stayed on Xavier.
+
+The instrumented decoder matches the previous software
+references for all 122 presented frames per Apple eye and
+all 12 frames per synthetic eye. The Apple trace sees 124
+coded pairs. All 124 dependent pictures have an inter-layer
+set, and 32 select a base-layer picture in a final slice
+list. All 12 synthetic dependent pictures use a base-layer
+list entry. These counts distinguish the inter-layer set
+from actual per-slice ordering.
+
+The extracted Apple access unit contains one base IDR
+(NAL type 20) and one dependent CRA P slice (type 21).
+Their POCs are both zero. The dependent L0 contains only
+the matching base picture. Decoding this single access unit
+reproduces both first-eye digests from the full MOV. The
+published v2 field layout gives candidate words `0x4081`
+and `0xc183` for this pair. Those words and the logical
+reference identity do not establish the firmware's physical
+slot bindings. The guarded base request reaches a blocked
+submit. The guarded dependent request returns invalid
+parameter before reaching a submit. No multiview firmware
+job was submitted.
