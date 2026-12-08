@@ -8052,3 +8052,26 @@ against the recorded inventories reports zero of 32
 exported worker DMA-BUFs retained. This qualifies physical
 retirement after ordinary active teardown and drain.
 Hardware timeout recovery remains a separate condition.
+
+### Host-only VIC submission failure and recovery
+
+`vic-host-recovery-20261208-4Q0gGb/` records the revised
+`tegra-vic-faults` CTest on Bunnybox. The fake DRM transport
+uses shared memfd backing and never opens a hardware
+device. It exercises an accepted copy with a timed-out
+wait, an ambiguous submit failure and an allocation
+failure before submission.
+
+The timeout covers four separate luma and chroma
+backings. Every participating backing rejects CPU mapping.
+The failed session retains its mappings and refuses another
+job. A separate VIC session can submit independent
+buffers through the fake transport. A retained poisoned
+buffer is still rejected by a replacement session after
+the original session is destroyed. The pre-submit
+allocation failure allows the same session and buffers
+to retry successfully. All 27 host tests pass with
+AddressSanitizer and UndefinedBehaviorSanitizer, including
+leak detection. This covers the userspace transport
+contract. Physical recovery from a real engine stall
+remains unverified.

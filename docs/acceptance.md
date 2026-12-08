@@ -2416,6 +2416,15 @@ seek segments and all 336 progressive frames with stereo AAC.
 
 ## Userspace completion-error recovery
 
+Run the host-only `tegra-vic-faults` CTest. Its fake DRM
+transport reports an accepted submit whose wait times out,
+an ambiguous submit failure, and an allocation failure
+before submission. Require the first two cases to poison
+all participating planes and retain their mappings through
+session teardown. Require independent buffers in a fresh
+VIC session to submit successfully. A pre-submit failure
+must leave the original session and buffers reusable.
+
 Run `va-prime-xavier DRM_RENDER_NODE --poll-copy` against
 the installed release. For eight ordinary VIC jobs, make
 a zero-timeout `vaSyncSurface2` call, then wait on the
