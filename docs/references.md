@@ -8032,3 +8032,23 @@ overflow. They do not establish the actual DMA access
 extent or isolate which coupled layout change resolved
 the incident. No hardware work was submitted for this
 trace comparison.
+
+### Kernel retirement after pending VIC teardown
+
+`pending-copy-retirement-live-20261208T051128Z/` records
+the privileged before/after kernel inventory on Xavier
+with the 426a321 release. The user ran the staged PRIME
+probe and observer. All eight VIC copies were pending
+when their VA IDs were removed. The probe retained each
+output export through teardown, verified every visible
+pixel and closed the FD. All eight destination inode
+and size pairs match among 32 distinct observed exports.
+
+The worker exited successfully. The captured kernel
+journal is empty, and the before and after inventories
+on the same boot both report zero objects and zero bytes.
+The saved input hashes verify, and replaying the checker
+against the recorded inventories reports zero of 32
+exported worker DMA-BUFs retained. This qualifies physical
+retirement after ordinary active teardown and drain.
+Hardware timeout recovery remains a separate condition.

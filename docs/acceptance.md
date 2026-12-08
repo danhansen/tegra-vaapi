@@ -58,12 +58,15 @@ The installed 426a321 Runtime stages pass the release replay
 described in [the release evidence](references.md#clean-426a321-arm64-runtime-and-stock-package-replay). Matched WAIT_SYNCPT and synchronous sweeps
 cover mixed readers, one to eight streams and CPU contention.
 The gated VIC probe also measures progress with a dependency
-held pending. The remaining board checks include physical
-buffer retirement while DMA is unresolved and the isolated
-incident comparisons listed below. The normal-exit DMA-BUF inventory,
-synthetic allocation failure, and completed-fence error tests
-cover distinct conditions. Dependent-view MV-HEVC coverage
-still depends on a verified firmware interface.
+held pending. The [kernel inventory replay](references.md#kernel-retirement-after-pending-vic-teardown)
+verifies physical retirement after ordinary VIC copies
+whose VA IDs were removed while the engine was active.
+Retirement after a stalled engine and the isolated
+incident comparisons below remain open. The normal-exit
+DMA-BUF inventory, synthetic allocation failure, and
+completed-fence error tests cover distinct conditions.
+Dependent-view MV-HEVC coverage still depends on a
+verified firmware interface.
 
 ## Direct capture and unit tests
 
