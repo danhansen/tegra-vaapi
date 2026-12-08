@@ -2691,6 +2691,14 @@ Compare suspected submissions with the engine submit guard and
 use qualified ordinary workloads for live controls. On a fault
 during ordinary work, stop the replay and preserve the trace,
 completion observations, kernel log and available inventories.
+For the traced AVC workload, the live retirement runner records
+`worker.status` and `retirement.status` independently. A failed
+worker or a logged media fault still gets a same-boot DMA-BUF
+comparison once the worker exits and the kernel snapshot is
+available. Require agreement between the observer and the raw
+ioctl trace before interpreting the identity count. The pending VIC
+copy uses only the export observer and needs completed rounds
+to correlate destination identities.
 Run sustained concurrent workloads against the hardened driver
 after the incident controls. Retain the same output and teardown
 comparisons used in the [qualified soak](references.md#repeated-concurrent-transcodes-on-the-hardened-module).

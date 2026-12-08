@@ -8961,3 +8961,24 @@ recognition of the private stereo hook remains open.
 The raw NV12 README benchmark inputs were archived as
 lossless `.nv12.zst` files. The decompressed hashes
 were verified against the retained raw input manifest.
+
+### Retirement evidence after a failed workload
+
+`retirement-failed-runner-20261208-hUDfLM/` exercises the
+traced AVC retirement runner with synthetic worker and kernel
+results. A worker exit 74 retains that exit status and records
+retirement status 0. A simulated kernel timeout with worker
+status 0 makes the runner exit 2 while the retirement check
+still succeeds. A worker exit 75 with a retained inode reports
+retirement status 1 and identifies the retained buffer. The
+existing live exports and inventory files still verify 0/2,748
+exports retained for AVC and 0/32 for the pending VIC case.
+
+A healthy VIC timing comparison on Xavier used the same driver
+and probe with and without syscall tracing. Under strace, zero
+of eight jobs remained pending when the VA IDs were removed.
+With only the export observer, eight of eight were still
+pending and every exported image matched. The pending-copy
+runner uses the observer alone. The failed-workload checks use
+synthetic inputs and do not qualify physical retirement after
+a real stall.

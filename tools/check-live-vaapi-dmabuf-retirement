@@ -74,7 +74,8 @@ observe=(env -u TEGRA_DRM_BLOCK_SUBMIT -u TEGRA_DRM_FAIL_ALLOCATIONS
          -u TEGRA_DRM_FAIL_FIRST_GEM -u TEGRA_DRM_FAIL_AFTER_FIRST_WAIT
          LD_PRELOAD="$observer" TEGRA_DRM_NVMAP_EXPORTS_ONLY=1 TEGRA_DRM_TRACE="$out/exports.trace")
 if $pending_copy; then
-    cmd=(timeout 25 "${observe[@]}" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+    # Syscall tracing can give VIC time to finish before VA ID removal.
+    cmd=(timeout -k 5 25 "${observe[@]}" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
          "$worker" /dev/dri/renderD128 --cancel-copy)
     trace_args=(--pending-copy-log "$out/worker.log")
 else
@@ -93,11 +94,27 @@ snapshot > "$out/after.bufinfo"
 journalctl -k -b --after-cursor "$cursor" --no-pager > "$out/kernel.log"
 cat "$out/worker.log"
 printf 'Evidence directory: %s\n' "$out"
-if ((status)); then exit "$status"; fi
+media_fault=false
 if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM address decode error' "$out/kernel.log"; then
     printf 'Media fault logged. See %s/kernel.log\n' "$out" >&2
-    exit 2
+    media_fault=true
 fi
+# An unsuccessful traced run can still establish whether its observed
+# exports retired. Keep that result independent of the workload outcome.
+# The timing-sensitive pending-copy probe instead needs completed rounds
+# to correlate its destination identities with the observer.
+retirement=0
+if $pending_copy && { ((status != 0)) || $media_fault; }; then
+    retirement=2
+    printf 'Pending-copy workload failed. Retirement comparison requires completed rounds.\n' > "$out/retirement.log"
+else
+    python3 -I -B "$tools/check-vaapi-dmabuf-retirement" "${trace_args[@]}" \
+        "$out/exports.trace" "$out/before.bufinfo" "$out/after.bufinfo" > "$out/retirement.log" 2>&1 || retirement=$?
+fi
+printf '%s\n' "$retirement" > "$out/retirement.status"
+cat "$out/retirement.log"
+if ((status)); then exit "$status"; fi
+if $media_fault; then exit 2; fi
 if ! $pending_copy; then
     for mode in auto single; do
         actual=$(grep -c '^[0-9]' "$out/worker/$mode/packets.md5")
@@ -107,5 +124,4 @@ if ! $pending_copy; then
         fi
     done
 fi
-python3 -I -B "$tools/check-vaapi-dmabuf-retirement" "${trace_args[@]}" \
-    "$out/exports.trace" "$out/before.bufinfo" "$out/after.bufinfo" | tee "$out/retirement.log"
+exit "$retirement"
