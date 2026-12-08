@@ -8982,3 +8982,34 @@ pending and every exported image matched. The pending-copy
 runner uses the observer alone. The failed-workload checks use
 synthetic inputs and do not qualify physical retirement after
 a real stall.
+
+### Six-worker mixed-codec playback on the current default module
+
+`mixed-six-streams-20261208-1sTQqL/` uses the default
+driver built from the same source as the opt-in multiview build
+and the pinned stock FFmpeg package from the eec99b3 replay.
+It runs two copies each of VP9-to-VP9, AVC-to-HEVC with
+B pictures, and HEVC Main 4:4:4 12-to-AVC. The package,
+driver, fixtures, command, kernel identity and progress evidence
+are recorded in the run directory. The DRM logs are stored as
+lossless Zstandard archives with a manifest of the uncompressed
+hashes.
+
+All twelve concurrent outputs produced 96 frames per worker
+and matched their serial controls byte for byte, including the
+decoded frame hashes. Each traced worker submitted NVDEC, VIC
+and NVENC work. All six workers submitted NVENC jobs during
+a common 2.246-second window in the first batch and a 2.799-second
+window in the second. Each worker submitted at least 72 encodes
+during its common window. Across the three serial controls
+and twelve concurrent workers, the observer counted balanced
+acquisitions and releases for 4,314 GEM handles, 14,782 channel
+mappings, 105 channels and 60 syncpoints. Removing one unmap
+from a saved trace caused the check to fail as expected.
+
+Available RAM stayed above 3,590 MiB and the recorded kernel
+window shows no media fault or OOM event. These are short
+correctness batches on the shared Xavier at the recommended
+six-stream ceiling. The overlap and resource counts come from
+userspace traces. Physical retirement after a real engine stall
+remains a separate hardware check.

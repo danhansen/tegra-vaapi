@@ -2,13 +2,17 @@
 # Replay three distinct hardware pipelines against serial controls.
 set -euo pipefail
 
-if (( $# < 5 || $# > 7 )); then
-    echo "Usage: $0 FFMPEG DRM_OBSERVER AVC_INPUT HEVC_44412_INPUT NEW_OUTPUT [ROUNDS [VP9_INPUT]]" >&2
+if (( $# < 5 || $# > 8 )); then
+    echo "Usage: $0 FFMPEG DRM_OBSERVER AVC_INPUT HEVC_44412_INPUT NEW_OUTPUT [ROUNDS [VP9_INPUT [COPIES_PER_PIPELINE]]]" >&2
     exit 2
 fi
-ffmpeg=$1 observer=$2 avc=$3 hevc=$4 output=$5 rounds=${6:-8} vp9=${7-}
+ffmpeg=$1 observer=$2 avc=$3 hevc=$4 output=$5 rounds=${6:-8} vp9=${7-} copies=${8:-1}
 if [[ ! $rounds =~ ^[1-9][0-9]?$ ]] || (( rounds > 32 )); then
     echo 'ROUNDS must be between 1 and 32' >&2
+    exit 2
+fi
+if [[ ! $copies =~ ^[1-9]$ ]]; then
+    echo 'COPIES_PER_PIPELINE must be a positive single-digit number' >&2
     exit 2
 fi
 ffprobe=$(dirname "$ffmpeg")/ffprobe
@@ -60,6 +64,28 @@ worker() {
         "${command[@]}" > "$directory/ffmpeg.log" 2>&1
 }
 
+verify_releases() {
+    awk '
+        $5 == "ioctl.end" && $7 == "rc=0" { ++calls[$6] }
+        END {
+            taken[1] = calls["request=0xc00c642e"] + calls["request=0xc0106440"]
+            freed[1] = calls["request=0x40086409"]
+            taken[2] = calls["request=0xc0106452"]
+            freed[2] = calls["request=0xc0086453"]
+            taken[3] = calls["request=0xc0186450"]
+            freed[3] = calls["request=0xc0086451"]
+            taken[4] = calls["request=0xc0086460"]
+            freed[4] = calls["request=0xc0086461"]
+            split("GEM mapping channel syncpoint", names)
+            for (i = 1; i <= 4; i++) {
+                printf "%s %d/%d\n", names[i], taken[i], freed[i]
+                if (taken[i] == 0 || taken[i] != freed[i]) failed = 1
+            }
+            exit failed
+        }
+    ' "$1"
+}
+
 validate() {
     local directory=$1 reference=$2 pipeline=$3 engine count codec=h264 extension=ts
     case "$pipeline" in
@@ -92,7 +118,9 @@ validate() {
     (( count >= frames ))
     if [[ -n $reference ]]; then
         cmp "$reference/video.framehash" "$directory/video.framehash"
+        cmp "$reference/video.$extension" "$video"
     fi
+    verify_releases "$directory/drm.log" > "$directory/resource-counts.txt"
     printf '%s decode=%s scale-and-copy=%s encode=%s\n' "$directory" \
         "$(wc -l < "$directory/jobs-0xf0")" "$count" "$(wc -l < "$directory/jobs-0x21")"
 }
@@ -107,17 +135,26 @@ for ((round=1; round<=rounds; round++)); do
     run="$output/round-$round"
     mkdir "$run"
     pids=()
+    workers=()
+    pipelines=()
     failed=0
     for pipeline in "${cases[@]}"; do
-        worker "$run/$pipeline" "$pipeline" &
-        pids+=("$!")
+        for ((copy=1; copy<=copies; copy++)); do
+            directory="$run/$pipeline"
+            if (( copies > 1 )); then directory+="-$copy"; fi
+            worker "$directory" "$pipeline" &
+            pids+=("$!")
+            workers+=("$directory")
+            pipelines+=("$pipeline")
+        done
     done
     for pid in "${pids[@]}"; do
         wait "$pid" || failed=1
     done
     (( failed == 0 )) || exit 1
-    for pipeline in "${cases[@]}"; do
-        validate "$run/$pipeline" "$output/serial/$pipeline" "$pipeline"
+    for index in "${!workers[@]}"; do
+        pipeline=${pipelines[index]}
+        validate "${workers[index]}" "$output/serial/$pipeline" "$pipeline"
     done
     awk '
         FNR == 1 {
