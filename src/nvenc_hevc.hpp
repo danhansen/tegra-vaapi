@@ -5,6 +5,8 @@
 #include "nvenc_rate_control.hpp"
 #include "vic.hpp"
 
+#include <exception>
+#include <functional>
 #include <variant>
 
 namespace tegra {
@@ -93,6 +95,22 @@ struct NvencHevcOrder {
     unsigned ip_period;
 };
 
+// The sole display worker owns the following queued job until it is popped.
+struct HevcInputPreparation {
+    bool ready = false;
+    std::exception_ptr failure;
+};
+
+struct HevcNextInput {
+    std::shared_ptr<GemBuffer> linear;
+    HevcInputPreparation *result = nullptr;
+};
+
+struct HevcInputPipeline {
+    bool prepared;
+    std::function<HevcNextInput()> next;
+};
+
 // Direct progressive HEVC encoder. Source surfaces cover the coded rectangle,
 // including right and bottom padding.
 class NvencHevc {
@@ -120,7 +138,8 @@ public:
     NvencHevcResult encode_p(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp,
                                const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
                                std::optional<NvencHevcOrder> order = std::nullopt,
-                               const HevcPackedPrefix &prefix = {}, const HevcCqpClientHeaders *client = nullptr);
+                               const HevcPackedPrefix &prefix = {}, const HevcCqpClientHeaders *client = nullptr,
+                               const HevcInputPipeline *pipeline = nullptr);
     NvencHevcResult encode_b(Vic42 &vic, std::shared_ptr<GemBuffer> source, int qp, NvencHevcOrder order,
                              const std::optional<NvencRateControl> &rate = std::nullopt, bool reset_rate = false,
                              const HevcPackedPrefix &prefix = {});
@@ -135,7 +154,7 @@ private:
                            const std::optional<NvencRateControl> &update, bool reset_rate, unsigned frame_rate,
                            std::optional<NvencHevcOrder> order,
                            std::optional<NvencHevcVui> vui, const HevcPackedPrefix &prefix,
-                           const HevcCqpClientHeaders *client);
+                           const HevcCqpClientHeaders *client, const HevcInputPipeline *pipeline = nullptr);
     struct Workspace;
     std::shared_ptr<const DrmDevice> device_;
     std::shared_ptr<EngineChannel> channel_;

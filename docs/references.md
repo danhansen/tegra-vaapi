@@ -9430,3 +9430,55 @@ experiment. The interval includes host wakeup latency. It does not
 measure firmware service time or guarantee that VIC preparation can
 overlap its full duration. The worker must still check the next job's
 source generation and readiness before using its backing.
+
+### One-picture HEVC Main input lookahead on Xavier
+
+The worker can select the immediately following queued P picture in the
+same progressive NV12 session before submitting the current P picture.
+Eligibility requires matching dimensions, coding configuration, and a
+private, linear source with initialized HEVC edge samples. It excludes
+reordered streams and CPU-busy, failed, shared or tiled source surfaces.
+The job queue retains that input while VIC tiles it. Preparation runs
+after the current NVENC submit and before its usual completion wait.
+It does not submit the following encode or commit its prediction state.
+At consumption the worker still checks the actual references, backing
+identity and per-job preparation result. The secondary tile is allocated
+on demand. Failure to obtain spare memory leaves normal tiling available.
+Reconstruction download invalidates any lookahead using its staging slot.
+
+`hevc-lookahead-KnT7UV/release/` compares against the already optimized
+NV12 padding build on Xavier NX. Both independent FFmpeg processes used
+1920×1080 NV12 at 24 Hz, HEVC Main CBR at 2 Mb/s, GOP 48, and I/P pictures.
+Three paired 192-picture trials per worker increased median aggregate
+throughput from 72.56 to 80.03 fps. Each pair favored lookahead. Every
+encoded stream matched its corresponding control byte for byte, which
+also fixes its actual bitrate and reconstruction. Median worker CPU time
+was 11.24 vs 11.57 ms per picture. This optimization targets elapsed time.
+A 72-picture scaled VPP control also matched byte for byte.
+
+The separate two-worker trace counted 144 VIC uploads in each build.
+In 81/134 measured transitions the candidate submitted the next VIC job
+between the current encoder submit return and its independently observed
+fence completion. The baseline count was 0/134. Median observed feed gaps
+were 3.81 and 3.37 ms respectively. An earlier prototype run on the same
+host recorded 1/134 vs 127/134 and 3.97 vs 0.62 ms. Queue availability
+and host wakeup timing vary. These intervals establish overlapping
+submission, without resolving the firmware execution time of each job.
+
+On the final binary a client cancelled HEVC playback after at least 24
+frames. FFmpeg exited in 0.36 seconds and a fresh 96-picture encode
+matched the independent control. Host tests cover NVENC timeout/invalid
+status during successful lookahead, VIC failure during a successful
+encode, spare allocation refusal, and consuming a prepared slot without
+a duplicate upload. All 29 tests passed; the encoder fault suite also
+passed 25 repetitions. The hardware qualification window had no media
+fault or OOM signature.
+
+The separate 144-frame null-output sweep measured 46.61→49.00 fps with
+one stream and 88.94→95.27 fps with two. Median first reported output
+moved from 904→892 ms and 992→926 ms respectively. Among candidate counts
+1 through 8 and 16, six was the smallest within 5% of the peak median.
+Six streams reached 122.77 fps with first output at 1.45 s; eight reached
+124.06 fps at 2.05 s. Sixteen fell to 114.22 fps. Five and seven were
+slower than their even neighbors in these short shared-host trials.
+These figures describe this HEVC workload and source generator only.

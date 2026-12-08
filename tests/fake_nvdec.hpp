@@ -162,6 +162,7 @@ public:
         condition_.notify_all();
     }
 
+    void fail_next_vic(Outcome failure) { vic_outcome_ = failure; }
     void fail_next_nvdec(Outcome failure) { nvdec_outcome_ = failure; }
     void fail_next_nvenc(Outcome failure) { nvenc_outcome_ = failure; }
 
@@ -293,6 +294,8 @@ private:
     {
         const auto engine = channels_.at(job.context);
         auto override_outcome = Outcome::success;
+        if (engine == 0x5d)
+            override_outcome = vic_outcome_.exchange(Outcome::success);
         if (engine == 0x21)
             override_outcome = nvenc_outcome_.exchange(Outcome::success);
         if (engine == 0xf0)
@@ -567,7 +570,7 @@ private:
         Memory buffer;
     };
 
-    std::atomic<Outcome> nvdec_outcome_{Outcome::success}, nvenc_outcome_{Outcome::success};
+    std::atomic<Outcome> vic_outcome_{Outcome::success}, nvdec_outcome_{Outcome::success}, nvenc_outcome_{Outcome::success};
     int fd_;
     const bool nvjpg_enabled_;
     std::array<unsigned char, 2> jpeg_quantizers_{};

@@ -2760,23 +2760,22 @@ that case. The cacheable allocation preference is on main. The optional
 direct-mapping implementation remains on the research branch for an
 application that specifically requires it.
 
-1. **Remove the separate NV12 padding pass for eligible private HEVC
-   inputs.** Test producer-prepared upload and VPP output using the same
-   coded geometry and edge values as the current two-VIC-job path. Compare
-   encoded packets and decoded pixels, CPU time, VIC jobs per frame and
-   aggregate throughput with sessions split across both encoders. Preserve
-   fallback for incompatible or caller-owned layouts.
-2. **Reassess the remaining encoder feed gap after the padding control.**
-   Compare one and two streams with the same rate-control settings and
-   check actual bitrate and quality. Measure completion-to-next-submit
-   intervals, frame throughput and first-output latency. If the idle gap
-   remains material, evaluate preparing the next tiled input while NVENC
-   reads the current one. Qualification requires distinct in-flight storage,
-   retained reference generations and correct cancellation and error
-   publication. The final VIC-to-NVENC hardware wait is a separate, smaller
-   opportunity; quantify it independently before taking on reservation
-   transfer and two-stage retirement.
+Both items from this queue are qualified on Xavier NX for private
+8-bit NV12 HEVC Main inputs:
 
-Record a measured gain or a specific reason to retain the current path for
-each item. Revisit the stream-count knee if the production feed path changes.
-[Handoff measurements](references.md#host-waits-in-the-hevc-main-upload-and-encode-path)
+1. Upload and VPP producers prepare the encoder footprint without the
+   former visible-frame padding pass. Check output bytes, the VIC job
+   count and split-PRIME behavior against the serial implementation.
+2. For consecutive eligible uploaded P pictures on the same session, the
+   worker prepares one queued input into a separate tiled allocation while
+   NVENC consumes the current input. Confirm that the next VIC submission
+   falls inside the independently observed current encode interval. Check
+   a cancelled worker and retry, a failed producer, failure of the
+   following VIC preparation, and ordinary fallback under memory pressure.
+
+Use `tools/benchmark-hevc-input-lookahead.py BASELINE_DRIVER_DIR
+CANDIDATE_DRIVER_DIR NEW_OUTPUT_DIR` for the two-stream A/B. Supply
+`--observer` with an encoder-fence-enabled observer build for a separate
+traced control. First-output timing, the stream sweep, and the exact
+scope of the production fast path are recorded in the
+[lookahead results](references.md#one-picture-hevc-main-input-lookahead-on-xavier).

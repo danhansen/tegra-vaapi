@@ -431,6 +431,7 @@ private:
         std::shared_ptr<GemBuffer> early_vpp_output{};
         VAStatus early_vpp_status = VA_STATUS_SUCCESS;
         std::shared_ptr<Surface> second_view{};
+        HevcInputPreparation hevc_input{};
     };
     VAStatus queue(Job job);
     VAStatus reserve_field(Picture &picture, decltype(PendingField::data) data);

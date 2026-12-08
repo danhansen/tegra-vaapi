@@ -122,6 +122,47 @@ void check_hevc(Outcome failure)
     CHECK(fake.empty());
 }
 
+void check_hevc_lookahead(Outcome current_failure, bool fail_tile, bool no_spare = false)
+{
+    FakeDrm fake;
+    const auto device = fake.device();
+    {
+        Vic42 vic(device);
+        NvencHevc encoder(device, 320, 240, Pixel420::nv12);
+        const auto source = std::make_shared<GemBuffer>(device, encoder.source_layout().size());
+        const auto next = std::make_shared<GemBuffer>(device, encoder.source_layout().size());
+        encoder.encode_idr(vic, source, 25);
+        HevcInputPreparation preparation;
+        HevcInputPipeline pipeline{false, [&] {
+            if (no_spare)
+                fake.fail_acquisition(DRM_IOCTL_TEGRA_CHANNEL_MAP, 1);
+            if (fail_tile)
+                fake.fail_next_vic(Outcome::failed_submit);
+            return HevcNextInput{next, &preparation};
+        }};
+        fake.fail_next_nvenc(current_failure);
+        const auto encode = [&] {
+            return encoder.encode_p(vic, source, 25, {}, false, {}, {}, nullptr, &pipeline);
+        };
+        if (current_failure == Outcome::success) {
+            CHECK(!encode().packet.empty());
+        } else {
+            expect_picture_failure(current_failure, "HEVC NVENC picture timed out", "invalid HEVC picture status", encode);
+            expect_retired_session([&] { encoder.encode_idr(vic, source, 25); });
+        }
+        CHECK(preparation.ready == (!fail_tile && !no_spare));
+        CHECK(bool(preparation.failure) == fail_tile);
+        CHECK(next->poisoned() == fail_tile);
+        if (!fail_tile && current_failure == Outcome::success) {
+            const auto uploads = fake.vic_submits.load();
+            HevcInputPipeline consume{preparation.ready, [] { return HevcNextInput{}; }};
+            CHECK(!encoder.encode_p(vic, next, 25, {}, false, {}, {}, nullptr, &consume).packet.empty());
+            CHECK(fake.vic_submits == uploads + unsigned(no_spare));
+        }
+    }
+    CHECK(fake.empty());
+}
+
 void check_vp9(Outcome failure)
 {
     FakeDrm fake;
@@ -168,6 +209,11 @@ void check_vp9(Outcome failure)
 
 int main()
 {
+    check_hevc_lookahead(Outcome::success, false);
+    check_hevc_lookahead(Outcome::success, true);
+    check_hevc_lookahead(Outcome::success, false, true);
+    check_hevc_lookahead(Outcome::timeout, false);
+    check_hevc_lookahead(Outcome::no_status, false);
     for (const auto failure : {Outcome::failed_submit, Outcome::timeout, Outcome::no_status}) {
         check_h264(failure);
         check_hevc(failure);
