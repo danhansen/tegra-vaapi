@@ -1183,6 +1183,25 @@ each driver on Xavier NX gave these median latencies in milliseconds.
 | 1920×1080 | Padded | 3.71 | 3.60 | 3.35 | 3.23 |
 | 3840×2160 | Tight | 13.11 | 11.96 | 8.24 | 7.85 |
 
+The [NvMap CPU read benchmark](../tools/benchmark-nvmap-read.c) isolates the
+readback behavior without a VA context, a DRM channel or a submitted engine
+job. It uses equal byte counts and dynamically resolved libc `memcpy` for
+write-combined NvMap, cacheable NvMap and ordinary heap sources. On this host
+glibc 2.44 resolves `memcpy` to `__GI_memcpy` at offset `0xab700`; both
+row and plane lengths use its same 64-byte NEON loop. An offset sweep found
+that 4,096-byte calls can remain fast even when every call crosses a page.
+
+CPU placement strongly affected the long write-combined reads. With
+`--cpu-tour`, one process kept its two mappings and moved between CPU pairs.
+After three measurements at each visit, the last whole-plane read of
+8,294,400 bytes on CPUs 0/1 took 2.13–2.56 ms. On CPUs 2–5 it took
+61.95–64.83 ms. Some first reads after migration to CPUs 0/1 were much
+slower. The cacheable NvMap and heap whole-plane medians were 1.12–1.24 ms
+on every CPU. Each CPU reports the same Carmel part and revision. The first
+pair is in a different CPU cluster from the other pairs. These controls
+identify a cluster-dependent CPU read cost on this board; the underlying
+microarchitectural or firmware mechanism remains unknown.
+
 Pool reuse and direct mapping have different ownership requirements. A mapped
 VAImage can outlive a transfer, a surface can be overwritten or destroyed, and
 PRIME clients can hold exported aliases. Reusing a previous upload based only
