@@ -4,9 +4,9 @@
 #include "rbsp.hpp"
 
 #include "fake_nvdec.hpp"
+#include "../tools/apple-mvhevc-fixture.hpp"
 
 #include <filesystem>
-#include <fstream>
 #include <future>
 #include <stdexcept>
 #include <string_view>
@@ -384,9 +384,10 @@ void check_hevc_multiview_start(Outcome failure)
     FakeDrm fake;
     {
         tegra::NvdecHevc decoder(fake.device(), 8, 320, 240);
+        reject<std::logic_error>([&] { decoder.decode_multiview_dependent(); });
         auto bad = payloads;
         bad[1][5] = std::byte{1};
-        reject<std::invalid_argument>([&] { decoder.decode_multiview_start(sequences, bad, enhancement, true); });
+        reject<std::invalid_argument>([&] { decoder.decode_multiview_base(sequences, bad, enhancement, true); });
         CHECK(fake.submits == 0 && !decoder.requires_reset());
 
         auto second_slice = payloads;
@@ -411,13 +412,14 @@ void check_hevc_multiview_start(Outcome failure)
                                                         &lists, &enhancement);
         CHECK(parsed.size() == 2 && parsed[0].active[0] == 1 && parsed[1].active[0] == 2);
         reject<std::invalid_argument>([&] {
-            decoder.decode_multiview_start(sequences, second_slice, enhancement, true);
+            decoder.decode_multiview_base(sequences, second_slice, enhancement, true);
         });
         CHECK(fake.submits == 0 && !decoder.requires_reset());
 
         fake.hold_wait(1);
         auto decoded = std::async(std::launch::async, [&] {
-            return decoder.decode_multiview_start(sequences, payloads, enhancement, true);
+            auto base_picture = decoder.decode_multiview_base(sequences, payloads, enhancement, true);
+            return std::array{std::move(base_picture), decoder.decode_multiview_dependent()};
         });
         fake.await_held_wait();
         const auto base_setup = fake.read_binding(0x404, 0x100);
@@ -458,59 +460,51 @@ void check_hevc_multiview_start(Outcome failure)
             else
                 CHECK(!fake.binding_mapped(0x430) && !fake.binding_mapped(0x434));
         }
-        reject<std::logic_error>([&] { decoder.decode_multiview_start(sequences, payloads, enhancement, true); });
+        reject<std::logic_error>([&] { decoder.decode_multiview_base(sequences, payloads, enhancement, true); });
         CHECK(fake.nvdec_submits == 2 && fake.waits == 2);
     }
     CHECK(fake.empty());
 }
 
-std::vector<std::byte> load_fixture(const std::filesystem::path &path)
+void check_hevc_base_only()
 {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    const auto bytes = input.tellg();
-    if (bytes <= 0 || bytes > static_cast<std::streamoff>(tegra::hevc_max_access_unit_bytes))
-        throw std::invalid_argument("invalid HEVC fixture size: " + path.string());
-    std::vector<std::byte> data(static_cast<std::size_t>(bytes));
-    input.seekg(0);
-    if (!input.read(reinterpret_cast<char *>(data.data()), bytes))
-        throw std::runtime_error("could not read HEVC fixture: " + path.string());
-    return data;
+    const auto packets = multiview_pair();
+    const tegra::HevcLayerSyntax layer{1, 1, true, false, false};
+    std::array<tegra::HevcSequence, 2> sequences;
+    for (auto &sequence : sequences) {
+        sequence.width = 320;
+        sequence.height = 240;
+        sequence.poc_bits = 11;
+    }
+    FakeDrm fake;
+    {
+        tegra::NvdecHevc decoder(fake.device(), 8, 320, 240);
+        const auto base = decoder.decode_multiview_base(sequences, packets, layer, true);
+        CHECK(!base.pixels->poisoned() && !decoder.requires_reset() && fake.nvdec_submits == 1);
+        // A verifier can discard the pair without advancing the decoder.
+    }
+    CHECK(fake.nvdec_submits == 1 && fake.empty());
 }
 
 void check_apple_fixture(const std::filesystem::path &path)
 {
-    const std::array packets{load_fixture(path / "base.hevc"), load_fixture(path / "dependent.hevc")};
-    auto guarded_setup = load_fixture(path / "base-setup.bin");
-    const auto scaling = load_fixture(path / "scaling.bin");
-    const auto tiles = load_fixture(path / "tiles.bin");
+    using tegra::diagnostic::read_binary;
+    const auto fixture = tegra::diagnostic::read_apple_pair(path);
+    const auto &packets = fixture.packets;
+    auto guarded_setup = read_binary(path / "base-setup.bin");
+    const auto scaling = read_binary(path / "scaling.bin");
+    const auto tiles = read_binary(path / "tiles.bin");
     CHECK(guarded_setup.size() == 4096 && tiles.size() == 4096);
     CHECK(guarded_setup[0xfc] == std::byte{0} && guarded_setup[0xfd] == std::byte{0});
 
-    // This diagnostic profile is checked against both VA records by the
-    // fixture extractor and against the complete guarded setup below.
-    tegra::HevcSequence base;
-    base.width = base.height = 1280;
-    base.depth = 10;
-    base.max_cb = 5;
-    base.transform_depth_inter = 1;
-    base.default_l0 = 2;
-    base.qp_delta_depth = 2;
-    base.poc_bits = 11;
-    base.smooth_intra = base.sign_data_hiding = base.weighted_pred = base.loop_filter_across_slices = false;
-    auto &matrices = base.scaling_lists.emplace();
-    CHECK(scaling.size() == sizeof(matrices));
-    std::memcpy(&matrices, scaling.data(), scaling.size());
-    auto enhancement = base;
-    enhancement.list_modification = true;
-    const std::array sequences{base, enhancement};
-    const tegra::HevcLayerSyntax layer{1, 1, true, false, false};
-
     FakeDrm fake;
     {
+        const auto &base = fixture.sequences[0];
         tegra::NvdecHevc decoder(fake.device(), base.depth, base.width, base.height);
         fake.hold_wait(1);
         auto decoded = std::async(std::launch::async, [&] {
-            return decoder.decode_multiview_start(sequences, packets, layer, true);
+            auto first = decoder.decode_multiview_base(fixture.sequences, packets, fixture.layer, true);
+            return std::array{std::move(first), decoder.decode_multiview_dependent()};
         });
         fake.await_held_wait();
         auto base_setup = fake.read_binding(0x404, 4096);
@@ -585,6 +579,7 @@ int main(int argc, char **argv)
     check_hevc(Outcome::timeout);
     check_hevc(Outcome::no_status);
     check_hevc(Outcome::statistics_only);
+    check_hevc_base_only();
     check_hevc_multiview_start(Outcome::success);
     check_hevc_multiview_start(Outcome::timeout);
     check_hevc_multiview_start(Outcome::firmware_error_only);

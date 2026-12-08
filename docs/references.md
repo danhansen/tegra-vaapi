@@ -8728,3 +8728,33 @@ submit guard. All 28 ASan/UBSan host tests pass, with
 30 repetitions of the three selected tests. Media stayed
 on Xavier. Acceptance of the dependent setup by the real
 firmware and a dependent-eye pixel match remain open.
+
+### Live first Apple MV-HEVC pair on Xavier
+
+`mvhevc-live-probe-20261208-NWttLp/` validates the real
+one-access-unit Apple fixture on kernel
+7.3.1-200.xavier2.fc45.aarch64. The archive identifies the
+installed NVDEC firmware file, test binary, input bytes,
+CPU references and plain and diagnostic DRM traces.
+The single-layer IDR matches all 4,915,200 P010 bytes.
+The guarded multiview base has the same config, stream,
+scaling and tile payloads except for the v2 word
+at 0xfc in the config.
+
+The live multiview run checks the completed base through
+VIC before submitting the dependent CRA. Both eyes
+match all 4,915,200 bytes of their distinct software
+references. NVDEC reports 25,600 intra blocks for the
+base and 2,512 intra plus 23,088 inter blocks for the
+dependent. The replay without observer diagnostic waits
+matches both eyes and records two successful NVDEC waits
+and two successful VIC waits. Neither kernel window
+contains a matching media-engine fault.
+
+The mock checks that abandoning the verified-base stage
+issues only one NVDEC submission. The 28 ASan/UBSan
+tests pass, with 30 repetitions of each selected test.
+The live evidence qualifies the initial base and dependent
+pair on this firmware. Multi-picture prediction, public VA
+client negotiation, and retirement after a real engine stall
+have their own acceptance requirements.

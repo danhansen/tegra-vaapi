@@ -219,6 +219,15 @@ struct NvdecHevc::Output {
         : buffer(device, channel, size, rw, usage) {}
 };
 
+struct NvdecHevc::InitialEnhancement {
+    HevcSequence sequence;
+    HevcPicture picture;
+    std::vector<std::byte> annex_b;
+    HevcSlice slice;
+    unsigned view_setup;
+    H264Slots::PictureId base_reference;
+};
+
 bool NvdecHevc::valid_extent(unsigned width, unsigned height, Extent maximum)
 {
     return width >= min_width && width <= maximum.width &&
@@ -262,7 +271,7 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
     return submit(sequence, picture, annex_b, slice);
 }
 
-std::array<HevcDecoded, 2> NvdecHevc::decode_multiview_start(
+HevcDecoded NvdecHevc::decode_multiview_base(
     const std::array<HevcSequence, 2> &sequences,
     const std::array<std::vector<std::byte>, 2> &annex_b,
     const HevcLayerSyntax &enhancement, bool max_one_active_ref_layer)
@@ -270,7 +279,7 @@ std::array<HevcDecoded, 2> NvdecHevc::decode_multiview_start(
     const HevcPicture base{};
     const HevcPicture dependent{2, 0, false, true, true, {}};
     const auto idr = prepare(sequences[0], base, annex_b[0]);
-    const auto cra = prepare(sequences[1], dependent, annex_b[1], &enhancement);
+    auto cra = prepare(sequences[1], dependent, annex_b[1], &enhancement);
     if (cra.type != HevcSliceType::p || !cra.inter_layer_prediction ||
         !cra.short_term.empty() || !cra.long_term.empty() || cra.active[0] != 1)
         throw std::invalid_argument("HEVC initial enhancement picture requires just the base view in L0");
@@ -278,13 +287,25 @@ std::array<HevcDecoded, 2> NvdecHevc::decode_multiview_start(
                                 (unsigned(max_one_active_ref_layer) << 14);
     const unsigned new_layer = base_setup | (enhancement.layer_id << 1) | (1U << 8) | (1U << 15) |
                                (unsigned(enhancement.poc_lsb_absent) << 21);
+    auto pending = std::make_unique<InitialEnhancement>(InitialEnhancement{
+        sequences[1], dependent, annex_b[1], std::move(cra), new_layer, base.id});
     std::lock_guard lock(mutex_);
     if (multiview_start_ || workspace_->stream)
         throw std::logic_error("HEVC initial multiview pair requires a fresh workspace");
     multiview_start_ = true;
     auto first = submit(sequences[0], base, annex_b[0], idr, base_setup);
-    auto second = submit(sequences[1], dependent, annex_b[1], cra, new_layer, base.id);
-    return {std::move(first), std::move(second)};
+    initial_enhancement_ = std::move(pending);
+    return first;
+}
+
+HevcDecoded NvdecHevc::decode_multiview_dependent()
+{
+    std::lock_guard lock(mutex_);
+    if (!initial_enhancement_)
+        throw std::logic_error("HEVC initial enhancement requires a completed base picture");
+    const auto pending = std::move(initial_enhancement_);
+    return submit(pending->sequence, pending->picture, pending->annex_b, pending->slice,
+                  pending->view_setup, pending->base_reference);
 }
 
 HevcSlice NvdecHevc::prepare(const HevcSequence &sequence, const HevcPicture &picture,

@@ -630,12 +630,15 @@ and no temporal reference.
 The candidate packs the public v2 multiview word separately from
 the temporal reference count. It binds the base planes read-only
 for the dependent job and uses a separate writable destination.
-Both pictures must pass completion validation before the caller
-receives the pair. Once an initial pair is attempted, this workspace
-cannot be reused by the single-layer path or for another initial
-pair. An unresolved job stays pinned through teardown. The physical
-slot assignments and treatment of the inter-layer entry in the
-firmware list fields still require Xavier validation.
+The diagnostic caller verifies the completed base before submitting
+the dependent picture. The driver keeps the prepared dependent
+packet and the committed base backing while the caller reads the
+base through VIC. Either the caller submits the prepared dependent
+job once or it destroys the workspace. An unresolved job stays
+pinned through teardown. The initial slot assignments and inter-layer
+list fields pass the [live first-pair check](references.md#live-first-apple-mv-hevc-pair-on-xavier).
+The separate temporal sequence path must preserve layer identity
+when the two layers share POC values.
 
 ## VP9 segmentation map ownership
 

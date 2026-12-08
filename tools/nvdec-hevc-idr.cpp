@@ -1,3 +1,4 @@
+#include "apple-mvhevc-fixture.hpp"
 #include "hevc_slice.hpp"
 #include "nvdec_hevc.hpp"
 
@@ -223,11 +224,58 @@ void inspect_apple_multiview(const char *path)
         throw std::runtime_error("expected two HEVC VCL NAL units");
 }
 
+
+void run_apple_multiview(const char *node, const std::filesystem::path &fixture_directory,
+                        const std::filesystem::path &references, bool pair)
+{
+    using tegra::diagnostic::read_binary;
+    const auto fixture = tegra::diagnostic::read_apple_pair(fixture_directory);
+    const auto base_reference = read_binary(references / "base.p010");
+    const auto dependent_reference = read_binary(references / "dependent.p010");
+    const auto &sequence = fixture.sequences[0];
+    const tegra::P010Layout linear{sequence.width, sequence.height, 2 * sequence.width};
+    if (base_reference.size() != linear.size() || dependent_reference.size() != linear.size() ||
+        base_reference == dependent_reference)
+        throw std::invalid_argument("expected two distinct reference P010 frames of the coded size");
+
+    const auto device = std::make_shared<tegra::DrmDevice>(node);
+    tegra::NvdecHevc decoder(device, sequence.depth, sequence.width, sequence.height);
+    tegra::Vic42 vic(device);
+    auto readback = std::make_shared<tegra::GemBuffer>(device, linear.size(), tegra::GemBuffer::Usage::cpu_read);
+    const auto verify = [&](const char *eye, const tegra::HevcDecoded &picture,
+                            const std::vector<std::byte> &expected) {
+        vic.detile_p010(picture.pixels, picture.layout, readback, linear);
+        const auto mapped = readback->map_cpu(tegra::GemBuffer::CpuAccess::read);
+        const auto difference = std::mismatch(expected.begin(), expected.end(), mapped.data());
+        if (difference.first != expected.end())
+            throw std::runtime_error(std::string(eye) + " P010 mismatch at byte " +
+                                     std::to_string(difference.first - expected.begin()));
+        std::cout << eye << " P010 matches all " << expected.size() << " bytes"
+                  << ", intra=" << picture.intra_blocks << ", inter=" << picture.inter_blocks << std::endl;
+    };
+
+    if (!pair) {
+        verify("Single-layer base", decoder.decode_idr(sequence, fixture.packets[0]), base_reference);
+        return;
+    }
+    const auto first = decoder.decode_multiview_base(fixture.sequences, fixture.packets, fixture.layer, true);
+    verify("Multiview base", first, base_reference);
+    const auto second = decoder.decode_multiview_dependent();
+    verify("Dependent eye", second, dependent_reference);
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
     try {
+        if (argc == 6 && std::string_view(argv[1]) == "--run-apple-mvhevc") {
+            const std::string_view mode = argv[2];
+            if (mode != "base" && mode != "pair")
+                return 2;
+            run_apple_multiview(argv[3], argv[4], argv[5], mode == "pair");
+            return 0;
+        }
         if (argc == 3 && std::string_view(argv[1]) == "--inspect-apple-mvhevc") {
             inspect_apple_multiview(argv[2]);
             return 0;

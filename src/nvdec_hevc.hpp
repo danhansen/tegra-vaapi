@@ -88,12 +88,13 @@ public:
                        const std::vector<std::byte> &annex_b);
     HevcDecoded decode_idr(const HevcSequence &sequence, const std::vector<std::byte> &annex_b);
 
-    // One attempt at an initial two-layer pair on a fresh workspace.
-    // Current tests call this through the mock transport.
-    std::array<HevcDecoded, 2> decode_multiview_start(
+    // Prepare one initial two-layer pair on a fresh workspace. The diagnostic
+    // caller owns the workspace and can verify the base before proceeding.
+    HevcDecoded decode_multiview_base(
         const std::array<HevcSequence, 2> &sequences,
         const std::array<std::vector<std::byte>, 2> &annex_b,
         const HevcLayerSyntax &enhancement, bool max_one_active_ref_layer);
+    HevcDecoded decode_multiview_dependent();
 
 private:
     HevcSlice prepare(const HevcSequence &sequence, const HevcPicture &picture,
@@ -104,6 +105,7 @@ private:
 
     struct Workspace;
     struct Output;
+    struct InitialEnhancement;
     struct Reference {
         std::shared_ptr<GemBuffer> pixels;
         int poc = 0;
@@ -118,6 +120,7 @@ private:
     const std::optional<BlockLinear444> layout_444_;
     std::unique_ptr<Workspace> workspace_;
     std::unique_ptr<Output> pending_;
+    std::unique_ptr<InitialEnhancement> initial_enhancement_;
     bool needs_reset_ = false;
     bool multiview_start_ = false;
     mutable std::mutex mutex_;

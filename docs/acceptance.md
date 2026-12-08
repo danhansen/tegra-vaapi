@@ -84,8 +84,9 @@ Retirement after a stalled engine and the isolated
 incident comparisons below remain open. The normal-exit
 DMA-BUF inventory, synthetic allocation failure, and
 completed-fence error tests cover distinct conditions.
-Dependent-view MV-HEVC coverage still depends on a
-verified firmware interface.
+The [first MV-HEVC pair](references.md#live-first-apple-mv-hevc-pair-on-xavier)
+matches both software eyes on Xavier. Multi-picture reference
+management and standard VA-client support remain open.
 
 ## Direct capture and unit tests
 
@@ -708,7 +709,16 @@ traces and the blocked base DRM capture. Run
 submission guard. Require the base setup to match the complete
 guarded record outside the v2 word. Verify both slice payloads,
 the full scaling lists, tile records and bounded plane bindings
-before treating the fixture as a candidate for a firmware run.
+before running it through the firmware.
+
+Run `tegra-nvdec-hevc-idr --run-apple-mvhevc base DRM_NODE FIXTURE_DIR REFERENCES_DIR`
+to compare the ordinary IDR with its CPU P010 reference. Then use
+`pair` with the same paths. After the multiview base matches every
+byte, the probe submits the dependent picture. Require both exact
+eye references, two NVDEC and two VIC completions, and a replay
+without observer diagnostic waits. This qualifies the initial
+access unit. A sequence test must also verify temporal prediction,
+layer-aware reference retirement and both output timelines.
 
 Use `tools/make-go-vod-mvhevc-fixture` to repeat the
 twelve-picture two-layer MP4 and add stereo AAC. Require 336
