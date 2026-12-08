@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -82,17 +83,114 @@ static void measure(const char *mapping, unsigned char *dst, const unsigned char
     }
 }
 
+#ifdef MADV_POPULATE_WRITE
+static long minor_faults(void)
+{
+    struct rusage usage;
+    check(getrusage(RUSAGE_SELF, &usage), "getrusage");
+    return usage.ru_minflt;
+}
+
+static long anonymous_huge_kib(const void *address)
+{
+    FILE *maps = fopen("/proc/self/smaps", "r");
+    if (!maps) {
+        perror("smaps");
+        exit(EXIT_FAILURE);
+    }
+    char line[256];
+    unsigned long start, end;
+    int selected = 0;
+    long kib = -1;
+    while (fgets(line, sizeof(line), maps)) {
+        if (sscanf(line, "%lx-%lx", &start, &end) == 2)
+            selected = (uintptr_t)address >= start && (uintptr_t)address < end;
+        if (selected && sscanf(line, "AnonHugePages: %ld", &kib) == 1)
+            break;
+    }
+    fclose(maps);
+    return kib;
+}
+
+static void measure_first_touch(int device)
+{
+    // Match a 1920x1080 upload with padded pitch and coded height. Give
+    // both mappings identical alignment and room for one complete PMD.
+    const size_t bytes = 2048 * 1088 * 3 / 2, align = 2 * 1024 * 1024;
+    unsigned char *src = allocate_heap(bytes);
+    memset(src, 33, bytes);
+    puts("backing,round,huge_hint,populate,first_write_ms,minor_faults,anonymous_huge_kib");
+    for (int nvmap = 0; nvmap <= 1; ++nvmap) {
+        for (unsigned round = 0; round < 7; ++round) {
+            for (unsigned i = 0; i < 4; ++i) {
+                const unsigned mode = (round + i) % 4;
+                void *reservation = mmap(NULL, bytes + align, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (reservation == MAP_FAILED) {
+                    perror("reserve aligned VA");
+                    exit(EXIT_FAILURE);
+                }
+                const uintptr_t address = ((uintptr_t)reservation + align - 1) & ~(uintptr_t)(align - 1);
+                const int fd = nvmap ? allocate_nvmap(device, bytes, 3) : -1;
+                const int flags = nvmap ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS;
+                // MAP_FIXED replaces only part of our own reservation.
+                unsigned char *dst = mmap((void *)address, bytes, PROT_READ | PROT_WRITE, MAP_FIXED | flags, fd, 0);
+                if (dst == MAP_FAILED) {
+                    perror("map first-touch destination");
+                    exit(EXIT_FAILURE);
+                }
+                struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW};
+                if (nvmap)
+                    check(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync), "CPU access");
+                const double start = seconds();
+                const long before = minor_faults();
+                check(madvise(dst, bytes, mode & 1 ? MADV_HUGEPAGE : MADV_NOHUGEPAGE), "THP advice");
+                if (mode & 2)
+                    check(madvise(dst, bytes, MADV_POPULATE_WRITE), "populate");
+                memcpy(dst, src, bytes);
+                const double ms = 1000 * (seconds() - start);
+                const long faults = minor_faults() - before;
+                if (memcmp(dst, src, bytes))
+                    exit(EXIT_FAILURE);
+                if (nvmap) {
+                    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
+                    check(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync), "CPU release");
+                }
+                printf("%s,%u,%u,%u,%.3f,%ld,%ld\n", nvmap ? "nvmap" : "anonymous",
+                       round, mode & 1, !!(mode & 2), ms, faults, anonymous_huge_kib(dst));
+                check(munmap(reservation, bytes + align), "release aligned VA");
+                if (nvmap)
+                    check(close(fd), "close DMA-BUF");
+            }
+        }
+    }
+    free(src);
+}
+
+#endif
+
 int main(int argc, char **argv)
 {
     const size_t size = 3840 * 2160, capacity = size + 4096;
     const int phase = argc == 2 && strcmp(argv[1], "--page-offsets") == 0;
     const int tour = argc == 2 && strcmp(argv[1], "--cpu-tour") == 0;
-    if (argc != 1 && !phase && !tour) {
-        fputs("usage: benchmark-nvmap-read [--page-offsets | --cpu-tour]\n", stderr);
+    const int first_touch = argc == 2 && strcmp(argv[1], "--first-touch") == 0;
+    if (argc != 1 && !phase && !tour && !first_touch) {
+        fputs("usage: benchmark-nvmap-read [--page-offsets | --cpu-tour | --first-touch]\n", stderr);
         return EXIT_FAILURE;
     }
     int device = open("/dev/nvmap", O_RDWR | O_CLOEXEC);
     check(device, "/dev/nvmap");
+    if (first_touch) {
+#ifdef MADV_POPULATE_WRITE
+        measure_first_touch(device);
+#else
+        fputs("--first-touch requires headers with MADV_POPULATE_WRITE\n", stderr);
+        close(device);
+        return EXIT_FAILURE;
+#endif
+        check(close(device), "close NvMap");
+        return EXIT_SUCCESS;
+    }
     unsigned char *dest = allocate_heap(capacity);
     memset(dest, 0, capacity);
     puts("mapping,call_bytes,source_offset,dest_offset,cpu,trial,read_ms");

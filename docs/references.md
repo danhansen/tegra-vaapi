@@ -9606,3 +9606,31 @@ also favored retaining cacheable upload memory.
 
 Raw commands, timestamps, traces, microbenchmark source and output are in
 `~/Containers/recognize-backend/state/vaapi-tegra-review/paired-media-profile/`.
+
+#### Page size and first touch
+
+The running Xavier kernel uses 4 KiB base pages. Its anonymous THP policy
+was `madvise` with a 2 MiB PMD size. Seven rotating trials used fresh
+2 MiB-aligned mappings and the same 3,342,336-byte copy. Mapping advice,
+optional prefaulting and the first copy were timed together. DMA access
+was explicitly synchronized. Times below are medians in milliseconds.
+
+| Backing | Base pages | Huge-page hint | Prefault | Huge-page hint and prefault |
+|---|---:|---:|---:|---:|
+| Anonymous CPU memory | 16.86 | 6.85 | 3.00 | 1.72 |
+| Cacheable NvMap DMA-BUF | 15.58 | 15.57 | 1.17 | 1.12 |
+
+For anonymous memory, `smaps` reported 2,048 KiB in anonymous huge pages
+and minor faults dropped from 816 to 305. The NvMap mapping reported
+`THPeligible: 0` and 816 base-page faults with either hint. Prefaulting
+can service those faults during one syscall instead of repeatedly returning
+to the faulting user instruction. With the driver's `MAP_POPULATE` path,
+the *copy* incurred zero minor faults after the mapping was created. This
+experiment measured initial CPU access. It did not change the kernel's base
+page size or the IOMMU mappings used by NVDEC, VIC or NVENC.
+See the [Linux THP documentation](https://docs.kernel.org/admin-guide/mm/transhuge.html).
+
+The reproducible test is `tools/benchmark-nvmap-read.c --first-touch` (compile
+using the command at the top of that source). No global THP or kernel
+configuration change is required. Raw measurements are in `thp-anon.tsv`
+and `thp-nvmap.tsv` under the profiling directory above.
