@@ -656,6 +656,16 @@ guarded dependent-view request must fail before a hardware gather.
 Test dependent-view hardware decoding separately if a firmware
 interface becomes available.
 
+Use `tools/make-go-vod-mvhevc-fixture` to repeat the
+twelve-picture two-layer MP4 and add stereo AAC. Require 336
+coded pictures in each layer. Verify the default stock FFmpeg
+VA-API output against the independent base view, with the
+explicit software view selections as controls. Run the stock
+Go-VOD entrypoint for five independently decodable HLS seek
+segments and a 336-frame progressive MP4. Require one base
+view per output picture and NVDEC, VIC and NVENC activity.
+This gate concerns 2D transcoding of a two-layer input.
+
 Use `tools/check-nvjpg-decode` with the SDK decoder captures and
 extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical
 4:2:2, 4:4:4, grayscale, restart markers on a cropped picture, and

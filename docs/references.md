@@ -7495,3 +7495,36 @@ inventory. The read-only debugfs inventory and NvMap pool
 counters require elevated access. A matched before/after
 kernel inventory remains the gate for individual retirement.
 No kernel tuning or module parameter changes were used here.
+
+### Stock Go-VOD 2D delivery from MV-HEVC
+
+`mvhevc-go-vod-20261208-nd6ipI/` uses the packaged
+426a321 driver and unchanged Jellyfin FFmpeg from the
+stock Go-VOD parent. The fixture generator remuxes the
+synthetic 12-picture two-view input repeatedly into one
+14-second HEVC track with stereo AAC. Annex B inspection
+confirms 336 VCL units in each of layers zero and one.
+Running the generator again reproduces the MP4 byte for byte.
+
+A default hardware decode with stock FFmpeg matches the
+archived base view across the first 12 pictures. Explicit
+stock software view selections match their respective
+independent base and dependent view digests. In the
+limited hardware decode the client reads ahead, so the
+12-picture output includes 18 NVDEC and 13 VIC submissions.
+
+Through the stock Go-VOD entrypoint all five HLS seeks
+return on the first attempt. Each segment independently
+decodes 48 AVC pictures with stereo AAC. The progressive
+MP4 returns 336 AVC pictures and stereo AAC with 336
+NVDEC, 672 VIC and 336 NVENC submissions. The first
+complete media arrives in 1.928 s and the response ends in
+6.920 s. No known media fault or OOM signature appears in
+the recorded kernel window.
+
+The fixture qualifies 2D delivery of the hardware-decoded
+base view from a two-layer MP4. Apple spatial video adds
+metadata to an MV-HEVC track in a QuickTime movie. Camera
+metadata and dependent-view hardware decoding have their
+own requirements.
+[Apple spatial video format](https://developer.apple.com/documentation/ImageIO/Creating-spatial-photos-and-videos-with-spatial-metadata)
