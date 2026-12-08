@@ -10,14 +10,15 @@ usage() {
 }
 if [[ ${1-} == --help ]]; then usage; exit 0; fi
 review_root="$HOME/Containers/recognize-backend/state/vaapi-tegra-review"
+default_driver="$review_root/completion-sync-repair-20261208-3SMeGw/stage-default/usr/lib/dri"
 if (( $# == 0 )); then
-    set -- "$review_root/hevc-cqp-packed-live-20261207/cached-padded-live-20261207/normal" \
+    set -- "$default_driver" \
            "$review_root/vic-rotation-20261206/ffmpeg/ffmpeg" \
            "$review_root/dmabuf-export-audit-20261207/arm-gcc13/libtegra-drm-observe.so" \
            "$review_root/go-vod-vaapi-20261205T224111Z/fixture-720.mp4" \
            "$review_root/dmabuf-retirement-live-$(date -u +%Y%m%dT%H%M%SZ)" 672
 elif [[ $# == 1 && $1 == --pending-copy ]]; then
-    set -- --pending-copy "$review_root/runtime-release-426a321/stage-default/usr/lib/dri" \
+    set -- --pending-copy "$default_driver" \
            "$review_root/pending-copy-destination-20261208-u7joWy/va-prime-xavier" \
            "$review_root/pending-copy-retirement-20261208-aG2kaL/libtegra-drm-observe.so" \
            "$review_root/pending-copy-retirement-live-$(date -u +%Y%m%dT%H%M%SZ)"

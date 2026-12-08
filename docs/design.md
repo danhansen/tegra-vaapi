@@ -41,7 +41,13 @@ It must retain the producer's syncpoint until the consumer
 retires. The patched input-syncobj path is a separate way
 to translate compatible fences for external consumers. A
 numeric wait carries completion ordering. Codec status and
-error propagation still need separate checks. [DMA-BUF CPU access](https://docs.kernel.org/driver-api/dma-buf.html#c.dma_buf_sync) · [AMDGPU reservation fences](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c#L1275)
+error propagation still need separate checks. On this kernel,
+the output syncobj is backed by the same numeric threshold.
+The sync-file timer can report its own timeout. Neither interface
+reports a VIC firmware result when that threshold is reached.
+The [kernel source audit](references.md#vic-completion-and-retirement-on-the-installed-host1x)
+records the distinction between threshold, cancellation and
+kernel reference release. [DMA-BUF CPU access](https://docs.kernel.org/driver-api/dma-buf.html#c.dma_buf_sync) · [AMDGPU reservation fences](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c#L1275)
 
 Intel i915 uses hardware semaphore waits for compatible
 engine dependencies. It keeps software fence handling for

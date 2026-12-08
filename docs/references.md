@@ -9229,3 +9229,45 @@ the timed-out NVENC wait that followed the AVC upload failure
 from the originating VIC transaction. They contain no
 before-and-after DMA-BUF inventory, so they do not establish
 physical retirement after the incident.
+
+### VIC completion and retirement on the installed Host1x
+
+`vic-fence-error-audit-20261208-kmx4bn/` records the installed
+`36.5-3.fc45` module package, its source pin
+`068f5522ef784bc77bc8cf09ea8dafb2d1fa0670`, and the exact
+completion paths from that pin.
+
+- Tegra DRM publishes the returned Host1x threshold and
+  creates the optional output syncobj fence from that same
+  threshold. The fence's interrupt path signals it without
+  consulting VIC firmware status. Its separate 30-second
+  timer may report `ETIMEDOUT`. Switching to sync-file status
+  would not detect the archived VIC failures whose waits
+  reached the threshold.
+- The DRM job's channel timeout is ten seconds. CDMA checks
+  the threshold again and returns early if it has already
+  been reached. The unresolved timeout path freezes command
+  DMA and processes affected jobs. The cancellation branch
+  marks jobs cancelled, then queue retirement unpins the job.
+  The DRM release callback drops its mapping and memory-context
+  references. This is the source-level retirement sequence.
+  The archived faults lack a correlated kernel DMA-BUF inventory
+  that verifies the physical outcome.
+- The kernel source defines `tegra:job_submit`,
+  `tegra:job_postfence` and `tegra:job_timestamps`. The first
+  two associate a kernel job ID with the userspace syncpoint
+  and threshold. On Tegra194 VIC the optional profiling record
+  supplies start and end timestamps. It carries no error status
+  and the release callback emits it only when the start field
+  was written. Collection on this host requires access to
+  protected tracefs.
+
+A healthy replay with the reviewed synchronization-repair
+module kept all eight VIC jobs pending after VA ID teardown.
+Each exported image matched and the observer recorded all
+32 export identities. The live retirement runner now defaults
+to that module. The replay ran without the protected DMA-BUF
+inventory, so it validates pending completion and pixel output.
+For the outstanding gate, correlate an actual failed worker's
+kernel job and fault with its same-boot exported buffer
+identities before and after retirement.
