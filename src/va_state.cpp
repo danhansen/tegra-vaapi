@@ -605,6 +605,16 @@ VAStatus Display::queue(Job job)
     }
     if (queued.destination)
         ++queued.destination->pending;
+    if (queued.second_view) {
+        const auto &pair = std::get<HevcMultiviewData>(queued.decode->data);
+        auto &surface = *queued.second_view;
+        ++surface.pending;
+        ++surface.write_epoch;
+        surface.field_incomplete = false;
+        surface.scheduled = pair.pictures[1].id;
+        surface.scheduled_owner = queued.decode->session;
+        surface.scheduled_vp9.reset();
+    }
     if (queued.encode) {
         auto &coded = *queued.encode->coded;
         coded.segment = {};
@@ -1059,6 +1069,8 @@ VAStatus Display::enqueue_h264(Picture &picture, H264DecodeData data)
 
 VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
 {
+    if (picture.decode->hevc_mode == DecodeSession::HevcMode::multiview)
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
     const auto profile = picture.profile;
     const auto depth = (profile == VAProfileHEVCMain12 || profile == VAProfileHEVCMain444_12) ? 12U :
                        (profile == VAProfileHEVCMain10 || profile == VAProfileHEVCMain444_10) ? 10U : 8U;
@@ -1083,7 +1095,58 @@ VAStatus Display::enqueue_hevc(Picture &picture, HevcDecodeData data)
     }
     data.picture.id = ++next_picture_id_;
     Decode job{picture.decode, std::move(data), std::move(refs)};
-    return queue({nullptr, picture.destination, std::move(job), std::nullopt, std::nullopt});
+    const auto status = queue({nullptr, picture.destination, std::move(job), std::nullopt, std::nullopt});
+    if (status == VA_STATUS_SUCCESS)
+        picture.decode->hevc_mode = DecodeSession::HevcMode::single_layer;
+    return status;
+}
+
+VAStatus Display::enqueue_hevc_multiview(std::shared_ptr<DecodeSession> session,
+                                         const std::array<VASurfaceID, 2> &destinations,
+                                         const std::array<std::vector<VASurfaceID>, 2> &references,
+                                         HevcMultiviewData data)
+{
+    if (!session || session->hevc_mode == DecodeSession::HevcMode::single_layer)
+        return VA_STATUS_ERROR_INVALID_CONTEXT;
+    if (destinations[0] == destinations[1])
+        return VA_STATUS_ERROR_INVALID_SURFACE;
+    if (next_picture_id_ > std::numeric_limits<H264Slots::PictureId>::max() - 2)
+        return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+    std::array<std::shared_ptr<Surface>, 2> targets;
+    std::vector<DecodeReference> retained;
+    for (unsigned layer = 0; layer < 2; ++layer) {
+        auto &target = targets[layer];
+        target = surfaces.lookup(destinations[layer]);
+        if (!target || target->format != SurfaceFormat{Pixel420::p010} || target->prime_shared() ||
+            target->layout.width != session->width || target->layout.height != session->height)
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+        if (target->awaiting_field() || target->cpu_busy)
+            return VA_STATUS_ERROR_SURFACE_BUSY;
+        auto &picture = data.pictures[layer];
+        const auto &sequence = data.sequences[layer];
+        if (sequence.depth != 10 || sequence.chroma_format != 1 ||
+            sequence.width != session->width || sequence.height != session->height ||
+            !picture.references.empty() || references[layer].size() > 16)
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        picture.id = next_picture_id_ + layer + 1;
+        for (auto id : references[layer]) {
+            auto surface = surfaces.lookup(id);
+            if (!surface || id == destinations[0] || id == destinations[1] ||
+                !surface->scheduled || surface->scheduled_owner.lock() != session)
+                return VA_STATUS_ERROR_INVALID_SURFACE;
+            picture.references.push_back(surface->scheduled);
+            retained.push_back({std::move(surface), picture.references.back(), id});
+        }
+    }
+    Decode decode_job{session, std::move(data), std::move(retained)};
+    Job job{nullptr, std::move(targets[0]), std::move(decode_job), std::nullopt, std::nullopt};
+    job.second_view = std::move(targets[1]);
+    const auto status = queue(std::move(job));
+    if (status == VA_STATUS_SUCCESS) {
+        next_picture_id_ += 2;
+        session->hevc_mode = DecodeSession::HevcMode::multiview;
+    }
+    return status;
 }
 
 template<class Data>
@@ -1511,7 +1574,8 @@ void Display::process()
             if (jobs_.empty())
                 return stopping_;
             const auto &job = jobs_.front();
-            if ((job.destination && job.destination->cpu_busy) || (job.source && job.source->cpu_busy))
+            if ((job.destination && job.destination->cpu_busy) || (job.source && job.source->cpu_busy) ||
+                (job.second_view && job.second_view->cpu_busy))
                 return false;
             if (job.encode && ((job.encode->reference && job.encode->reference->cpu_busy) ||
                                (job.encode->past_anchor && job.encode->past_anchor->cpu_busy)))
@@ -1543,7 +1607,7 @@ void Display::process()
         if (project && job.destination->poisoned())
             result = job.decode ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_ERROR_ENCODING_ERROR;
         lock.unlock();
-        std::optional<TiledSurface> tiled;
+        std::optional<TiledSurface> tiled, second_tiled;
         std::vector<std::byte> packet;
         unsigned average_qp = 0;
         std::shared_ptr<GemBuffer> output;
@@ -1555,7 +1619,26 @@ void Display::process()
             const auto failed = job.decode ? VA_STATUS_ERROR_DECODING_ERROR :
                 job.encode ? VA_STATUS_ERROR_ENCODING_ERROR : VA_STATUS_ERROR_OPERATION_FAILED;
             try {
-                if (job.decode && std::holds_alternative<JpegDecodeData>(job.decode->data)) {
+                if (job.second_view) {
+                    auto &decode_job = *job.decode;
+                    auto &session = *decode_job.session;
+                    const auto &pair = std::get<HevcMultiviewData>(decode_job.data);
+                    for (const auto &ref : decode_job.refs)
+                        if (ref.surface->resident != ref.identity)
+                            throw std::invalid_argument("HEVC multiview reference generation was replaced");
+                    if (pair.pictures[0].idr) {
+                        session.hevc.reset();
+                        session.hevc = std::make_unique<NvdecHevc>(device, 10, session.width, session.height);
+                        session.failed = false;
+                    }
+                    if (session.failed || !session.hevc)
+                        throw std::invalid_argument("HEVC multiview context requires an IDR");
+                    auto base = session.hevc->decode_multiview_base(pair.sequences, pair.streams, pair.enhancement,
+                                                                   pair.max_one_active_ref_layer, pair.pictures);
+                    auto dependent = session.hevc->decode_multiview_dependent();
+                    tiled.emplace(TiledSurface{std::move(base.pixels), base.layout});
+                    second_tiled.emplace(TiledSurface{std::move(dependent.pixels), dependent.layout});
+                } else if (job.decode && std::holds_alternative<JpegDecodeData>(job.decode->data)) {
                     auto &jpeg = std::get<JpegDecodeData>(job.decode->data);
                     auto &session = *job.decode->session;
                     merge_jpeg_decode_tables(jpeg.image, session.jpeg_tables ? *session.jpeg_tables : jpeg_default_decode_tables());
@@ -1913,10 +1996,20 @@ void Display::process()
             // through completed_status().
             job.destination->failure = result;
         }
+        if (job.second_view) {
+            auto &surface = *job.second_view;
+            if (result == VA_STATUS_SUCCESS) {
+                surface.tiled = std::move(second_tiled);
+                surface.backing.reset();
+                surface.resident = std::get<HevcMultiviewData>(job.decode->data).pictures[1].id;
+            }
+            surface.failure = result;
+            --surface.pending;
+        }
         if (result != VA_STATUS_SUCCESS && job.decode) {
             if (job.decode->vp9)
                 job.decode->vp9->failed = true;
-            else if (project ||
+            else if (project || job.second_view ||
                      std::holds_alternative<Vp8DecodeData>(job.decode->data) ||
                      std::holds_alternative<Mpeg2DecodeData>(job.decode->data) ||
                      std::holds_alternative<Mpeg4DecodeData>(job.decode->data) ||

@@ -171,6 +171,8 @@ struct DecodeSession {
     std::unique_ptr<NvdecVp8> vp8;
     std::unique_ptr<NvdecMpeg2> mpeg2;
     std::optional<JpegDecodeTables> jpeg_tables;
+    enum class HevcMode { unused, single_layer, multiview };
+    HevcMode hevc_mode = HevcMode::unused; // Protected by Display::mutex.
     unsigned max_references = 0;
     bool h264_frame_mbs_only = true;
     bool failed = false;
@@ -199,6 +201,14 @@ struct EncodeSession {
     std::weak_ptr<Surface> scheduled_past_anchor;
     std::uint64_t past_anchor_epoch = 0;
     unsigned anchor_poc = 0, past_anchor_poc = 0, last_b_poc = 0;
+};
+
+struct HevcMultiviewData {
+    std::array<HevcSequence, 2> sequences;
+    std::array<HevcPicture, 2> pictures;
+    std::array<std::vector<std::byte>, 2> streams;
+    HevcLayerSyntax enhancement;
+    bool max_one_active_ref_layer;
 };
 
 struct DecodeReference {
@@ -326,6 +336,10 @@ public:
     VAStatus retain_decode_references(Picture &picture);
     VAStatus enqueue_h264(Picture &picture, H264DecodeData data);
     VAStatus enqueue_hevc(Picture &picture, HevcDecodeData data);
+    VAStatus enqueue_hevc_multiview(std::shared_ptr<DecodeSession> session,
+                                   const std::array<VASurfaceID, 2> &destinations,
+                                   const std::array<std::vector<VASurfaceID>, 2> &references,
+                                   HevcMultiviewData data);
     VAStatus enqueue_vp9(Picture &picture, Vp9DecodeData data);
     VAStatus enqueue_vp8(Picture &picture, Vp8DecodeData data);
     VAStatus enqueue_mpeg2(Picture &picture, Mpeg2DecodeData data);
@@ -347,7 +361,8 @@ public:
 private:
     struct Decode {
         std::shared_ptr<DecodeSession> session;
-        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData, Mpeg2DecodeData, Mpeg4DecodeData, Vc1DecodeData, JpegDecodeData> data;
+        std::variant<H264DecodeData, HevcDecodeData, Vp9DecodeData, Vp8DecodeData, Mpeg2DecodeData, Mpeg4DecodeData, Vc1DecodeData, JpegDecodeData,
+                     HevcMultiviewData> data;
         std::vector<DecodeReference> refs;
         std::shared_ptr<Vp9DecodeStream> vp9{};
         H264Slots::PictureId id() const
@@ -366,6 +381,8 @@ private:
                 return vc1->id;
             if (const auto *hevc = std::get_if<HevcDecodeData>(&data))
                 return hevc->picture.id;
+            if (const auto *pair = std::get_if<HevcMultiviewData>(&data))
+                return pair->pictures[0].id;
             return std::get<H264DecodeData>(data).picture.id;
         }
     };
@@ -385,6 +402,7 @@ private:
         VicTransform transform{};
         std::shared_ptr<GemBuffer> early_vpp_output{};
         VAStatus early_vpp_status = VA_STATUS_SUCCESS;
+        std::shared_ptr<Surface> second_view{};
     };
     VAStatus queue(Job job);
     VAStatus reserve_field(Picture &picture, decltype(PendingField::data) data);

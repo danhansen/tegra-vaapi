@@ -640,6 +640,25 @@ list fields pass the [live first-pair check](references.md#live-first-apple-mv-h
 The separate temporal sequence path must preserve layer identity
 when the two layers share POC values.
 
+## Paired VA worker publication
+
+An opted-in stereo context uses the same FIFO and surface lifetime
+rules as the existing VA decoders. A paired job owns both output
+surfaces and every temporal surface generation it names. Assign
+both picture IDs and mark both destinations pending on queue
+admission. The worker waits for both destinations and all retained
+references to be available. It validates the retained resident
+generations before passing the pair to NVDEC.
+
+Publication is atomic at the VA worker boundary. Both surfaces are
+published after both completions. A failed dependent picture
+reports the error on both stereo destinations and requires a new
+random-access pair. Each eye has its own reference IDs in the shared
+decoder. The context stays in its selected single-layer or stereo
+mode, preventing reference reuse across the two submission paths.
+The stereo worker currently accepts private P010 surfaces and
+has no public VA submission hook.
+
 ## VP9 segmentation map ownership
 
 The session keeps two writable map buffers and a dedicated buffer for

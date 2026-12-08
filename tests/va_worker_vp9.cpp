@@ -1,5 +1,6 @@
 #include "fake_nvdec.hpp"
 #include "hevc_cqp_fixtures.hpp"
+#include "rbsp.hpp"
 #include "va_state.hpp"
 #include "vp9_header.hpp"
 
@@ -1159,6 +1160,113 @@ void check_h264_early_vic_publication(Outcome outcome)
 }
 #endif
 
+void check_hevc_multiview_worker(Outcome outcome)
+{
+    FakeDrm fake;
+    {
+        Display display(fake.device());
+        const auto session = std::make_shared<DecodeSession>(width, height);
+        const auto left = target(display), right = target(display);
+        const auto next_left = target(display), next_right = target(display);
+        for (const auto &surface : {left.surface, right.surface, next_left.surface, next_right.surface}) {
+            surface->format = Pixel420::p010;
+            surface->layout.stride = 768;
+        }
+        const auto pair = [] {
+            HevcMultiviewData data{};
+            for (auto &sequence : data.sequences) {
+                sequence.width = width;
+                sequence.height = height;
+                sequence.depth = 10;
+                sequence.poc_bits = 11;
+            }
+            data.enhancement = {1, 1, true, false, false};
+            data.max_one_active_ref_layer = true;
+            data.pictures[1].idr = false;
+            data.pictures[1].cra = true;
+            data.streams[0] = {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1},
+                               std::byte{40}, std::byte{1}, std::byte{0xac}, std::byte{0x80}};
+            Rbsp bits;
+            bits.bit(true);
+            bits.bit(false);
+            bits.ue(1); // PPS 1.
+            bits.ue(1); // P slice.
+            bits.bits(0, 11);
+            bits.bit(false); // Inline temporal RPS with no entries.
+            bits.ue(0);
+            bits.ue(0);
+            bits.bit(false);
+            bits.bits(0, 2); // SAO.
+            bits.bit(false); // Keep one default active L0 reference.
+            bits.finish(data.streams[1], {42, 9});
+            data.streams[1].push_back(std::byte{0x80});
+            return data;
+        };
+        fake.hold_wait(1);
+        {
+            std::lock_guard lock(display.mutex);
+            CHECK(display.enqueue_hevc_multiview(session, {left.id, left.id}, {}, pair()) ==
+                  VA_STATUS_ERROR_INVALID_SURFACE);
+            CHECK(display.enqueue_hevc_multiview(session, {left.id, right.id}, {}, pair()) ==
+                  VA_STATUS_SUCCESS);
+            Picture single;
+            single.decode = session;
+            CHECK(display.enqueue_hevc(single, {}) == VA_STATUS_ERROR_INVALID_CONTEXT);
+        }
+        fake.await_held_wait();
+        CHECK(wait(display, left, 0) == VA_STATUS_ERROR_TIMEDOUT);
+        CHECK(wait(display, right, 0) == VA_STATUS_ERROR_TIMEDOUT);
+        if (outcome == Outcome::success) {
+            auto next = pair();
+            for (unsigned layer = 0; layer < 2; ++layer) {
+                auto &picture = next.pictures[layer];
+                picture.idr = picture.cra = false;
+                picture.poc = 1;
+                Rbsp bits;
+                bits.bit(true); // First slice.
+                bits.ue(layer); // PPS.
+                bits.ue(1); // P slice.
+                bits.bits(1, next.sequences[layer].poc_bits);
+                bits.bit(false); // Inline temporal RPS.
+                bits.ue(1);
+                bits.ue(0);
+                bits.ue(0);
+                bits.bit(true); // Use POC 0.
+                bits.bit(false); // Disable temporal MVP.
+                bits.bits(0, 2);
+                bits.bit(false); // Keep the default active count.
+                auto &stream = next.streams[layer];
+                stream.clear();
+                bits.finish(stream, {2, 1 + 8 * layer});
+                stream.push_back(std::byte{0x80});
+            }
+            std::lock_guard lock(display.mutex);
+            const std::array<std::vector<VASurfaceID>, 2> references{{{left.id}, {right.id}}};
+            CHECK(display.enqueue_hevc_multiview(session, {next_left.id, next_right.id}, references,
+                                                std::move(next)) == VA_STATUS_SUCCESS);
+        }
+        fake.fail_next_nvdec(outcome);
+        fake.release_wait(2);
+        fake.await_held_wait();
+        // A completed base must not become visible before the dependent result.
+        CHECK(wait(display, left, 0) == VA_STATUS_ERROR_TIMEDOUT);
+        CHECK(wait(display, right, 0) == VA_STATUS_ERROR_TIMEDOUT);
+        fake.release_wait();
+
+        const bool success = outcome == Outcome::success;
+        const auto expected = success ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_DECODING_ERROR;
+        CHECK(wait(display, left) == expected && wait(display, right) == expected);
+        CHECK(bool(left.surface->tiled) == success && bool(right.surface->tiled) == success);
+        if (success) {
+            CHECK(left.surface->resident != right.surface->resident);
+            CHECK(left.surface->tiled->pixels != right.surface->tiled->pixels);
+            CHECK(wait(display, next_left) == VA_STATUS_SUCCESS && wait(display, next_right) == VA_STATUS_SUCCESS);
+        }
+        CHECK(!left.surface->pending && !right.surface->pending && fake.nvdec_submits == (success ? 4 : 2));
+    }
+    CHECK(fake.empty());
+}
+
 void check_vp9_incomplete_status()
 {
     FakeDrm fake;
@@ -1405,6 +1513,8 @@ int main()
     check_h264_early_vic_publication(Outcome::statistics_only);
     check_h264_early_vic_publication(Outcome::firmware_error_only);
 #endif
+    check_hevc_multiview_worker(Outcome::success);
+    check_hevc_multiview_worker(Outcome::firmware_error_only);
     check_vp9_incomplete_status();
     check_poisoned_readback();
     check_vic_plane_storage(Pixel420::p010, false);

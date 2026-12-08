@@ -8885,3 +8885,23 @@ windows. All 28 sanitizer tests pass. This qualifies
 the direct transport on the tested Apple P010 clip.
 A public VA multiview interface and recovery after a
 genuine engine stall remain open.
+
+### Queued VA multiview publication
+
+`va-mvhevc-worker-20261208-45jALs/` verifies the internal
+two-destination HEVC job. Both surfaces remain pending
+even after the base fence completes while the dependent
+wait is held. A completed dependent error prevents both
+surfaces from publishing. A successful first pair feeds
+a second pair that was queued before either first-pair
+surface became resident. The worker resolves the
+scheduled generations and produces both next surfaces.
+The mock also rejects duplicate output targets and a
+single-layer submission on the selected stereo context.
+
+All 28 ASan/UBSan tests pass, with 30 repetitions of
+the selected slice, NVDEC and VA worker tests. The ARM64
+module also decodes ordinary Main, Main10 and Main12
+through stock VA-API on Xavier. All 72 frames match
+software. The two-destination worker is tested with
+fake DRM. A public submission hook remains open.
