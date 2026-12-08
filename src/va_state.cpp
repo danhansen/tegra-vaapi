@@ -1620,7 +1620,7 @@ std::optional<TiledSurface> Display::prepare_vpp_encoder_input(const Job &job)
 {
     const auto &source = *job.source;
     const auto &target = *job.destination;
-    if (!target.encoder_vpp_output || target.prime_shared() || target.backing ||
+    if (!target.prefer_tiled_vpp_output() || target.prime_shared() ||
         target.format != SurfaceFormat{Pixel420::nv12} || job.transform || job.transform.color ||
         job.transform.padding ||
         !source.tiled || !source.tiled->h264_progressive || source.backing ||
@@ -1802,7 +1802,7 @@ void Display::process()
                                     next.destination == job.destination || next.decode || next.encode ||
                                     next.transform || next.transform.color || next.transform.padding ||
                                     next.destination->prime_shared() || next.destination->cpu_busy ||
-                                    next.destination->encoder_vpp_output ||
+                                    next.destination->prefer_tiled_vpp_output() ||
                                     next.destination->format != SurfaceFormat{Pixel420::nv12})
                                     return std::nullopt;
                                 layout = next.destination->layout;
@@ -2168,6 +2168,8 @@ void Display::process()
             auto &coded = *job.encode->coded;
             job.encode->session->needs_idr = result != VA_STATUS_SUCCESS;
             if (result == VA_STATUS_SUCCESS) {
+                if (std::holds_alternative<NvencIdrParameters>(job.encode->parameters))
+                    job.source->used_by_avc_encoder = true;
                 coded.bytes = std::move(packet);
                 coded.segment.size = coded.bytes.size();
                 coded.segment.buf = coded.bytes.data();

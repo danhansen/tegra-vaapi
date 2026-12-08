@@ -105,6 +105,9 @@ struct Surface {
     // Provenance is independent of later PRIME export policy.
     bool imported_linear = false;
     bool encoder_vpp_output = false;
+    // Only the display worker records or consults observed AVC use.
+    bool used_by_avc_encoder = false;
+    bool prefer_tiled_vpp_output() const { return encoder_vpp_output || used_by_avc_encoder; }
     // True only after a private CPU upload initialized the full coded extent.
     bool hevc_edges_ready = false;
     struct PackedPlane {
