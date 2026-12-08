@@ -13,6 +13,7 @@
 #include <string>
 #include <memory>
 #include <unistd.h>
+#include <sys/mman.h>
 
 #if __has_include(<drm_fourcc.h>)
 #include <drm_fourcc.h>
@@ -1737,6 +1738,28 @@ VAStatus image_formats(VADriverContextP, VAImageFormat *formats, int *count)
     return VA_STATUS_SUCCESS;
 }
 
+// Prepopulate only whole pages owned by the vector. On older kernels the
+// advisory call can fail and value-initialization faults the pages normally.
+void resize_image_storage(std::vector<std::byte> &bytes, std::size_t size)
+{
+#ifdef MADV_POPULATE_WRITE
+    if (bytes.capacity() < size) {
+        bytes.reserve(size);
+        static const long page = sysconf(_SC_PAGESIZE);
+        if (page > 0) {
+            const auto address = reinterpret_cast<std::uintptr_t>(bytes.data());
+            const auto skip = (page - address % page) % page;
+            if (size > skip) {
+                const auto length = (size - skip) / page * page;
+                if (length)
+                    madvise(reinterpret_cast<void *>(address + skip), length, MADV_POPULATE_WRITE);
+            }
+        }
+    }
+#endif
+    bytes.resize(size);
+}
+
 VAStatus create_image(VADriverContextP ctx, VAImageFormat *format, int width, int height, VAImage *out)
 {
     if (!format || !out)
@@ -1783,7 +1806,7 @@ VAStatus create_image(VADriverContextP ctx, VAImageFormat *format, int width, in
             image->buffer->bytes.swap(state.image_storage);
         else
             std::vector<std::byte>().swap(state.image_storage);
-        image->buffer->bytes.resize(image->layout.data_size);
+        resize_image_storage(image->buffer->bytes, image->layout.data_size);
         image->buffer->element_size = image->layout.data_size;
         image->buffer->type = VAImageBufferType;
         image->layout.buf = state.buffers.insert(image->buffer);

@@ -97,7 +97,10 @@ bool import_nvmap(const Ioctl &drm, std::size_t size, std::uint32_t &handle, voi
     prime.fd = buffer.dma_buf;
     if (drm(DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime) < 0)
         return false;
-    auto *address = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, buffer.dma_buf, 0);
+    // CPU-facing surfaces will be traversed in full. Populate their page
+    // tables in the kernel instead of faulting once per 4 KiB on first use.
+    const int flags = MAP_SHARED | (cache_flags == nvmap_cacheable ? MAP_POPULATE : 0);
+    auto *address = mmap(nullptr, size, PROT_READ | PROT_WRITE, flags, buffer.dma_buf, 0);
     if (address == MAP_FAILED) {
         close_handle(drm, prime.handle);
         return false;
