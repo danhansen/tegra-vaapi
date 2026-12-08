@@ -9118,3 +9118,26 @@ The evidence directory records the image ID, build commands,
 binary hashes, and test artifacts. Its archive manifest records
 the uncompressed hashes of earlier large traces that were
 losslessly compressed on Xavier to make room for the replay.
+
+### Concurrent progressive cancellation in the packaged image
+
+`go-vod-concurrent-cancel-20261208-XrYokK/` runs on the
+`ea4074f-stock` image with the same pinned daemon and stock
+FFmpeg binaries as the playback replay. The test disconnects
+one client after a complete MP4 fragment and waits for its
+FFmpeg worker to exit. It identifies the peer in the same PID
+namespace and checks its DRM submission timestamps against
+the disconnect and worker exit.
+
+The cancelled worker exits after 55 and 64 ms in the two
+timestamped runs. In each, the peer submits three jobs before
+disconnect and at least 1,334 after the cancelled worker has
+exited. The peer and same-client retry each deliver all 336
+matching pictures and stereo AAC and complete 336 NVDEC,
+672 VIC and 336 NVENC submissions. Both 24-picture cancelled
+prefixes match their retries at the packet and decoded frame
+levels. The original single-client cancellation regression
+also passes. No media fault or OOM signature appears in any
+of the kernel windows. This checks worker reaping and peer
+isolation during a normal disconnect. It does not measure
+physical DMA-BUF retirement after a stalled engine.

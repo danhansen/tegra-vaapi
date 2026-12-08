@@ -431,41 +431,135 @@ def verify_cancelled_prefixes(ffmpeg, ffprobe, mp4, out, cancelled):
         print(f"{attempt.name}: {len(received)} encoded packets and {len(decoded)} decoded frames match the retry")
 
 
-def cancel_progressive(args, base, quality, client, out):
+def active_progressive_workers(output):
+    workers = []
+    for invocation in output.glob("ffmpeg-*.args.json"):
+        pid = invocation.name.split("-", 1)[1].split(".", 1)[0]
+        process = Path("/proc", pid)
+        try:
+            argv = effective_worker_args(invocation)
+            if argv[-3:] == ["-f", "mp4", "pipe:1"] and (process / "cmdline").read_bytes():
+                workers.append(process)
+        except (FileNotFoundError, ProcessLookupError, json.JSONDecodeError):
+            continue
+    return workers
+
+
+def cancel_progressive(args, base, quality, client, out, *, start_peer=None):
     out.mkdir()
     request = rendition_request(base, f"{quality}.mp4", client, True, args.transpose)
     started = time.monotonic()
-    with urlopen(request, timeout=30) as response:
-        prefix = read_progressive(response, started, out, first_fragment_only=True)
-        workers = []
-        for invocation in args.output.glob("ffmpeg-*.args.json"):
-            argv = effective_worker_args(invocation)
-            if argv[-3:] != ["-f", "mp4", "pipe:1"]:
-                continue
-            pid = invocation.name.split("-", 1)[1].split(".", 1)[0]
-            process = Path("/proc", pid)
-            try:
-                alive = bool((process / "cmdline").read_bytes())
-            except (FileNotFoundError, ProcessLookupError):
-                alive = False
-            if alive:
-                workers.append(process)
+    def sole_worker():
+        workers = active_progressive_workers(args.output)
         if len(workers) != 1:
-            raise RuntimeError(f"expected one active progressive worker at cancellation, found {len(workers)}")
+            raise RuntimeError(f"expected one active progressive worker before cancellation, found {len(workers)}")
+        return workers[0]
+
+    with urlopen(request, timeout=30) as response:
+        if start_peer:
+            process = sole_worker()
+            start_peer()
+        prefix = read_progressive(response, started, out, first_fragment_only=True)
+        if not start_peer:
+            process = sole_worker()
+        peer = None
+        if start_peer:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                for candidate in active_progressive_workers(args.output):
+                    if candidate == process:
+                        continue
+                    trace = args.output / f"ffmpeg-{candidate.name}.drm.log"
+                    if trace.exists() and "submit.return rc=0" in trace.read_text():
+                        peer = candidate
+                        break
+                if peer:
+                    break
+                time.sleep(0.05)
+            if not peer:
+                raise RuntimeError("peer submitted no hardware work before cancellation")
+        if not process.exists():
+            raise RuntimeError(f"progressive worker {process.name} finished before client disconnect")
         memory_before = Path("/proc/meminfo").read_text()
         cancelled = time.monotonic()
-    process, = workers
     while process.exists():
         if time.monotonic() - cancelled >= 5:
             raise RuntimeError(f"progressive worker {process.name} survived client disconnect")
         time.sleep(0.05)
     exited = time.monotonic() - cancelled
     (out / "first-fragment.mp4").write_bytes(prefix)
-    (out / "worker.json").write_text(json.dumps({"pid": int(process.name), "exit_seconds": exited}, indent=2))
+    worker = {"pid": int(process.name), "exit_seconds": exited}
+    if peer:
+        worker["peer_pid"] = int(peer.name)
+        worker["closed_at"] = cancelled
+    (out / "worker.json").write_text(json.dumps(worker, indent=2))
     (out / "before-close.meminfo").write_text(memory_before)
     (out / "after-exit.meminfo").write_text(Path("/proc/meminfo").read_text())
     verify_initial_avc_sample(args.ffprobe, out / "first-fragment.mp4", out)
     print(f"Cancelled progressive worker {process.name} exited in {exited:.3f}s")
+
+
+def verify_concurrent_cancellation(args, base, quality, profile):
+    cancelled = args.output / "cancelled"
+    peer_output = args.output / "peer"
+    retry_output = args.output / "retry"
+    peer_output.mkdir()
+    retry_output.mkdir()
+    client, peer_client = "1123456789abcdef", "2123456789abcdef"
+    leaf = f"{quality}.mp4"
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def start_peer():
+            nonlocal peer_response
+            peer_response = pool.submit(fetch, base, leaf, peer_client, quality, True, peer_output,
+                                        attempts=1, timeout=60)
+
+        peer_response = None
+        cancel_progressive(args, base, quality, client, cancelled, start_peer=start_peer)
+        peer_video = peer_output / "progressive.mp4"
+        peer_video.write_bytes(peer_response.result())
+
+    retry_video = retry_output / "progressive.mp4"
+    retry_video.write_bytes(fetch(base, leaf, client, quality, True, retry_output, attempts=1))
+    for directory, video in ((peer_output, peer_video), (retry_output, retry_video)):
+        check_media(args.ffmpeg, args.ffprobe, video, args.expect_height, 336, profile,
+                    hdr10=args.expect_hdr10_tonemap, expected_width=args.expect_width)
+        verify_initial_avc_sample(args.ffprobe, video, directory)
+    verify_cancelled_prefixes(args.ffmpeg, args.ffprobe, retry_video, retry_output, [cancelled])
+    if video_digest(args.ffmpeg, peer_video, peer_output / "video.framemd5") != (
+            retry_output / "video.framemd5").read_bytes():
+        raise RuntimeError("peer and retried MP4 frames or timestamps differ")
+
+    workers = json.loads((cancelled / "worker.json").read_text())
+    roles = {workers["pid"]: "cancelled", workers["peer_pid"]: "peer"}
+    counter = Path(__file__).with_name("count-engine-submits")
+    counts = {}
+    peer_jobs = []
+    for invocation in args.output.glob("ffmpeg-*.args.json"):
+        if effective_worker_args(invocation)[-3:] != ["-f", "mp4", "pipe:1"]:
+            continue
+        pid = int(invocation.name.split("-", 1)[1].split(".", 1)[0])
+        role = roles.get(pid, "retry")
+        if role in counts:
+            raise RuntimeError(f"unexpected second {role} progressive worker")
+        trace = args.output / f"ffmpeg-{pid}.drm.log"
+        counts[role] = [int(subprocess.check_output([counter, engine, trace]))
+                        for engine in ("0xf0", "0x5d", "0x21")]
+        if role == "peer":
+            with trace.open() as records:
+                peer_jobs = [float(line.split()[0]) for line in records if "submit.return rc=0" in line]
+    if (set(counts) != {"cancelled", "peer", "retry"} or
+            counts["peer"] != [336, 672, 336] or counts["retry"] != [336, 672, 336] or
+            not all(0 < n < limit for n, limit in zip(counts["cancelled"], counts["retry"], strict=True))):
+        raise RuntimeError(f"unexpected progressive hardware work after cancellation: {counts}")
+    before = sum(stamp < workers["closed_at"] for stamp in peer_jobs)
+    after = sum(stamp > workers["closed_at"] + workers["exit_seconds"] for stamp in peer_jobs)
+    if not before or not after:
+        raise RuntimeError("peer must submit jobs before cancellation and after the cancelled worker exits")
+    evidence = {"engine_counts": counts, "peer_jobs_before_close": before, "peer_jobs_after_exit": after}
+    (args.output / "cancel-overlap-engines.json").write_text(json.dumps(evidence, indent=2))
+    print(f"Peer submitted {before} jobs before disconnect and {after} after the cancelled worker exited")
+    print("Peer and retry each decoded 336 matching pictures with stereo AAC")
 
 
 def fetch_concurrent_progressive(args, base, quality, profile, height, width):
@@ -967,6 +1061,8 @@ def main():
                       help="hold a paused HLS worker before requesting its next segment")
     mode.add_argument("--concurrent-progressive", action="store_true",
                       help="open two simultaneous hardware MP4 renditions in one daemon")
+    mode.add_argument("--cancel-concurrent-progressive", action="store_true",
+                      help="disconnect one MP4 client while a peer transcodes, then retry the cancelled client")
     mode.add_argument("--cancel-progressive", nargs="?", const=1, default=0, type=int, metavar="COUNT",
                       help="disconnect after the first complete MP4 fragment COUNT times, then retry on the same client")
     mode.add_argument("--va-fallback", action="store_true",
@@ -1075,6 +1171,9 @@ def main():
         parser.error("cancellation count must be nonnegative")
     if args.transpose and (args.software or software_fallback or forced_failure or fault_test):
         parser.error("transpose verification requires active VA-API encoding")
+    if args.cancel_concurrent_progressive and (args.kind != "mp4" or args.transpose or args.expect_software_decode
+                                               or args.expect_progressive_frames is not None):
+        parser.error("concurrent cancellation requires ordinary hardware MP4")
     if (args.concurrent_progressive or args.cancel_progressive) and (args.kind == "hls" or args.expect_software_decode):
         parser.error("concurrent and cancellation gates require progressive MP4 with hardware decode")
     if args.expect_software_decode and (args.software or software_fallback or forced_failure):
@@ -1311,7 +1410,13 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         print(f"HLS: verified all {len(segments)} requested intervals")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"HLS: {error}")
-                if args.concurrent_progressive:
+                if args.cancel_concurrent_progressive:
+                    try:
+                        verify_concurrent_cancellation(args, base, quality, profile)
+                        completed.append("mp4")
+                    except (RuntimeError, subprocess.CalledProcessError) as error:
+                        errors.append(f"concurrent MP4 cancellation: {error}")
+                elif args.concurrent_progressive:
                     try:
                         fetch_concurrent_progressive(args, base, quality, profile, args.expect_height, args.expect_width)
                         verify_progressive_overlap(out)

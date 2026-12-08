@@ -2644,6 +2644,15 @@ attempted, and all traced channel mappings close. A fresh worker
 must reproduce and decode the four control pictures. This gate
 checks handling of an error at the userspace completion boundary.
 
+Run the packaged Go-VOD harness with `--kind mp4
+--cancel-concurrent-progressive --require-hardware-workers`.
+Disconnect one client after its first complete fragment while a
+second progressive worker submits hardware jobs. Require the
+cancelled worker to exit, the second worker to submit jobs after
+that exit, and each of the peer and same-client retry to return
+all 336 matching pictures with stereo AAC. Verify the cancelled
+prefix's encoded packets and decoded frames against the retry.
+
 ## Standalone fault reproducers for hardening
 
 After functional acceptance, isolate each credible mechanism from a
