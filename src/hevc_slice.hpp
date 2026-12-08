@@ -33,6 +33,14 @@ struct HevcRpsSyntax {
 struct HevcListSyntax {
     std::array<unsigned, 2> default_active;
     bool temporal_mvp, sao;
+    bool list_modification = true;
+};
+
+// A two-layer stream with one direct reference layer for the enhancement layer.
+struct HevcLayerSyntax {
+    unsigned layer_id, pps_id;
+    bool default_ref_layers_active;
+    bool poc_lsb_absent, output_flag_present;
 };
 
 struct HevcSlice {
@@ -45,6 +53,7 @@ struct HevcSlice {
     std::optional<unsigned> sps_rps_index;
     std::vector<HevcLongRef> long_term{};
     unsigned active_sps_long_term = 0;
+    bool inter_layer_prediction = false;
 };
 
 // Bound per-picture bitstream storage, leaving one page for NVDEC read padding.
@@ -83,6 +92,7 @@ std::vector<HevcSlice> parse_hevc_access_unit(const std::vector<std::byte> &anne
                                             unsigned extra_header_bits, unsigned poc_bits = 8,
                                             const std::vector<unsigned> &tile_scan = {},
                                             bool dependent_segments = false,
-                                            const HevcListSyntax *list_syntax = nullptr);
+                                            const HevcListSyntax *list_syntax = nullptr,
+                                            const HevcLayerSyntax *layer = nullptr);
 
 }  // namespace tegra

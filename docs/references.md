@@ -8645,3 +8645,26 @@ slot bindings. The guarded base request reaches a blocked
 submit. The guarded dependent request returns invalid
 parameter before reaching a submit. No multiview firmware
 job was submitted.
+
+### Explicit enhancement-layer HEVC slice preparation
+
+`mvhevc-slice-prepare-20261208-dX6e2s/` runs the shared
+slice parser on both untouched VCL NALs of the Apple first
+access unit. The enhancement CRA is layer one, PPS one,
+and POC zero. The VPS supplies its inter-layer prediction
+flag. The parser finds one active L0 entry and no temporal
+references. The RBSP span covering the POC and temporal RPS
+is 14 bits. It counts no layer flags within that span.
+This measures the bitstream syntax. The installed firmware's
+skip semantics for a dependent layer remain unverified.
+
+The host regression tests both inferred and explicit
+layer references, enhancement IDR without a POC LSB,
+and a slice-list modification that needs both the temporal
+and inter-layer candidates. A dependent IRAP without its
+base-layer reference fails validation. The existing VA
+callers still use base-layer syntax. All 28 ASan/UBSan
+tests pass, with 30 repetitions each of the slice, NVDEC
+and VA worker tests. Ordinary stock FFmpeg VA-API verifies
+24 exact frames each for Main, Main10 and Main12 on Xavier.
+The MV-HEVC inspection is CPU-only.

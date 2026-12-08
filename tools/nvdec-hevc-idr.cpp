@@ -174,11 +174,64 @@ void decode_sdk_rext(const std::shared_ptr<const tegra::DrmDevice> &device, cons
     }
 }
 
+void inspect_apple_multiview(const char *path)
+{
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    const auto size = input.tellg();
+    if (size <= 0 || size > static_cast<std::streamoff>(tegra::hevc_max_access_unit_bytes))
+        throw std::runtime_error("invalid two-layer HEVC access unit size");
+    std::vector<std::byte> stream(static_cast<std::size_t>(size));
+    input.seekg(0);
+    if (!input.read(reinterpret_cast<char *>(stream.data()), size))
+        throw std::runtime_error("could not read the two-layer HEVC access unit");
+
+    // These values come from the Apple fixture's VPS, SPS and PPS trace.
+    const tegra::HevcLayerSyntax enhancement{1, 1, true, false, false};
+    const tegra::HevcListSyntax lists{{2, 1}, true, true};
+    constexpr unsigned ctb_count = 1600, poc_bits = 11;
+    const auto nals = prefixes(stream);
+    unsigned next_layer = 0;
+    for (std::size_t i = 0; i < nals.size(); ++i) {
+        const auto payload = nals[i].position + nals[i].size;
+        const auto end = i + 1 < nals.size() ? nals[i + 1].position : stream.size();
+        if (end - payload < 2)
+            throw std::runtime_error("truncated HEVC NAL header");
+        const auto first = std::to_integer<unsigned>(stream[payload]);
+        const auto second = std::to_integer<unsigned>(stream[payload + 1]);
+        if (((first >> 1) & 63) >= 32)
+            continue;
+        const auto layer = ((first & 1) << 5) | (second >> 3);
+        if (layer != next_layer || layer > 1)
+            throw std::runtime_error("expected one base slice followed by one enhancement slice");
+        std::vector<std::byte> annex_b{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
+        annex_b.insert(annex_b.end(), stream.begin() + payload, stream.begin() + end);
+        const auto parsed = tegra::parse_hevc_access_unit(annex_b, ctb_count, {}, 0, poc_bits, {}, false,
+                                                        layer ? &lists : nullptr,
+                                                        layer ? &enhancement : nullptr);
+        const auto &slice = parsed.front();
+        if (parsed.size() != 1 || slice.poc_lsb ||
+            (layer && (!slice.cra || slice.type != tegra::HevcSliceType::p || !slice.inter_layer_prediction ||
+                       slice.active[0] != 1 || !slice.short_term.empty() || !slice.long_term.empty())) ||
+            (!layer && !slice.idr))
+            throw std::runtime_error("access unit differs from the first Apple multiview reference pair");
+        std::cout << "layer=" << layer << " nal=" << slice.nal_type << " poc=" << slice.poc_lsb
+                  << " inter_layer=" << slice.inter_layer_prediction << " active_l0=" << slice.active[0]
+                  << " temporal_rps_bits=" << slice.skip_bits << '\n';
+        ++next_layer;
+    }
+    if (next_layer != 2)
+        throw std::runtime_error("expected two HEVC VCL NAL units");
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--inspect-apple-mvhevc") {
+            inspect_apple_multiview(argv[2]);
+            return 0;
+        }
         unsigned depth = 8;
         bool repeat = false, sequence = false, sdk_rext = false;
         std::array<unsigned, 4> geometry{};

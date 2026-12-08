@@ -1,4 +1,5 @@
 #include "hevc_slice.hpp"
+#include "rbsp.hpp"
 
 #include <cstdlib>
 #include <stdexcept>
@@ -15,10 +16,83 @@ void invalid(const std::vector<std::byte> &sample, const tegra::HevcRpsSyntax &r
     } catch (const std::invalid_argument &) {}
 }
 
+std::vector<std::byte> enhancement_irap(bool idr, bool implicit_ref, bool enabled, bool poc_present)
+{
+    tegra::Rbsp body;
+    body.bit(true); // First segment.
+    body.bit(false);
+    body.ue(1); // PPS 1.
+    body.ue(1); // P slice.
+    if (poc_present)
+        body.bits(0, 11);
+    if (!idr) {
+        body.bit(false); // Inline short-term RPS.
+        body.ue(0);
+        body.ue(0);
+        body.bit(false); // Temporal MVP.
+    }
+    if (!implicit_ref)
+        body.bit(enabled);
+    body.bits(0, 2); // SAO flags.
+    body.bit(true); // Override the default two L0 entries.
+    body.ue(0);
+    std::vector<std::byte> bytes;
+    body.finish(bytes, {idr ? 40U : 42U, 9});
+    bytes.push_back(std::byte{0x80});
+    return bytes;
+}
+
+void check_multiview()
+{
+    const tegra::HevcListSyntax lists{{2, 1}, true, true};
+    const tegra::HevcLayerSyntax implicit{1, 1, true, false, false};
+    const tegra::HevcLayerSyntax explicit_idr{1, 1, false, true, false};
+    const auto cra = enhancement_irap(false, true, true, true);
+    invalid(cra); // Default callers still require a base layer.
+    const auto decoded = tegra::parse_hevc_access_unit(cra, 1600, {}, 0, 11, {}, false, &lists, &implicit);
+    CHECK(decoded.size() == 1 && decoded[0].cra && decoded[0].type == tegra::HevcSliceType::p &&
+          decoded[0].inter_layer_prediction && decoded[0].poc_lsb == 0 && decoded[0].skip_bits == 14 &&
+          decoded[0].active[0] == 1 && decoded[0].short_term.empty() && decoded[0].list_entries[0].empty());
+
+    const auto idr = enhancement_irap(true, false, true, false);
+    const auto started = tegra::parse_hevc_access_unit(idr, 1600, {}, 0, 11, {}, false, &lists, &explicit_idr);
+    CHECK(started.size() == 1 && started[0].idr && started[0].inter_layer_prediction &&
+          started[0].skip_bits == 0 && started[0].active[0] == 1);
+    try {
+        const auto disabled = enhancement_irap(true, false, false, false);
+        tegra::parse_hevc_access_unit(disabled, 1600, {}, 0, 11, {}, false, &lists, &explicit_idr);
+        std::abort();
+    } catch (const std::invalid_argument &) {}
+
+    tegra::Rbsp predicted;
+    predicted.bit(true); // First segment.
+    predicted.ue(1); // PPS 1.
+    predicted.ue(1); // P slice.
+    predicted.bits(1, 11); // POC 1.
+    predicted.bit(false); // Inline short-term RPS.
+    predicted.ue(1);
+    predicted.ue(0);
+    predicted.ue(0); // One negative reference one POC earlier.
+    predicted.bit(true);
+    predicted.bit(false); // Temporal MVP.
+    predicted.bits(0, 2); // SAO flags.
+    predicted.bit(true);
+    predicted.ue(0); // One active L0 entry.
+    predicted.bit(true); // Modify L0.
+    predicted.bit(true); // Entry 1 requires two candidates.
+    std::vector<std::byte> ordered;
+    predicted.finish(ordered, {2, 9});
+    ordered.push_back(std::byte{0x80});
+    const auto resolved = tegra::parse_hevc_access_unit(ordered, 1600, {}, 0, 11, {}, false, &lists, &implicit);
+    CHECK(resolved.size() == 1 && resolved[0].inter_layer_prediction && resolved[0].short_term.size() == 1 &&
+          resolved[0].active[0] == 1 && resolved[0].list_entries[0] == std::vector<unsigned>{1});
+}
+
 }  // namespace
 
 int main()
 {
+    check_multiview();
     const std::vector predictive{
         std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}, std::byte{2}, std::byte{1},
         std::byte{0xd0}, std::byte{0x29}, std::byte{0xa9}, std::byte{0xf0}, std::byte{0x80},

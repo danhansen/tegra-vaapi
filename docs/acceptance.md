@@ -684,9 +684,12 @@ documented multiview picture and reference interface. Start with the
 [one-access-unit Apple fixture](references.md#mv-hevc-layer-and-slice-reference-oracle).
 It has one base IDR and one dependent P picture with only the base
 picture in L0. Preserve separate layer identities despite their
-equal POC. Confirm both software frame digests and use the submit
-guard for preparation checks until the target firmware's multiview
-record and slot bindings are established.
+equal POC. Run `tegra-nvdec-hevc-idr --inspect-apple-mvhevc FIRST_AU`
+to check both slice headers without opening the render node. Confirm
+the dependent CRA P slice has one L0 entry, no temporal references
+and the expected temporal-header span. Confirm both software frame
+digests and use the submit guard for preparation checks until the
+target firmware's multiview record and slot bindings are established.
 
 Use `tools/make-go-vod-mvhevc-fixture` to repeat the
 twelve-picture two-layer MP4 and add stereo AAC. Require 336
