@@ -9669,3 +9669,45 @@ The native test suite passed 29/29. The mixed-display regression held one
 decode at its fence and exercised independent progress, a shared source,
 a dependent source, and propagation of a failed decode. It passed 30
 consecutive repetitions and another 10 under ThreadSanitizer.
+
+#### What the timing boundary changes
+
+On a continuous 1,344-frame 720p input, the mixed-worker driver and direct-handoff
+control produced identical MP4 bytes. Three fragment-delivery trials on Xavier
+measured 229.8 aggregate fps for the mixed worker, 134.4 for handoff alone and
+197.3 for nvmpi. Over the middle 1,000 fragments observed by the host reader,
+the medians were 236.0, 138.3 and 243.4 fps respectively. A second five-round
+comparison measured 244.1 versus 234.1 middle-interval fps for the selected
+driver and nvmpi. The ordering of this narrower metric varied on the shared
+host. A looped-input attempt stopped in the nvmpi decoder during a seek and
+was excluded. The successful long tests read one continuous file.
+
+A separate five-round check timed FFmpeg's own pre-mux output inside the
+process launcher and wrote fragmented MP4 to the null device. Keeping the
+timing pipe local removes Podman forwarding from the first-packet and
+middle-rate measurements. The middle window used packets 32 through 304
+on the short clips and 100 through 1100 on the continuous clip.
+
+| Input | First packet, VA / nvmpi ms | Whole process, VA / nvmpi fps | Middle window, VA / nvmpi fps |
+|---|---:|---:|---:|
+| Original clip A | 148 / 661 | 148.8 / 102.8 | 167.1 / 133.6 |
+| Original clip B | 165 / 626 | 158.9 / 97.5 | 172.9 / 126.1 |
+| Continuous clip | 112 / 766 | 255.5 / 146.5 | 261.5 / 181.8 |
+
+These observations have different endpoints from first-to-last delivery at
+the host. They do not establish an intrinsic NVENC service time. A separate
+candidate reduced DRM PRIME imports from 133 to 89 in the traced transcode
+by reusing a private, unretained AVC reconstruction. It reproduced the
+bitstreams and passed the retention tests, but its timing gains varied by
+clip. The candidate is on `perf/private-avc-reconstruction-reuse` at
+`15d3b13`. The selected driver keeps the mixed-worker and direct-scaling
+changes.
+
+In the seven-pair AVC encode experiment a cacheable encoder staging slot
+had mixed results across stream counts. The production driver keeps its
+existing slot cache policy. For CPU-visible surfaces, the repeat page-size
+control also illustrates why global THP policy was left alone. The huge-page
+hint sometimes yielded no anonymous huge pages at all. In that run the
+anonymous first write took 17.16 ms without the hint and 17.74 ms with it.
+Prefaulting with base pages took 3.19 ms. The cacheable NvMap result with
+prefaulting was 1.17 ms in both experiments.
