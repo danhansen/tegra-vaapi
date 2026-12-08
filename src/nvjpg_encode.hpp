@@ -11,7 +11,7 @@ public:
 
     std::vector<std::byte> encode(std::shared_ptr<GemBuffer> input, Nv12Layout source, unsigned quality);
     std::vector<std::byte> encode(std::shared_ptr<GemBuffer> input, Nv12Layout source,
-                                  const JpegQuantization &quant, std::vector<std::byte> header);
+                                  const JpegQuantization &quant, std::vector<std::byte> header, bool private_input = false);
 
 private:
     std::shared_ptr<const DrmDevice> device_;

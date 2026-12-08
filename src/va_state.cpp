@@ -1694,8 +1694,12 @@ void Display::process()
                     auto &session = *job.decode->session;
                     merge_jpeg_decode_tables(jpeg.image, session.jpeg_tables ? *session.jpeg_tables : jpeg_default_decode_tables());
                     NvjpgDecoder decoder(device);
-                    auto decoded = decoder.decode(jpeg.packet, jpeg.image);
-                    if (jpeg.image.sampling == JpegSampling::yuv420) {
+                    const bool nv12 = !project && jpeg.image.sampling == JpegSampling::yuv420 &&
+                        jpeg.image.height % 16 == 0;
+                    auto decoded = decoder.decode(jpeg.packet, jpeg.image, nv12);
+                    if (decoded.nv12) {
+                        output = std::move(decoded.nv12);
+                    } else if (jpeg.image.sampling == JpegSampling::yuv420) {
                         const auto layout = job.destination->layout;
                         output = project && !job.destination->split && !job.destination->native_layout
                             ? job.destination->backing : allocate(layout);
@@ -1752,7 +1756,7 @@ void Display::process()
                     const auto &source = *job.source;
                     NvjpgEncoder encoder(device);
                     packet = encoder.encode(linear_pixels(source), source.layout, params.quant,
-                                            std::move(params.header));
+                                            std::move(params.header), !job.source->prime_shared());
                 } else if (job.encode &&
                            std::holds_alternative<Vp9EncodeParameters>(job.encode->parameters)) {
                     const auto &encoded = *job.encode;

@@ -36,11 +36,11 @@ void method(Gather &gather, unsigned address, unsigned value)
     gather.append(value);
 }
 
-void bind(Gather &gather, unsigned address, const Buffer &buffer)
+void bind(Gather &gather, unsigned address, BufferRange range)
 {
     gather.append(0x10100002);
     gather.append(address / 4);
-    gather.address(0, buffer.range(), 8);
+    gather.address(0, range, 8);
 }
 
 unsigned word(const std::byte *data, unsigned offset)
@@ -74,7 +74,7 @@ std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv
 }
 
 std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv12Layout source,
-                                           const JpegQuantization &quant, std::vector<std::byte> jpeg)
+                                           const JpegQuantization &quant, std::vector<std::byte> jpeg, bool private_input)
 {
     if (!input || input->size() < source.size())
         throw std::invalid_argument("invalid NVJPG input extent");
@@ -89,28 +89,36 @@ std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv
         !(channel->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) || sync.id() >= 1024)
         throw std::invalid_argument("incompatible Xavier NVJPG channel");
     Buffer config(device_, channel, page, read), status(device_, channel, page, rw),
-        scan(device_, channel, align(capacity, page), rw),
-        luma(device_, channel, align(pitch * height, plane_alignment), read),
-        chroma(device_, channel, align(pitch * height / 2, plane_alignment), read);
+        scan(device_, channel, align(capacity, page), rw);
+    std::optional<Buffer> luma, chroma;
+    std::optional<ChannelMapping> direct;
+    std::optional<BackingAccess::Reservation> input_use;
     {
         const auto mapped = config.pixels->map_cpu();
         std::copy(config_data.begin(), config_data.end(), mapped.data());
     }
-    {
-        const auto pixels = input->map_cpu();
-        copy_plane(pixels.data() + source.luma_offset, source.stride, source.width, source.height, luma, pitch, height, 1);
+    // A complete MCU grid needs no edge extension. Keep the private
+    // source reserved until the engine has finished reading both planes.
+    if (private_input && source.width % 16 == 0 && source.height == height && source.stride == pitch) {
+        input_use.emplace(input->access_.reserve());
+        direct.emplace(channel, input, read);
+    } else {
+        luma.emplace(device_, channel, align(pitch * height, plane_alignment), read);
+        chroma.emplace(device_, channel, align(pitch * height / 2, plane_alignment), read);
+        const auto pixels = input->map_cpu(GemBuffer::CpuAccess::read);
+        copy_plane(pixels.data() + source.luma_offset, source.stride, source.width, source.height, *luma, pitch, height, 1);
         copy_plane(pixels.data() + source.uv_offset(), source.stride, source.width,
-                   source.height / 2, chroma, pitch, height / 2, 2);
+                   source.height / 2, *chroma, pitch, height / 2, 2);
     }
 
     Gather gather(26);
     method(gather, 0x200, 2); // JPEG encode application.
     method(gather, 0x700, 3);
-    bind(gather, 0x708, config);
-    bind(gather, 0x710, scan);
-    bind(gather, 0x70c, status);
-    bind(gather, 0x714, luma);
-    bind(gather, 0x718, chroma);
+    bind(gather, 0x708, config.range());
+    bind(gather, 0x710, scan.range());
+    bind(gather, 0x70c, status.range());
+    bind(gather, 0x714, direct ? direct->range(source.luma_offset, pitch * height) : luma->range());
+    bind(gather, 0x718, direct ? direct->range(source.uv_offset(), pitch * height / 2) : chroma->range());
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync.id());
@@ -128,10 +136,16 @@ std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv
     submit.gather_data_ptr = reinterpret_cast<std::uintptr_t>(gather.words().data());
     submit.syncpt.id = sync.id();
     submit.syncpt.increments = 1;
-    if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
-        throw std::system_error(errno, std::generic_category(), "submit NVJPG encode");
-    if (!sync.wait(submit.syncpt.value, std::chrono::seconds(2)))
-        throw std::runtime_error("NVJPG encode timed out");
+    try {
+        if (device_->ioctl()(DRM_IOCTL_TEGRA_CHANNEL_SUBMIT, &submit) < 0)
+            throw std::system_error(errno, std::generic_category(), "submit NVJPG encode");
+        if (!sync.wait(submit.syncpt.value, std::chrono::seconds(2)))
+            throw std::runtime_error("NVJPG encode timed out");
+    } catch (...) {
+        if (input_use)
+            input_use->poison();
+        throw;
+    }
 
     auto report = status.pixels->map_cpu(GemBuffer::CpuAccess::read);
     const auto size = word(report.data(), 0);

@@ -15,6 +15,8 @@ struct NvjpgDecodeLayout {
 struct NvjpgDecoded {
     NvjpgDecodeLayout layout;
     std::shared_ptr<GemBuffer> y, u, v;
+    // Alternative to the planar outputs above: Y and interleaved UV in one GEM.
+    std::shared_ptr<GemBuffer> nv12{};
 };
 
 NvjpgDecodeLayout nvjpg_decode_layout(const JpegDecodeImage &image);
@@ -24,7 +26,8 @@ class NvjpgDecoder {
 public:
     explicit NvjpgDecoder(std::shared_ptr<const DrmDevice> device) : device_(std::move(device)) {}
 
-    NvjpgDecoded decode(const std::vector<std::byte> &packet, const JpegDecodeImage &image);
+    NvjpgDecoded decode(const std::vector<std::byte> &packet, const JpegDecodeImage &image,
+                        bool native_nv12 = false);
 
 private:
     std::shared_ptr<const DrmDevice> device_;

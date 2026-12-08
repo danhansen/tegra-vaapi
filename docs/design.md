@@ -1825,8 +1825,7 @@ submit just the scan. The packed hardware submission always
 includes EOI.
 
 Output is NV12 for 4:2:0 and native Y800, 422H, 422V, or 444P for
-the other qualified sampling layouts. The 4:2:0 frontend combines
-the two native chroma planes in a single CPU copy. Native planar
+the other qualified sampling layouts. The original 4:2:0 frontend combined the two native chroma planes in a CPU copy. Native planar
 surfaces retain their NVJPG-backed GEM allocations until release.
 VA synchronizes image access through the existing surface and
 worker synchronization.
@@ -1838,6 +1837,51 @@ code value of independent software decode. The libva client
 queues an image with tables and then a second image without
 table buffers. Both complete on NVJPG and remain readable after
 context destruction.
+
+### JPEG hardware surface handoffs
+
+On Xavier NX, NVJPG can decode baseline 4:2:0 straight into a private
+pitch-linear NV12 GEM. Firmware memory mode zero writes interleaved chroma
+at the UV offset and uses the luma byte pitch for both planes. Only the Y and
+UV addresses are bound. The driver publishes this backing after fence and
+firmware status validation. A consumer can read it back, pass it to VIC or
+use it for hardware encoding. Native planar mode three preserves the
+individual planes of other sampling formats. The FFmpeg Tegra submission
+documents the native NV12 mode and its two-address binding.
+[NVJPG setup definitions](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328553.html) · [Tegra MJPEG decoder](https://ffmpeg.org/pipermail/ffmpeg-devel/2024-May/328561.html)
+
+Private decode uses this layout when the visible height covers whole
+16-row MCU groups. For shorter final groups, NVJPG needs storage through
+the end of the MCU; the established VA layout can put UV immediately after
+visible luma. The existing conversion then copies only visible pixels. PRIME,
+split and native-modifier destinations retain their projection and padding
+contracts. Gray, 4:2:2 and 4:4:4 retain native samples without a forced
+conversion to 4:2:0.
+
+For encode, NVJPG can bind the two offsets of a private linear NV12 allocation
+directly when the visible extent covers whole 16×16 MCUs and its pitch matches
+the encoder setup. The driver holds one backing reservation through job
+retirement. An ambiguous submission or wait poisons a directly bound backing.
+For partial MCUs, a private staging copy repeats the right and bottom samples.
+Shared inputs likewise use staging to isolate externally held storage.
+
+Stock FFmpeg on Xavier NX produced identical output hashes for decode and
+identical MJPEG packets for encode, decode/encode and resize/encode. Three
+paired 192-picture runs from a 320×240 source gave the following medians.
+Decode includes CPU readback. The resize case includes one VIC resize to
+640×480 per output frame.
+
+| Operation | Previous fps | Native handoff fps | Previous CPU ms/frame | Native handoff CPU ms/frame |
+|---|---:|---:|---:|---:|
+| Decode | 186.77 | 423.84 | 6.51 | 3.79 |
+| Encode | 200.84 | 476.43 | 6.00 | 3.08 |
+| Decode and encode | 95.43 | 239.10 | 10.84 | 4.68 |
+| Decode, resize and encode | 64.02 | 176.31 | 15.40 | 5.96 |
+
+The 320×240 direct encode and the 854×480 staged encode matched the archived
+NVIDIA SDK bitstreams byte for byte. Table reuse, 16×16 and 4096×4096
+decode, the 4094×2174 partial-MCU fallback, and gray, horizontal/vertical
+4:2:2 and 4:4:4 decode matched the previous qualified frame hashes.
 
 ### HEVC native 4:4:4 decode
 

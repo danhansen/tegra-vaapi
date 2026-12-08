@@ -73,11 +73,11 @@ void method(Gather &gather, unsigned address, unsigned value)
     gather.append(value);
 }
 
-void bind(Gather &gather, unsigned address, const Buffer &buffer)
+void bind(Gather &gather, unsigned address, BufferRange range)
 {
     gather.append(0x10100002);
     gather.append(address / 4);
-    gather.address(0, buffer.range(), 8);
+    gather.address(0, range, 8);
 }
 
 } // namespace
@@ -134,9 +134,10 @@ NvjpgDecodeSetup nvjpg_decode_setup(const JpegDecodeImage &image)
     return out;
 }
 
-NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const JpegDecodeImage &image)
+NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const JpegDecodeImage &image,
+                                  bool native_nv12)
 {
-    const auto setup = nvjpg_decode_setup(image);
+    auto setup = nvjpg_decode_setup(image);
     const auto layout = nvjpg_decode_layout(image);
     if (image.scan_offset > packet.size() || image.scan_size > packet.size() - image.scan_offset)
         throw std::invalid_argument("NVJPG scan lies outside the compressed buffer");
@@ -154,10 +155,23 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
     const auto luma_size = align(layout.y_pitch * rows * image.planes[0].vertical * 8, plane_alignment);
     const auto chroma_size = std::max(plane_alignment,
         align(layout.uv_pitch * rows * image.planes[1].vertical * 8, plane_alignment));
-    // The CPU reads the native planes for format conversion or image readback.
+    // A private MCU-height 4:2:0 target can use the ordinary VA NV12
+    // layout directly. NVJPG writes interleaved U/V in memory mode zero.
+    const unsigned uv_offset = layout.y_pitch * layout.height;
+    if (native_nv12) {
+        if (image.sampling != JpegSampling::yuv420 || layout.height % 16 || layout.width % 2)
+            throw std::invalid_argument("invalid native NVJPG NV12 target");
+        put(setup, 0xaf0, layout.y_pitch);
+        put(setup, 0xb18, 0);
+    }
     constexpr auto readback = GemBuffer::Usage::cpu_read;
-    Buffer y(device_, channel, luma_size, write, readback), u(device_, channel, chroma_size, write, readback),
-        v(device_, channel, chroma_size, write, readback);
+    Buffer y(device_, channel, native_nv12 ? align(uv_offset + uv_offset / 2, plane_alignment) : luma_size,
+             write, readback);
+    std::optional<Buffer> u, v;
+    if (!native_nv12) {
+        u.emplace(device_, channel, chroma_size, write, readback);
+        v.emplace(device_, channel, chroma_size, write, readback);
+    }
     {
         const auto map = config.pixels->map_cpu();
         std::copy(setup.begin(), setup.end(), map.data());
@@ -172,12 +186,13 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
     Gather gather(30);
     method(gather, 0x200, 1); // JPEG decode application.
     method(gather, 0x700, 3);
-    bind(gather, 0x708, config);
-    bind(gather, 0x710, input);
-    bind(gather, 0x70c, status);
-    bind(gather, 0x714, y);
-    bind(gather, 0x718, u);
-    bind(gather, 0x71c, v);
+    bind(gather, 0x708, config.range());
+    bind(gather, 0x710, input.range());
+    bind(gather, 0x70c, status.range());
+    bind(gather, 0x714, native_nv12 ? y.mapping.range(0, uv_offset) : y.range());
+    bind(gather, 0x718, native_nv12 ? y.mapping.range(uv_offset, uv_offset / 2) : u->range());
+    if (!native_nv12)
+        bind(gather, 0x71c, v->range());
     method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync.id());
@@ -207,9 +222,14 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
     if ((consumed != image.scan_size && !terminal_stuffing) || word(report.data(), 4) || word(report.data(), 8))
         throw std::runtime_error("invalid NVJPG decode completion record");
     report.finish();
+    if (native_nv12) {
+        auto nv12_layout = layout;
+        nv12_layout.uv_pitch = layout.y_pitch;
+        return {nv12_layout, {}, {}, {}, y.pixels};
+    }
     if (!layout.chroma_width)
         return {layout, y.pixels, {}, {}};
-    return {layout, y.pixels, u.pixels, v.pixels};
+    return {layout, y.pixels, u->pixels, v->pixels};
 }
 
 } // namespace tegra

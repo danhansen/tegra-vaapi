@@ -504,7 +504,7 @@ void check_jpeg_decode_recovery()
     CHECK(fake.empty());
 }
 
-void check_jpeg_encode_recovery()
+void check_jpeg_encode_recovery(bool shared_input)
 {
     FakeDrm fake(/*enable_nvjpg=*/true);
     {
@@ -516,6 +516,8 @@ void check_jpeg_encode_recovery()
 
         const auto source = target(display);
         source.surface->layout = {16, 16, 256};
+        if (shared_input)
+            source.surface->sharing = Surface::Sharing::exported_linear;
         source.surface->backing = display.allocate(source.surface->layout);
         context->destination = source.surface;
         auto coded = std::make_shared<Buffer>();
@@ -564,7 +566,10 @@ void check_jpeg_encode_recovery()
             fake.outcome = failure;
             CHECK(encode() == VA_STATUS_ERROR_ENCODING_ERROR);
             CHECK(!coded->segment.buf && !coded->segment.size);
-            CHECK(fake.last_job_unmapped() && !source.surface->poisoned());
+            const bool unresolved_input = !shared_input && failure != Outcome::no_status;
+            CHECK(fake.last_job_unmapped() && source.surface->poisoned() == unresolved_input);
+            if (unresolved_input)
+                source.surface->backing = display.allocate(source.surface->layout);
             CHECK(fake.submits == submits + 1 && fake.waits == waits + unsigned(failure != Outcome::failed_submit));
 
             fake.outcome = Outcome::success;
@@ -1527,7 +1532,8 @@ int main()
         check_vp9_encode_recovery(VA_RC_CBR);
         check_vp9_encode_recovery(VA_RC_VBR);
     }
-    check_jpeg_encode_recovery();
+    check_jpeg_encode_recovery(false);
+    check_jpeg_encode_recovery(true);
     check_jpeg_decode_recovery();
     check_hevc_main10_staging(478);
     check_hevc_main10_staging(480);

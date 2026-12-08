@@ -438,7 +438,11 @@ private:
         constexpr unsigned pitch = 256;
         std::array<unsigned char, pitch * 16> samples{};
         samples.fill(128);
+        unsigned memory_mode;
+        CHECK(pread(fd_, &memory_mode, sizeof(memory_mode), checked_offset(setup, 0xb18, 4)) == 4);
         for (const unsigned method : {0x714U, 0x718U, 0x71cU}) {
+            if (method == 0x71c && !memory_mode)
+                continue;
             const auto count = method == 0x714 ? samples.size() : samples.size() / 2;
             const auto plane = checked_offset(binding_locked(method), 0, count);
             CHECK(pwrite(fd_, samples.data(), count, plane) == static_cast<ssize_t>(count));
