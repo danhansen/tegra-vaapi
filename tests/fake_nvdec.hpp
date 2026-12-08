@@ -542,8 +542,11 @@ private:
     unsigned position_ = 0;
 };
 
+enum class Segmentation { off, reuse, update, temporal_update };
+
 inline std::vector<std::byte> vp9_packet(bool key, unsigned reference = 0,
-                                        unsigned refresh = 1, bool visible = true)
+                                        unsigned refresh = 1, bool visible = true,
+                                        Segmentation segmentation = Segmentation::off)
 {
     BitWriter out;
     out.push((key ? 0x80 : 0x84) | (visible ? 2 : 0), 8); // Profile 0.
@@ -567,7 +570,21 @@ inline std::vector<std::byte> vp9_packet(bool key, unsigned reference = 0,
     out.push(3, 2); // Refresh, frame-parallel.
     out.push(0, 2 + 6 + 3 + 1); // Context zero and filter disabled.
     out.push(40, 8);
-    out.push(0, 3 + 1 + 1); // Quantizer deltas, segmentation, tile rows.
+    out.push(0, 3); // Quantizer deltas.
+    out.push(segmentation != Segmentation::off, 1);
+    if (segmentation != Segmentation::off) {
+        const bool update = segmentation != Segmentation::reuse;
+        out.push(update, 1);
+        if (update) {
+            out.push(0, 7); // No new tree probabilities.
+            const bool temporal = segmentation == Segmentation::temporal_update;
+            out.push(temporal, 1);
+            if (temporal)
+                out.push(0, 3); // No new prediction probabilities.
+        }
+        out.push(0, 1); // Keep the existing feature parameters.
+    }
+    out.push(0, 1); // One tile row.
     out.push(16, 16);
     out.bytes.resize(out.bytes.size() + 16);
     out.bytes.push_back(std::byte{0x80}); // Tile payload is opaque to the test transport.

@@ -4,6 +4,7 @@
 
 #include "fake_nvdec.hpp"
 
+#include <future>
 #include <stdexcept>
 
 namespace {
@@ -45,6 +46,96 @@ void check_vp9(Outcome failure)
             CHECK(fake.submits == 2);
             CHECK(fake.waits == (failure == Outcome::failed_submit ? 1 : 2));
         }
+    }
+    CHECK(fake.empty());
+}
+
+template<class Observe>
+std::vector<tegra::Vp9Decoded> observe_vp9_job(FakeDrm &fake, tegra::NvdecVp9 &decoder,
+                                             const std::vector<std::byte> &packet, Observe observe)
+{
+    fake.hold_wait(fake.submits + 1);
+    auto result = std::async(std::launch::async, [&] { return decoder.decode(packet); });
+    fake.await_held_wait();
+    observe();
+    fake.release_wait();
+    return result.get();
+}
+
+void check_vp9_segment_map_recovery(Outcome failure)
+{
+    constexpr unsigned read_map = 0x5c8, write_map = 0x5cc;
+    const auto key = vp9_packet(true, 0, 1, true, Segmentation::update);
+    const auto reuse = vp9_packet(false, 0, 1, true, Segmentation::reuse);
+    const auto temporal = vp9_packet(false, 0, 1, true, Segmentation::temporal_update);
+    const auto parsed = tegra::parse_vp9_keyframe(key);
+    CHECK(parsed.segmented && parsed.segment_map && !parsed.segment_temporal);
+
+    FakeDrm fake;
+    const auto check_segment_controls = [&](bool update, bool temporal_update) {
+        const auto setup = fake.read_binding(0x404, 0x83);
+        CHECK(setup[0x80] == std::byte{1} && setup[0x81] == std::byte(update) &&
+              setup[0x82] == std::byte(temporal_update));
+    };
+    const auto device = fake.device();
+    {
+        auto decoder = std::make_unique<tegra::NvdecVp9>(device);
+        unsigned initial_map = 0;
+        const auto first = observe_vp9_job(fake, *decoder, key, [&] {
+            check_segment_controls(true, false);
+            initial_map = fake.binding(write_map).mapping;
+            CHECK(fake.binding(read_map).mapping != initial_map);
+            CHECK(fake.read_binding(read_map, 1).front() == std::byte{});
+            fake.write_binding_byte(write_map, 0, std::byte{0x11});
+        });
+        CHECK(first.size() == 1 && !first.front().poisoned());
+        observe_vp9_job(fake, *decoder, reuse, [&] {
+            check_segment_controls(false, false);
+            CHECK(fake.binding(read_map).mapping == initial_map);
+            CHECK(fake.read_binding(read_map, 1).front() == std::byte{0x11});
+        });
+        CHECK(fake.submits == 2);
+
+        fake.outcome = failure;
+        unsigned failed_map = 0;
+        reject<std::runtime_error>([&] {
+            observe_vp9_job(fake, *decoder, temporal, [&] {
+                check_segment_controls(true, true);
+                CHECK(fake.binding(read_map).mapping == initial_map);
+                CHECK(fake.read_binding(read_map, 1).front() == std::byte{0x11});
+                failed_map = fake.binding(write_map).mapping;
+                CHECK(failed_map != initial_map);
+                fake.write_binding_byte(write_map, 0, std::byte{0x22});
+            });
+        });
+        CHECK(fake.submits == 3);
+
+        if (failure == Outcome::timeout) {
+            CHECK(fake.last_job_mapped());
+            reject<std::logic_error>([&] { decoder->decode(reuse); });
+            decoder = std::make_unique<tegra::NvdecVp9>(device);
+        } else {
+            CHECK(fake.last_job_unmapped());
+            reject<std::invalid_argument>([&] { decoder->decode(reuse); });
+        }
+        CHECK(fake.submits == 3);
+
+        fake.outcome = Outcome::success;
+        unsigned recovered_map = 0;
+        observe_vp9_job(fake, *decoder, key, [&] {
+            const auto input = fake.binding(read_map).mapping;
+            recovered_map = fake.binding(write_map).mapping;
+            CHECK(input != initial_map && input != failed_map && input != recovered_map);
+            CHECK(recovered_map != initial_map && recovered_map != failed_map);
+            CHECK(fake.read_binding(read_map, 1).front() == std::byte{});
+            CHECK(fake.read_binding(write_map, 1).front() == std::byte{});
+            fake.write_binding_byte(write_map, 0, std::byte{0x33});
+        });
+        const auto recovered = observe_vp9_job(fake, *decoder, reuse, [&] {
+            CHECK(fake.binding(read_map).mapping == recovered_map);
+            CHECK(fake.read_binding(read_map, 1).front() == std::byte{0x33});
+        });
+        CHECK(recovered.size() == 1 && !recovered.front().poisoned() && fake.submits == 5);
     }
     CHECK(fake.empty());
 }
@@ -218,6 +309,8 @@ int main()
     check_vp9(Outcome::no_status);
     check_vp9(Outcome::macroblock_error);
     check_vp9(Outcome::statistics_only);
+    check_vp9_segment_map_recovery(Outcome::macroblock_error);
+    check_vp9_segment_map_recovery(Outcome::timeout);
     check_h264();
     check_partial_acquisition(DRM_IOCTL_TEGRA_SYNCPOINT_ALLOCATE, 1);
     check_partial_acquisition(DRM_IOCTL_TEGRA_CHANNEL_MAP, 3);

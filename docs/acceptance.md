@@ -2465,6 +2465,16 @@ no downstream VIC submission, and unchanged cached
 JPEG tables. An abbreviated JPEG on the same surface
 must then succeed and program both last-good quantizers.
 
+For VP9 segmentation, exercise map creation, reuse and
+a temporal update in the host NVDEC test. Check the
+submitted temporal control, the previously committed
+input map and the distinct destination map. Report
+either a completed decode error or an unresolved wait
+after the mock writes the destination. Require rejection
+of inter pictures until a clean keyframe starts a new
+chain. The timeout case replaces the decoder. Confirm
+the next reuse reads the new map.
+
 Run `va-prime-xavier DRM_RENDER_NODE --poll-copy` against
 the installed release. For eight ordinary VIC jobs, make
 a zero-timeout `vaSyncSurface2` call, then wait on the

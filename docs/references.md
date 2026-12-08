@@ -8285,3 +8285,27 @@ and the VA worker passes 40 ThreadSanitizer runs.
 The live [terminal-stuffing case](references.md#nvjpg-terminal-stuffing-and-concurrent-jpegvideo-playback)
 covers the separate case where the firmware legally
 omits the final stuffing byte from its count.
+
+### Host-only VP9 segment-map failure and recovery
+
+`vp9-map-recovery-20261208-nl3NAc/` archives a passive
+completion report for the original segmented VP9 fault.
+The wait reached the submitted threshold. The decoder
+still reported firmware error 3 with zero decoded
+blocks. This separates the historical fault from a
+wait timeout. The original kernel errors and observed
+setup differences leave the cause open.
+
+In the host-only regression, a segmented keyframe
+provides the map consumed by a subsequent reuse.
+The test verifies temporal-update controls in the next
+submitted setup and marks its separate output map
+before reporting either a completed decode error or
+an unresolved wait. The completed error releases the
+job's mock mappings and rejects the next inter picture.
+The timeout retains its mappings and rejects another
+job until the decoder is replaced. After a clean
+keyframe, the next reuse consumes only the freshly
+written map. All 28 ASan/UBSan tests and 40 repetitions
+of the NVDEC failure test under ThreadSanitizer pass.
+No new hardware job runs in these regressions.
