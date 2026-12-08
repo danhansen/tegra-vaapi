@@ -8697,3 +8697,34 @@ repetitions. On Xavier the rebuilt driver matches software
 for 24 ordinary frames each in Main, Main10 and Main12.
 The multiview path has only the mock caller, so there is
 still no dependent-view firmware or pixel witness.
+
+### Apple MV-HEVC packets through the mock transport
+
+`mvhevc-apple-mock-20261208-HHfErg/` captures the actual
+single-access-unit Apple fixture under the kernel submit
+guard. The base path prepares a stock C5B0 setup, VCL
+payload, scaling lists and tile table. The dependent VA
+path prepares picture and IQ records but fails before a
+DRM submission.
+
+The fixture extractor checks both VA picture records and
+all 1,008 bytes of their scaling payloads. The matrices
+match the guarded firmware capture after the raster-to-column
+conversion. The extractor uses the VA slice length to
+preserve a trailing zero that Annex B scanning alone
+would include in the next prefix. It compares the entire
+native base stream capture, including padding. Running it
+twice produces identical fixtures. Changing one dependent-eye
+matrix coefficient makes the check fail.
+
+The ARM64 fake transport receives the actual base and
+dependent VCL NALs. The base picture's full 4,096-byte
+setup matches the guarded stock bytes outside the v2 word.
+Both packets use the captured matrices and tile records.
+The dependent job binds a read-only base reference and
+a separate writable destination whose luma and chroma
+ranges fit the backing. The local run also uses the kernel
+submit guard. All 28 ASan/UBSan host tests pass, with
+30 repetitions of the three selected tests. Media stayed
+on Xavier. Acceptance of the dependent setup by the real
+firmware and a dependent-eye pixel match remain open.

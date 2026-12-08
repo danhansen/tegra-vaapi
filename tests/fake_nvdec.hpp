@@ -401,8 +401,21 @@ private:
                 report[1] = macroblocks >> 8;
                 report[4] = mode == Outcome::macroblock_error ? 1 : 0;
                 report[8] = 1;
-                report[16] = 1200 & 255;
-                report[17] = 1200 >> 8;
+                unsigned blocks = 1200;
+                for (std::size_t i = 0; i + 2 < submitted_words_.size(); ++i) {
+                    if (submitted_words_[i] != 0x10100002 || submitted_words_[i + 1] != 0x80 ||
+                        submitted_words_[i + 2] != 7)
+                        continue;
+                    const auto offset = checked_offset(binding_locked(0x404), 0x58, 4);
+                    std::array<unsigned char, 4> geometry{};
+                    CHECK(pread(fd_, geometry.data(), geometry.size(), offset) == 4);
+                    const unsigned width = geometry[0] + 256 * geometry[1];
+                    const unsigned height = geometry[2] + 256 * geometry[3];
+                    blocks = (width / 8) * (height / 8);
+                    break;
+                }
+                for (unsigned i = 0; i < 4; ++i)
+                    report[16 + i] = blocks >> (8 * i);
             }
             CHECK(pwrite(fd_, report.data(), report.size(), status) == static_cast<ssize_t>(report.size()));
         }

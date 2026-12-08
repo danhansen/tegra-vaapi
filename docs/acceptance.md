@@ -701,6 +701,15 @@ second enhancement slice that changes the active list before either
 submit. Verify pair publication on success and mapping lifetime after
 a confirmed dependent error or an unresolved wait.
 
+For the Apple sample, prepare the actual pair with
+`tools/prepare-apple-mvhevc-transport-fixture.py` using both VA
+traces and the blocked base DRM capture. Run
+`tegra-nvdec-faults-test --apple-mvhevc FIXTURE_DIR` under the
+submission guard. Require the base setup to match the complete
+guarded record outside the v2 word. Verify both slice payloads,
+the full scaling lists, tile records and bounded plane bindings
+before treating the fixture as a candidate for a firmware run.
+
 Use `tools/make-go-vod-mvhevc-fixture` to repeat the
 twelve-picture two-layer MP4 and add stereo AAC. Require 336
 coded pictures in each layer. Verify the default stock FFmpeg

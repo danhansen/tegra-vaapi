@@ -5,8 +5,11 @@
 
 #include "fake_nvdec.hpp"
 
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 
@@ -461,10 +464,102 @@ void check_hevc_multiview_start(Outcome failure)
     CHECK(fake.empty());
 }
 
+std::vector<std::byte> load_fixture(const std::filesystem::path &path)
+{
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    const auto bytes = input.tellg();
+    if (bytes <= 0 || bytes > static_cast<std::streamoff>(tegra::hevc_max_access_unit_bytes))
+        throw std::invalid_argument("invalid HEVC fixture size: " + path.string());
+    std::vector<std::byte> data(static_cast<std::size_t>(bytes));
+    input.seekg(0);
+    if (!input.read(reinterpret_cast<char *>(data.data()), bytes))
+        throw std::runtime_error("could not read HEVC fixture: " + path.string());
+    return data;
+}
+
+void check_apple_fixture(const std::filesystem::path &path)
+{
+    const std::array packets{load_fixture(path / "base.hevc"), load_fixture(path / "dependent.hevc")};
+    auto guarded_setup = load_fixture(path / "base-setup.bin");
+    const auto scaling = load_fixture(path / "scaling.bin");
+    const auto tiles = load_fixture(path / "tiles.bin");
+    CHECK(guarded_setup.size() == 4096 && tiles.size() == 4096);
+    CHECK(guarded_setup[0xfc] == std::byte{0} && guarded_setup[0xfd] == std::byte{0});
+
+    // This diagnostic profile is checked against both VA records by the
+    // fixture extractor and against the complete guarded setup below.
+    tegra::HevcSequence base;
+    base.width = base.height = 1280;
+    base.depth = 10;
+    base.max_cb = 5;
+    base.transform_depth_inter = 1;
+    base.default_l0 = 2;
+    base.qp_delta_depth = 2;
+    base.poc_bits = 11;
+    base.smooth_intra = base.sign_data_hiding = base.weighted_pred = base.loop_filter_across_slices = false;
+    auto &matrices = base.scaling_lists.emplace();
+    CHECK(scaling.size() == sizeof(matrices));
+    std::memcpy(&matrices, scaling.data(), scaling.size());
+    auto enhancement = base;
+    enhancement.list_modification = true;
+    const std::array sequences{base, enhancement};
+    const tegra::HevcLayerSyntax layer{1, 1, true, false, false};
+
+    FakeDrm fake;
+    {
+        tegra::NvdecHevc decoder(fake.device(), base.depth, base.width, base.height);
+        fake.hold_wait(1);
+        auto decoded = std::async(std::launch::async, [&] {
+            return decoder.decode_multiview_start(sequences, packets, layer, true);
+        });
+        fake.await_held_wait();
+        auto base_setup = fake.read_binding(0x404, 4096);
+        CHECK(base_setup[0xfc] == std::byte{0x81} && base_setup[0xfd] == std::byte{0x40});
+        base_setup[0xfc] = base_setup[0xfd] = std::byte{0};
+        CHECK(base_setup == guarded_setup);
+        CHECK(fake.read_binding(0x408, packets[0].size()) == packets[0]);
+        CHECK(fake.read_binding(0x580, scaling.size()) == scaling);
+        CHECK(fake.read_binding(0x584, tiles.size()) == tiles);
+        const auto base_y = fake.binding(0x430);
+        const auto base_uv = fake.binding(0x474);
+        fake.release_wait(2);
+
+        fake.await_held_wait();
+        const auto setup = fake.read_binding(0x404, 4096);
+        CHECK(setup[0xfc] == std::byte{0x83} && setup[0xfd] == std::byte{0xc1});
+        CHECK(fake.read_binding(0x408, packets[1].size()) == packets[1]);
+        CHECK(fake.read_binding(0x580, scaling.size()) == scaling);
+        CHECK(fake.read_binding(0x584, tiles.size()) == tiles);
+        const auto ref_y = fake.binding(0x430);
+        const auto ref_uv = fake.binding(0x474);
+        const auto dst_y = fake.binding(0x434);
+        const auto dst_uv = fake.binding(0x478);
+        CHECK(ref_y.backing_offset == base_y.backing_offset && ref_uv.backing_offset == base_uv.backing_offset);
+        CHECK(ref_y.mapping == ref_uv.mapping && ref_y.permissions == DRM_TEGRA_CHANNEL_MAP_READ);
+        CHECK(dst_y.mapping == dst_uv.mapping && dst_y.backing_offset != ref_y.backing_offset);
+        CHECK(dst_y.permissions == (DRM_TEGRA_CHANNEL_MAP_READ | DRM_TEGRA_CHANNEL_MAP_WRITE));
+        constexpr unsigned luma = 1280 * 2560, chroma = luma / 2;
+        CHECK(ref_y.offset == 0 && dst_y.offset == 0 && ref_uv.offset == luma && dst_uv.offset == luma);
+        CHECK(ref_uv.offset + chroma <= fake.backing_size(0x474));
+        CHECK(dst_uv.offset + chroma <= fake.backing_size(0x478));
+        fake.release_wait();
+        const auto results = decoded.get();
+        CHECK(results[0].pixels != results[1].pixels && fake.nvdec_submits == 2 && fake.waits == 2);
+    }
+    CHECK(fake.empty());
+    std::puts("Apple pair: guarded base setup matches except v2; both streams and IQ match; distinct bounded planes");
+}
+
 }  // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+    if (argc == 3 && std::string_view(argv[1]) == "--apple-mvhevc") {
+        check_apple_fixture(argv[2]);
+        return 0;
+    }
+    if (argc != 1)
+        return 2;
     check_vp9(Outcome::failed_submit);
     check_vp9(Outcome::timeout);
     check_vp9(Outcome::no_status);
