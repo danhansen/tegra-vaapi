@@ -274,5 +274,8 @@ if(LIBVA_INCLUDE_DIR)
   if(TEGRA_VPX_SOURCE_DIR)
     install(FILES "${TEGRA_VPX_SOURCE_DIR}/LICENSE" "${TEGRA_VPX_SOURCE_DIR}/PATENTS"
       DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/licenses/tegra-vaapi/libvpx" COMPONENT Runtime)
+  else()
+    install(FILES third_party/libvpx/LICENSE
+      DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/licenses/tegra-vaapi/libvpx" COMPONENT Runtime)
   endif()
 endif()

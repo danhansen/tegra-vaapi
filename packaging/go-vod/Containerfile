@@ -1,0 +1,8 @@
+ARG GO_VOD_IMAGE=docker.io/radialapps/go-vod@sha256:e1505529be550baf07b36993437d4d7a089e30dfb868371a850107b5596bacda
+FROM ${GO_VOD_IMAGE}
+
+ARG TEGRA_VAAPI_REVISION
+LABEL io.tegra-vaapi.driver.revision="${TEGRA_VAAPI_REVISION}"
+COPY --from=tegra_runtime /usr/lib/dri/tegra_direct_drv_video.so /usr/lib/jellyfin-ffmpeg/lib/dri/tegra_direct_drv_video.so
+COPY --from=tegra_runtime /usr/share/licenses/tegra-vaapi/ /usr/share/licenses/tegra-vaapi/
+ENV LIBVA_DRIVER_NAME_JELLYFIN=tegra_direct

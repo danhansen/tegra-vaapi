@@ -7225,3 +7225,33 @@ pixels and timestamps. A fixed-size four-thread run uses one
 context and matches the 12-frame control. The Intel control
 used the stock binary. The published Go-VOD path continues to
 use software VP8 decode with the default VA module.
+
+### Installed driver in the stock Go-VOD image
+
+`stock-go-vod-image-20261208-iv3ZO0/` records the new
+`packaging/go-vod/Containerfile` and the exact ARM64 Runtime
+inputs. Restaging with the libvpx notices preserves both
+qualified modules byte for byte. The default stage includes
+the vendored license for the VP9 probability tables. The
+combined stage retains its matching license and patent notice.
+
+Two independent builds in `final/` use the same parent
+manifest, Runtime stage, metadata and timestamp. Both produce
+local image ID `7a92d2b54c0d40ac900c1089bf707e9ce7579ea1e42fbf270cbbfc13d4c3928e`.
+The child retains the parent's three layers and adds one.
+FFmpeg, ffprobe and the entrypoint match the parent's hashes.
+The packaged module matches SHA-256
+`603d5596b6acfd901852be13b98febf889023e7de99d3dba32feb8c74b0e0b96`,
+and its dependencies resolve in the image.
+
+A direct FFmpeg run selects the baked module using the image
+environment and reads back 48 AVC frames that match the software
+control. The Go-VOD fixture serves the pinned test daemon to the
+stock entrypoint. AVC HLS and progressive MP4 pass with stereo
+AAC, including all 336 progressive frames. The two simultaneous
+12-bit 4:4:4 HEVC inputs each return 336 matching progressive
+AVC frames with stereo AAC. Each worker submits 336 NVDEC,
+672 VIC and 336 NVENC jobs, with 6.53 seconds of overlap.
+These tests use the packaged driver with the render node and
+NvMap exposed. The test kernel window contains no matched
+media fault or OOM signature.

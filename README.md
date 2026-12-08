@@ -83,6 +83,31 @@ For the combined variant, use a separate build directory and add
 libvpx checkout read-only. Transfer the `stage/usr` tree to the Xavier
 and scope libva to its `lib/dri` directory for installed validation.
 
+### Package the stock Go-VOD image
+
+Build and install the default ARM64 Runtime stage above. From this
+checkout, use that stage as a named build context for the image.
+Set `revision` to the source commit used for the staged driver.
+
+```sh
+revision=$(git rev-parse HEAD)
+podman build --format=docker --pull=missing --network none --layers=false \
+  --timestamp "$(git show -s --format=%ct "$revision")" \
+  --build-context "tegra_runtime=$tegra_build/stage" \
+  --build-arg "TEGRA_VAAPI_REVISION=$revision" \
+  -t "localhost/go-vod-tegra-vaapi:$(git rev-parse --short "$revision")" \
+  packaging/go-vod
+```
+
+The recipe pins the upstream ARM64 Go-VOD parent and installs the
+VA module and redistribution notices into its filesystem. Run on
+Xavier with the render node and NvMap exposed to the container account.
+The stock entrypoint needs a writable working directory and a
+`NEXTCLOUD_HOST` URL. It fetches the Go-VOD daemon supplied by
+Nextcloud Memories. The bundled Jellyfin FFmpeg selects the driver
+through the image environment. Configure the Go-VOD daemon for VA-API
+using the render node.
+
 ### Build with VP9 bitrate control
 
 Set `-DTEGRA_VPX_SOURCE_DIR=/path/to/libvpx` to build the static VP9

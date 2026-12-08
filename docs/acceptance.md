@@ -1635,6 +1635,15 @@ For each encode test use a software decoder to confirm independent playback, fra
   thread per hardware worker, first-attempt HLS status and latency,
   host available memory, and swap activity. Report HTTP client or
   browser deadlines separately from the daemon's wait budget.
+- Qualify the default Runtime stage baked into
+  `packaging/go-vod/Containerfile`. Compare the installed driver
+  and license hashes with the stage and the FFmpeg, ffprobe and
+  entrypoint hashes with the pinned parent. Repeat the build with
+  the same stage and timestamp and compare image IDs. Directly
+  decode AVC in the image using the baked environment, with no VA
+  library mounts, and compare the output hashes with software.
+  Run the stock entrypoint HLS and progressive checks and repeat
+  dual progressive playback using the 12-bit 4:4:4 HEVC fixture.
 - Run the NV12 padding case in `tests/va_vpp_xavier.c`. Prefill the
   destination, then compare every visible border and inset sample for
   opaque black in limited and full range. Reject odd chroma offsets,
