@@ -226,7 +226,7 @@ void inspect_apple_multiview(const char *path)
 
 
 void run_apple_multiview(const char *node, const std::filesystem::path &fixture_directory,
-                        const std::filesystem::path &references, bool pair)
+                        const std::filesystem::path &references, std::string_view mode)
 {
     using tegra::diagnostic::read_binary;
     const auto fixture = tegra::diagnostic::read_apple_pair(fixture_directory);
@@ -254,7 +254,7 @@ void run_apple_multiview(const char *node, const std::filesystem::path &fixture_
                   << ", intra=" << picture.intra_blocks << ", inter=" << picture.inter_blocks << std::endl;
     };
 
-    if (!pair) {
+    if (mode == "base") {
         verify("Single-layer base", decoder.decode_idr(sequence, fixture.packets[0]), base_reference);
         return;
     }
@@ -262,6 +262,22 @@ void run_apple_multiview(const char *node, const std::filesystem::path &fixture_
     verify("Multiview base", first, base_reference);
     const auto second = decoder.decode_multiview_dependent();
     verify("Dependent eye", second, dependent_reference);
+    if (mode == "sequence") {
+        const std::array next_packets{read_binary(fixture_directory / "base-poc4.hevc"),
+                                      read_binary(fixture_directory / "dependent-poc4.hevc")};
+        const auto next_base = read_binary(references / "base-poc4.p010");
+        const auto next_dependent = read_binary(references / "dependent-poc4.p010");
+        if (next_base.size() != linear.size() || next_dependent.size() != linear.size() ||
+            next_base == next_dependent)
+            throw std::invalid_argument("expected two distinct reference frames at POC 4");
+        const std::array<tegra::HevcPicture, 2> next_pictures{{
+            {3, 4, false, false, true, {1}}, {4, 4, false, false, true, {2}}
+        }};
+        const auto base_p = decoder.decode_multiview_base(fixture.sequences, next_packets, fixture.layer,
+                                                         true, next_pictures);
+        verify("Multiview base POC 4", base_p, next_base);
+        verify("Dependent eye POC 4", decoder.decode_multiview_dependent(), next_dependent);
+    }
 }
 
 }  // namespace
@@ -271,9 +287,9 @@ int main(int argc, char **argv)
     try {
         if (argc == 6 && std::string_view(argv[1]) == "--run-apple-mvhevc") {
             const std::string_view mode = argv[2];
-            if (mode != "base" && mode != "pair")
+            if (mode != "base" && mode != "pair" && mode != "sequence")
                 return 2;
-            run_apple_multiview(argv[3], argv[4], argv[5], mode == "pair");
+            run_apple_multiview(argv[3], argv[4], argv[5], mode);
             return 0;
         }
         if (argc == 3 && std::string_view(argv[1]) == "--inspect-apple-mvhevc") {

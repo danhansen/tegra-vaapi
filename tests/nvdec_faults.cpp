@@ -486,7 +486,7 @@ void check_hevc_base_only()
     CHECK(fake.nvdec_submits == 1 && fake.empty());
 }
 
-void check_apple_fixture(const std::filesystem::path &path)
+void check_apple_fixture(const std::filesystem::path &path, bool temporal)
 {
     using tegra::diagnostic::read_binary;
     const auto fixture = tegra::diagnostic::read_apple_pair(path);
@@ -539,6 +539,44 @@ void check_apple_fixture(const std::filesystem::path &path)
         fake.release_wait();
         const auto results = decoded.get();
         CHECK(results[0].pixels != results[1].pixels && fake.nvdec_submits == 2 && fake.waits == 2);
+        if (temporal) {
+            const std::array packets4{read_binary(path / "base-poc4.hevc"),
+                                      read_binary(path / "dependent-poc4.hevc")};
+            const std::array<tegra::HevcPicture, 2> pictures{{
+                {3, 4, false, false, true, {1}}, {4, 4, false, false, true, {2}}
+            }};
+            auto wrong = pictures;
+            wrong[1].references = {1}; // The base has the same POC as the required enhancement reference.
+            reject<std::invalid_argument>([&] {
+                decoder.decode_multiview_base(fixture.sequences, packets4, fixture.layer, true, wrong);
+            });
+            CHECK(fake.nvdec_submits == 2);
+
+            fake.hold_wait(3);
+            auto pair4 = std::async(std::launch::async, [&] {
+                auto first = decoder.decode_multiview_base(fixture.sequences, packets4, fixture.layer, true, pictures);
+                return std::array{std::move(first), decoder.decode_multiview_dependent()};
+            });
+            fake.await_held_wait();
+            CHECK(fake.binding(0x430).backing_offset == base_y.backing_offset);
+            CHECK(fake.binding(0x434).backing_offset == base_y.backing_offset);
+            const auto base4 = fake.binding(0x438);
+            CHECK(base4.backing_offset != dst_y.backing_offset);
+            fake.release_wait(4);
+            fake.await_held_wait();
+            CHECK(fake.binding(0x434).backing_offset == dst_y.backing_offset);
+            CHECK(fake.binding(0x438).backing_offset == base4.backing_offset);
+            CHECK(fake.binding(0x43c).backing_offset != dst_y.backing_offset);
+            CHECK(fake.binding(0x43c).backing_offset != base4.backing_offset);
+            const auto setup4 = fake.read_binding(0x404, 0x100);
+            CHECK(setup4[0x70] == std::byte{1} && setup4[0x73] == std::byte{0x20});
+            CHECK(setup4[0x74] == std::byte{1} && setup4[0x75] == std::byte{2});
+            CHECK(setup4[0x84] == std::byte{1} && setup4[0x85] == std::byte{2});
+            CHECK(setup4[0x96] == std::byte{4} && setup4[0x98] == std::byte{0});
+            fake.release_wait();
+            CHECK(pair4.get()[1].pixels && fake.nvdec_submits == 4 && fake.waits == 4);
+            std::puts("POC 4: layer-specific temporal references, inter-layer mask and bounded temporary lists match");
+        }
     }
     CHECK(fake.empty());
     std::puts("Apple pair: guarded base setup matches except v2; both streams and IQ match; distinct bounded planes");
@@ -548,8 +586,9 @@ void check_apple_fixture(const std::filesystem::path &path)
 
 int main(int argc, char **argv)
 {
-    if (argc == 3 && std::string_view(argv[1]) == "--apple-mvhevc") {
-        check_apple_fixture(argv[2]);
+    const std::string_view mode = argc == 3 ? argv[1] : "";
+    if (mode == "--apple-mvhevc" || mode == "--apple-mvhevc-temporal") {
+        check_apple_fixture(argv[2], mode == "--apple-mvhevc-temporal");
         return 0;
     }
     if (argc != 1)

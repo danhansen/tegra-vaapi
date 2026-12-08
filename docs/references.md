@@ -8758,3 +8758,33 @@ The live evidence qualifies the initial base and dependent
 pair on this firmware. Multi-picture prediction, public VA
 client negotiation, and retirement after a real engine stall
 have their own acceptance requirements.
+
+### First Apple MV-HEVC temporal access unit
+
+`mvhevc-temporal-20261208-Voi9dh/` retains the second
+Apple sample in coded order, POC 4, and verifies both
+P010 references against the full software sequence.
+The transport keeps the other layer's DPB slots and
+maps only the references accessible to the current job.
+The mock rejects a same-POC reference from the wrong
+layer before submitting the pair. Its dependent job
+binds enhancement POC 0 and base POC 4, with a separate
+output slot. All 28 sanitizer tests pass, with 30
+repetitions of each selected test.
+
+Xavier decodes both eyes at POC 0 and the base P picture
+at POC 4. All three readbacks match their CPU references
+byte for byte. The dependent B picture reaches its
+completion threshold and reports firmware error 5,
+zero decoded blocks and 590 cycles. The kernel log
+shows no media-engine fault, and a fresh initial pair
+later matches both eyes on the same boot.
+
+The rejected packet has v2 word `0xc183`, a temporal
+reference count of one, inter-layer mask `0x2000`,
+temporary L0 and L1 beginning with slots `1, 2`, and
+22 RPS bits. The software oracle selects base POC 4
+in L0 and enhancement POC 0 in L1 after slice-list
+modification. The trace pins the failure to the
+dependent temporal picture. Its firmware cause and
+multi-picture dependent-eye output remain unverified.

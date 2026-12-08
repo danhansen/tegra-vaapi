@@ -274,26 +274,66 @@ HevcDecoded NvdecHevc::decode(const HevcSequence &sequence, const HevcPicture &p
 HevcDecoded NvdecHevc::decode_multiview_base(
     const std::array<HevcSequence, 2> &sequences,
     const std::array<std::vector<std::byte>, 2> &annex_b,
-    const HevcLayerSyntax &enhancement, bool max_one_active_ref_layer)
+    const HevcLayerSyntax &enhancement, bool max_one_active_ref_layer,
+    const std::array<HevcPicture, 2> &pictures)
 {
-    const HevcPicture base{};
-    const HevcPicture dependent{2, 0, false, true, true, {}};
-    const auto idr = prepare(sequences[0], base, annex_b[0]);
-    auto cra = prepare(sequences[1], dependent, annex_b[1], &enhancement);
-    if (cra.type != HevcSliceType::p || !cra.inter_layer_prediction ||
-        !cra.short_term.empty() || !cra.long_term.empty() || cra.active[0] != 1)
+    const auto &[base, dependent] = pictures;
+    const bool initial = base.idr;
+    if (!base.id || dependent.id <= base.id || dependent.poc != base.poc ||
+        base.cra || dependent.idr || dependent.cra != initial || !base.reference)
+        throw std::invalid_argument("invalid HEVC multiview pair identity or random-access flags");
+    const auto base_slice = prepare(sequences[0], base, annex_b[0]);
+    auto enhancement_slice = prepare(sequences[1], dependent, annex_b[1], &enhancement);
+    if (initial && (enhancement_slice.type != HevcSliceType::p || !enhancement_slice.inter_layer_prediction ||
+                    !enhancement_slice.short_term.empty() || !enhancement_slice.long_term.empty() ||
+                    enhancement_slice.active[0] != 1))
         throw std::invalid_argument("HEVC initial enhancement picture requires just the base view in L0");
     const unsigned base_setup = 1U | (unsigned(enhancement.default_ref_layers_active) << 7) |
                                 (unsigned(max_one_active_ref_layer) << 14);
-    const unsigned new_layer = base_setup | (enhancement.layer_id << 1) | (1U << 8) | (1U << 15) |
+    const auto inter_layer = enhancement_slice.inter_layer_prediction ? base.id : 0;
+    const unsigned new_layer = base_setup | (enhancement.layer_id << 1) | (1U << 8) |
+                               (unsigned(enhancement_slice.inter_layer_prediction) << 15) |
                                (unsigned(enhancement.poc_lsb_absent) << 21);
     auto pending = std::make_unique<InitialEnhancement>(InitialEnhancement{
-        sequences[1], dependent, annex_b[1], std::move(cra), new_layer, base.id});
+        sequences[1], dependent, annex_b[1], std::move(enhancement_slice), new_layer, inter_layer});
     std::lock_guard lock(mutex_);
-    if (multiview_start_ || workspace_->stream)
-        throw std::logic_error("HEVC initial multiview pair requires a fresh workspace");
+    if (initial ? multiview_start_ || workspace_->stream
+                : !last_multiview_picture_ || initial_enhancement_ || base.id <= last_multiview_picture_ ||
+                      enhancement.layer_id != enhancement_layer_)
+        throw std::logic_error("HEVC multiview pair is outside the committed sequence");
+    const auto check_temporal = [&](unsigned layer, const HevcPicture &picture, const HevcSlice &slice) {
+        const auto find = [&](H264Slots::PictureId id) {
+            return std::find_if(references_.begin(), references_.end(), [&](const auto &entry) {
+                return entry.id == id && entry.layer == layer;
+            });
+        };
+        const auto short_poc = [&](const HevcShortRef &ref) { return std::int64_t(picture.poc) + ref.delta_poc; };
+        for (const auto id : picture.references) {
+            const auto ref = find(id);
+            if (!id || ref == references_.end() || ref->pixels->poisoned() ||
+                (std::none_of(slice.short_term.begin(), slice.short_term.end(),
+                              [&](const auto &entry) { return short_poc(entry) == ref->poc; }) &&
+                 std::none_of(slice.long_term.begin(), slice.long_term.end(),
+                              [&](const auto &entry) { return entry.poc == ref->poc; })))
+                throw std::invalid_argument("HEVC temporal reference does not belong to the picture's layer and RPS");
+        }
+        const auto active = [&](std::int64_t poc) {
+            if (std::none_of(picture.references.begin(), picture.references.end(),
+                             [&](auto id) { return find(id)->poc == poc; }))
+                throw std::invalid_argument("HEVC multiview picture is missing an active temporal reference");
+        };
+        for (const auto &ref : slice.short_term)
+            if (ref.used)
+                active(short_poc(ref));
+        for (const auto &ref : slice.long_term)
+            if (ref.used)
+                active(ref.poc);
+    };
+    check_temporal(0, base, base_slice);
+    check_temporal(enhancement.layer_id, dependent, pending->slice);
     multiview_start_ = true;
-    auto first = submit(sequences[0], base, annex_b[0], idr, base_setup);
+    enhancement_layer_ = enhancement.layer_id;
+    auto first = submit(sequences[0], base, annex_b[0], base_slice, base_setup);
     initial_enhancement_ = std::move(pending);
     return first;
 }
@@ -304,8 +344,16 @@ HevcDecoded NvdecHevc::decode_multiview_dependent()
     if (!initial_enhancement_)
         throw std::logic_error("HEVC initial enhancement requires a completed base picture");
     const auto pending = std::move(initial_enhancement_);
-    return submit(pending->sequence, pending->picture, pending->annex_b, pending->slice,
-                  pending->view_setup, pending->base_reference);
+    try {
+        auto result = submit(pending->sequence, pending->picture, pending->annex_b, pending->slice,
+                             pending->view_setup, pending->base_reference);
+        last_multiview_picture_ = pending->picture.id;
+        return result;
+    } catch (...) {
+        // The base was already committed for this access unit.
+        needs_reset_ = true;
+        throw;
+    }
 }
 
 HevcSlice NvdecHevc::prepare(const HevcSequence &sequence, const HevcPicture &picture,
@@ -325,7 +373,7 @@ HevcSlice NvdecHevc::prepare(const HevcSequence &sequence, const HevcPicture &pi
                                               layer || sequence.list_modification ? &list_syntax : nullptr,
                                               layer);
     if (layer && slices.size() != 1)
-        throw std::invalid_argument("HEVC initial enhancement picture requires one slice");
+        throw std::invalid_argument("HEVC enhancement picture requires one slice");
     const auto &slice = slices.front();
     if (slice.type != HevcSliceType::i && slice.active_sps_long_term > 1 &&
         sequence.rps.active_sps_long_term_order.empty())
@@ -347,10 +395,15 @@ HevcDecoded NvdecHevc::submit(const HevcSequence &sequence, const HevcPicture &p
     const auto columns = align(layout_.width, ctb) / ctb;
     const auto rows = align(layout_.height, ctb) / ctb;
 
-    std::vector<H264Slots::PictureId> base;
-    if (base_reference)
-        base.push_back(base_reference);
-    const auto &references = base_reference ? base : picture.references;
+    const unsigned layer = (view_setup >> 1) & 63;
+    std::vector<H264Slots::PictureId> multiview_references;
+    if (view_setup && !picture.idr) {
+        multiview_references = picture.references;
+        for (const auto &ref : references_)
+            if (ref.id && ref.layer != layer)
+                multiview_references.push_back(ref.id);
+    }
+    const auto &references = view_setup ? multiview_references : picture.references;
     const auto plan = slots_.plan(picture.id, references, picture.idr, picture.reference);
     std::array<Reference, picture_slots> next{};
     for (const auto slot : plan.reference_slots())
@@ -360,8 +413,7 @@ HevcDecoded NvdecHevc::submit(const HevcSequence &sequence, const HevcPicture &p
     std::size_t retained = 0;
     const auto bind_reference = [&](std::int64_t poc, bool used, bool is_long_term) {
         const auto slot = std::find_if(plan.reference_slots().begin(), plan.reference_slots().end(),
-                                       [&](unsigned s) { return std::int64_t(next[s].poc) ==
-                                           poc; });
+                                       [&](unsigned s) { return next[s].layer == layer && next[s].poc == poc; });
         if (slot == plan.reference_slots().end()) {
             if (used)
                 throw std::invalid_argument("active HEVC reference POC is no longer retained");
@@ -379,23 +431,28 @@ HevcDecoded NvdecHevc::submit(const HevcSequence &sequence, const HevcPicture &p
         bind_reference(ref.poc, ref.used, true);
     if (retained != picture.references.size())
         throw std::invalid_argument("HEVC retained reference is outside the coded RPS");
+    std::optional<unsigned> inter_layer_slot;
     if (base_reference) {
-        const auto slot = plan.reference_slots().front();
-        if (!next[slot].pixels || next[slot].poc != picture.poc)
-            throw std::logic_error("HEVC initial enhancement picture lacks its matching base picture");
-        // The public multiview model treats the inter-layer entry as long-term.
-        long_term_mask |= 0x8000U >> slot;
-        long_term.push_back(slot);
+        const auto found = std::find_if(plan.reference_slots().begin(), plan.reference_slots().end(),
+                                      [&](unsigned slot) { return next[slot].id == base_reference; });
+        if (found == plan.reference_slots().end() || next[*found].layer || next[*found].poc != picture.poc)
+            throw std::logic_error("HEVC enhancement picture lacks its matching base picture");
+        inter_layer_slot = *found;
+        long_term_mask |= 0x8000U >> *inter_layer_slot;
     }
     std::array<std::byte, 32> lists{};
     unsigned scratch = plan.destination();
     if (slice.type != HevcSliceType::i) {
         auto l0 = before;
         auto l1 = after;
+        if (inter_layer_slot)
+            l0.push_back(*inter_layer_slot);
         l0.insert(l0.end(), after.begin(), after.end());
         l1.insert(l1.end(), before.begin(), before.end());
         l0.insert(l0.end(), long_term.begin(), long_term.end());
         l1.insert(l1.end(), long_term.begin(), long_term.end());
+        if (inter_layer_slot)
+            l1.push_back(*inter_layer_slot);
         if (l0.empty())
             throw std::invalid_argument("HEVC predictive picture has an empty active reference list");
         scratch = *std::min_element(l0.begin(), l0.end());
@@ -423,6 +480,8 @@ HevcDecoded NvdecHevc::submit(const HevcSequence &sequence, const HevcPicture &p
     std::vector<BackingAccess::Reservation> reference_uses;
     reference_uses.reserve(references.size());
     for (const auto slot : plan.reference_slots()) {
+        if (next[slot].layer != layer && inter_layer_slot != slot)
+            continue;
         reference_uses.push_back(next[slot].pixels->access_.reserve());
         output->references[slot] = std::make_unique<ChannelMapping>(channel_, next[slot].pixels, rd);
     }
@@ -434,7 +493,7 @@ HevcDecoded NvdecHevc::submit(const HevcSequence &sequence, const HevcPicture &p
         std::copy(lists.begin(), lists.end(), memory.data() + 0x74);
         if (!picture.idr)
             for (unsigned slot = 0; slot < 16; ++slot) {
-                const auto poc = slot == plan.destination() ? 0 : next[slot].pixels ? delta(slot)
+                const auto poc = slot == plan.destination() ? 0 : output->references[slot] ? delta(slot)
                     : slice.type == HevcSliceType::i ? 0 : delta(scratch);
                 memory.data()[0x94 + slot * 2] = static_cast<std::byte>(poc);
                 memory.data()[0x95 + slot * 2] = static_cast<std::byte>(poc >> 8);
@@ -547,7 +606,7 @@ HevcDecoded NvdecHevc::submit(const HevcSequence &sequence, const HevcPicture &p
     slots_.commit(plan);
     auto completed = std::move(pending_);
     if (picture.reference)
-        next[plan.destination()] = {completed->buffer.pixels, picture.poc};
+        next[plan.destination()] = {completed->buffer.pixels, picture.poc, picture.id, layer};
     references_ = std::move(next);
     needs_reset_ = false;
     return {completed->buffer.pixels, layout_, report.intra_blocks, report.inter_blocks, layout_444_};

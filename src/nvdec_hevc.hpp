@@ -88,12 +88,13 @@ public:
                        const std::vector<std::byte> &annex_b);
     HevcDecoded decode_idr(const HevcSequence &sequence, const std::vector<std::byte> &annex_b);
 
-    // Prepare one initial two-layer pair on a fresh workspace. The diagnostic
-    // caller owns the workspace and can verify the base before proceeding.
+    // Prepare a two-layer pair. The diagnostic caller can verify the base
+    // before proceeding. The first pair must start at a random-access point.
     HevcDecoded decode_multiview_base(
         const std::array<HevcSequence, 2> &sequences,
         const std::array<std::vector<std::byte>, 2> &annex_b,
-        const HevcLayerSyntax &enhancement, bool max_one_active_ref_layer);
+        const HevcLayerSyntax &enhancement, bool max_one_active_ref_layer,
+        const std::array<HevcPicture, 2> &pictures = {HevcPicture{}, HevcPicture{2, 0, false, true, true, {}}});
     HevcDecoded decode_multiview_dependent();
 
 private:
@@ -109,6 +110,8 @@ private:
     struct Reference {
         std::shared_ptr<GemBuffer> pixels;
         int poc = 0;
+        H264Slots::PictureId id = 0;
+        unsigned layer = 0;
     };
     H264Slots slots_;
     std::array<Reference, H264Slots::slot_count> references_{};
@@ -123,6 +126,8 @@ private:
     std::unique_ptr<InitialEnhancement> initial_enhancement_;
     bool needs_reset_ = false;
     bool multiview_start_ = false;
+    H264Slots::PictureId last_multiview_picture_ = 0;
+    unsigned enhancement_layer_ = 0;
     mutable std::mutex mutex_;
 };
 
