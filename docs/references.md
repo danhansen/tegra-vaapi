@@ -9296,3 +9296,29 @@ stereo AAC. The trace recorded 336 NVDEC, 672 VIC and 336 NVENC
 jobs for that MP4. The kernel window contained no media fault or
 OOM signature. The package manifests, invocation and playback
 logs are in the same evidence directory as the soak results.
+
+### Media clocks during matched decode and encode
+
+`engine-clock-comparison-MPaF5Z/` repeats the slower README cases
+with the local a3cb0b9 stock-FFmpeg VA image and the pinned nvmpi
+image. Each stream count has two trials per backend in alternating
+order. The host sampler reads clock frequency and runtime power state
+at roughly 50 ms intervals. Only active-device observations within
+the common worker time window count. The installed Tegra drivers
+implement devfreq current frequency using the Linux clock framework's
+`clk_get_rate`. All 3,411 active engine observations matched the
+configured maximum and the highest exposed operating frequency.
+NVDEC ran at 793.6 MHz, NVENC at 729.6 MHz and VIC at 601.6 MHz
+in those observations. Runtime-active status includes idle intervals
+before autosuspend. Job attribution requires separate submission traces.
+
+| Workload | One stream VA / nvmpi, aggregate fps | Two streams VA / nvmpi, aggregate fps |
+|---|---:|---:|
+| 1080p HEVC Main encode | 25.9 / 28.5 | 42.3 / 48.4 |
+| 480p AVC encode | 73.5 / 89.4 | 129.5 / 146.3 |
+| 4K HEVC Main10 decode and readback | 4.5 / 5.5 | 9.1 / 11.6 |
+
+These are short end-to-end measurements on a shared Xavier.
+They include launch time. The decode case includes CPU readback
+and rawvideo output. The rates, trial intervals, power states and
+frequency limits are retained with the run.
