@@ -10,7 +10,7 @@ from pathlib import Path
 import struct
 
 
-ENGINES = {0x5D: "VIC", 0xF0: "NVDEC", 0x21: "NVENC", 0xC0: "NVJPG"}
+ENGINES = {0x5D: "VIC", 0xF0: "NVDEC", 0xF5: "NVDEC1", 0x21: "NVENC", 0x22: "NVENC1", 0xC0: "NVJPG"}
 SUBMIT = {0xC0406454, 0xC0486454}
 
 
