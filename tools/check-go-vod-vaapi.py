@@ -900,6 +900,8 @@ def main():
                         help="request time-based keyframes for the ordinary HLS checks")
     parser.add_argument("--verify-hls-timestamps", action="store_true",
                         help="require each HLS segment to match the source presentation timestamps in its interval")
+    parser.add_argument("--hls-source-start", type=Fraction, default=Fraction(0),
+                        help="source timestamp in seconds that corresponds to elapsed HLS playback time zero")
     parser.add_argument("--hls-segment", dest="hls_segments", action="append", type=int,
                         nargs=2, metavar=("INDEX", "FRAMES"),
                         help="request an HLS segment and check its expected video frame count")
@@ -923,6 +925,8 @@ def main():
     if (args.timestamp_keyframes or args.verify_hls_timestamps) and (
             args.kind == "mp4" or args.hls_idle_seconds or origin_test or args.blocked_va):
         parser.error("timestamp keyframes and timestamp verification require ordinary HLS")
+    if args.hls_source_start and not args.verify_hls_timestamps:
+        parser.error("--hls-source-start requires --verify-hls-timestamps")
     if args.hls_segments and (args.kind == "mp4" or args.hls_idle_seconds or origin_test or
                               args.blocked_va or any(index < 0 or frames < 1 for index, frames in args.hls_segments)):
         parser.error("--hls-segment requires ordinary HLS and nonnegative indices with positive frame counts")
@@ -1135,7 +1139,9 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                         (out / f"{quality}.m3u8").write_bytes(playlist)
                         if f"{quality}.m3u8".encode() not in master:
                             raise RuntimeError("missing requested rendition")
-                        source_pts = video_pts(args.ffprobe, args.clip) if args.verify_hls_timestamps else None
+                        source_pts = None
+                        if args.verify_hls_timestamps:
+                            source_pts = [pts - args.hls_source_start for pts in video_pts(args.ffprobe, args.clip)]
                         segments = args.hls_segments or [(index, 48) for index in (3, 0, 5, 1, 6)]
                         for index, expected_frames in segments:
                             leaf = f"{quality}-{index:06d}.m4s"

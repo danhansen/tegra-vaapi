@@ -1,0 +1,77 @@
+Subject: [PATCH] fftools: expose presentation timestamps to keyframe expressions
+
+An encoder restarted by a seek can use a keyframe schedule anchored
+to its presentation timeline. Expose the current and previous forced
+presentation timestamps alongside the existing relative times.
+---
+diff --git a/fftools/ffmpeg.h b/fftools/ffmpeg.h
+--- a/fftools/ffmpeg.h
++++ b/fftools/ffmpeg.h
+@@ -534,6 +534,8 @@
+     FKF_PREV_FORCED_N,
+     FKF_PREV_FORCED_T,
+     FKF_T,
++    FKF_PTS_T,
++    FKF_PREV_FORCED_PTS_T,
+     FKF_NB
+ };
+
+diff --git a/fftools/ffmpeg_enc.c b/fftools/ffmpeg_enc.c
+--- a/fftools/ffmpeg_enc.c
++++ b/fftools/ffmpeg_enc.c
+@@ -741,6 +741,9 @@
+     } else if (kf->pexpr) {
+         double res;
++        int64_t pts_us = frame->pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE :
++            av_rescale_q(frame->pts, frame->time_base, AV_TIME_BASE_Q);
+         kf->expr_const_values[FKF_T] = pts_time;
++        kf->expr_const_values[FKF_PTS_T] = pts_us == AV_NOPTS_VALUE ? NAN : pts_us / (double)AV_TIME_BASE;
+         res = av_expr_eval(kf->pexpr,
+                            kf->expr_const_values, NULL);
+         av_log(logctx, AV_LOG_TRACE,
+@@ -757,6 +760,7 @@
+         if (res) {
+             kf->expr_const_values[FKF_PREV_FORCED_N] = kf->expr_const_values[FKF_N] - 1;
+             kf->expr_const_values[FKF_PREV_FORCED_T] = kf->expr_const_values[FKF_T];
++            kf->expr_const_values[FKF_PREV_FORCED_PTS_T] = kf->expr_const_values[FKF_PTS_T];
+             kf->expr_const_values[FKF_N_FORCED]     += 1;
+             goto force_keyframe;
+         }
+diff --git a/fftools/ffmpeg_mux_init.c b/fftools/ffmpeg_mux_init.c
+--- a/fftools/ffmpeg_mux_init.c
++++ b/fftools/ffmpeg_mux_init.c
+@@ -3130,6 +3130,8 @@
+     "prev_forced_n",
+     "prev_forced_t",
+     "t",
++    "pts_t",
++    "prev_forced_pts_t",
+     NULL
+ };
+
+@@ -3241,6 +3243,7 @@
+             ost->kf.expr_const_values[FKF_N_FORCED]      = 0;
+             ost->kf.expr_const_values[FKF_PREV_FORCED_N] = NAN;
+             ost->kf.expr_const_values[FKF_PREV_FORCED_T] = NAN;
++            ost->kf.expr_const_values[FKF_PREV_FORCED_PTS_T] = NAN;
+
+             // Don't parse the 'forced_keyframes' in case of 'keep-source-keyframes',
+             // parse it only for static kf timings
+diff --git a/doc/ffmpeg.texi b/doc/ffmpeg.texi
+--- a/doc/ffmpeg.texi
++++ b/doc/ffmpeg.texi
+@@ -1730,7 +1730,13 @@
+ the time of the previous forced frame, it is @code{NAN} when no
+ keyframe was forced yet
+ @item t
+-the time of the current processed frame
++the time of the current processed frame relative to the first frame
++@item pts_t
++presentation timestamp of the current frame at the encoder input, in
++seconds, or @code{NAN} if unavailable
++@item prev_forced_pts_t
++presentation timestamp of the previous forced frame in the same time
++coordinate, or @code{NAN} if unavailable
+ @end table
+
+ For example to force a key frame every 5 seconds, you can specify:

@@ -7650,3 +7650,49 @@ Go-VOD. A caller still needs matching absolute keyframes.
 Empty intervals, playlist appends and discontinuities
 remain outside the demonstrated case. The published
 Go-VOD image continues to use its unmodified FFmpeg.
+
+### Opt-in Go-VOD source-grid integration
+
+`hls-source-grid-20261208-sqnDAS/` tests Go-VOD commit
+`26dd426` with both FFmpeg prototype patches on 9.0.2.
+The keyframe patch adds `pts_t` and `prev_forced_pts_t`
+to the expression evaluator. It expresses the source grid
+without building a list that grows with clip duration.
+Go-VOD uses the origin option for the muxer and forces a
+keyframe on the first frame of each elapsed-time interval.
+Both are scoped to timestamp-keyframe HLS when
+`GO_VOD_HLS_SOURCE_TIME=true`. The arm64 FFmpeg prototype
+resolves its shared libva dependencies from the existing
+Jellyfin image.
+
+The opt-in path combines `-copyts` with `-start_at_zero`
+and retains the demuxer time base at the encoder. The source
+fixture is also remuxed with a timestamp offset, producing a
+format start of 3.178 seconds and a video start of 3.200
+seconds. Tests compare presentation timestamps in elapsed
+playback time after subtracting that source origin.
+[FFmpeg timestamp normalization options](https://ffmpeg.org/ffmpeg.html#Advanced-options)
+
+The final committed binary passes these tests:
+
+| Run | Exact timeline result |
+| --- | --- |
+| Shifted VFR from zero | All 267 pictures across seven intervals |
+| Shifted VFR, cold seek to segment four | All 135 pictures across requested intervals four through six |
+| Original VFR, cold seek to segment four | All 135 pictures across requested intervals four through six |
+| Stock FFmpeg, feature disabled | Unchanged 267-picture continuous replay |
+| Stock FFmpeg, feature enabled with fixed GOP | Original Apple sample's 60, 60 and two pictures |
+
+The two cold workers start at six seconds, where the first
+video frame is delayed, and publish segment four on the
+source grid. The logs confirm `-hls_time_origin 6.000000`
+and the demuxer encoder time base. The stock and fixed-GOP
+controls omit the prototype arguments. Every requested
+segment independently decodes with stereo AAC. Go unit and
+race tests pass. The captured kernel window has no matching
+media fault or OOM signature.
+
+The integration remains opt-in and local. The stock image
+still runs its published FFmpeg by default. Full segment
+intervals with no video pictures remain outside the
+demonstrated case.

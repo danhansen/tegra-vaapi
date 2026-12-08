@@ -699,6 +699,21 @@ encoder keyframes. Decode each generated segment in the
 unmodified stock Jellyfin image. This tests the muxer option
 independently of Go-VOD integration.
 
+For the opt-in Go-VOD integration, also apply
+`tools/patches/ffmpeg-keyframe-presentation-time.patch`
+and start Go-VOD with `GO_VOD_HLS_SOURCE_TIME=true`.
+Request timestamp keyframes through the HLS test harness.
+Verify both the zero-start VFR fixture and a stream-copy
+remux with a nonzero origin. To create the second fixture,
+remux the synthetic input with `-c copy -output_ts_offset 3.2`
+and read its format start time with FFprobe. Pass that
+timestamp as `--hls-source-start` for exact comparisons.
+Start from zero and with a cold request for segment four.
+Use the stock image again to check the default and fixed-GOP
+paths. The fixed-GOP test should also set the opt-in flag
+to verify that the experimental arguments remain scoped to
+timestamp-keyframe HLS.
+
 Use `tools/check-nvjpg-decode` with the SDK decoder captures and
 extended JPEG fixtures. It verifies 4:2:0, horizontal and vertical
 4:2:2, 4:4:4, grayscale, restart markers on a cropped picture, and
