@@ -60,8 +60,8 @@ struct Buffer {
     ChannelMapping mapping;
 
     Buffer(const std::shared_ptr<const DrmDevice> &device, const std::shared_ptr<EngineChannel> &channel,
-           std::size_t bytes, unsigned permissions)
-        : pixels(std::make_shared<GemBuffer>(device, bytes)), mapping(channel, pixels, permissions) {}
+           std::size_t bytes, unsigned permissions, GemBuffer::Usage usage = GemBuffer::Usage::general)
+        : pixels(std::make_shared<GemBuffer>(device, bytes, usage)), mapping(channel, pixels, permissions) {}
 
     BufferRange range() const { return mapping.range(0, pixels->size()); }
 };
@@ -154,8 +154,10 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
     const auto luma_size = align(layout.y_pitch * rows * image.planes[0].vertical * 8, plane_alignment);
     const auto chroma_size = std::max(plane_alignment,
         align(layout.uv_pitch * rows * image.planes[1].vertical * 8, plane_alignment));
-    Buffer y(device_, channel, luma_size, write), u(device_, channel, chroma_size, write),
-        v(device_, channel, chroma_size, write);
+    // The CPU reads the native planes for format conversion or image readback.
+    constexpr auto readback = GemBuffer::Usage::cpu_read;
+    Buffer y(device_, channel, luma_size, write, readback), u(device_, channel, chroma_size, write, readback),
+        v(device_, channel, chroma_size, write, readback);
     {
         const auto map = config.pixels->map_cpu();
         std::copy(setup.begin(), setup.end(), map.data());

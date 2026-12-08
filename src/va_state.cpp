@@ -74,25 +74,29 @@ void copy_visible_high_depth(const Linear420View &source, const Linear420View &d
 void copy_jpeg_plane(const std::shared_ptr<GemBuffer> &plane, unsigned pitch, unsigned width, unsigned height,
                      std::byte *dst, unsigned dst_pitch)
 {
-    const auto map = plane->map_cpu();
+    auto map = plane->map_cpu(GemBuffer::CpuAccess::read);
     for (unsigned row = 0; row < height; ++row)
         std::memcpy(dst + row * dst_pitch, map.data() + row * pitch, width);
+    map.finish();
 }
 
 void jpeg_to_semiplanar(const NvjpgDecoded &jpeg, const std::shared_ptr<GemBuffer> &linear,
                         unsigned y_pitch, unsigned uv_pitch, std::size_t uv_offset, std::size_t y_offset = 0)
 {
-    const auto out = linear->map_cpu();
+    auto out = linear->map_cpu(GemBuffer::CpuAccess::write);
     const auto &native = jpeg.layout;
     copy_jpeg_plane(jpeg.y, native.y_pitch, native.width, native.height, out.data() + y_offset, y_pitch);
-    const auto u = jpeg.u->map_cpu();
-    const auto v = jpeg.v->map_cpu();
+    auto u = jpeg.u->map_cpu(GemBuffer::CpuAccess::read);
+    auto v = jpeg.v->map_cpu(GemBuffer::CpuAccess::read);
     auto *uv = out.data() + uv_offset;
     for (unsigned row = 0; row < native.chroma_height; ++row)
         for (unsigned x = 0; x < native.chroma_width; ++x) {
             uv[row * uv_pitch + 2 * x] = u.data()[row * native.uv_pitch + x];
             uv[row * uv_pitch + 2 * x + 1] = v.data()[row * native.uv_pitch + x];
         }
+    v.finish();
+    u.finish();
+    out.finish();
 }
 
 // XBAR sector layout for the native, fenced NVDEC 4:4:4 surface.

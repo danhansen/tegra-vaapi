@@ -7295,3 +7295,41 @@ NVENC submission gaps are 18.5–23.4 ms alone and 29.4–37.8 ms
 alongside JPEG processing. These are ioctl submission
 intervals and FFmpeg worker runtimes. The test has no
 browser or transport latency measurement.
+
+### Cacheable NVJPG plane readback
+
+`jpeg-copy-profile-20261208-xyy8TI/` isolates the gaps seen
+during the JPEG/video overlap test. In the 24-picture syscall
+trace, a representative frame spends about 15 ms between
+the luma read sync calls and 87 ms between the chroma read
+sync calls. The surrounding buffer and completion calls
+return within a millisecond. The CPU is reading the decoder's
+native planes and writing the semiplanar VA target in these
+intervals.
+
+The driver now uses its cacheable NvMap readback policy for
+the native JPEG planes. A separate traced run shows 18 of
+44 successful NvMap allocations switching from write-combined
+flag 0x1 to cacheable flag 0x3. The other flag bits and
+IOVMM heap policy match the control. Explicit DMA-BUF read and write sync
+calls bracket the CPU copy.
+
+| Workload | Write-combined elapsed time | Cacheable elapsed time |
+| --- | ---: | ---: |
+| 72-frame 854×480 baseline MJPEG, median of three pairs | 7.248 s | 0.903 s |
+| 4094×2174 baseline JPEG | 2.417 s | 0.511 s |
+| 4096×4096 baseline JPEG | 4.614 s | 0.941 s |
+
+Every paired output agrees byte for byte in the stock FFmpeg
+framehash check, including grayscale, both 4:2:2 orientations,
+4:4:4, 16×16 and both large fixtures. The candidate reproduces
+the same ARM64 module after the final source edit.
+
+All four JPEG/video batches still match their isolated
+controls. The common NVENC submission windows contain
+122–127 NVJPG jobs and all 144 NVENC jobs. This compares with
+30–34 NVJPG jobs in the earlier run. On the faster build, the
+median AVC worker elapses in 2.415 s alone and 2.391 s during
+JPEG work. The short trials characterize the tested streams.
+The recorded kernel windows contain no matching media
+fault or OOM signature.

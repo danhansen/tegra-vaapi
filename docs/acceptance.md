@@ -678,6 +678,16 @@ and decode submission counts, and successful submissions from both
 workers in their common time window. Capture FFmpeg elapsed times
 and distinguish engine submission intervals from media delivery.
 
+For JPEG readback performance, alternate the candidate and
+control images on the same baseline MJPEG sequence. Use stock
+FFmpeg with one decode thread, hardware MJPEG decode, NV12
+`hwdownload`, and `-benchmark -f framehash`. Check every frame
+hash and compare elapsed CPU and wall times for several pairs.
+Repeat the byte comparison on grayscale, both 4:2:2 orientations,
+4:4:4, minimum-size, cropped near-limit and maximum-size JPEG.
+If diagnosing the allocation path, sample the NvMap flags in a
+separate traced run so tracing does not enter the timing results.
+
 For terminal JPEG byte stuffing, verify that the generated sequence
 includes an entropy scan ending in `FF 00` immediately before EOI.
 Capture the NVJPG report to confirm that the hardware's byte count

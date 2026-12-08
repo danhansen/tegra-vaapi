@@ -1619,6 +1619,15 @@ under the directory named by `current-nvjpg-decode-extended`.
 
 ### VA-API JPEG decode
 
+Prefer cacheable NvMap mappings for the native output planes
+because the CPU reads them during format conversion or image
+readback. Keep the normal NvMap and GEM fallbacks. Wait for
+NVJPG completion before CPU access, and use DMA-BUF read
+sync for the source planes and write sync for the conversion
+target. Complete the target sync before publishing the converted
+surface.
+
+
 JPEG VLD and EncPicture share the same profile and are enabled
 when the NVJPG channel opens. VLD accepts baseline single-scan
 JPEG parameters and entropy data. The worker applies each valid
