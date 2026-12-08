@@ -320,7 +320,7 @@ def fetch(base, leaf, client, quality, vaapi, out, reject_status=None, attempts=
     raise RuntimeError(f"{leaf}: timed out waiting for {quality} rendition")
 
 
-def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None, *, hdr10=False, expected_width=None):
+def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None, *, hdr10=False, expected_width=None, silent=False):
     args = [ffprobe, "-v", "error", "-count_frames", "-show_entries",
             "stream=codec_name,codec_type,profile,width,height,pix_fmt,channels,nb_read_frames,"
             "color_primaries,color_transfer,color_space:stream_side_data=rotation", "-of", "json", path]
@@ -329,22 +329,24 @@ def check_media(ffmpeg, ffprobe, path, height, expected_frames, profile=None, *,
     streams = json.loads(meta)["streams"]
     videos = [stream for stream in streams if stream["codec_type"] == "video"]
     audios = [stream for stream in streams if stream["codec_type"] == "audio"]
-    if len(videos) != 1 or len(audios) != 1:
-        raise RuntimeError(f"{path}: expected one video and one audio stream")
-    video, audio = videos[0], audios[0]
+    if len(videos) != 1 or len(audios) != (0 if silent else 1):
+        raise RuntimeError(f"{path}: unexpected number of video or audio streams")
+    video = videos[0]
+    if audios and (audios[0]["codec_name"] != "aac" or audios[0]["channels"] != 2):
+        raise RuntimeError(f"{path}: expected stereo AAC, got {audios[0]}")
     if (video["codec_name"] != "h264" or (profile and video.get("profile") != profile) or
             video["height"] != height or video["pix_fmt"] != "yuv420p"
-            or int(video.get("nb_read_frames", 0)) != expected_frames
-            or audio["codec_name"] != "aac" or audio["channels"] != 2):
+            or int(video.get("nb_read_frames", 0)) != expected_frames):
         raise RuntimeError(f"{path}: unexpected stream properties {streams}")
     if hdr10 and any(video.get(field) != "bt709" for field in ("color_space", "color_transfer", "color_primaries")):
         raise RuntimeError(f"{path}: HDR10 rendition did not signal BT.709 SDR")
     if expected_width is not None and (video.get("width") != expected_width or
             any(side.get("rotation", 0) for side in video.get("side_data_list", []))):
         raise RuntimeError(f"{path}: display rotation was not baked into the expected {expected_width}×{height} pixels")
-    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1",
-                    "-i", path, "-map", "0:v:0", "-map", "0:a:0", "-c:a", "aac", "-f", "null", "-"],
-                   check=True)
+    decode = [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1", "-i", path, "-map", "0:v:0"]
+    if audios:
+        decode += ["-map", "0:a:0", "-c:a", "aac"]
+    subprocess.run([*decode, "-f", "null", "-"], check=True)
 
 
 def video_digest(ffmpeg, video, destination):
@@ -549,6 +551,8 @@ def rendition_engine_counts(output, required_workers=(), software_decode=False, 
         if "-f" not in argv:
             continue
         kind = argv[argv.index("-f") + 1]
+        if kind == "segment" and "-segment_list_type" in argv:
+            kind = "hls"
         trace = args_path.with_name(args_path.name.replace(".args.json", ".drm.log"))
         if kind not in totals:
             continue
@@ -924,7 +928,8 @@ def main():
                         help="source timestamp in seconds that corresponds to elapsed HLS playback time zero")
     parser.add_argument("--hls-segment", dest="hls_segments", action="append", type=int,
                         nargs=2, metavar=("INDEX", "FRAMES"),
-                        help="request an HLS segment and check its expected video frame count")
+                        help="check the HLS frame count, using zero for an empty HTTP 204 response")
+    parser.add_argument("--silent-hls", action="store_true", help="require video-only HLS segments")
     parser.add_argument("--transpose", choices=("vaapi", "software", "fused"),
                         help="request explicit rotation and verify the corresponding FFmpeg filter during VA encoding")
     parser.add_argument("--drm-trace-only", action="store_true",
@@ -950,8 +955,10 @@ def main():
     if args.hls_source_start and not args.verify_hls_timestamps:
         parser.error("--hls-source-start requires --verify-hls-timestamps")
     if args.hls_segments and (args.kind == "mp4" or args.hls_idle_seconds or origin_test or
-                              args.blocked_va or any(index < 0 or frames < 1 for index, frames in args.hls_segments)):
-        parser.error("--hls-segment requires ordinary HLS and nonnegative indices with positive frame counts")
+                              args.blocked_va or any(index < 0 or frames < 0 for index, frames in args.hls_segments)):
+        parser.error("--hls-segment requires ordinary HLS and nonnegative indices and frame counts")
+    if args.silent_hls and args.kind != "hls":
+        parser.error("--silent-hls requires --kind hls")
     if args.expect_progressive_frames is not None:
         if (args.expect_progressive_frames < 1 or args.kind != "mp4" or args.concurrent_progressive or
                 args.cancel_progressive or forced_failure or origin_test):
@@ -1172,20 +1179,27 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                             leaf = f"{quality}-{index:06d}.m4s"
                             if leaf.encode() not in playlist:
                                 raise RuntimeError(f"playlist does not include {leaf}")
+                            start = index * HLS_SEGMENT_SECONDS
+                            expected_pts = None if source_pts is None else [
+                                pts for pts in source_pts if start <= pts < start + HLS_SEGMENT_SECONDS]
+                            if expected_frames == 0:
+                                if expected_pts:
+                                    raise RuntimeError(f"{leaf}: source interval contains video")
+                                fetch(base, leaf, "0123456789abcdef", quality, vaapi, out, reject_status=204,
+                                      transpose=args.transpose, use_gop_size=not args.timestamp_keyframes)
+                                continue
                             media = request(leaf)
                             init = request(f"{quality}-init.m4s")
                             (out / leaf).write_bytes(media)
                             segment = out / f"{quality}-{index:06d}.mp4"
                             segment.write_bytes(init + media)
                             check_media(args.ffmpeg, args.ffprobe, segment, args.expect_height, expected_frames, profile,
-                                        hdr10=args.expect_hdr10_tonemap, expected_width=args.expect_width)
-                            if source_pts is not None:
-                                start = index * HLS_SEGMENT_SECONDS
-                                expected_pts = [pts for pts in source_pts if start <= pts < start + HLS_SEGMENT_SECONDS]
-                                if video_pts(args.ffprobe, segment) != expected_pts:
-                                    raise RuntimeError(f"{leaf}: presentation timestamps differ from the source interval")
+                                        hdr10=args.expect_hdr10_tonemap, expected_width=args.expect_width,
+                                        silent=args.silent_hls)
+                            if expected_pts is not None and video_pts(args.ffprobe, segment) != expected_pts:
+                                raise RuntimeError(f"{leaf}: presentation timestamps differ from the source interval")
                         completed.append("hls")
-                        print(f"HLS: {len(segments)} requested segments decoded with the expected frame counts and stereo AAC")
+                        print(f"HLS: verified all {len(segments)} requested intervals")
                     except (RuntimeError, subprocess.CalledProcessError) as error:
                         errors.append(f"HLS: {error}")
                 if args.concurrent_progressive:

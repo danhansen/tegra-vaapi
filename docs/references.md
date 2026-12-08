@@ -7914,3 +7914,37 @@ on these fixtures. The Go probe is currently exercised
 by tests. Integration must pick the video reference
 stream and run the bounded timestamp probe outside the
 stream mutex. Playlist gap handling remains open.
+
+### Stock segment muxer through Go-VOD
+
+`hls-stock-worker-20261208-3y50MK/` qualifies the opt-in
+worker committed as `eecdc18` in the local Go-VOD source-grid
+branch. It uses the stock Jellyfin package and the baked
+426a321 driver. The asynchronous timestamp probe is scoped
+to the current stream run. The worker uses an absolute
+keyframe and cut schedule and the first decoded timestamp.
+It waits for a successor or successful exit before
+publishing the newest fragment because the private
+playlist can announce it before the writer closes it.
+[FFmpeg 8.1 segment publication](https://ffmpeg.org/doxygen/8.1/segment_8c_source.html#l408)
+
+The offset VFR fixture returns exactly the expected
+135 pictures across the three requested cold intervals
+and 267 pictures across all seven continuous intervals.
+Both runs produce byte-identical initialization files.
+The video-only gap fixture returns an empty HTTP 204 for
+segment four, then serves all 120 expected pictures in
+segments five and six. All requested nonempty fragments
+strictly decode, including AAC when present. Engine counts
+confirm active NVDEC, VIC and NVENC on every rendition.
+The default stock HLS worker also passes the unchanged
+267-picture fixture. Unit and race tests pass, including
+a transient zero-length fragment and a failed terminal
+write. The recorded kernel window contains no matching
+media fault or OOM signature.
+
+The public playlist still lists the empty interval as a
+normal media URI. Playback handling of that interval and
+trailing audio-only intervals remain open. The opt-in
+worker falls back to the existing HLS muxer when its
+bounded split schedule cannot represent the request.
