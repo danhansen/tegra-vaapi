@@ -9634,3 +9634,38 @@ The reproducible test is `tools/benchmark-nvmap-read.c --first-touch` (compile
 using the command at the top of that source). No global THP or kernel
 configuration change is required. Raw measurements are in `thp-anon.tsv`
 and `thp-nvmap.tsv` under the profiling directory above.
+
+#### Direct scaling and overlap on mixed AVC displays
+
+The historical fragmented-MP4 comparison uses decoder-side resize in
+nvmpi. Its 48-output-frame trace had work on both physical NVDEC and NVENC
+instances. Read-ahead and drain produced more submissions than output
+frames. The serial VA trace had 54 NVDEC, 97 VIC and 48 NVENC submissions.
+Remembering actual AVC use of a private VA surface allows VIC to scale
+directly to the encoder layout on subsequent writes. The matched trace at
+`f87a4be` recorded 54 NVDEC, **54 VIC** and 48 NVENC submissions, with
+identical fragment bytes.
+
+A mixed AVC display can also issue work on an encoder thread while its
+media worker decodes or scales a different frame. Dequeue order stays FIFO.
+The scheduler checks the encode input, reconstruction, references and the
+other job's participants. An intersecting surface or external sharing keeps
+execution serialized. Each standalone codec continues to use one worker.
+CPU transfers, codec status checks and reconstruction publication retain
+their completion requirements.
+
+On the two original 336-frame clips, three alternating runs compared direct
+handoff alone, overlap, and nvmpi. Median **single-stream launch-to-exit
+fps** were 133.4 / 216.6 / 134.5 on clip A and 133.2 / 213.0 / 138.9 on
+clip B. The dual-stream medians were 266.3 / 394.3 / 206.8 fps. All VA
+fragment bytes matched the prior driver on each clip. This historical
+harness runs the VA client on the host and includes Podman forwarding for
+nvmpi. Its first-to-last fragment interval excludes the initial buffering;
+single-stream nvmpi achieved 259–261 fps on that narrower measurement,
+versus 233–241 fps for the concurrent VA prototype. The separate in-process
+benchmark captures FFmpeg packet timing on both sides.
+
+The native test suite passed 29/29. The mixed-display regression held one
+decode at its fence and exercised independent progress, a shared source,
+a dependent source, and propagation of a failed decode. It passed 30
+consecutive repetitions and another 10 under ThreadSanitizer.
