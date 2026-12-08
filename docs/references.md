@@ -7824,3 +7824,25 @@ check covers physical DMA-BUF retirement.
 
 The same harness passes one release batch using the
 original argument form and AVC/HEVC pipeline mix.
+
+### Destination identity coverage for pending VIC teardown
+
+An adversarial review found that a nonempty but incomplete
+observer trace could previously qualify the pending-copy
+inventory. The probe now records the inode and size from
+its own exported destination descriptor. It emits the
+record after checking all output pixels and closing the FD.
+The checker requires all eight destination identities to
+be distinct and present with the same size in the observer.
+
+`pending-copy-destination-20261208-u7joWy/` records the
+updated probe on the release module. All eight copies were
+pending after the VA IDs were removed. All eight destination
+identities match among 32 observed exports. The checker
+passes the complete log with synthetic clean inventories.
+It reports retention for a deliberately retained object
+and rejects a missing export, duplicate destination, missing
+round or an execution with no pending copies. The captured
+kernel window contains no matching media fault. A live
+before/after inventory with authenticated sudo is still
+needed to verify physical retirement.

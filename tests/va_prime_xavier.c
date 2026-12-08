@@ -478,6 +478,9 @@ static void test_cancel_copy(const char *node)
                                 VA_EXPORT_SURFACE_COMPOSED_LAYERS | VA_EXPORT_SURFACE_READ_WRITE, &target));
         CHECK(target.num_objects == 1 && target.num_layers == 1 && target.layers[0].num_planes == 2);
         const int dma_buf = target.objects[0].fd;
+        struct stat target_stat;
+        CHECK(fstat(dma_buf, &target_stat) == 0);
+        CHECK(target_stat.st_ino > 0 && target_stat.st_size > 0);
 
         VAConfigID config;
         VAContextID context;
@@ -498,8 +501,6 @@ static void test_cancel_copy(const char *node)
         const int after = poll_submit();
         CHECK(after >= 0 && (!after || before));
         pending_after_destroy += after == 1;
-        printf("round %u: pending before teardown %d, after removing VA IDs %d\n",
-               round + 1, before, after);
         VA(vaDestroyConfig(va, config));
         VA(vaTerminate(va));
         CHECK(close(render) == 0);
@@ -513,6 +514,9 @@ static void test_cancel_copy(const char *node)
         cpu_sync(dma_buf, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
         CHECK(munmap(map, size) == 0);
         CHECK(close(dma_buf) == 0);
+        printf("round %u: pending before teardown %d, after removing VA IDs %d, "
+               "destination inode=%ju bytes=%ju\n", round + 1, before, after,
+               (uintmax_t)target_stat.st_ino, (uintmax_t)target_stat.st_size);
     }
     printf("%u/8 submissions remained pending after VA IDs were removed. All exports matched.\n",
            pending_after_destroy);

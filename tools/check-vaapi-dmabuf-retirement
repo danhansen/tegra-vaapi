@@ -16,6 +16,10 @@ SYSCALL = re.compile(r"^(\d+)\s+ioctl\((0x[\da-f]+|\d+), 0xc0084e0f, ", re.I)
 RESUMED = re.compile(r"^(\d+)\s+<\.\.\. ioctl resumed>")
 RESULT = re.compile(r"= (0x[\da-f]+|-?\d+)(?:\s|$)", re.I)
 TOTAL = re.compile(r"^Total (\d+) objects, (\d+) bytes$")
+PENDING_COPY = re.compile(
+    r"round (\d+): pending before teardown ([01]), after removing VA IDs ([01]), "
+    r"destination inode=([1-9]\d*) bytes=([1-9]\d*)"
+)
 
 
 def read_snapshot(path, expected_boot):
@@ -93,6 +97,29 @@ def read_ioctl_exports(path):
     return calls
 
 
+def verify_pending_copies(path, exports):
+    rounds = 8
+    destinations = set()
+    pending = 0
+    with path.open() as stream:
+        for line in stream:
+            if not line.startswith("round "):
+                continue
+            match = PENDING_COPY.fullmatch(line.strip())
+            if match is None:
+                raise ValueError(f"{path}: missing or invalid pending-copy record")
+            number, before, after, inode, size = map(int, match.groups())
+            if number != len(destinations) + 1 or inode in destinations or after > before:
+                raise ValueError(f"{path}: invalid pending-copy round {number}")
+            if exports.get(inode) != size:
+                raise ValueError(f"{path}: destination inode {inode} absent from exports or size differs")
+            destinations.add(inode)
+            pending += after
+    if len(destinations) != rounds or not pending:
+        raise ValueError(f"{path}: expected {rounds} completed copies and at least one pending after VA ID teardown")
+    print(f"Verified {rounds} destination identities, {pending} pending after VA ID teardown")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("worker", type=Path, help="nvmap-objects.json from the measured worker")
@@ -100,13 +127,13 @@ def main():
     parser.add_argument("after", type=Path, help="kernel inventory after the worker has exited")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--export-trace", action="store_true", help="read a worker NvMap export trace verified by strace")
-    mode.add_argument("--observer-exports", action="store_true",
-                      help="use the observer's export identities for timing-sensitive workloads")
+    mode.add_argument("--pending-copy-log", type=Path,
+                      help="match observer exports to completed pending-copy destination records")
     parser.add_argument("--ioctl-trace", type=Path, help="cross-check exports against an independent raw strace ioctl log")
     args = parser.parse_args()
     if args.export_trace != (args.ioctl_trace is not None):
         parser.error("--export-trace and --ioctl-trace must be supplied together")
-    exported = args.export_trace or args.observer_exports
+    exported = args.export_trace or args.pending_copy_log is not None
     try:
         if exported:
             boot_id, buffers, observed = read_exports(args.worker)
@@ -115,6 +142,8 @@ def main():
                 for tid in sorted(observed.keys() | expected.keys()):
                     if observed.get(tid) != expected.get(tid):
                         raise ValueError(f"thread {tid}: NvMap exports differ between observer and syscall trace")
+            if args.pending_copy_log is not None:
+                verify_pending_copies(args.pending_copy_log, buffers)
         else:
             worker = json.loads(args.worker.read_text())
             boot_id = worker["boot_id"]
@@ -136,8 +165,6 @@ def main():
 
     for inode, size, refs in sorted(retained):
         print(f"inode {inode}: {size} bytes, {refs} file references")
-    if args.observer_exports:
-        print("Export coverage comes from the observer trace.")
     tracked = "exported" if exported else "sampled"
     print(f"{len(retained)}/{len(buffers)} {tracked} worker DMA-BUFs remain in the kernel inventory")
     return bool(retained)

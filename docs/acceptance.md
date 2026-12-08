@@ -2336,12 +2336,14 @@ tools/check-live-vaapi-dmabuf-retirement --pending-copy \
 The probe uses ordinary VIC copies, destroys the VA IDs,
 and checks the returned fence before and after destruction.
 It then verifies the output pixels and closes the final
-export. Require at least one copy pending after ID
-destruction and zero retained observed DMA-BUFs after the
-worker exits. This mode records each NvMap export without
+export. Require eight distinct destination inode and size
+records, each matched to the observer, and at least one
+copy pending after ID destruction. Require zero retained
+observed DMA-BUFs after the worker exits. This mode skips
 strace, whose overhead can allow the fence to retire before
-VA ID destruction. Treat the inventory comparison as
-covering the exports seen by the observer on that run.
+VA ID destruction. The independent destination records
+establish coverage of the eight VIC outputs. The remaining
+allocation coverage comes from the export observer.
 Keep timeout and hardware-fault recovery as separate cases.
 
 For high-resolution memory retirement, run

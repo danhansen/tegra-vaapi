@@ -69,7 +69,7 @@ observe=(env -u TEGRA_DRM_BLOCK_SUBMIT -u TEGRA_DRM_FAIL_ALLOCATIONS
 if $pending_copy; then
     cmd=(timeout 25 "${observe[@]}" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
          "$worker" /dev/dri/renderD128 --cancel-copy)
-    trace_args=(--observer-exports)
+    trace_args=(--pending-copy-log "$out/worker.log")
 else
     cmd=(strace -qq -f -e signal=none -e trace=ioctl -e raw=ioctl -o "$out/ioctl.trace"
          "${observe[@]}" python3 -I -B "$tools/measure-vaapi-transcode-memory"
