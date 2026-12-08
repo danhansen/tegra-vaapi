@@ -8855,3 +8855,33 @@ At seven streams, one nvmpi comparison reaches 155.6 fps
 and reports first output at 2,626 ms. Both backends have
 the same 336-frame source and 480p target in that
 comparison. The knee concerns this tested workload.
+
+### Full Apple MV-HEVC clip on Xavier
+
+`mvhevc-full-clip-20261208-TCKP5b/` uses the Apple sample
+with both eyes' parameter sets restored in the test MOV.
+It extracts the VCL units from the length-prefixed
+packets and retains their coded order and presentation
+timestamps. The NVDEC transport keeps the other eye's
+live references and motion slots across submissions.
+It retains a nominally non-reference base picture
+temporarily when the paired enhancement picture needs
+it. The sequence covers CRA and RASL access units.
+
+All 248 P010 pictures match CPU SHA-256 checksums on
+Xavier. This includes 124 coded pictures per eye. The
+122 presented pictures in each edited MOV timeline
+also match both timestamp and checksum. NVDEC and VIC
+each complete 248 jobs using the driver's own waits.
+The verifier streams raw pixels and acknowledges each
+checksum before the next submit. A synthetic bad hash
+is rejected without an acknowledgement.
+
+Both concurrent workers repeat all 248 exact outputs.
+Their NVDEC submission windows overlap for 6.101 s,
+with 247 submissions from each worker in the overlap.
+No matching media-engine fault appears in the kernel
+windows. All 28 sanitizer tests pass. This qualifies
+the direct transport on the tested Apple P010 clip.
+A public VA multiview interface and recovery after a
+genuine engine stall remain open.

@@ -283,7 +283,7 @@ HevcDecoded NvdecHevc::decode_multiview_base(
     const auto &[base, dependent] = pictures;
     const bool initial = base.idr;
     if (!base.id || dependent.id <= base.id || dependent.poc != base.poc ||
-        base.cra || dependent.idr || dependent.cra != initial || !base.reference)
+        dependent.idr || dependent.cra != (initial || base.cra))
         throw std::invalid_argument("invalid HEVC multiview pair identity or random-access flags");
     const auto base_slice = prepare(sequences[0], base, annex_b[0]);
     auto enhancement_slice = prepare(sequences[1], dependent, annex_b[1], &enhancement);
@@ -336,7 +336,11 @@ HevcDecoded NvdecHevc::decode_multiview_base(
     check_temporal(enhancement.layer_id, dependent, pending->slice);
     multiview_start_ = true;
     enhancement_layer_ = enhancement.layer_id;
-    auto first = submit(sequences[0], base, annex_b[0], base_slice, base_setup);
+    auto retained_base = base;
+    // A non-reference base picture can still be the current access unit's
+    // inter-layer source. The next base picture retires it through its RPS.
+    retained_base.reference |= inter_layer != 0;
+    auto first = submit(sequences[0], retained_base, annex_b[0], base_slice, base_setup);
     initial_enhancement_ = std::move(pending);
     return first;
 }

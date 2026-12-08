@@ -33,7 +33,7 @@ many streams are active. [Compared nvmpi source](https://github.com/danhansen/je
 
 | Operation | Default driver | Optional or in progress |
 |---|---|---|
-| Decode | AVC, HEVC Main through Main12 and tested 4:4:4 profiles, VP9 Profiles 0 and 2, VC-1, MPEG-2 Main, MPEG-4 Part 2, baseline JPEG | VP8 is opt-in. The direct MV-HEVC probe has decoded both eyes for two Apple access units |
+| Decode | AVC, HEVC Main through Main12 and tested 4:4:4 profiles, VP9 Profiles 0 and 2, VC-1, MPEG-2 Main, MPEG-4 Part 2, baseline JPEG | VP8 is opt-in. The direct MV-HEVC probe matches both eyes across the full Apple test clip |
 | Encode | AVC, HEVC, VP9 Profile 0 CQP, baseline JPEG | VP9 CBR/VBR requires a matching libvpx RTC build |
 | Processing | VIC scale, crop, rotation, color conversion and tiled/linear transfer on qualified formats | Native layout use depends on the client, format and modifier |
 

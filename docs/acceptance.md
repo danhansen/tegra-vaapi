@@ -84,9 +84,9 @@ Retirement after a stalled engine and the isolated
 incident comparisons below remain open. The normal-exit
 DMA-BUF inventory, synthetic allocation failure, and
 completed-fence error tests cover distinct conditions.
-The [first MV-HEVC pair](references.md#live-first-apple-mv-hevc-pair-on-xavier)
-matches both software eyes on Xavier. Multi-picture reference
-management and standard VA-client support remain open.
+The [full Apple MV-HEVC clip](references.md#full-apple-mv-hevc-clip-on-xavier)
+matches both software eyes on Xavier, including reordered pictures
+and concurrent playback. Standard VA-client support remains open.
 
 ## Direct capture and unit tests
 
@@ -725,6 +725,15 @@ isolated a reference-count error on the dependent B picture. The
 [corrected replay](references.md#mv-hevc-mixed-reference-count-on-xavier)
 matches both eyes at both POCs. A longer sequence test must verify
 reference retirement and both output timelines.
+
+Use `tools/check-apple-mvhevc-sequence.py` to prepare the complete
+124-access-unit Apple fixture from length-prefixed MOV packets and
+its per-eye CPU framehash manifests. Feed the verified picture plan
+to `tegra-nvdec-hevc-multiview`. Require every coded P010 picture to
+match by layer and PTS before the verifier allows another submission.
+Check both edited presentation sequences against the original
+122-frame software reports. The concurrent run must match both
+isolated sequences and show overlapping NVDEC submissions.
 
 Use `tools/make-go-vod-mvhevc-fixture` to repeat the
 twelve-picture two-layer MP4 and add stereo AAC. Require 336
