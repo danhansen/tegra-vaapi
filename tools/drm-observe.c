@@ -1080,7 +1080,7 @@ int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
     }
     int result_errno = errno;
     int armed = 1;
-    if (trace && submit && result == 0 && atomic_load(&pending_probe_state) == 1 &&
+    if (submit && result == 0 && atomic_load(&pending_probe_state) == 1 && (trace || is_tegra(fd)) &&
         atomic_compare_exchange_strong(&pending_probe_state, &armed, 2)) {
         struct drm_tegra_channel_submit completed;
         if (snapshot(arg, &completed, sizeof(completed))) {

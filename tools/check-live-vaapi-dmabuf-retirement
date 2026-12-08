@@ -3,6 +3,7 @@ set -euo pipefail
 
 usage() {
     printf 'Usage: %s DRIVER_DIR FFMPEG OBSERVER AVC_FIXTURE NEW_OUTPUT_DIR EXPECTED_PACKETS_PER_WORKER\n' "$0"
+    printf '       %s --pending-copy DRIVER_DIR PRIME_PROBE OBSERVER NEW_OUTPUT_DIR\n' "$0"
     printf 'With no arguments, use the staged raptorbox driver and AVC fixture.\n'
     printf 'Run as the regular user. sudo is used only to read the kernel DMA-BUF inventory.\n'
 }
@@ -15,17 +16,32 @@ if (( $# == 0 )); then
            "$review_root/go-vod-vaapi-20261205T224111Z/fixture-720.mp4" \
            "$review_root/dmabuf-retirement-live-$(date -u +%Y%m%dT%H%M%SZ)" 672
 fi
-if [[ $# != 6 || $EUID == 0 || ! $6 =~ ^[1-9][0-9]*$ ]]; then usage >&2; exit 2; fi
+if (( EUID == 0 )); then usage >&2; exit 2; fi
+pending_copy=false
+if [[ ${1-} == --pending-copy ]]; then
+    pending_copy=true
+    shift
+    if (( $# != 4 )); then usage >&2; exit 2; fi
+elif [[ $# != 6 || ! $6 =~ ^[1-9][0-9]*$ ]]; then
+    usage >&2; exit 2
+fi
 
 tools=$(dirname "$(realpath -- "$0")")
 driver=$(realpath -e -- "$1")
-ffmpeg=$(realpath -e -- "$2")
+worker=$(realpath -e -- "$2")
 observer=$(realpath -e -- "$3")
-clip=$(realpath -e -- "$4")
-out=$(realpath -m -- "$5")
-expected=$6
-[[ -r "$driver/tegra_direct_drv_video.so" && -x "$ffmpeg" && -r "$observer" && -r "$clip" ]]
-command -v strace >/dev/null
+[[ -r "$driver/tegra_direct_drv_video.so" && -x "$worker" && -r "$observer" ]]
+if $pending_copy; then
+    out=$(realpath -m -- "$4")
+    inputs=()
+else
+    clip=$(realpath -e -- "$4")
+    out=$(realpath -m -- "$5")
+    expected=$6
+    [[ -r "$clip" ]]
+    command -v strace >/dev/null
+    inputs=("$clip" "$tools/measure-vaapi-transcode-memory")
+fi
 if [[ -e "$out" ]]; then
     printf 'Output directory already exists: %s\n' "$out" >&2
     exit 2
@@ -35,8 +51,8 @@ fi
 # noninteractive. The workload and all artifact writes run unprivileged.
 sudo -v
 mkdir -m 700 -- "$out"
-sha256sum "$driver/tegra_direct_drv_video.so" "$ffmpeg" "$observer" "$clip" \
-    "$tools/measure-vaapi-transcode-memory" "$tools/check-vaapi-dmabuf-retirement" > "$out/inputs.sha256"
+sha256sum "$driver/tegra_direct_drv_video.so" "$worker" "$observer" "${inputs[@]}" \
+    "$tools/check-live-vaapi-dmabuf-retirement" "$tools/check-vaapi-dmabuf-retirement" > "$out/inputs.sha256"
 
 snapshot() {
     printf 'boot_id %s\n' "$(cat /proc/sys/kernel/random/boot_id)"
@@ -47,15 +63,25 @@ cursor=$(journalctl -k -b -n1 --show-cursor --no-pager | sed -n 's/^-- cursor: /
 test -n "$cursor"
 snapshot > "$out/before.bufinfo"
 head -n 1 "$out/before.bufinfo" > "$out/exports.trace"
-cmd=(strace -qq -f -e signal=none -e trace=ioctl -e raw=ioctl -o "$out/ioctl.trace"
-     env -u TEGRA_DRM_BLOCK_SUBMIT LD_PRELOAD="$observer" TEGRA_DRM_NVMAP_EXPORTS_ONLY=1
-     TEGRA_DRM_TRACE="$out/exports.trace" python3 -I -B "$tools/measure-vaapi-transcode-memory"
-     "$driver" "$ffmpeg" "$clip" "$out/worker" --codec h264 --repeats 2 --record-nvmap-objects)
+observe=(env -u TEGRA_DRM_BLOCK_SUBMIT -u TEGRA_DRM_FAIL_ALLOCATIONS
+         -u TEGRA_DRM_FAIL_FIRST_GEM -u TEGRA_DRM_FAIL_AFTER_FIRST_WAIT
+         LD_PRELOAD="$observer" TEGRA_DRM_NVMAP_EXPORTS_ONLY=1 TEGRA_DRM_TRACE="$out/exports.trace")
+if $pending_copy; then
+    cmd=(timeout 25 "${observe[@]}" LIBVA_DRIVER_NAME=tegra_direct LIBVA_DRIVERS_PATH="$driver"
+         "$worker" /dev/dri/renderD128 --cancel-copy)
+    trace_args=(--observer-exports)
+else
+    cmd=(strace -qq -f -e signal=none -e trace=ioctl -e raw=ioctl -o "$out/ioctl.trace"
+         "${observe[@]}" python3 -I -B "$tools/measure-vaapi-transcode-memory"
+         "$driver" "$worker" "$clip" "$out/worker" --codec h264 --repeats 2 --record-nvmap-objects)
+    trace_args=(--export-trace --ioctl-trace "$out/ioctl.trace")
+fi
 printf '%q ' "${cmd[@]}" > "$out/worker.command"
 printf '\n' >> "$out/worker.command"
 
 status=0
 "${cmd[@]}" > "$out/worker.log" 2>&1 || status=$?
+printf '%s\n' "$status" > "$out/worker.status"
 snapshot > "$out/after.bufinfo"
 journalctl -k -b --after-cursor "$cursor" --no-pager > "$out/kernel.log"
 cat "$out/worker.log"
@@ -65,12 +91,14 @@ if grep -Eiq 'Unhandled context fault|VPR violation|cdma_timeout_handler|EMEM ad
     printf 'Media fault logged. See %s/kernel.log\n' "$out" >&2
     exit 2
 fi
-for mode in auto single; do
-    actual=$(grep -c '^[0-9]' "$out/worker/$mode/packets.md5")
-    if [[ $actual != "$expected" ]]; then
-        printf '%s worker produced %s packets, expected %s\n' "$mode" "$actual" "$expected" >&2
-        exit 2
-    fi
-done
-python3 -I -B "$tools/check-vaapi-dmabuf-retirement" --export-trace --ioctl-trace "$out/ioctl.trace" \
+if ! $pending_copy; then
+    for mode in auto single; do
+        actual=$(grep -c '^[0-9]' "$out/worker/$mode/packets.md5")
+        if [[ $actual != "$expected" ]]; then
+            printf '%s worker produced %s packets, expected %s\n' "$mode" "$actual" "$expected" >&2
+            exit 2
+        fi
+    done
+fi
+python3 -I -B "$tools/check-vaapi-dmabuf-retirement" "${trace_args[@]}" \
     "$out/exports.trace" "$out/before.bufinfo" "$out/after.bufinfo" | tee "$out/retirement.log"

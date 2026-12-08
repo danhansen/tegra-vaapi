@@ -2317,6 +2317,27 @@ makes the result incomplete. Preserve the successful traced workload
 status along with both logs. Agreement on the records in two logs
 cannot establish that a truncated workload finished.
 
+For teardown while a VIC copy is active, build the current
+`tegra-drm-observe` target and the `tests/va_prime_xavier.c`
+probe against the installed libva headers. Run as the
+regular user:
+
+```bash
+tools/check-live-vaapi-dmabuf-retirement --pending-copy \
+    "$driver" "$prime_probe" "$observer" "$new_evidence_dir"
+```
+
+The probe uses ordinary VIC copies, destroys the VA IDs,
+and checks the returned fence before and after destruction.
+It then verifies the output pixels and closes the final
+export. Require at least one copy pending after ID
+destruction and zero retained observed DMA-BUFs after the
+worker exits. This mode records each NvMap export without
+strace, whose overhead can allow the fence to retire before
+VA ID destruction. Treat the inventory comparison as
+covering the exports seen by the observer on that run.
+Keep timeout and hardware-fault recovery as separate cases.
+
 For high-resolution memory retirement, run
 `tools/check-8k-transcode-retention` on the qualified stock
 image and 8K Main10 fixture. It runs one complete progressive

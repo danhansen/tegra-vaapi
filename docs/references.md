@@ -7774,3 +7774,25 @@ and allocation injections through the updated verifier
 produces identical fallback records. Both injected modes
 and the natural mode reject evidence missing the final
 progressive rendition.
+
+### Export accounting for VIC teardown while work is pending
+
+`pending-copy-retirement-20261208-aG2kaL/` combines the
+existing pending-copy probe with lightweight NvMap export
+recording. On the 426a321 release, all eight VIC thresholds
+were pending when the probe removed the VA IDs. All
+eight exported output images matched after display
+termination. The observer recorded 32 distinct exported
+DMA-BUFs and the captured kernel window shows no matching
+media fault.
+
+In a separate run with the earlier staged module, the
+observer and independent syscall trace agreed on all 32
+exports, but all eight copies finished before the first
+teardown poll. Observer-only runs with both modules observed
+eight pending copies. The before/after inventory comparison
+accepts a clean synthetic inventory and rejects a retained
+export, a truncated inventory, and an identity present
+before launch. Physical retirement on this path is still
+unverified. The kernel inventory requires authenticated
+sudo on Xavier.

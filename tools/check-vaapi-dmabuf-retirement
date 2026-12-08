@@ -98,18 +98,23 @@ def main():
     parser.add_argument("worker", type=Path, help="nvmap-objects.json from the measured worker")
     parser.add_argument("before", type=Path, help="kernel inventory before starting the worker")
     parser.add_argument("after", type=Path, help="kernel inventory after the worker has exited")
-    parser.add_argument("--export-trace", action="store_true", help="read a worker NvMap export trace")
-    parser.add_argument("--ioctl-trace", type=Path, help="independent raw strace ioctl log")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--export-trace", action="store_true", help="read a worker NvMap export trace verified by strace")
+    mode.add_argument("--observer-exports", action="store_true",
+                      help="use the observer's export identities for timing-sensitive workloads")
+    parser.add_argument("--ioctl-trace", type=Path, help="cross-check exports against an independent raw strace ioctl log")
     args = parser.parse_args()
     if args.export_trace != (args.ioctl_trace is not None):
         parser.error("--export-trace and --ioctl-trace must be supplied together")
+    exported = args.export_trace or args.observer_exports
     try:
-        if args.export_trace:
+        if exported:
             boot_id, buffers, observed = read_exports(args.worker)
-            expected = read_ioctl_exports(args.ioctl_trace)
-            for tid in sorted(observed.keys() | expected.keys()):
-                if observed.get(tid) != expected.get(tid):
-                    raise ValueError(f"thread {tid}: NvMap exports differ between observer and syscall trace")
+            if args.ioctl_trace is not None:
+                expected = read_ioctl_exports(args.ioctl_trace)
+                for tid in sorted(observed.keys() | expected.keys()):
+                    if observed.get(tid) != expected.get(tid):
+                        raise ValueError(f"thread {tid}: NvMap exports differ between observer and syscall trace")
         else:
             worker = json.loads(args.worker.read_text())
             boot_id = worker["boot_id"]
@@ -131,7 +136,9 @@ def main():
 
     for inode, size, refs in sorted(retained):
         print(f"inode {inode}: {size} bytes, {refs} file references")
-    tracked = "exported" if args.export_trace else "sampled"
+    if args.observer_exports:
+        print("Export coverage comes from the observer trace.")
+    tracked = "exported" if exported else "sampled"
     print(f"{len(retained)}/{len(buffers)} {tracked} worker DMA-BUFs remain in the kernel inventory")
     return bool(retained)
 
