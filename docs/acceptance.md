@@ -54,8 +54,11 @@ limit cases and the integrated, concurrency and failure tests.
 
 ## Remaining hardening checks
 
-The installed 426a321 Runtime stages pass the release replay
-described in [the release evidence](references.md#clean-426a321-arm64-runtime-and-stock-package-replay). Matched WAIT_SYNCPT and synchronous sweeps
+The 426a321 Runtime stages pass the [release replay](references.md#clean-426a321-arm64-runtime-and-stock-package-replay).
+The [ed82ed9 rebuild](references.md#reproduced-arm64-runtime-and-stock-go-vod-package)
+matches both qualified Runtime stages byte for byte and
+passes installation and stock package checks on Xavier.
+Matched WAIT_SYNCPT and synchronous sweeps
 cover mixed readers, one to eight streams and CPU contention.
 The gated VIC probe also measures progress with a dependency
 held pending. The [kernel inventory replay](references.md#kernel-retirement-after-pending-vic-teardown)

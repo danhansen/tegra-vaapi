@@ -8229,3 +8229,34 @@ baseline JPEG after each failure. All 28 host tests pass
 under AddressSanitizer and UndefinedBehaviorSanitizer.
 Real NVJPG output has separate hardware qualification.
 The fake mappings establish userspace cleanup only.
+
+### Reproduced ARM64 Runtime and stock Go-VOD package
+
+`runtime-rebuild-ed82ed9-20261208-Sr5lcZ/` contains two
+clean ARM64 Runtime archives built from the exact
+`ed82ed9` Git snapshot. The pinned Bunnybox toolchain,
+dependency hashes, CMake commands and archives are
+recorded. Both installed Runtime trees, including their
+licenses, match the qualified 426a321 builds byte for
+byte. The driver module SHA-256 starts with `2a028d31`
+for the default build and `09918f0e` for the combined build.
+The installed builds pass 30 and 31 profile/entrypoint
+boundary checks respectively. Each produces 12 exact
+Main12 P012 frames.
+
+The new local image `localhost/go-vod-tegra-vaapi:ed82ed9-stock`
+includes the rebuilt default driver and retains the
+pinned upstream Jellyfin FFmpeg and ffprobe binaries
+byte for byte. The stock entrypoint downloads and
+health-checks the isolated Go-VOD daemon at `1359549`.
+The image passes five HLS seek requests and the full
+336-frame progressive MP4 with stereo AAC on kernel
+7.3.1-200.xavier2.fc45.aarch64. The progressive worker
+submits 336 NVDEC, 672 VIC and 336 NVENC jobs.
+The recorded kernel window contains no matching
+media fault or OOM signature.
+
+Runtime equality ties the prior hardware codec
+qualification to these archives. The package replay
+exercises those binaries through the container's
+normal entrypoint. The image remains local.
