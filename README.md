@@ -41,6 +41,13 @@ See the acceptance matrix for exact profile, pixel format and resolution
 limits, VP8 resize behavior, and paths that need further qualification.
 [Codec matrix](docs/acceptance.md#xavier-nx-capability-audit)
 
+### Platform scope
+
+Xavier NX (Tegra194) is the board-verified implementation. The Orin
+(Tegra234) port is open and deferred until an Orin board is available
+to validate command submission, output correctness and engine capabilities.
+Orin entries in the capacity catalog are published manufacturer ratings.
+
 ### Query processing capacity
 
 The [Jetson capacity catalog](docs/benchmarks/jetson-media-capacity.md) provides JSON and CSV ratings by module, codec, direction and operating point.
