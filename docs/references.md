@@ -9482,3 +9482,27 @@ Six streams reached 122.77 fps with first output at 1.45 s; eight reached
 124.06 fps at 2.05 s. Sixteen fell to 114.22 fps. Five and seven were
 slower than their even neighbors in these short shared-host trials.
 These figures describe this HEVC workload and source generator only.
+
+### Single-stream nvmpi comparisons after HEVC lookahead
+
+On Xavier NX at efb0582, three paired trials per workload alternated
+backend order. Each trial launched a fresh FFmpeg process in a warm
+container. Entries are medians. FPS includes process startup and exit.
+The first-output metric is the first nonzero FFmpeg progress report,
+sampled at a requested 50 ms interval.
+
+| Workload | VA first report (ms) | nvmpi first report (ms) | VA fps | nvmpi fps |
+|---|---:|---:|---:|---:|
+| Encode 480p AVC from NV12, 120 frames | 656 | 628 | 108.22 | 111.89 |
+| Decode 4K HEVC Main10 to CPU P010, 48 frames | 1221 | 1612 | 5.72 | 6.27 |
+| Transcode 720p AVC to 480p AVC, 120 frames | 730 | 946 | 70.21 | 59.23 |
+
+Each metric favored the same backend in all three paired trials for
+its workload. The 4K result includes readback and rawvideo output
+preparation. Isolating device-resident decode from download would
+help attribute the difference. The AVC encode comparison used the
+same source and rate target. Output quality equivalence was not measured.
+
+The on-board evidence directory
+`~/Containers/recognize-backend/state/vaapi-tegra-review/nvmpi-witness-QdJ6rg/`
+contains the harness, module checksum, per-trial commands and results.
