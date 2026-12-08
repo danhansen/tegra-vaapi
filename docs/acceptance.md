@@ -2332,6 +2332,17 @@ the kernel inventory comparison above.
 
 ## Allocation failure and recovery
 
+Compare the 720p AVC transcode inside the stock Go-VOD image
+with NvMap available and with only the Tegra render node
+exposed. Require the native GEM path to create and close its
+own handles, with zero successful PRIME imports. Compare
+the encoded results byte for byte. Repeat HLS seeks and
+progressive playback with `--expect-native-gem` and
+`--require-hardware-workers` on the native pass. Use an
+observer build that records GEM creation and PRIME import
+ioctls. These cases qualify availability of the alternate
+allocation path at the tested size.
+
 Run `tests/va_vpp_xavier.c` as `va-vpp DRM_NODE --allocation-retry`
 with the test DRM observer preloaded. The fixture uploads an NV12
 source, denies both the NvMap allocation and native GEM creation

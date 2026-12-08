@@ -529,7 +529,19 @@ def verify_progressive_overlap(output):
     print(f"Progressive hardware submissions overlapped for {end - start:.2f}s")
 
 
-def rendition_engine_counts(output, required_workers=(), software_decode=False):
+def verify_native_gem(trace):
+    create = imported = 0
+    with trace.open() as records:
+        for line in records:
+            if "ioctl.end request=0xc0106440 rc=0 " in line:
+                create += 1
+            if "ioctl.end request=0xc00c642e rc=0 " in line:
+                imported += 1
+    if not create or imported:
+        raise RuntimeError(f"{trace}: expected native GEM backing, saw {create} creates and {imported} PRIME imports")
+
+
+def rendition_engine_counts(output, required_workers=(), software_decode=False, native_gem=False):
     counter = Path(__file__).with_name("count-engine-submits")
     totals = {"hls": [0, 0, 0], "mp4": [0, 0, 0]}
     for args_path in sorted(output.glob("ffmpeg-*.args.json")):
@@ -550,15 +562,17 @@ def rendition_engine_counts(output, required_workers=(), software_decode=False):
         ]
         if kind in required_workers and (bool(counts[0]) == software_decode or not all(counts[1:])):
             raise RuntimeError(f"{kind} worker {args_path.name}: NVDEC/VIC/NVENC counts {counts}")
+        if native_gem and kind in required_workers:
+            verify_native_gem(trace)
         for index, count in enumerate(counts):
             totals[kind][index] += count
     (output / "engine-counts.json").write_text(json.dumps(totals))
     return totals
 
 
-def verify_engine_traces(output, software, expected, software_decode=False, require_each=False):
+def verify_engine_traces(output, software, expected, software_decode=False, require_each=False, native_gem=False):
     totals = rendition_engine_counts(output, required_workers=expected if require_each else (),
-                                     software_decode=software_decode)
+                                     software_decode=software_decode, native_gem=native_gem)
     for kind in expected:
         if software and any(totals[kind]):
             raise RuntimeError(f"{kind}: software control submitted hardware jobs")
@@ -913,6 +927,8 @@ def main():
                         help="serve the daemon binary to the Go-VOD image entrypoint (isolated port 47788)")
     parser.add_argument("--require-hardware-workers", action="store_true",
                         help="require the expected decode path and hardware scaling and encoding for every worker")
+    parser.add_argument("--expect-native-gem", action="store_true",
+                        help="require native GEM backing in every rendition worker with NvMap absent")
     parser.add_argument("--encoder-vpp-output", action="store_true",
                         help="request encoder usage on AVC VAAPI scale outputs using the patched client")
     args = parser.parse_args()
@@ -943,6 +959,8 @@ def main():
         parser.error("--interrupt-hls-origin requires --kind hls")
     if args.recover_origin and not args.origin_fault:
         parser.error("--recover-origin requires --origin-fault")
+    if args.expect_native_gem and (not args.require_hardware_workers or Path("/dev/nvmap").exists()):
+        parser.error("--expect-native-gem requires --require-hardware-workers and no /dev/nvmap")
     if args.require_hardware_workers and (args.software or forced_failure or origin_test or args.cancel_progressive):
         parser.error("--require-hardware-workers requires hardware scaling and encoding for every rendition")
     if args.cancel_progressive < 0:
@@ -1246,7 +1264,7 @@ os.execv(ffmpeg, [ffmpeg, *argv])
                 errors.append(f"fixture FFmpeg process {pid} survived daemon teardown")
     else:
         verify_engine_traces(out, args.software or software_fallback, completed, args.expect_software_decode,
-                             require_each=args.require_hardware_workers)
+                             require_each=args.require_hardware_workers, native_gem=args.expect_native_gem)
         if args.transpose and not errors:
             verify_transpose(out, args.transpose, completed)
     if errors:

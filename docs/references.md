@@ -7696,3 +7696,36 @@ The integration remains opt-in and local. The stock image
 still runs its published FFmpeg by default. Full segment
 intervals with no video pictures remain outside the
 demonstrated case.
+
+### Native GEM with NvMap unavailable in stock Go-VOD
+
+`native-gem-stock-20261208-x6p50P/` tests the default
+426a321 driver in the stock-package image. The control
+exposes both the render node and NvMap. The fallback
+exposes only the render node. Under normal policy the
+driver imports NvMap backing into GEM handles for hardware
+submission. In the fallback it creates backing through
+native Tegra GEM.
+
+The direct 96-picture 720p AVC to 480p AVC test produces
+byte-identical transport streams. The NvMap run imports
+226 GEM handles and closes all 226. The native run creates
+and closes 226 handles with zero PRIME imports. Both submit
+102 NVDEC, 193 VIC and 96 NVENC jobs.
+
+The stock Go-VOD entrypoint passes five HLS seek requests
+and the 336-picture progressive MP4 in both configurations.
+All six MP4 outputs match byte for byte. In the fallback
+run each of the six rendition workers creates native GEM
+handles with zero successful PRIME imports. The complete
+progressive worker creates and closes 706 handles. Some
+HLS workers stop during seek restarts, so the HLS assertion
+covers the allocation path without relying on explicit
+close counts at the process boundary.
+
+The first full playback run used an older observer that
+did not record GEM creation. It still produced matching
+media and was repeated with the compatible observer for
+the backing check. The recorded kernel windows show no
+matching media fault or OOM signature. This is a 720p
+fallback qualification. NvMap remains the preferred path.
