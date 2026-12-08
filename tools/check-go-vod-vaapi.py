@@ -655,7 +655,7 @@ def verify_blocked_renditions(output, expected):
     print(f"Blocked submissions {blocked_jobs}")
 
 
-def verify_software_fallback(output, expected, allocation_failure=False):
+def verify_software_fallback(output, expected, failure):
     probes = []
     renditions = set()
     blocked = 0
@@ -671,7 +671,7 @@ def verify_software_fallback(output, expected, allocation_failure=False):
         records = trace.read_text().splitlines() if trace.exists() else []
         if kind == "null":
             probes.append((decode_hw, encode_hw))
-            if allocation_failure:
+            if failure == "allocation":
                 denied = [line.split(" request=")[1] for line in records if " allocation.inject " in line]
                 expected_types = {f"{request} errno={errno.ENOMEM}" for request in ("0x40144e03", "0xc0106440")}
                 if (decode_hw or encode_hw) and set(denied) != expected_types:
@@ -681,7 +681,7 @@ def verify_software_fallback(output, expected, allocation_failure=False):
                 if any(" submit.begin " in line for line in records):
                     raise RuntimeError(f"{trace}: allocation-failed probe attempted a submission")
                 blocked += len(denied)
-            else:
+            elif failure == "submission":
                 returns = [line for line in records if " submit.return " in line]
                 canceled = f"rc=-1 errno={errno.ECANCELED} blocked=1"
                 if any(not line.endswith(canceled) for line in returns):
@@ -692,12 +692,16 @@ def verify_software_fallback(output, expected, allocation_failure=False):
                 raise RuntimeError(f"{args_path}: final rendition did not use software")
             renditions.add(kind)
     chain = [(True, True), (False, True), (True, False), (False, False)]
-    if probes != chain * len(expected) or renditions != set(expected) or blocked < 3 * len(expected):
-        raise RuntimeError(f"incomplete fallback evidence: probes={probes}, renditions={renditions}, blocked={blocked}")
-    count_key = "denied_allocations" if allocation_failure else "blocked"
-    (output / "fallback.json").write_text(json.dumps({"probes": probes, count_key: blocked}, indent=2) + "\n")
-    reason = "allocation failures" if allocation_failure else "blocked probe submissions"
-    print(f"Both hardware axes degraded in order, with {blocked} {reason}")
+    if probes != chain * len(expected) or renditions != set(expected):
+        raise RuntimeError(f"incomplete fallback evidence: probes={probes}, renditions={renditions}")
+    result = {"probes": probes}
+    if failure:
+        if blocked < 3 * len(expected):
+            raise RuntimeError(f"incomplete injected fallback evidence: {blocked} failures")
+        count_key = "denied_allocations" if failure == "allocation" else "blocked"
+        result[count_key] = blocked
+    (output / "fallback.json").write_text(json.dumps(result, indent=2) + "\n")
+    print("Both hardware axes degraded in order and the final rendition used software")
 
 
 def check_progressive_origin_abort(args, base, output, interrupt):
@@ -880,6 +884,8 @@ def main():
                       help="verify that VA requests fall back to software when Tegra submissions are denied")
     mode.add_argument("--allocation-fallback", action="store_true",
                       help="verify software fallback when both Tegra allocation paths return ENOMEM")
+    mode.add_argument("--expect-software-fallback", action="store_true",
+                      help="request VA-API and verify fallback to software without injecting failures")
     mode.add_argument("--blocked-va", action="store_true",
                       help="verify that the pinned daemon rejects media when VA submissions are denied")
     mode.add_argument("--origin-fault", choices=("truncate", "stall"),
@@ -933,7 +939,7 @@ def main():
                         help="request encoder usage on AVC VAAPI scale outputs using the patched client")
     args = parser.parse_args()
     guarded = args.blocked_va or args.va_fallback
-    software_fallback = args.va_fallback or args.allocation_fallback
+    software_fallback = args.va_fallback or args.allocation_fallback or args.expect_software_fallback
     forced_failure = guarded or args.allocation_fallback
     interrupt_origin = args.interrupt_progressive_origin or args.interrupt_hls_origin
     origin_test = args.origin_fault or interrupt_origin
@@ -961,17 +967,18 @@ def main():
         parser.error("--recover-origin requires --origin-fault")
     if args.expect_native_gem and (not args.require_hardware_workers or Path("/dev/nvmap").exists()):
         parser.error("--expect-native-gem requires --require-hardware-workers and no /dev/nvmap")
-    if args.require_hardware_workers and (args.software or forced_failure or origin_test or args.cancel_progressive):
+    if args.require_hardware_workers and (args.software or software_fallback or forced_failure or
+                                          origin_test or args.cancel_progressive):
         parser.error("--require-hardware-workers requires hardware scaling and encoding for every rendition")
     if args.cancel_progressive < 0:
         parser.error("cancellation count must be nonnegative")
-    if args.transpose and (args.software or forced_failure or origin_test):
+    if args.transpose and (args.software or software_fallback or forced_failure or origin_test):
         parser.error("transpose verification requires active VA-API encoding")
     if (args.concurrent_progressive or args.cancel_progressive) and (args.kind == "hls" or args.expect_software_decode):
         parser.error("concurrent and cancellation gates require progressive MP4 with hardware decode")
-    if args.expect_software_decode and (args.software or forced_failure):
+    if args.expect_software_decode and (args.software or software_fallback or forced_failure):
         parser.error("software-decode evidence requires live hardware encoding")
-    if args.encoder_vpp_output and (args.software or forced_failure or origin_test):
+    if args.encoder_vpp_output and (args.software or software_fallback or forced_failure or origin_test):
         parser.error("encoder-oriented VPP evidence requires live hardware encoding")
     if forced_failure and (args.delay_progressive_moov or args.progressive_fragment_ms is not None or
                            args.progressive_gop is not None):
@@ -1270,7 +1277,8 @@ os.execv(ffmpeg, [ffmpeg, *argv])
     if errors:
         raise SystemExit("\n".join(errors))
     if software_fallback:
-        verify_software_fallback(out, completed, allocation_failure=args.allocation_fallback)
+        failure = "allocation" if args.allocation_fallback else "submission" if args.va_fallback else None
+        verify_software_fallback(out, completed, failure)
 
 
 if __name__ == "__main__":

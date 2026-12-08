@@ -7763,3 +7763,14 @@ and a separate strict FFmpeg decode of both streams
 succeeded. The MP4, worker traces and decoded frame
 hashes are preserved in the evidence directory. This
 case qualifies software playback for the tested clip.
+
+The replay in `govod-checked/` passes the dedicated
+`--expect-software-fallback` check without injected errors.
+It verifies all four probe combinations in order, zero
+hardware submissions from the final worker, and strict
+decode of the complete MP4. The first media arrived in
+27.23 seconds on this run. Replaying archived submission
+and allocation injections through the updated verifier
+produces identical fallback records. Both injected modes
+and the natural mode reject evidence missing the final
+progressive rendition.

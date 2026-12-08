@@ -2352,14 +2352,16 @@ any successful hardware submissions and the allocation
 size that failed. Treat the outcome as specific to the
 allocation conditions of the run.
 
-For the same short clip with stereo AAC, request a VA-API
-progressive rendition from Go-VOD with NvMap unavailable.
-If the accelerated probes fail, verify the selected mode
-and decode the complete returned MP4 with both streams.
-The hardware-worker gate requires in-band AVC parameter
-sets. For a software avc1 rendition, verify that the
-initialization record provides the parameter sets and that
-the first video sample is independently decodable.
+For the same short clip with stereo AAC, run
+`check-go-vod-vaapi.py --expect-software-fallback --kind mp4
+--expect-progressive-frames 6` with only the render node
+exposed. The checker requests VA-API without injecting a
+failure. When the accelerated modes fail, it verifies
+the four probe combinations in order, the final software
+rendition with zero hardware submissions, and strict
+decoding of all six frames and stereo AAC. The software
+rendition may carry its AVC parameter sets in the MP4
+initialization record.
 
 Run `tests/va_vpp_xavier.c` as `va-vpp DRM_NODE --allocation-retry`
 with the test DRM observer preloaded. The fixture uploads an NV12
