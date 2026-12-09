@@ -700,10 +700,10 @@ VAStatus Display::queue(Job job)
         if (queued.encode->past_anchor)
             ++queued.encode->past_anchor->pending;
     }
-    const bool already_mixed = seen_avc_decode_ && seen_avc_encode_;
-    seen_avc_decode_ |= bool(queued.decode && std::holds_alternative<H264DecodeData>(queued.decode->data));
+    const bool already_mixed = seen_parallel_decode_ && seen_avc_encode_;
+    seen_parallel_decode_ |= bool(queued.decode && supports_decode_overlap(*queued.decode));
     seen_avc_encode_ |= bool(queued.encode && std::holds_alternative<NvencIdrParameters>(queued.encode->parameters));
-    if (!already_mixed && seen_avc_decode_ && seen_avc_encode_) {
+    if (!already_mixed && seen_parallel_decode_ && seen_avc_encode_) {
         try {
             encode_worker_ = std::thread(&Display::process, this, true);
             split_workers_ = true;
@@ -1707,11 +1707,18 @@ NvencNextInput Display::next_nvenc_input(const Job &job)
     return {s.backing, &next.nvenc_input, layout};
 }
 
+bool Display::supports_decode_overlap(const Decode &decode)
+{
+    if (const auto *hevc = std::get_if<HevcDecodeData>(&decode.data))
+        return hevc->sequence.chroma_format == 1 && (hevc->sequence.depth == 8 || hevc->sequence.depth == 10);
+    return std::holds_alternative<H264DecodeData>(decode.data);
+}
+
 bool Display::can_overlap(const Job &encode, const Job &other)
 {
     if (!encode.encode || !std::holds_alternative<NvencIdrParameters>(encode.encode->parameters) ||
         other.encode || other.second_view ||
-        (other.decode && !std::holds_alternative<H264DecodeData>(other.decode->data)))
+        (other.decode && !supports_decode_overlap(*other.decode)))
         return false;
     // Private codec surfaces can only intersect here through a VA surface.
     // PRIME and native modifier surfaces keep their established serial order.
