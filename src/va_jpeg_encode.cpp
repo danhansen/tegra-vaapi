@@ -1,4 +1,5 @@
 #include "va_jpeg_encode.hpp"
+#include "va_record.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -6,15 +7,6 @@
 
 namespace tegra::va {
 namespace {
-template<class T>
-VAStatus read_parameter(std::optional<T> &value, unsigned size, const std::vector<std::byte> &bytes)
-{
-    if (value || size != sizeof(T) || bytes.size() != sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    value.emplace();
-    std::memcpy(&*value, bytes.data(), sizeof(T));
-    return VA_STATUS_SUCCESS;
-}
 
 void validate_huffman(const VAHuffmanTableBufferJPEGBaseline &supplied)
 {
@@ -35,10 +27,10 @@ void validate_huffman(const VAHuffmanTableBufferJPEGBaseline &supplied)
 VAStatus JpegEncodeInput::append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes)
 {
     switch (type) {
-    case VAEncPictureParameterBufferType: return read_parameter(picture, size, bytes);
-    case VAEncSliceParameterBufferType: return read_parameter(scan, size, bytes);
-    case VAQMatrixBufferType: return read_parameter(quant, size, bytes);
-    case VAHuffmanTableBufferType: return read_parameter(huffman, size, bytes);
+    case VAEncPictureParameterBufferType: return read_record(picture, size, bytes);
+    case VAEncSliceParameterBufferType: return read_record(scan, size, bytes);
+    case VAQMatrixBufferType: return read_record(quant, size, bytes);
+    case VAHuffmanTableBufferType: return read_record(huffman, size, bytes);
     case VAEncMiscParameterBufferType: {
         VAEncMiscParameterType type{};
         if (size != sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterFrameRate) ||
@@ -53,7 +45,7 @@ VAStatus JpegEncodeInput::append(VABufferType type, unsigned size, const std::ve
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         return VA_STATUS_SUCCESS;
     }
-    case VAEncPackedHeaderParameterBufferType: return read_parameter(packed_parameter, size, bytes);
+    case VAEncPackedHeaderParameterBufferType: return read_record(packed_parameter, size, bytes);
     case VAEncPackedHeaderDataBufferType:
         if (!packed_parameter || !packed.empty() || bytes.size() != size || size < 4 || size > 8192 ||
             packed_parameter->type != VAEncPackedHeaderRawData || packed_parameter->bit_length != size * 8)

@@ -1,4 +1,5 @@
 #include "va_hevc_encode.hpp"
+#include "va_record.hpp"
 #include "va_rate_control.hpp"
 
 #include <algorithm>
@@ -7,26 +8,6 @@
 
 namespace tegra::va {
 namespace {
-template<class T>
-VAStatus copy_record(std::optional<T> &record, unsigned size, const std::vector<std::byte> &bytes)
-{
-    if (record || size != sizeof(T) || bytes.size() != sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    record.emplace();
-    std::memcpy(&*record, bytes.data(), sizeof(T));
-    return VA_STATUS_SUCCESS;
-}
-
-template<class T>
-VAStatus copy_misc(std::optional<T> &record, const std::vector<std::byte> &bytes)
-{
-    constexpr auto offset = sizeof(VAEncMiscParameterBuffer);
-    if (record || bytes.size() != offset + sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    record.emplace();
-    std::memcpy(&*record, bytes.data() + offset, sizeof(T));
-    return VA_STATUS_SUCCESS;
-}
 
 bool invalid_ref(const VAPictureHEVC &ref)
 {
@@ -46,13 +27,13 @@ VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::ve
     if (packed_parameter && type != VAEncPackedHeaderDataBufferType)
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     switch (type) {
-    case VAEncSequenceParameterBufferType: return copy_record(sequence, size, bytes);
-    case VAEncPictureParameterBufferType: return copy_record(picture, size, bytes);
-    case VAEncSliceParameterBufferType: return copy_record(slice, size, bytes);
+    case VAEncSequenceParameterBufferType: return read_record(sequence, size, bytes);
+    case VAEncPictureParameterBufferType: return read_record(picture, size, bytes);
+    case VAEncSliceParameterBufferType: return read_record(slice, size, bytes);
     case VAEncPackedHeaderParameterBufferType: {
         if (!packed_modes)
             return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
-        if (copy_record(packed_parameter, size, bytes) != VA_STATUS_SUCCESS)
+        if (read_record(packed_parameter, size, bytes) != VA_STATUS_SUCCESS)
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         const auto &meta = *packed_parameter;
         const bool legacy = meta.type == legacy_hevc_sei && (packed_modes & VA_ENC_PACKED_HEADER_MISC);
@@ -88,9 +69,9 @@ VAStatus HevcEncodeInput::append(VABufferType type, unsigned size, const std::ve
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         std::memcpy(&misc, bytes.data(), sizeof(misc));
         if (misc == VAEncMiscParameterTypeRateControl)
-            return copy_misc(rate_control, bytes);
+            return read_misc(rate_control, bytes);
         if (misc == VAEncMiscParameterTypeHRD)
-            return copy_misc(hrd, bytes);
+            return read_misc(hrd, bytes);
         if (misc != VAEncMiscParameterTypeFrameRate)
             return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
         VAEncMiscParameterFrameRate rate{};

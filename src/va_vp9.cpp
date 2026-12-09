@@ -1,22 +1,10 @@
 #include "va_vp9.hpp"
+#include "va_record.hpp"
 #include "vp9_header.hpp"
 
-#include <cstring>
 #include <stdexcept>
 
 namespace tegra::va {
-namespace {
-template<class T>
-VAStatus read_record(std::optional<T> &field, unsigned size, const std::vector<std::byte> &bytes)
-{
-    if (field || size != sizeof(T) || bytes.size() != sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    T value{};
-    std::memcpy(&value, bytes.data(), sizeof(value));
-    field = value;
-    return VA_STATUS_SUCCESS;
-}
-}
 
 VAStatus Vp9Input::append(VABufferType type, unsigned element_size, const std::vector<std::byte> &bytes)
 {

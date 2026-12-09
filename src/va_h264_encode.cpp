@@ -1,4 +1,5 @@
 #include "va_h264_encode.hpp"
+#include "va_record.hpp"
 #include "va_rate_control.hpp"
 
 #include <algorithm>
@@ -7,29 +8,6 @@
 
 namespace tegra::va {
 namespace {
-
-template<class T>
-VAStatus copy_record(std::optional<T> &value, unsigned element_size,
-                     const std::vector<std::byte> &bytes)
-{
-    if (value || element_size != sizeof(T) || bytes.size() != sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    T data;
-    std::memcpy(&data, bytes.data(), sizeof(data));
-    value = data;
-    return VA_STATUS_SUCCESS;
-}
-
-template<class T>
-VAStatus copy_misc(std::optional<T> &value, const std::vector<std::byte> &bytes)
-{
-    if (value || bytes.size() != sizeof(VAEncMiscParameterBuffer) + sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    T data{};
-    std::memcpy(&data, bytes.data() + sizeof(VAEncMiscParameterBuffer), sizeof(T));
-    value = data;
-    return VA_STATUS_SUCCESS;
-}
 
 bool invalid_ref(const VAPictureH264 &ref)
 {
@@ -55,15 +33,15 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     switch (type) {
     case VAEncSequenceParameterBufferType:
-        return copy_record(sequence, element_size, bytes);
+        return read_record(sequence, element_size, bytes);
     case VAEncPictureParameterBufferType:
-        return copy_record(picture, element_size, bytes);
+        return read_record(picture, element_size, bytes);
     case VAEncSliceParameterBufferType:
-        return copy_record(slice, element_size, bytes);
+        return read_record(slice, element_size, bytes);
     case VAEncPackedHeaderParameterBufferType: {
         if (!packed_modes)
             return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
-        if (copy_record(packed_parameter, element_size, bytes) == VA_STATUS_SUCCESS) {
+        if (read_record(packed_parameter, element_size, bytes) == VA_STATUS_SUCCESS) {
             const auto &meta = *packed_parameter;
             const bool sequence = meta.type == VAEncPackedHeaderSequence &&
                                   (packed_modes & VA_ENC_PACKED_HEADER_SEQUENCE);
@@ -110,7 +88,7 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
         std::memcpy(&misc, bytes.data(), sizeof(misc));
         if (misc == VAEncMiscParameterTypeFrameRate) {
             std::optional<VAEncMiscParameterFrameRate> rate;
-            if (frame_rate || copy_misc(rate, bytes) != VA_STATUS_SUCCESS ||
+            if (frame_rate || read_misc(rate, bytes) != VA_STATUS_SUCCESS ||
                 !(rate->framerate & 0xffff) || rate->framerate_flags.value)
                 return VA_STATUS_ERROR_INVALID_PARAMETER;
             frame_rate = rate->framerate;
@@ -118,9 +96,9 @@ VAStatus H264EncodeInput::append(VABufferType type, unsigned element_size,
         }
         if (rc_mode == VA_RC_CBR || rc_mode == VA_RC_VBR) {
             if (misc == VAEncMiscParameterTypeRateControl)
-                return copy_misc(rate_control, bytes);
+                return read_misc(rate_control, bytes);
             if (misc == VAEncMiscParameterTypeHRD)
-                return copy_misc(hrd, bytes);
+                return read_misc(hrd, bytes);
         }
         return VA_STATUS_ERROR_UNSUPPORTED_BUFFERTYPE;
     }

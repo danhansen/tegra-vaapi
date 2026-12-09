@@ -1,4 +1,5 @@
 #include "va_vp9_encode.hpp"
+#include "va_record.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -7,32 +8,13 @@
 
 namespace tegra::va {
 namespace {
-template<class T>
-VAStatus read_parameter(std::optional<T> &value, unsigned size, const std::vector<std::byte> &bytes)
-{
-    if (value || size != sizeof(T) || bytes.size() != sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    value.emplace();
-    std::memcpy(&*value, bytes.data(), sizeof(T));
-    return VA_STATUS_SUCCESS;
-}
-template<class T>
-VAStatus read_misc(std::optional<T> &value, const std::vector<std::byte> &bytes)
-{
-    constexpr auto offset = sizeof(VAEncMiscParameterBuffer);
-    if (value || bytes.size() != offset + sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    value.emplace();
-    std::memcpy(&*value, bytes.data() + offset, sizeof(T));
-    return VA_STATUS_SUCCESS;
-}
 } // namespace
 
 VAStatus Vp9EncodeInput::append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes)
 {
     switch (type) {
-    case VAEncSequenceParameterBufferType: return read_parameter(sequence, size, bytes);
-    case VAEncPictureParameterBufferType: return read_parameter(picture, size, bytes);
+    case VAEncSequenceParameterBufferType: return read_record(sequence, size, bytes);
+    case VAEncPictureParameterBufferType: return read_record(picture, size, bytes);
     case VAEncMiscParameterBufferType: {
         VAEncMiscParameterType misc{};
         if (size != bytes.size() || size < sizeof(VAEncMiscParameterBuffer))

@@ -1,22 +1,12 @@
 #include "va_jpeg_decode.hpp"
+#include "va_record.hpp"
 
 #include <algorithm>
-#include <cstring>
 #include <numeric>
 #include <stdexcept>
 
 namespace tegra::va {
 namespace {
-
-template<class T>
-VAStatus read_parameter(std::optional<T> &value, unsigned size, const std::vector<std::byte> &bytes)
-{
-    if (value || size != sizeof(T) || bytes.size() != sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    value.emplace();
-    std::memcpy(&*value, bytes.data(), sizeof(T));
-    return VA_STATUS_SUCCESS;
-}
 
 template<std::size_t N>
 JpegDecodeHuffman read_huffman(const unsigned char (&counts)[16], const unsigned char (&symbols)[N], bool ac)
@@ -36,10 +26,10 @@ JpegDecodeHuffman read_huffman(const unsigned char (&counts)[16], const unsigned
 VAStatus JpegDecodeInput::append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes)
 {
     switch (type) {
-    case VAPictureParameterBufferType: return read_parameter(picture, size, bytes);
-    case VAIQMatrixBufferType: return read_parameter(quant, size, bytes);
-    case VAHuffmanTableBufferType: return read_parameter(huffman, size, bytes);
-    case VASliceParameterBufferType: return read_parameter(scan, size, bytes);
+    case VAPictureParameterBufferType: return read_record(picture, size, bytes);
+    case VAIQMatrixBufferType: return read_record(quant, size, bytes);
+    case VAHuffmanTableBufferType: return read_record(huffman, size, bytes);
+    case VASliceParameterBufferType: return read_record(scan, size, bytes);
     case VASliceDataBufferType:
         if (!packet.empty() || bytes.empty() || size != bytes.size())
             return VA_STATUS_ERROR_INVALID_PARAMETER;

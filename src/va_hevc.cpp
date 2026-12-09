@@ -1,4 +1,5 @@
 #include "va_hevc.hpp"
+#include "va_record.hpp"
 #include "hevc_slice.hpp"
 
 #include <algorithm>
@@ -11,16 +12,6 @@ namespace {
 
 constexpr auto max_hevc_slices = (NvdecHevc::max_width / 32) * (NvdecHevc::max_coded_height / 32);
 
-template<class T>
-VAStatus read_record(std::optional<T> &field, unsigned size, const std::vector<std::byte> &bytes)
-{
-    if (field || size != sizeof(T) || bytes.size() != sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    T value{};
-    std::memcpy(&value, bytes.data(), sizeof(value));
-    field = value;
-    return VA_STATUS_SUCCESS;
-}
 
 // NVDEC stores matrix columns contiguously. VA supplies raster rows.
 template<std::size_t Width, std::size_t Count>

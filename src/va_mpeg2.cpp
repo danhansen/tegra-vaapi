@@ -1,4 +1,5 @@
 #include "va_mpeg2.hpp"
+#include "va_record.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -6,16 +7,6 @@
 
 namespace tegra::va {
 namespace {
-
-template<class T>
-VAStatus read_record(std::optional<T> &record, unsigned size, const std::vector<std::byte> &bytes)
-{
-    if (record || size != sizeof(T) || bytes.size() != sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    record.emplace();
-    std::memcpy(&*record, bytes.data(), sizeof(T));
-    return VA_STATUS_SUCCESS;
-}
 
 bool matches_macroblock_offset(const std::byte *data, std::size_t size, const VASliceParameterBufferMPEG2 &slice)
 {

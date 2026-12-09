@@ -1,23 +1,13 @@
 #include "va_mpeg4.hpp"
+#include "va_record.hpp"
 
 #include "nvdec_mpeg2.hpp"
 
 #include <algorithm>
-#include <cstring>
 #include <stdexcept>
 
 namespace tegra::va {
 namespace {
-
-template<class T>
-VAStatus read_record(std::optional<T> &record, unsigned size, const std::vector<std::byte> &bytes)
-{
-    if (record || size != sizeof(T) || bytes.size() != sizeof(T))
-        return VA_STATUS_ERROR_INVALID_PARAMETER;
-    record.emplace();
-    std::memcpy(&*record, bytes.data(), sizeof(T));
-    return VA_STATUS_SUCCESS;
-}
 
 class VopHeader {
 public:
