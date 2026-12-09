@@ -9714,8 +9714,8 @@ prefaulting was 1.17 ms in both experiments.
 
 #### Final packet-timed acceptance
 
-The [README table and charts](../README.md#performance-on-xavier-nx)
-report the selected `138891c` driver in the stock VA-API container. All
+The [paired measurements](benchmarks/media-summary.json) and
+[throughput chart](benchmarks/throughput.svg) report the selected `138891c` driver in the stock VA-API container. All
 six workload outputs matched the prior VA driver by SHA-256. All 72 timed
 backend trials in `confirmed-matrix/trials.json` completed the requested
 frame counts (three paired trials at each workload and stream count).
