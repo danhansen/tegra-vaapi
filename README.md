@@ -111,24 +111,19 @@ CPU readback and upload can substantially change the result. [Decode trials](doc
 
 ### How does it compare with nvmpi?
 
-nvmpi gives FFmpeg access to Jetson’s video engines through NVIDIA’s
-Multimedia API. The comparison uses the project’s Xavier-tested fork.
-[Upstream jetson-nvmpi](https://github.com/gjrtimmer/jetson-nvmpi) ·
-[Xavier-tested fork](https://github.com/danhansen/jetson-nvmpi)
-
-An earlier head-to-head test alternated the two backends for three paired
-trials. With two streams converting 4K HEVC Main10 to 480p AVC, VA-API
-delivered **74.3 fps** and nvmpi **13.0 fps**. The first encoded packet
-arrived after **337 ms** and **1195 ms**, respectively. For a single 480p
-AVC encode, both produced the first packet in **130 ms**, with throughput
-of **253.4 fps** on VA-API and **236.3 fps** on nvmpi. The figures below
-compare both backends from that same test.
+Xavier NX, medians of three paired trials. [Upstream nvmpi](https://github.com/gjrtimmer/jetson-nvmpi) · [Benchmarked fork](https://github.com/danhansen/jetson-nvmpi) · [Measurements](docs/benchmarks/media-summary.json)
 
 ![VA-API and nvmpi aggregate throughput in frames per second for decode, encode and transcode at one and two streams. Higher is better.](docs/benchmarks/throughput.svg)
 
 ![VA-API and nvmpi time to first output packet in milliseconds for the same workloads. Lower is better.](docs/benchmarks/first-output.svg)
 
-[Paired measurements](docs/benchmarks/media-summary.json)
+#### How much does another stream add?
+
+![Throughput gain from one to two streams for both backends across six decode, encode and transcode workloads. A value of 2× means throughput doubled.](docs/benchmarks/backend-scaling.svg)
+
+![720p AVC to 480p AVC transcode throughput as concurrency rises. VA-API peaks near eight streams. nvmpi was measured at one, two and seven streams.](docs/benchmarks/backend-avc-sweep.svg)
+
+Markers show measured stream counts in a separate 336-frame AVC sweep. [Sweep data and sample counts](docs/benchmarks/knee-summary.json)
 
 ## Build from source
 
