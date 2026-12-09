@@ -12,6 +12,18 @@ import time
 import uuid
 
 
+def write_probe_command(path, command):
+    # Python append streams seek to EOF on open. Tracefs seq_files reject
+    # SEEK_END. Append a single control command without seeking or truncating.
+    data = (command + "\n").encode("ascii")
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+    try:
+        if os.write(fd, data) != len(data):
+            raise OSError(f"short tracefs write to {path}")
+    finally:
+        os.close(fd)
+
+
 def register_timings(root, inst, symbols, dynamic):
     group = "tegra_va_" + uuid.uuid4().hex[:10]
     active = []
@@ -28,8 +40,7 @@ def register_timings(root, inst, symbols, dynamic):
                 for (kind, target), suffix in zip((entry, ret), ("entry", "return")):
                     event = f"{group}/{name.strip('_')}_{suffix}"
                     command = f"{kind}:{event} {target}"
-                    with control.open("a") as stream:
-                        stream.write(command + "\n")
+                    write_probe_command(control, command)
                     dynamic.append((control, event))
                     pair.append(event)
                 for event in pair:
@@ -45,8 +56,7 @@ def register_timings(root, inst, symbols, dynamic):
                     pass
                 for event in reversed(pair):
                     (inst / "events" / event / "enable").write_text("0\n")
-                    with control.open("a") as stream:
-                        stream.write(f"-:{event}\n")
+                    write_probe_command(control, f"-:{event}")
                     dynamic.remove((control, event))
                 continue
             active.append(name)
@@ -136,8 +146,7 @@ def capture(pid, graph):
                 inst.rmdir()
             finally:
                 for path, event in reversed(dynamic):
-                    with path.open("a") as control:
-                        control.write(f"-:{event}\n")
+                    write_probe_command(path, f"-:{event}")
 
 
 def main():
