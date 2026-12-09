@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Update only generated metadata in a checkout of the package repository.
+set -euo pipefail
+if (( $# != 3 )); then echo "usage: $0 REPOSITORY_DIR BASE_URL SIGNING_FINGERPRINT" >&2; exit 2; fi
+root=$(realpath "$1")
+base=${2%/}
+key=$3
+gpg --batch --yes --armor --export "$key" > "$root/key.asc"
+gpg --batch --yes --export "$key" > "$root/key.gpg"
+test -s "$root/key.gpg"
+
+for dir in "$root"/apt/*; do
+    [[ -d $dir ]] || continue
+    (
+        cd "$dir"
+        dpkg-scanpackages --multiversion . /dev/null > Packages
+        gzip -n -c Packages > Packages.gz
+        rm -f Release Release.gpg InRelease
+        apt-ftparchive -o APT::FTPArchive::Release::Origin=tegra-vaapi \
+            -o APT::FTPArchive::Release::Architectures=arm64 release . > Release.new
+        mv Release.new Release
+        gpg --batch --yes --local-user "$key" --clearsign -o InRelease Release
+        gpg --batch --yes --local-user "$key" --armor --detach-sign -o Release.gpg Release
+        gpgv --keyring "$root/key.gpg" InRelease
+    )
+    suite=$(basename "$dir")
+    cat > "$root/$suite.sources" <<SOURCES
+Types: deb
+URIs: $base/apt/$suite/
+Suites: ./
+Architectures: arm64
+Signed-By: /etc/apt/keyrings/tegra-vaapi.gpg
+SOURCES
+done
+for dir in "$root"/rpm/*; do
+    [[ -d $dir ]] || continue
+    createrepo_c --update "$dir"
+    gpg --batch --yes --local-user "$key" --armor --detach-sign -o "$dir/repodata/repomd.xml.asc" "$dir/repodata/repomd.xml"
+    gpgv --keyring "$root/key.gpg" "$dir/repodata/repomd.xml.asc" "$dir/repodata/repomd.xml"
+done
+cat > "$root/tegra-vaapi.repo" <<REPO
+[tegra-vaapi]
+name=Tegra VA-API driver for Fedora
+baseurl=$base/rpm/fedora-\$releasever/
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=$base/key.asc
+REPO
+touch "$root/.nojekyll"

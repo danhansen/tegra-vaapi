@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+driverdir=$(cat /sysroot/driverdir)
+case "$driverdir" in /usr/*/dri) ;; *) echo "Unexpected target libva driver directory: $driverdir" >&2; exit 1 ;; esac
+libdir=${driverdir#/usr/}
+# Use the target distro's C++ headers, startup objects and runtime ABI on either builder architecture.
+set -- /sysroot/usr/lib/gcc/aarch64-*/*/crtbegin.o
+test "$#" -eq 1 && test -f "$1" || { echo 'Expected one AArch64 target GCC installation' >&2; exit 1; }
+gccdir=$(dirname "$1")
+triple=$(basename "$(dirname "$gccdir")")
+cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+    -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_SYSROOT=/sysroot \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_C_COMPILER_TARGET="$triple" -DCMAKE_CXX_COMPILER_TARGET="$triple" \
+    -DCMAKE_C_FLAGS="--gcc-install-dir=$gccdir" -DCMAKE_CXX_FLAGS="--gcc-install-dir=$gccdir" \
+    -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld \
+    -DLIBVA_INCLUDE_DIR=/sysroot/usr/include -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR="${libdir%/dri}"
+cmake --build /build --target tegra_direct_drv_video --parallel "${BUILD_JOBS:-4}"
+DESTDIR=/stage cmake --install /build --component Runtime
+module="/stage$driverdir/tegra_direct_drv_video.so"
+readelf -h "$module" | grep -q 'Machine:.*AArch64'
+nm -D --defined-only "$module" | grep -q '__vaDriverInit_'

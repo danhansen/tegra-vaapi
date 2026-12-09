@@ -1,0 +1,146 @@
+name: Linux packages
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        shell: bash
+        run: |
+          version=0.0.0
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            [[ $GITHUB_REF_NAME =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            version=${GITHUB_REF_NAME#v}
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: fedora-44, image: 'registry.fedoraproject.org/fedora:44', runner: ubuntu-24.04-arm}
+          - {name: fedora-45, image: 'registry.fedoraproject.org/fedora:45', runner: ubuntu-24.04-arm}
+          - {name: trixie, image: 'debian:trixie-slim', runner: ubuntu-24.04-arm}
+          - {name: noble, image: 'ubuntu:24.04', runner: ubuntu-24.04-arm}
+          - {name: trixie-cross-check, image: 'debian:trixie-slim', runner: ubuntu-24.04}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.name == 'trixie-cross-check'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/linux/Containerfile
+          platforms: linux/arm64
+          build-args: |
+            DISTRO_IMAGE=${{ matrix.image }}
+            PACKAGE_VERSION=${{ needs.version.outputs.version }}
+          outputs: type=local,dest=out
+      - name: Run hardware-independent regression suite
+        if: matrix.name == 'trixie'
+        run: docker buildx build --platform linux/arm64 --target native-tests --build-arg DISTRO_IMAGE=debian:trixie-slim -f packaging/linux/Containerfile .
+      - name: Install package in a fresh target container
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --platform linux/arm64 -v "$PWD/out:/packages:ro" "$IMAGE" sh -ec '
+            if command -v dnf >/dev/null; then
+              dnf install -y /packages/*.rpm
+              files=$(rpm -ql tegra-vaapi-driver)
+            else
+              apt-get update
+              apt-get install -y /packages/*.deb
+              files=$(dpkg -L tegra-vaapi-driver)
+            fi
+            module=$(echo "$files" | grep "/dri/tegra_direct_drv_video.so$")
+            test -s "$module"
+            dependencies=$(ldd -r "$module")
+            if echo "$dependencies" | grep -E "not found|undefined symbol"; then exit 1; fi
+          '
+      - if: matrix.name != 'trixie-cross-check'
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    concurrency:
+      group: package-repository
+      cancel-in-progress: false
+    outputs:
+      pages: ${{ steps.repo.outputs.pages }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: packages
+      - name: Publish versioned packages
+        id: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+          SIGNING_FINGERPRINT: ${{ vars.PACKAGE_SIGNING_FINGERPRINT }}
+          REPO_URL: ${{ vars.PACKAGE_REPO_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -n $SIGNING_FINGERPRINT ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y rpm createrepo-c apt-utils dpkg-dev
+          fi
+          packaging/linux/publish-release
+
+      - name: Install from each signed repository and retain its history
+        if: steps.repo.outputs.pages == 'true'
+        run: |
+          for image in registry.fedoraproject.org/fedora:{44,45} debian:trixie-slim ubuntu:24.04; do
+            docker run --rm --platform linux/arm64 \
+              -v "$PWD/site:/repository:ro" -v "$PWD/packaging/linux/check-repository:/check:ro" \
+              "$image" sh /check "${GITHUB_REF_NAME#v}"
+          done
+          git -C site add .
+          if ! git -C site diff --cached --quiet; then
+            git -C site -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -m "Publish $GITHUB_REF_NAME"
+          fi
+          git -C site push origin HEAD:gh-pages
+      - if: steps.repo.outputs.pages == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  pages:
+    needs: release
+    if: needs.release.outputs.pages == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

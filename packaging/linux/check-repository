@@ -1,0 +1,24 @@
+#!/bin/sh
+# Run in a fresh ARM64 target container with the generated Pages tree mounted at /repository.
+set -eu
+. /etc/os-release
+if [ "$ID" = fedora ]; then
+    sed 's|^baseurl=.*|baseurl=file:///repository/rpm/fedora-$releasever/|;s|^gpgkey=.*|gpgkey=file:///repository/key.asc|' \
+        /repository/tegra-vaapi.repo > /etc/yum.repos.d/tegra-vaapi.repo
+    dnf -y install "tegra-vaapi-driver-$1-1.fc$VERSION_ID.aarch64"
+    version=$(rpm -q --qf '%{VERSION}' tegra-vaapi-driver)
+    module=$(rpm -ql tegra-vaapi-driver | grep '/dri/tegra_direct_drv_video.so$')
+else
+    install -D -m 0644 /repository/key.gpg /etc/apt/keyrings/tegra-vaapi.gpg
+    sed "s|^URIs: .*|URIs: file:///repository/apt/$VERSION_CODENAME/|" \
+        "/repository/$VERSION_CODENAME.sources" > /etc/apt/sources.list.d/tegra-vaapi.sources
+    apt-get update
+    apt-get install -y --no-install-recommends "tegra-vaapi-driver=$1-1.$VERSION_CODENAME"
+    version=$(dpkg-query -W -f='${Version}' tegra-vaapi-driver)
+    version=${version%-*}
+    module=$(dpkg -L tegra-vaapi-driver | grep '/dri/tegra_direct_drv_video.so$')
+fi
+test "$version" = "$1"
+test -s "$module"
+symbols=$(ldd -r "$module")
+if printf '%s\n' "$symbols" | grep -E 'not found|undefined symbol'; then exit 1; fi

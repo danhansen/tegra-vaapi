@@ -1,0 +1,15 @@
+**
+!LICENSE
+!CMakeLists.txt
+!src
+!src/**
+!third_party
+!third_party/libvpx
+!third_party/libvpx/LICENSE
+!tools
+!tools/*
+!tests
+!tests/*
+!packaging
+!packaging/linux
+!packaging/linux/**

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tag=$GITHUB_REF_NAME
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+shopt -s nullglob
+files=(packages/package-*/*)
+(( ${#files[@]} == 4 ))
+signed=false
+if [[ -n ${SIGNING_FINGERPRINT:-} ]]; then
+    [[ $SIGNING_FINGERPRINT =~ ^[0-9a-fA-F]{40}$ && -n ${SIGNING_KEY:-} ]]
+    export GNUPGHOME
+    GNUPGHOME=$(mktemp -d "$RUNNER_TEMP/tegra-gnupg.XXXXXX")
+    trap 'gpgconf --kill gpg-agent; rm -rf -- "$GNUPGHOME"' EXIT
+    printf '%s\n' "$SIGNING_KEY" | gpg --batch --import
+    unset SIGNING_KEY
+    gpg --batch --list-secret-keys --with-colons "$SIGNING_FINGERPRINT" | grep '^fpr:' > "$GNUPGHOME/fingerprints"
+    grep -Fqi ":$SIGNING_FINGERPRINT:" "$GNUPGHOME/fingerprints"
+    signed=true
+fi
+# A completed Release is the immutable source on retries (RPM signatures have timestamps).
+if gh release view "$tag" >/dev/null 2>&1; then
+    for f in "${files[@]}"; do
+        gh release download "$tag" -p "$(basename "$f")" -D "$(dirname "$f")" --clobber
+    done
+else
+    if $signed; then
+        for f in packages/package-fedora-*/*.rpm; do
+            rpmsign --define "_gpg_name $SIGNING_FINGERPRINT" --define "__gpg /usr/bin/gpg" --addsign "$f"
+        done
+    fi
+    gh release create "$tag" --verify-tag --generate-notes "${files[@]}"
+fi
+if ! $signed; then
+    echo 'pages=false' >> "$GITHUB_OUTPUT"
+    exit 0
+fi
+# Keep older versions and refuse to overwrite any versioned package in the repository.
+git fetch origin refs/heads/gh-pages:refs/remotes/origin/gh-pages || {
+    git ls-remote --exit-code origin refs/heads/gh-pages >/dev/null && exit 1
+    [[ $? == 2 ]] || exit 1
+}
+if git show-ref --verify --quiet refs/remotes/origin/gh-pages; then
+    git worktree add -b package-site site origin/gh-pages
+else
+    git worktree add --orphan -b package-site site
+fi
+rpmdb=$(mktemp -d "$RUNNER_TEMP/tegra-rpmdb.XXXXXX")
+gpg --export --armor "$SIGNING_FINGERPRINT" > "$rpmdb/key.asc"
+rpm --dbpath "$rpmdb" --import "$rpmdb/key.asc"
+for f in "${files[@]}"; do
+    suite=$(basename "$(dirname "$f")"); suite=${suite#package-}
+    case "$f" in
+      *.rpm) dir="site/rpm/$suite"; rpmkeys --dbpath "$rpmdb" --checksig --verbose "$f" | grep -E 'Signature.*: OK' ;;
+      *.deb) dir="site/apt/$suite" ;;
+      *) exit 1 ;;
+    esac
+    mkdir -p "$dir"
+    dest="$dir/$(basename "$f")"
+    if [[ -f $dest ]]; then cmp "$f" "$dest"; else cp "$f" "$dest"; fi
+done
+base=${REPO_URL:-https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}}
+packaging/linux/repositories site "$base" "$SIGNING_FINGERPRINT"
+echo 'pages=true' >> "$GITHUB_OUTPUT"

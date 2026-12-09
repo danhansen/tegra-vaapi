@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+. /etc/os-release
+case "$ID:$1" in
+    fedora:target)   set -- gcc-c++ kernel-headers libdrm-devel libva-devel pkgconf-pkg-config cmake rpm-build ;;
+    fedora:compiler) set -- clang lld cmake ninja-build binutils ;;
+    debian:target|ubuntu:target) set -- g++ linux-libc-dev libdrm-dev libva-dev pkg-config cmake dpkg-dev file ;;
+    debian:compiler|ubuntu:compiler) set -- clang lld cmake ninja-build binutils ;;
+    *) exit 2 ;;
+esac
+if [ "$ID" = fedora ]; then
+    dnf -y --setopt=install_weak_deps=False install "$@"
+    dnf clean all
+else
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+    rm -rf /var/lib/apt/lists/*
+fi
