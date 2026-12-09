@@ -1,4 +1,5 @@
 #include "nvenc_h264.hpp"
+#include "media_methods.hpp"
 #include "nvenc_h264_references.hpp"
 
 #include <algorithm>
@@ -282,23 +283,9 @@ void make_setup(Buffer &config, const BlockLinear420 &layout, const Sizes &sizes
         set_le(data, slice_table + 12, 1 | (bidirectional ? (parameters.b_l0_references - 1) << 1 : 0));
 }
 
-void method(tegra::Gather &gather, unsigned reg, unsigned value)
+void bind_buffer(Gather &gather, unsigned reg, const Buffer &buffer, unsigned flags = 0)
 {
-    gather.append(0x10100002);
-    gather.append(reg / 4);
-    gather.append(value);
-}
-
-void address(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
-{
-    gather.append(0x10100002);
-    gather.append(reg / 4);
-    gather.address(0, range, 8, flags);
-}
-
-void address(Gather &gather, unsigned reg, const Buffer &buffer, unsigned flags = 0)
-{
-    address(gather, reg, buffer.mapping.range(0, buffer.backing->size()), flags);
+    media::bind(gather, reg, buffer.mapping.range(0, buffer.backing->size()), flags);
 }
 
 }  // namespace
@@ -712,32 +699,32 @@ NvencH264Result NvencH264::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
 
     tegra::Gather gather(bidirectional ? 72 : 64);
     constexpr unsigned const_qp_control = 3 | (1U << 8) | (1U << 11) | (1U << 12);
-    method(gather, 0x700, const_qp_control | (rate ? static_cast<unsigned>(rate->mode) << 24 : 0U));
-    method(gather, 0x704, index_);
-    method(gather, 0x200, 1);
-    address(gather, 0x710, memory.config);
-    address(gather, 0x718, memory.status);
-    address(gather, 0x71c, memory.packet);
-    address(gather, 0x720, memory.history);
-    address(gather, 0x724, memory.rate_control);
-    address(gather, 0x734, input->range(0, y_bytes), sector);
+    media::write_method(gather, 0x700, const_qp_control | (rate ? static_cast<unsigned>(rate->mode) << 24 : 0U));
+    media::write_method(gather, 0x704, index_);
+    media::write_method(gather, 0x200, 1);
+    bind_buffer(gather, 0x710, memory.config);
+    bind_buffer(gather, 0x718, memory.status);
+    bind_buffer(gather, 0x71c, memory.packet);
+    bind_buffer(gather, 0x720, memory.history);
+    bind_buffer(gather, 0x724, memory.rate_control);
+    media::bind(gather, 0x734, input->range(0, y_bytes), sector);
     const auto chroma = input->range(uv_offset, uv_bytes);
-    address(gather, 0x740, chroma, sector);
-    address(gather, 0x744, chroma, sector);
+    media::bind(gather, 0x740, chroma, sector);
+    media::bind(gather, 0x744, chroma, sector);
     if (predicted) {
-        address(gather, 0x738, *memory.me[next_me_slot_ ^ 1U]);
-        address(gather, 0x73c, *memory.me[next_me_slot_]);
+        bind_buffer(gather, 0x738, *memory.me[next_me_slot_ ^ 1U]);
+        bind_buffer(gather, 0x73c, *memory.me[next_me_slot_]);
         for (unsigned i = 0; i < references.size() && references[i]; ++i) {
             const unsigned slot = reordered ? (i ? previous_anchor_ : anchor_)->colocated_slot : 0;
-            address(gather, 0x400 + 4 * slot, references[i]->range(0, y_bytes), sector);
-            address(gather, 0x440 + 4 * slot, references[i]->range(uv_offset, uv_bytes), sector);
+            media::bind(gather, 0x400 + 4 * slot, references[i]->range(0, y_bytes), sector);
+            media::bind(gather, 0x440 + 4 * slot, references[i]->range(uv_offset, uv_bytes), sector);
         }
-        address(gather, 0x728, memory.colocated_for(anchor_->colocated_slot));
+        bind_buffer(gather, 0x728, memory.colocated_for(anchor_->colocated_slot));
     }
-    address(gather, 0x72c, bidirectional ? *memory.disposable_colocated : memory.colocated_for(colocated_slot));
-    address(gather, 0x730, reconstructed->range(0, y_bytes), sector);
-    address(gather, 0x74c, reconstructed->range(uv_offset, uv_bytes), sector);
-    method(gather, 0x300, 0x100);
+    bind_buffer(gather, 0x72c, bidirectional ? *memory.disposable_colocated : memory.colocated_for(colocated_slot));
+    media::bind(gather, 0x730, reconstructed->range(0, y_bytes), sector);
+    media::bind(gather, 0x74c, reconstructed->range(uv_offset, uv_bytes), sector);
+    media::write_method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync_.id());
 

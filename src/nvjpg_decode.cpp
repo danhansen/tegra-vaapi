@@ -1,4 +1,5 @@
 #include "nvjpg_decode.hpp"
+#include "media_methods.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -65,20 +66,6 @@ struct Buffer {
 
     BufferRange range() const { return mapping.range(0, pixels->size()); }
 };
-
-void method(Gather &gather, unsigned address, unsigned value)
-{
-    gather.append(0x10100002);
-    gather.append(address / 4);
-    gather.append(value);
-}
-
-void bind(Gather &gather, unsigned address, BufferRange range)
-{
-    gather.append(0x10100002);
-    gather.append(address / 4);
-    gather.address(0, range, 8);
-}
 
 } // namespace
 
@@ -186,16 +173,16 @@ NvjpgDecoded NvjpgDecoder::decode(const std::vector<std::byte> &packet, const Jp
     }
 
     Gather gather(30);
-    method(gather, 0x200, 1); // JPEG decode application.
-    method(gather, 0x700, 3);
-    bind(gather, 0x708, config.range());
-    bind(gather, 0x710, input.range());
-    bind(gather, 0x70c, status.range());
-    bind(gather, 0x714, native_nv12 ? y.mapping.range(0, visible_y_bytes) : y.range());
-    bind(gather, 0x718, native_nv12 ? y.mapping.range(nv12_uv_offset, visible_y_bytes / 2) : u->range());
+    media::write_method(gather, 0x200, 1); // JPEG decode application.
+    media::write_method(gather, 0x700, 3);
+    media::bind(gather, 0x708, config.range());
+    media::bind(gather, 0x710, input.range());
+    media::bind(gather, 0x70c, status.range());
+    media::bind(gather, 0x714, native_nv12 ? y.mapping.range(0, visible_y_bytes) : y.range());
+    media::bind(gather, 0x718, native_nv12 ? y.mapping.range(nv12_uv_offset, visible_y_bytes / 2) : u->range());
     if (!native_nv12)
-        bind(gather, 0x71c, v->range());
-    method(gather, 0x300, 0x100);
+        media::bind(gather, 0x71c, v->range());
+    media::write_method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync.id());
 

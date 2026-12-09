@@ -1,4 +1,5 @@
 #include "nvdec_vp8.hpp"
+#include "media_methods.hpp"
 #include "nvdec_vp8_setup.hpp"
 #include "nvdec_status.hpp"
 
@@ -43,19 +44,6 @@ struct Buffer {
     BufferRange range() const { return mapping.range(0, pixels->size()); }
 };
 
-void method(Gather &gather, unsigned reg, unsigned value)
-{
-    gather.append(0x10100002);
-    gather.append(reg / 4);
-    gather.append(value);
-}
-
-void bind(Gather &gather, unsigned reg, BufferRange range, unsigned flags = 0)
-{
-    gather.append(0x10100002);
-    gather.append(reg / 4);
-    gather.address(0, range, 8, flags);
-}
 }  // namespace
 
 struct NvdecVp8::Workspace {
@@ -202,23 +190,23 @@ Vp8Decoded NvdecVp8::submit_picture(const std::vector<std::byte> &packet, const 
     }
 
     Gather gather(53);
-    method(gather, 0x200, 5); // VP8 application.
-    method(gather, 0x400, 0x55); // VP8 with timer and firmware concealment.
-    method(gather, 0x40c, picture_index_);
-    bind(gather, 0x404, work.setup.range());
-    bind(gather, 0x408, work.stream->range());
-    bind(gather, 0x424, work.status.range());
-    bind(gather, 0x540, work.common.mapping.range(0, nvdec_vp8_probability_bytes));
-    bind(gather, 0x418, work.common.mapping.range(nvdec_vp8_probability_bytes, work.history_bytes));
+    media::write_method(gather, 0x200, 5); // VP8 application.
+    media::write_method(gather, 0x400, 0x55); // VP8 with timer and firmware concealment.
+    media::write_method(gather, 0x40c, picture_index_);
+    media::bind(gather, 0x404, work.setup.range());
+    media::bind(gather, 0x408, work.stream->range());
+    media::bind(gather, 0x424, work.status.range());
+    media::bind(gather, 0x540, work.common.mapping.range(0, nvdec_vp8_probability_bytes));
+    media::bind(gather, 0x418, work.common.mapping.range(nvdec_vp8_probability_bytes, work.history_bytes));
     const auto bind_output = [&](unsigned slot, const Vp8Backing &source) {
         const auto &map = source.picture.mapping;
-        bind(gather, 0x430 + 4 * slot, map.range(0, layout.luma_size()), sector);
-        bind(gather, 0x474 + 4 * slot, map.range(layout.uv_offset, layout.chroma_size()), sector);
+        media::bind(gather, 0x430 + 4 * slot, map.range(0, layout.luma_size()), sector);
+        media::bind(gather, 0x474 + 4 * slot, map.range(layout.uv_offset, layout.chroma_size()), sector);
     };
     for (unsigned slot = 0; slot < inputs.size(); ++slot)
         bind_output(slot, frame.key ? *output : *inputs[slot]);
     bind_output(3, *output);
-    method(gather, 0x300, 0x100);
+    media::write_method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync_.id());
 

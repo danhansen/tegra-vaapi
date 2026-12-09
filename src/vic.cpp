@@ -1,4 +1,5 @@
 #include "vic.hpp"
+#include "media_methods.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -32,7 +33,6 @@ constexpr unsigned output_luma = 0x720;
 constexpr unsigned output_chroma = 0x724;
 constexpr unsigned input_luma = 0x1200;
 constexpr unsigned input_chroma = 0x1204;
-constexpr unsigned method_write = 0x10100002;
 constexpr unsigned syncpoint_write = 0x20000001;
 constexpr unsigned increment_on_engine_done = 1U << 10;
 constexpr unsigned unused_chroma_dimension = 0x3fff;
@@ -47,20 +47,6 @@ void write_le(Vic42Config &config, unsigned offset, std::uint64_t value)
 unsigned to_ten_bits(unsigned component)
 {
     return (component * 1023 + 127) / 255;
-}
-
-void write_method(Gather &gather, unsigned method, unsigned value)
-{
-    gather.append(method_write);
-    gather.append(method / 4);
-    gather.append(value);
-}
-
-void write_address(Gather &gather, unsigned method, BufferRange range, unsigned flags = 0)
-{
-    gather.append(method_write);
-    gather.append(method / 4);
-    gather.address(0, range, 8, flags);
 }
 
 unsigned vic_format(Pixel420 pixels)
@@ -787,25 +773,25 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
         map.finish();
     }
     Gather gather(40);
-    write_method(gather, application_id, 1);
-    write_method(gather, control, (vic42_config_size / 16) << 16);
-    write_address(gather, config_offset, config_map_.range(0, config.size()));
-    write_address(gather, filter_offset, filter_map_.range(0, filters_->size()));
-    write_address(gather, output_luma, target->range(destination.luma_offset, destination.luma), destination.relocation_flags);
+    media::write_method(gather, application_id, 1);
+    media::write_method(gather, control, (vic42_config_size / 16) << 16);
+    media::bind(gather, config_offset, config_map_.range(0, config.size()));
+    media::bind(gather, filter_offset, filter_map_.range(0, filters_->size()));
+    media::bind(gather, output_luma, target->range(destination.luma_offset, destination.luma), destination.relocation_flags);
     if (destination.chroma) {
         const auto &uv_mapping = target_chroma ? *target_chroma : *target;
-        write_address(gather, output_chroma, uv_mapping.range(destination.uv(), destination.chroma),
+        media::bind(gather, output_chroma, uv_mapping.range(destination.uv(), destination.chroma),
                       destination.relocation_flags);
     }
     if (input) {
-        write_address(gather, input_luma, input->range(source.luma_offset, source.luma), source.relocation_flags);
+        media::bind(gather, input_luma, input->range(source.luma_offset, source.luma), source.relocation_flags);
         if (source.chroma) {
             const auto &uv_mapping = chroma ? *chroma : *input;
-            write_address(gather, input_chroma, uv_mapping.range(source.uv(), source.chroma),
+            media::bind(gather, input_chroma, uv_mapping.range(source.uv(), source.chroma),
                           source.relocation_flags);
         }
     }
-    write_method(gather, execute, 1U << 8);
+    media::write_method(gather, execute, 1U << 8);
     gather.append(syncpoint_write);
     gather.append(increment_on_engine_done | syncpoint_.id());
 

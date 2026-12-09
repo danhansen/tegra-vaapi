@@ -1,4 +1,5 @@
 #include "nvjpg_encode.hpp"
+#include "media_methods.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -28,20 +29,6 @@ struct Buffer {
 
     BufferRange range() const { return mapping.range(0, pixels->size()); }
 };
-
-void method(Gather &gather, unsigned address, unsigned value)
-{
-    gather.append(0x10100002);
-    gather.append(address / 4);
-    gather.append(value);
-}
-
-void bind(Gather &gather, unsigned address, BufferRange range)
-{
-    gather.append(0x10100002);
-    gather.append(address / 4);
-    gather.address(0, range, 8);
-}
 
 unsigned word(const std::byte *data, unsigned offset)
 {
@@ -112,14 +99,14 @@ std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv
     }
 
     Gather gather(26);
-    method(gather, 0x200, 2); // JPEG encode application.
-    method(gather, 0x700, 3);
-    bind(gather, 0x708, config.range());
-    bind(gather, 0x710, scan.range());
-    bind(gather, 0x70c, status.range());
-    bind(gather, 0x714, direct ? direct->range(source.luma_offset, pitch * height) : luma->range());
-    bind(gather, 0x718, direct ? direct->range(source.uv_offset(), pitch * height / 2) : chroma->range());
-    method(gather, 0x300, 0x100);
+    media::write_method(gather, 0x200, 2); // JPEG encode application.
+    media::write_method(gather, 0x700, 3);
+    media::bind(gather, 0x708, config.range());
+    media::bind(gather, 0x710, scan.range());
+    media::bind(gather, 0x70c, status.range());
+    media::bind(gather, 0x714, direct ? direct->range(source.luma_offset, pitch * height) : luma->range());
+    media::bind(gather, 0x718, direct ? direct->range(source.uv_offset(), pitch * height / 2) : chroma->range());
+    media::write_method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | sync.id());
 

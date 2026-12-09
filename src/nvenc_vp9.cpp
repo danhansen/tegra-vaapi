@@ -1,4 +1,5 @@
 #include "nvenc_vp9.hpp"
+#include "media_methods.hpp"
 #include "vp9_header.hpp"
 #include "vp9_probability.hpp"
 
@@ -93,20 +94,6 @@ void pad_reference_edge(const Buffer &buffer, unsigned pitch, unsigned width,
             data[tiled_offset(pitch, column, row)] = data[tiled_offset(pitch, last, row)];
         }
     map.finish();
-}
-
-void method(Gather &gather, unsigned address, unsigned value)
-{
-    gather.append(0x10100002);
-    gather.append(address / 4);
-    gather.append(value);
-}
-
-void bind(Gather &gather, unsigned address, BufferRange range, unsigned flags = 0)
-{
-    gather.append(0x10100002);
-    gather.append(address / 4);
-    gather.address(0, range, 8, flags);
 }
 
 }  // namespace
@@ -293,38 +280,38 @@ NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     }
 
     Gather gather(88);
-    method(gather, 0x700, 0x1103);
-    method(gather, 0x704, w.index);
-    method(gather, 0x200, 4);
-    bind(gather, 0x710, w.setup.range());
-    bind(gather, 0x718, w.status.range());
-    bind(gather, 0x724, w.rate.range());
-    bind(gather, 0x71c, w.packet.range());
-    bind(gather, 0x720, w.history.range());
-    bind(gather, 0x734, input.mapping.range(0, g.luma), sector);
+    media::write_method(gather, 0x700, 0x1103);
+    media::write_method(gather, 0x704, w.index);
+    media::write_method(gather, 0x200, 4);
+    media::bind(gather, 0x710, w.setup.range());
+    media::bind(gather, 0x718, w.status.range());
+    media::bind(gather, 0x724, w.rate.range());
+    media::bind(gather, 0x71c, w.packet.range());
+    media::bind(gather, 0x720, w.history.range());
+    media::bind(gather, 0x734, input.mapping.range(0, g.luma), sector);
     const auto input_uv = input.mapping.range(g.luma, g.chroma);
-    bind(gather, 0x740, input_uv, sector);
-    bind(gather, 0x744, input_uv, sector);
+    media::bind(gather, 0x740, input_uv, sector);
+    media::bind(gather, 0x744, input_uv, sector);
     const bool odd = w.index & 1;
     if (!key) {
-        bind(gather, 0x738, (odd ? w.me_a : w.me_b).range());
-        bind(gather, 0x73c, (odd ? w.me_b : w.me_a).range());
-        bind(gather, 0x500, w.previous->y.range(), sector);
-        bind(gather, 0x518, w.previous->uv.range(), sector);
+        media::bind(gather, 0x738, (odd ? w.me_a : w.me_b).range());
+        media::bind(gather, 0x73c, (odd ? w.me_b : w.me_a).range());
+        media::bind(gather, 0x500, w.previous->y.range(), sector);
+        media::bind(gather, 0x518, w.previous->uv.range(), sector);
     }
-    bind(gather, 0x730, reconstruction->y.range(), sector);
-    bind(gather, 0x74c, reconstruction->uv.range(), sector);
-    bind(gather, 0x52c, (odd ? w.motion_b : w.motion_a).range());
-    bind(gather, 0x530, (odd ? w.motion_a : w.motion_b).range());
-    bind(gather, 0x544, w.aux_y.range(), sector);
-    bind(gather, 0x548, w.aux_uv.range(), sector);
-    bind(gather, 0x524, w.counters.range());
-    bind(gather, 0x528, w.probabilities.range());
-    bind(gather, 0x534, w.edge.range());
-    bind(gather, 0x538, w.segments_a.range());
-    bind(gather, 0x53c, w.segments_b.range());
-    bind(gather, 0x750, w.mode_data.range());
-    method(gather, 0x300, 0x100);
+    media::bind(gather, 0x730, reconstruction->y.range(), sector);
+    media::bind(gather, 0x74c, reconstruction->uv.range(), sector);
+    media::bind(gather, 0x52c, (odd ? w.motion_b : w.motion_a).range());
+    media::bind(gather, 0x530, (odd ? w.motion_a : w.motion_b).range());
+    media::bind(gather, 0x544, w.aux_y.range(), sector);
+    media::bind(gather, 0x548, w.aux_uv.range(), sector);
+    media::bind(gather, 0x524, w.counters.range());
+    media::bind(gather, 0x528, w.probabilities.range());
+    media::bind(gather, 0x534, w.edge.range());
+    media::bind(gather, 0x538, w.segments_a.range());
+    media::bind(gather, 0x53c, w.segments_b.range());
+    media::bind(gather, 0x750, w.mode_data.range());
+    media::write_method(gather, 0x300, 0x100);
     gather.append(0x20000001);
     gather.append((1U << 10) | w.sync.id());
 
