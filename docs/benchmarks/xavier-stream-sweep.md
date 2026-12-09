@@ -59,3 +59,15 @@ Across all 192 timed batches the worker timestamps confirm a common interval dur
 FPS includes FFmpeg startup and drain and uses the wall time from the first process start to the last exit. First packet is timed from each process start, taking the median within each batch and then across batches. With two observations per driver and a shared host, small differences and the exact best stream count can move on repeat. VP9 output used CQP, AVC and HEVC output used 2 Mb/s CBR, and MJPEG used global quality 85. Compare like workloads across drivers or stream counts.
 
 In the preliminary sweep, 16 batches lacked full process overlap, and a six-stream HEVC batch needed a retry after Podman encountered a full home filesystem. The tables use the synchronized rerun throughout for two through six streams. The [per-trial CSV](xavier-stream-sweep.csv) includes each batch measurement. Reproduce with `tools/compare-vaapi-variants.py`, `--rounds 2 --sync-start --streams 1 2 3 4 5 6`, case 4 for 720p or case 5 for 4K, plus the input and output options. The exact invocations, fixture paths, hashes, and worker timestamps are in the Xavier profiling archive under `paired-media-profile/three-XCEGQw/stream-sweep-mzbBa4`.
+
+## Focused 4K Main10 → AVC repeat
+
+Both schedulers already admitted independent Main10 decode and AVC encode on private surfaces. The repeat used the same 48-frame input, synchronized workers and alternating driver order. At one and two streams, each driver won five of ten paired throughput comparisons.
+
+| Streams | Pairs | Median fps, preceding → generalized | Median first packet, ms | Median paired fps change |
+|---|---:|---:|---:|---:|
+| 1 | 10 | 54.62 → 54.68 | 285.9 → 287.8 | +0.21% |
+| 2 | 10 | 101.93 → 101.26 | 285.0 → 288.0 | −0.22% |
+| 3 | 8 | 126.17 → 120.69 | 305.3 → 330.4 | −5.19% |
+
+The initial low-stream throughput deficits and the initial three-stream gain did not reproduce. The raw worker timestamps and hashes are under `main10-avc-low` and `main10-avc-repeat` in the same archive.
