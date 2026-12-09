@@ -121,7 +121,8 @@ NvjpgEncodeSetup nvjpg_encode_setup(NvjpgEncodeLayout layout, const JpegQuantiza
     if (layout.y_pitch < coded_width || layout.uv_pitch < minimum_uv ||
         layout.y_pitch % 64 || layout.uv_pitch % 64 || layout.y_pitch > 65535 || layout.uv_pitch > 65535)
         throw std::invalid_argument("invalid NVJPG source plane pitch");
-    auto out = huffman_setup;
+    NvjpgEncodeSetup out;
+    std::copy(huffman_setup.begin(), huffman_setup.end(), out.begin());
     put_le(out, 0x04, coded_width * coded_height * 3 / 2 + 609);
     put_le(out, 0x08, layout.y_pitch);
     put_le(out, 0x0c, layout.uv_pitch);
