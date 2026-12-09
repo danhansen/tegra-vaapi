@@ -18,10 +18,13 @@ parser.add_argument("--cases", type=int, nargs="+", choices=range(len(bench["CAS
 parser.add_argument("--streams", type=int, nargs="+", default=[1, 2])
 parser.add_argument("--rounds", type=int, default=6)
 parser.add_argument("--frames", type=int)
+parser.add_argument("--encoder", choices=["hevc", "vp9", "mjpeg"], help="override transcode output codec")
 args = parser.parse_args()
 modes = [d.name for d in args.modules]
 if len(set(modes)) != len(modes) or min(args.streams) < 1 or args.rounds < 1:
     parser.error("need distinct module names, positive streams and rounds")
+if args.encoder and any(bench["CASES"][i][0] != "transcode" for i in args.cases):
+    parser.error("--encoder requires transcode workloads")
 invocation = json.loads(args.invocation.read_text())
 k = next(i for i, v in enumerate(invocation) if "tegra_direct_drv_video.so:" in v)
 out = args.output.resolve()
@@ -46,6 +49,19 @@ def start(mode, module):
 
 def run(case, mode, check=False):
     cmd = bench["command"]("vaapi", containers[mode], case, not check)
+    if args.encoder:
+        if args.encoder == "mjpeg":
+            cmd[cmd.index("-vf") + 1] += ":out_range=full"
+        i = cmd.index("h264_vaapi")
+        # VP9 CQP also runs on drivers built without optional libvpx RTC.
+        settings = {
+            "hevc": ["-profile:v", "main", "-rc_mode", "CBR", "-b:v", "2M", "-maxrate:v", "2M",
+                     "-bufsize:v", "4M", "-g", "48", "-bf", "0"],
+            "vp9": ["-rc_mode", "CQP", "-global_quality", "80", "-i_qfactor", "1",
+                    "-i_qoffset", "0", "-bf", "0", "-refs", "1", "-g", "48"],
+            "mjpeg": ["-global_quality", "85"],
+        }
+        cmd[i:cmd.index("-map", i)] = [args.encoder + "_vaapi", *settings[args.encoder]]
     if check:
         cmd[-2:] = ["hash", "-hash", "sha256", "-"]
     result = subprocess.run(cmd, capture_output=True, text=True)
