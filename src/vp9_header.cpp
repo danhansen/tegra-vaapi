@@ -205,8 +205,8 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
         frame.key = false;
         frame.show_frame = true;
         frame.refresh_refs = 0;
-        frame.width = frame.render_width = ref.width;
-        frame.height = frame.render_height = ref.height;
+        frame.width = ref.width;
+        frame.height = ref.height;
         frame.depth = ref.depth;
         frame.color_space = ref.color_space;
         frame.full_range = ref.full_range;
@@ -261,13 +261,8 @@ Vp9Frame parse_vp9_frame(const std::vector<std::byte> &bytes, const Vp9Reference
             frame.height = bits.read(16) + 1;
         }
     }
-    if (bits.flag()) {
-        frame.render_width = bits.read(16) + 1;
-        frame.render_height = bits.read(16) + 1;
-    } else {
-        frame.render_width = frame.width;
-        frame.render_height = frame.height;
-    }
+    if (bits.flag())
+        bits.read(32); // Optional render width and height. NVDEC uses the coded dimensions.
     if (!frame.is_intra()) {
         frame.high_precision_mv = bits.flag();
         frame.interpolation_filter = bits.flag() ? 4 : bits.read(2);

@@ -43,7 +43,11 @@ std::vector<std::byte> intra_picture(bool ten_bit, std::optional<unsigned> reset
         out.write(0x20, 8); // Refresh slot five only.
     out.write(511, 16);
     out.write(255, 16);
-    out.write(0, 1); // Render size matches coded.
+    out.write(ten_bit, 1);
+    if (ten_bit) { // Exercise an explicit render size different from the coded size.
+        out.write(319, 16);
+        out.write(239, 16);
+    }
     out.write(3, 2); // Refresh context and frame parallel.
     out.write(reset ? 2 : 0, 2); // Signal slot two on intra-only.
     out.write(21, 6);

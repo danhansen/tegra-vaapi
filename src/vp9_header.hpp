@@ -25,7 +25,7 @@ struct Vp9Segment {
 
 struct Vp9Frame {
     unsigned profile = 0, depth = 8, width = 0, height = 0;
-    unsigned render_width = 0, render_height = 0, color_space = 0;
+    unsigned color_space = 0;
     bool key = true, full_range = false, show_frame = false, error_resilient = false;
     bool intra_only = false;
     std::optional<unsigned> display_reference;
