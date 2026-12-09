@@ -2830,3 +2830,26 @@ The Xavier run directory under `paired-media-profile/three-XCEGQw` is
 package and live module digests, HTTP test results, and the deployment diff.
 The [readback decision and follow-up cases](benchmarks/xavier-profile-followup.md#release-decision-and-cases-to-revisit)
 describe the scope of the optimization.
+
+### Fractional frame rate and HLS segment alignment
+
+On the Xavier production image, a 1920×1080 H.264 source with reported
+average rate 5015400/167303 (29.978 fps) exposed a Go-VOD playlist timing
+mismatch. With a three-second segment target and fixed GOPs enabled,
+Go-VOD truncated the average rate to 29 and passed `-g 87 -keyint_min 87`.
+Its client-facing VOD playlist advertised 3.000 seconds per full segment.
+A 13-second isolated replay on the same input measured:
+
+| Encoder | Fixed 87-frame GOP, first segment | Time-based keys, first four segments |
+|---|---:|---:|
+| Software libx264 | 5.438767 s (163 frames) | 3.003 s each |
+| Tegra H.264 VA-API | 5.805800 s (174 frames) | 3.003 s each |
+
+VA-API produced a keyframe at 2.902900 s, before the first HLS cut was
+eligible. The next keyframe at 5.805800 s started the second segment.
+Software produced an earlier keyframe at 2.535867 s. Even setting its GOP
+to 90 frames yielded a first segment of 5.538867 s. Use timestamp-based
+keyframe requests for this precomputed VOD playlist. Live playback-path
+checks verified three consecutive 90-frame segments with continuous PTS
+after setting `memories.vod.use_gop_size=false`. Safari's internal player
+error was unavailable. [FFmpeg HLS muxer](https://ffmpeg.org/ffmpeg-formats.html#hls-2)
