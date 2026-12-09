@@ -33,13 +33,13 @@ unsigned align16(unsigned value)
     return (value + 15) & ~15U;
 }
 
-void put_le(NvjpgEncodeSetup &out, unsigned offset, unsigned value, unsigned bytes = 4)
+constexpr void put_le(NvjpgEncodeSetup &out, unsigned offset, unsigned value, unsigned bytes = 4)
 {
     for (unsigned i = 0; i < bytes; ++i)
         out[offset + i] = static_cast<std::byte>(value >> (8 * i));
 }
 
-void put_huffman(NvjpgEncodeSetup &out, const Huffman &table)
+constexpr void put_huffman(NvjpgEncodeSetup &out, const Huffman &table)
 {
     unsigned code = 0, symbol = 0;
     for (unsigned length = 1; length <= 16; ++length) {
@@ -50,6 +50,13 @@ void put_huffman(NvjpgEncodeSetup &out, const Huffman &table)
         code <<= 1;
     }
 }
+
+constexpr auto huffman_setup = [] {
+    NvjpgEncodeSetup out{};
+    for (const auto &table : tables)
+        put_huffman(out, table);
+    return out;
+}();
 
 void append(std::vector<std::byte> &out, unsigned value)
 {
@@ -114,7 +121,7 @@ NvjpgEncodeSetup nvjpg_encode_setup(NvjpgEncodeLayout layout, const JpegQuantiza
     if (layout.y_pitch < coded_width || layout.uv_pitch < minimum_uv ||
         layout.y_pitch % 64 || layout.uv_pitch % 64 || layout.y_pitch > 65535 || layout.uv_pitch > 65535)
         throw std::invalid_argument("invalid NVJPG source plane pitch");
-    NvjpgEncodeSetup out{};
+    auto out = huffman_setup;
     put_le(out, 0x04, coded_width * coded_height * 3 / 2 + 609);
     put_le(out, 0x08, layout.y_pitch);
     put_le(out, 0x0c, layout.uv_pitch);
@@ -123,8 +130,6 @@ NvjpgEncodeSetup nvjpg_encode_setup(NvjpgEncodeLayout layout, const JpegQuantiza
     put_le(out, 0x18, coded_width | (coded_height << 16));
     put_le(out, 0x20, coded_width / 16);
     put_le(out, 0x24, coded_height / 16);
-    for (const auto &table : tables)
-        put_huffman(out, table);
     for (unsigned table = 0; table < 2; ++table)
         for (unsigned i = 0; i < 64; ++i) {
             // NVJPG traverses the quantizer matrix column first.
