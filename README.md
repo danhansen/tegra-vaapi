@@ -1,7 +1,7 @@
 # Tegra VA-API driver
 
-Use Xavier’s dedicated video engines from FFmpeg and other Linux applications
-that speak VA-API. This headless libva driver targets **Jetson Xavier (Tegra194)**
+Use Xavier’s dedicated video engines from [FFmpeg](https://github.com/FFmpeg/FFmpeg) and other Linux applications
+that speak VA-API. This headless [libva](https://github.com/intel/libva) driver targets **Jetson Xavier (Tegra194)**
 and has been tested on **Xavier NX**. It submits work through Tegra DRM and Host1x. Applications can
 use ordinary VA-API decode, processing and encode interfaces without adding
 a Jetson-specific codec wrapper.
@@ -111,6 +111,11 @@ CPU readback and upload can substantially change the result. [Decode trials](doc
 
 ### How does it compare with nvmpi?
 
+nvmpi gives FFmpeg access to Jetson’s video engines through NVIDIA’s
+Multimedia API. The comparison uses the project’s Xavier-tested fork.
+[Upstream jetson-nvmpi](https://github.com/gjrtimmer/jetson-nvmpi) ·
+[Xavier-tested fork](https://github.com/danhansen/jetson-nvmpi)
+
 An earlier head-to-head test alternated the two backends for three paired
 trials. With two streams converting 4K HEVC Main10 to 480p AVC, VA-API
 delivered **74.3 fps** and nvmpi **13.0 fps**. The first encoded packet
@@ -119,8 +124,10 @@ AVC encode, both produced the first packet in **130 ms**, with throughput
 of **253.4 fps** on VA-API and **236.3 fps** on nvmpi. The figures below
 compare both backends from that same test.
 
-[Throughput comparison](docs/benchmarks/throughput.svg) ·
-[First-packet comparison](docs/benchmarks/first-output.svg) ·
+![VA-API and nvmpi aggregate throughput in frames per second for decode, encode and transcode at one and two streams. Higher is better.](docs/benchmarks/throughput.svg)
+
+![VA-API and nvmpi time to first output packet in milliseconds for the same workloads. Lower is better.](docs/benchmarks/first-output.svg)
+
 [Paired measurements](docs/benchmarks/media-summary.json)
 
 ## Build from source
