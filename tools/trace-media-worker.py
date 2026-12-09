@@ -12,6 +12,50 @@ import time
 import uuid
 
 
+def register_timings(root, inst, symbols, dynamic):
+    group = "tegra_va_" + uuid.uuid4().hex[:10]
+    active = []
+    for name, qualified in symbols.items():
+        # Fprobe entry and return events use function names. Only select a
+        # bare name when it resolves to one traceable function on this host.
+        for control_name, entry, ret in (
+            ("dynamic_events", ("f", name), ("f", name + "%return")),
+            ("kprobe_events", ("p", qualified), ("r", qualified)),
+        ):
+            control = root / control_name
+            pair = []
+            try:
+                for (kind, target), suffix in zip((entry, ret), ("entry", "return")):
+                    event = f"{group}/{name.strip('_')}_{suffix}"
+                    command = f"{kind}:{event} {target}"
+                    with control.open("a") as stream:
+                        stream.write(command + "\n")
+                    dynamic.append((control, event))
+                    pair.append(event)
+                for event in pair:
+                    command = f"enable {event}"
+                    (inst / "events" / event / "enable").write_text("1\n")
+            except OSError as err:
+                print(f"{control_name}: {command}: {err}", file=sys.stderr)
+                try:
+                    detail = (root / "error_log").read_text().strip().splitlines()
+                    if detail:
+                        print("\n".join(detail[-8:]), file=sys.stderr)
+                except OSError:
+                    pass
+                for event in reversed(pair):
+                    (inst / "events" / event / "enable").write_text("0\n")
+                    with control.open("a") as stream:
+                        stream.write(f"-:{event}\n")
+                    dynamic.remove((control, event))
+                continue
+            active.append(name)
+            print(f"enabled {control_name} entry/return pair for {qualified}", file=sys.stderr)
+            break
+    if not active:
+        raise RuntimeError("no function timing pair could be enabled; worker was not released")
+
+
 def capture(pid, graph):
     # Only this branch runs under sudo. It writes exclusively to a new trace instance.
     if os.geteuid() != 0 or "SUDO_UID" not in os.environ:
@@ -50,11 +94,16 @@ def capture(pid, graph):
             candidates = ("tegra_drm_ioctl_channel_map", "tegra_drm_ioctl_channel_unmap",
                           "__nvmap_dmabuf_begin_cpu_access", "__nvmap_dmabuf_end_cpu_access")
             symbols = {}
+            duplicates = set()
             for row in (root / "available_filter_functions").read_text().splitlines():
                 words = row.split()
                 if words and words[0] in candidates:
+                    if words[0] in symbols:
+                        duplicates.add(words[0])
                     module = words[1].strip("[]") if len(words) > 1 else ""
                     symbols[words[0]] = (module + ":" if module else "") + words[0]
+            for name in duplicates:
+                del symbols[name]
             if graph == "--graph" and (inst / "set_graph_function").exists() and "function_graph" in (inst / "available_tracers").read_text().split():
                 if not symbols:
                     raise RuntimeError("no traceable graph roots")
@@ -67,23 +116,7 @@ def capture(pid, graph):
             else:
                 # Probe definitions have unique names. Only enable them inside
                 # the PID-filtered instance. Never select the global tracer.
-                group = "tegra_va_" + uuid.uuid4().hex[:10]
-                for name, symbol in symbols.items():
-                    pair = []
-                    try:
-                        for kind, suffix in (("p", "entry"), ("r", "return")):
-                            event = f"{group}/{name.strip('_')}_{suffix}"
-                            with (root / "kprobe_events").open("a") as control:
-                                control.write(f"{kind}:{event} {symbol}\n")
-                            dynamic.append(event)
-                            pair.append(event)
-                        for event in pair:
-                            put(f"events/{event}/enable", 1)
-                    except OSError as err:
-                        print(f"timing probes unavailable for {symbol}: {err}", file=sys.stderr)
-                        for event in pair:
-                            put(f"events/{event}/enable", 0)
-                print("registered private-instance probes", *dynamic, file=sys.stderr)
+                register_timings(root, inst, symbols, dynamic)
         put("tracing_on", 1)
         print("READY", flush=True)
         if not select.select([pidfd], [], [], 45)[0]:
@@ -102,8 +135,8 @@ def capture(pid, graph):
             try:
                 inst.rmdir()
             finally:
-                for event in reversed(dynamic):
-                    with (root / "kprobe_events").open("a") as control:
+                for path, event in reversed(dynamic):
+                    with path.open("a") as control:
                         control.write(f"-:{event}\n")
 
 
