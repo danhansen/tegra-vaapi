@@ -2872,3 +2872,17 @@ Separate access-log retries included HTTP 500 and a Go-VOD health callback
 timeout. The logs did not establish a single cause for those errors.
 A per-rendition rate budget is a candidate for slow-link playback. Check
 visual quality across representative content before selecting the budget.
+
+### Portrait orientation with VA-API surfaces
+
+A 1920×1080 HEVC input carrying a portrait display matrix was decoded,
+scaled and H.264 encoded using the production Go-VOD image. Explicit
+hardware rotation (`-noautorotate -display_rotation 0` and
+`transpose_vaapi=1` after scaling) produced a 480×854 HLS stream.
+With automatic rotation and the same hardware decode and scale, FFmpeg
+exited successfully but produced 854×480 with no output rotation matrix.
+Both first segments decoded. On this path keep the Memories streaming
+transpose workaround enabled and leave forced software transpose disabled.
+FFmpeg's automatic input-filter setup skips hardware pixel formats when
+selecting rotation filters; the explicit VA-API transpose works.
+[FFmpeg filter setup](https://github.com/FFmpeg/FFmpeg/blob/master/fftools/ffmpeg_filter.c)
