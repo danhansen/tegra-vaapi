@@ -19,13 +19,18 @@ parser.add_argument("--streams", type=int, nargs="+", default=[1, 2])
 parser.add_argument("--rounds", type=int, default=6)
 parser.add_argument("--frames", type=int)
 parser.add_argument("--encoder", choices=["hevc", "vp9", "mjpeg"], help="override transcode output codec")
+parser.add_argument("--input", type=Path, help="alternate hardware transcode input, with automatic decoder selection")
 args = parser.parse_args()
 modes = [d.name for d in args.modules]
 if len(set(modes)) != len(modes) or min(args.streams) < 1 or args.rounds < 1:
     parser.error("need distinct module names, positive streams and rounds")
-if args.encoder and any(bench["CASES"][i][0] != "transcode" for i in args.cases):
-    parser.error("--encoder requires transcode workloads")
+if (args.input or args.encoder) and any(bench["CASES"][i][0] != "transcode" for i in args.cases):
+    parser.error("--input and --encoder require transcode workloads")
 invocation = json.loads(args.invocation.read_text())
+if args.input:
+    source = args.input.resolve(strict=True)
+    i = invocation.index("--entrypoint")
+    invocation[i:i] = ["--volume", f"{source}:/transcode-input:ro"]
 k = next(i for i, v in enumerate(invocation) if "tegra_direct_drv_video.so:" in v)
 out = args.output.resolve()
 out.mkdir()
@@ -49,6 +54,10 @@ def start(mode, module):
 
 def run(case, mode, check=False):
     cmd = bench["command"]("vaapi", containers[mode], case, not check)
+    if args.input:
+        i = cmd.index("-c:v")
+        del cmd[i:i + 2]
+        cmd[cmd.index("-i") + 1] = "/transcode-input"
     if args.encoder:
         if args.encoder == "mjpeg":
             cmd[cmd.index("-vf") + 1] += ":out_range=full"
