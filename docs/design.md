@@ -2,7 +2,7 @@
 
 ## Scope and interfaces
 
-Build a headless libva driver for Xavier NX on the custom upstream-based kernel. Keep the driver separate from Go-VOD so stock FFmpeg and other VA-API clients can use it. Use raw Tegra DRM channels for NVDEC, VIC and NVENC. The vendor MMAPI path provides a reference for comparison. Support is established per profile, bit depth, surface layout and entry point by the [acceptance plan](acceptance.md). Surface formats and file-container formats are separate concerns. FFmpeg still handles demuxing, muxing, audio and application-level retries.
+Build a headless libva driver for Xavier NX on the custom upstream-based kernel. Use raw Tegra DRM channels for NVDEC, VIC and NVENC. The vendor MMAPI path provides a reference for comparison. Support is established per profile, bit depth, surface layout and entry point by the [acceptance plan](acceptance.md). Surface formats and file-container formats are separate concerns. FFmpeg still handles demuxing, muxing, audio and application-level retries.
 
 Use C++17 and CMake. Keep one in-flight hardware job per session initially, with bounded software queues for immutable pictures. The VA frontend queues at EndPicture and returns without waiting for hardware. The worker submits, waits and publishes completion. VA synchronization, surface queries and coded-buffer maps observe that completion. Poll or caller timeout leaves a pending job healthy. Only benchmark and introduce hardware queue depth once the single-job contract is correct.
 
@@ -339,12 +339,9 @@ ordinary completion and failure.
   in pre-transpose coordinates. Convert VA's post-rotation mirror to the
   appropriate VIC pre-transpose axis. Keep the chroma sample grid centered
   during transforms. The same job can process tiled decoder storage or
-  linear split-plane imports. Go-VOD can request `transpose_vaapi`
-  through its existing transcode setting. If it tone maps on the CPU,
-  it uploads the resulting SDR frame before native rotation. VA-to-OpenCL
+  linear split-plane imports. FFmpeg can request rotation through `transpose_vaapi`. VA-to-OpenCL
   interop requires its own qualification.
 - **Encode** negotiate H.264 profiles, level, surface input, IDR/GOP behavior, reference limits and supported rate-control modes. Distinguish bitrate and constant QP. Seed the direct path with trace-confirmed parameters. Emit consistent SPS/PPS, honor keyframe requests and verify packet bytes and frame order. Advertise packed headers, B-frames, slice layout and additional codecs only after implementing and validating their semantics. Implement coded buffer readiness and segment lifetime before advertising encode.
-- **App policy** Go-VOD still chooses fallback, starts or seeks rendition workers, and handles HTTP and HLS publication. Keep the existing production path available during qualification. Measure startup and seek behavior before considering deployment.
 
 ## VA encoder job contract
 
@@ -1568,7 +1565,7 @@ validation. Use separate runs with capture disabled for timing acceptance.
 3. Add VA display and surface lifecycles, download/upload, and one VIC operation. Prove data layout and synchronization independently with known patterns.
 4. Add direct NVDEC H.264 and direct NVENC H.264 to the VA frontend, then validate a connected decode, scale and encode graph. Use a single-context oracle first and test concurrency before adding profiles.
 5. Build out the codec/profile matrix with differential checks. For each failed case, record the first divergence and source of the limitation. Add additional layouts or codec translation when evidence supports them.
-6. Run Go-VOD integration and mixed workload tests, report coverage and blockers, and iterate until every acceptance row has evidence.
+6. Run VA-API integration and mixed workload tests, report coverage and blockers, and iterate until every acceptance row has evidence.
 
 ### HEVC 4:4:4 encoder surface evidence
 

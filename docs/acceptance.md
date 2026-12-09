@@ -416,7 +416,7 @@ output with submissions blocked and no new media faults live.
 Run `tools/check-vaapi-prime-hwmap` on the same finite inputs
 with stock FFmpeg configured for VA-API and libdrm. Set
 `FFMPEG_DRM_HEADERS` to the unpacked libdrm development include
-root when using `tools/build-go-vod-test-ffmpeg`. The FFmpeg test
+root when using [`build-go-vod-test-ffmpeg`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/build-go-vod-test-ffmpeg). The FFmpeg test
 derives the VA device from the render node's DRM context, forces
 `drm_prime` after the read-only mapping, and requires matching
 frame digests, presentation timestamps, and engine counts.
@@ -752,7 +752,7 @@ disabled, require the client to exit before submitting a picture.
 Both builds must also pass ordinary HEVC through an unmodified
 VA client.
 
-Use `tools/make-go-vod-mvhevc-fixture` to repeat the
+Use [`make-go-vod-mvhevc-fixture`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/make-go-vod-mvhevc-fixture) to repeat the
 twelve-picture two-layer MP4 and add stereo AAC. Require 336
 coded pictures in each layer. Verify the default stock FFmpeg
 VA-API output against the independent base view, with the
@@ -780,7 +780,7 @@ with identical timing and distinct frame hashes. The base-eye
 hashes must match software decoding of the untouched sample.
 Keep the original compressed media bytes and timing intact.
 
-Use `tools/make-go-vod-vfr-fixture` for variable-frame-rate
+Use [`make-go-vod-vfr-fixture`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/make-go-vod-vfr-fixture) for variable-frame-rate
 HLS seeks with a first frame at 187/30 s after a six-second
 restart. Request `--timestamp-keyframes --verify-hls-timestamps`
 and pass the expected segment indices and counts from
@@ -1435,7 +1435,7 @@ imported Y412 backing for each output format.
 
 Generate a 14-second Main 4:4:4 12 fixture with stereo AAC using
 `tools/make-go-vod-hevc444-fixtures --main44412`. Run the isolated
-`tools/check-go-vod-vaapi.py` gate with `--expect-width 854`
+[`check-go-vod-vaapi.py`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/check-go-vod-vaapi.py) gate with `--expect-width 854`
 against the staged driver. Require exact frame counts across HLS
 seek and end-of-file requests and the complete progressive MP4,
 with all three media engines. Repeat for `--kind mp4
@@ -1823,7 +1823,7 @@ For each encode test use a software decoder to confirm independent playback, fra
   host available memory, and swap activity. Report HTTP client or
   browser deadlines separately from the daemon's wait budget.
 - Qualify the default Runtime stage baked into
-  `packaging/go-vod/Containerfile`. Compare the installed driver
+  [the archived container recipe](https://github.com/danhansen/tegra-vaapi/blob/33e85e1/packaging/go-vod/Containerfile). Compare the installed driver
   and license hashes with the stage and the FFmpeg, ffprobe and
   entrypoint hashes with the pinned parent. Repeat the build with
   the same stage and timestamp and compare image IDs. Directly
@@ -1837,7 +1837,7 @@ For each encode test use a software decoder to confirm independent playback, fra
   transparent composition, and a surface exported between rendering
   and enqueueing. The ordinary VPP and rotation cases must still pass.
 - Run the stock container with the default module on all three VP8
-  fixtures from `tools/make-go-vod-vp8-resize-fixture`. Require complete
+  fixtures from [`make-go-vod-vp8-resize-fixture`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/make-go-vod-vp8-resize-fixture). Require complete
   HLS and MP4 playback through the resolution and aspect changes with
   `--expect-software-decode --require-hardware-workers`. Check for a
   fixed encoder canvas, square pixels, and an HLS master resolution
@@ -1881,7 +1881,7 @@ For each encode test use a software decoder to confirm independent playback, fra
   qualified native-VIC reference.
 - Use Go-VOD with generated fixtures for HLS and progressive MP4. Verify forward and backward seeks, independently decodable HLS segments, clean EOF and truncated or stalled pipeline handling. Check that incomplete output is not published as a successful rendition.
 - Build the MPEG-4 playback fixtures with
-  `tools/make-go-vod-mpeg4-packet-fixtures` using the 720p24 AVC/AAC
+  [`make-go-vod-mpeg4-packet-fixtures`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/make-go-vod-mpeg4-packet-fixtures) using the 720p24 AVC/AAC
   origin. Confirm the basic and extended-header fixtures report
   `data_partitioned=0` in the guarded VA trace. Require both to
   complete HLS seeking and progressive playback on the hardware
@@ -1959,7 +1959,7 @@ For each encode test use a software decoder to confirm independent playback, fra
   within one value of zscale and zero attempted submissions
   for transfer-function changes or an unknown input range.
 - Generate the 336-picture AV1 Main and stereo AAC fixture with
-  `tools/make-go-vod-av1-fixture`. Run the loopback HLS and
+  [`make-go-vod-av1-fixture`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/make-go-vod-av1-fixture). Run the loopback HLS and
   progressive gates with `--expect-software-decode --drm-trace-only`.
   Require the frame probe to select software input decode and retain
   hardware scaling and encoding. Verify independently decodable
@@ -1973,13 +1973,13 @@ For each encode test use a software decoder to confirm independent playback, fra
 - To qualify VP8 playback with the resize fix, apply both
   `tools/patches/ffmpeg-vp8-resize.patch` and
   `tools/patches/ffmpeg-mjpeg-four-components.patch` to a separate
-  FFmpeg 9.0.2 checkout. Run `tools/build-go-vod-test-ffmpeg` with
+  FFmpeg 9.0.2 checkout. Run [`build-go-vod-test-ffmpeg`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/build-go-vod-test-ffmpeg) with
   `FFMPEG_SOURCE_DIR` pointing to that checkout and
   `FFMPEG_BUILD_DIR` pointing to a separate build directory. Use
   `FFMPEG_DRM_HEADERS` for the aarch64 DRM headers. Build the driver
   with `TEGRA_EXPERIMENTAL_VP8=ON` for this client.
 - Generate the variable-size input with
-  `tools/make-go-vod-vp8-resize-fixture`. Check identical scaled
+  [`make-go-vod-vp8-resize-fixture`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/make-go-vod-vp8-resize-fixture). Check identical scaled
   NV12 frames from tiled and linear decode with
   `tools/check-vaapi-vp8-scaling`. Run the Go-VOD HLS and MP4 gate
   at `--expect-width 854 --drm-trace-only` and repeat progressive
@@ -2004,7 +2004,7 @@ For each encode test use a software decoder to confirm independent playback, fra
   for the additional comparisons across linear, single-object
   tiled and separate-plane tiled 4:4:4 inputs.
 - Generate 8-bit and 10-bit HEVC 4:4:4 input with
-  `tools/make-go-vod-hevc444-fixtures`. Run the Go-VOD loopback
+  [`make-go-vod-hevc444-fixtures`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/make-go-vod-hevc444-fixtures). Run the Go-VOD loopback
   gate for each and require hardware decode, resize and encode.
   Each progressive trace must show 336 NVDEC, 672 VIC and 336
   NVENC jobs. On the separate signed-offset fixture, require
@@ -2027,7 +2027,7 @@ For each encode test use a software decoder to confirm independent playback, fra
   reference decode the source with autorotation disabled, then
   use `transpose=cclock,scale=480:854:flags=bilinear,format=yuv420p`.
 - For HEVC Main12, package the cropped 1920×1088 Main12 fixture with
-  `tools/make-go-vod-main12-fixture` and run `tools/check-go-vod-vaapi.py
+  [`make-go-vod-main12-fixture`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/make-go-vod-main12-fixture) and run `tools/check-go-vod-vaapi.py
   --drm-trace-only` against the resulting 1080p MP4. Require 48 frames in
   each requested HLS segment, 336 progressive frames and stereo AAC.
   Require 336 NVDEC, 672 VIC and 336 NVENC jobs for progressive playback.
@@ -2058,7 +2058,7 @@ For each encode test use a software decoder to confirm independent playback, fra
   fragments. Record elapsed time from launch separately from the
   frame delivery rate between those fragments. Native-decode each
   result and compare the single and overlapping runs per backend.
-- For the application boundary, use `tools/compare-go-vod-latency.py`
+- For the application boundary, use [`compare-go-vod-latency.py`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/compare-go-vod-latency.py)
   with a host daemon binary that matches the pinned nvmpi image.
   Record HLS startup, first independently decodable progressive
   fragment, its picture count, and full-progressive completion.
@@ -2451,7 +2451,7 @@ allocation coverage comes from the export observer.
 Keep timeout and hardware-fault recovery as separate cases.
 
 For high-resolution memory retirement, run
-`tools/check-8k-transcode-retention` on the qualified stock
+[`check-8k-transcode-retention`](https://github.com/danhansen/go-vod-jetson/blob/de62af2/tests/vaapi/check-8k-transcode-retention) on the qualified stock
 image and 8K Main10 fixture. It runs one complete progressive
 transcode in each of two separate temporary systemd user
 slices and keeps both slices alive after the workers exit.
