@@ -9774,3 +9774,47 @@ the end-to-end runs did not establish a consistent pipeline speedup.
 All 29 native tests passed and the six media workload hashes matched.
 Builds, logs and paired evidence are under
 `bunnybox.lan:Projects/build-scratch/va-buffer-audit-VAAvJc/`.
+
+#### Broader source audit
+
+The comparison baseline was `da3cff9`. The audit covered codec command
+construction, GEM allocation and channel ownership, VA profile and queue
+dispatch, parser state, build registrations, and repeated qualification-tool
+logic. The production changes were chosen for simpler maintenance.
+
+- Six implementations share the Host1x register-write and relocated-address
+  helpers in `src/media_methods.hpp`: AVC and VP9 encode, VP8 decode, JPEG
+  encode and decode, and VIC. Each caller still selects its register, buffer
+  range and relocation flags. The complete matched ARM64 driver before and
+  after this extraction had SHA-256
+  `5458fe91530adfb2bfd15f41598b3e0a2e78ca685823d4ea072c5434250b94df`.
+- The internal VP9 parser had no reader for its two stored render dimensions.
+  It still consumes both syntax fields and uses the coded dimensions for
+  decode. The parser test now also supplies a distinct render size. The VP8
+  entropy-refresh field, in contrast, has a consumer in `vp8-inspect`.
+- CMake now shares the regular tool/test declarations, the common VA source
+  list and the feature-definition loop. Targets with special dependencies
+  retain those dependencies. The generated target and CTest name inventories
+  matched. The default native build passed all 29 tests. The multiview-enabled
+  driver and probe also built with tests disabled.
+
+The wider transport candidate `perf/shared-media-transport` at `f82fe4e`
+also shares submission descriptor construction and replaces ten buffer
+wrappers with `ChannelMapping`. It preserves allocating versus importing a
+backing, per-engine permissions, the optional VIC wait, and the output
+sync object. The six standard workload hashes matched the control, as did
+additional JPEG and VP9 encode/decode checks. AVC decode startup was slower
+in two initial timing sets. A 12-pair same-container repeat yielded median
+first-packet times of 208.23 ms (control) and 210.89 ms (candidate), with
+throughput wins split six to six. The evidence did not establish an end-to-end
+gain or reliably neutral latency for the wider change.
+
+One remaining tools-level opportunity is the common four-signature media
+fault expression in 64 qualification tools. A further retention check also
+matches OOM. A shared pattern file could address signature drift; the callers'
+exit handling, diagnostic output and extra conditions would still need to be
+preserved. Standalone probes and feature-gated paths were not classified as
+dead from an absence of internal callers.
+
+Raw results and build logs are on bunnybox in
+`~/Projects/build-scratch/va-buffer-audit-VAAvJc/broader/`.
