@@ -25,7 +25,11 @@ parser.add_argument("--input-residency", action="store_true",
                     help="compare file input, eight CPU frames and eight uploaded surfaces on one module (case 3)")
 parser.add_argument("--perf-stat", action="store_true",
                     help="count worker cycles with the mounts and seccomp policy from profile-xavier-media.py")
+parser.add_argument("--wrapped-download", action="store_true",
+                    help="time CPU download without rawvideo packet preparation; hash raw pixels before timing")
 args = parser.parse_args()
+if args.wrapped_download and any(bench["CASES"][i][0] != "decode" for i in args.cases):
+    parser.error("--wrapped-download requires decode workloads")
 modes = [d.name for d in args.modules]
 if len(set(modes)) != len(modes) or min(args.streams) < 1 or args.rounds < 1:
     parser.error("need distinct module names, positive streams and rounds")
@@ -83,6 +87,9 @@ exec "$@"
 def run(case, mode, check=False, gate=None):
     cid = next(iter(containers.values())) if args.input_residency else containers[mode]
     cmd = bench["command"]("vaapi", cid, case, not check)
+    if args.wrapped_download and not check:
+        i = cmd.index("rawvideo")
+        cmd[i:cmd.index("-map", i)] = ["wrapped_avframe"]
     if args.input_residency and mode != "file":
         i = cmd.index("-stream_loop")
         del cmd[i:i + 2]

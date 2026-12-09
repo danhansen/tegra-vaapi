@@ -107,3 +107,29 @@ The Xavier evidence directory is
 It contains worker timestamps and counters, output hashes, per-inode traces,
 the stage controls, and fault profiles. Timings are short-run measurements
 on a shared board.
+
+## Two- and three-stream repeat on Xavier NX
+
+Eight alternating trial pairs used synchronized FFmpeg starts. The arrows compare main with its corresponding research variant. FPS is aggregate. Paired change is the median of each trial’s percentage change. Separate column medians can give a different percentage, particularly for 4K rawvideo. The first-packet column is in milliseconds. All output hash checks matched, every worker emitted the requested packet count, and the timestamps confirm concurrent workers in every batch. The CPU-frame control used the same raw-pixel hash check before timing the wrapped frames.
+
+| Workload and variant | Streams | Aggregate fps | Paired change | Candidate wins | First packet, ms |
+|---|---:|---:|---:|---:|---:|
+| 4K Main10 → 480p AVC, reference mappings | 2 | 95.0 → 94.8 | -0.1% | 3/8 | 297 → 308 |
+| 4K Main10 → 480p AVC, reference mappings | 3 | 125.5 → 119.8 | -4.7% | 3/8 | 316 → 310 |
+| 4K P010 raw packets, direct readback | 2 | 45.6 → 23.9 | -25.7% | 3/8 | 549 → 544 |
+| 4K P010 raw packets, direct readback | 3 | 46.6 → 35.8 | -8.2% | 2/8 | 593 → 589 |
+| 720p NV12 raw packets, direct readback | 2 | 244.5 → 307.5 | +4.7% | 6/8 | 229 → 201 |
+| 720p NV12 raw packets, direct readback | 3 | 389.6 → 445.2 | +11.2% | 7/8 | 222 → 205 |
+| 4K P010 CPU frames, direct readback | 2 | 55.0 → 60.1 | +9.7% | 8/8 | 386 → 409 |
+| 4K P010 CPU frames, direct readback | 3 | 65.6 → 74.4 | +13.4% | 7/8 | 433 → 413 |
+
+Median million CPU cycles per output frame in three separate counter trials per driver and count:
+
+- HEVC mapping, streams 2: 22.96 → 22.57
+- HEVC mapping, streams 3: 26.87 → 26.70
+- P010 raw packets, streams 2: 80.11 → 96.65
+- P010 raw packets, streams 3: 111.37 → 82.98
+- NV12 raw packets, streams 2: 8.91 → 8.57
+- NV12 raw packets, streams 3: 9.76 → 9.23
+
+Mapping reuse offered little CPU relief. Direct readback helped 4K CPU-frame delivery but performed worse when FFmpeg also formed rawvideo packets. Preserve the existing default. The [per-trial CSV](xavier-profile-repeat23.csv) contains all 164 batches. The raw records are archived under `repeat23-n2Weao` alongside the original experiment directory.
