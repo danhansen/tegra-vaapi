@@ -2853,3 +2853,22 @@ keyframe requests for this precomputed VOD playlist. Live playback-path
 checks verified three consecutive 90-frame segments with continuous PTS
 after setting `memories.vod.use_gop_size=false`. Safari's internal player
 error was unavailable. [FFmpeg HLS muxer](https://ffmpeg.org/ffmpeg-formats.html#hls-2)
+
+### 480p portrait HLS bandwidth investigation
+
+A 1920×1080 HEVC source with rotation metadata produced correctly timed
+three-second segments, while the 480p VA-API stream required about 25.4 Mb/s
+over its first 12 seconds. The first four sizes from an isolated replay
+matched the live HTTP responses byte for byte in length. The production
+command used `h264_vaapi -global_quality 25` without a bitrate limit.
+
+| Mode on the same frames and rotation | First segment | First 12 s (Mb/s, audio and container included) |
+|---|---:|---:|
+| Production VA-API quality 25 | 10,662,834 bytes | 25.44 |
+| VA-API CBR, 2.5 Mb/s video target, 5 Mb buffer | 901,531 bytes | 2.62 |
+| Software libx264 CRF 25 | 1,786,292 bytes | about 5.3 |
+
+Separate access-log retries included HTTP 500 and a Go-VOD health callback
+timeout. The logs did not establish a single cause for those errors.
+A per-rendition rate budget is a candidate for slow-link playback. Check
+visual quality across representative content before selecting the budget.
