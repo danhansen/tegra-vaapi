@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time matching VA modules in one warm container and verify each workload's output."""
+"""Time matching VA modules in warm containers and verify each workload's output."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -24,20 +24,28 @@ if len(set(modes)) != len(modes) or min(args.streams) < 1 or args.rounds < 1:
     parser.error("need distinct module names, positive streams and rounds")
 invocation = json.loads(args.invocation.read_text())
 k = next(i for i, v in enumerate(invocation) if "tegra_direct_drv_video.so:" in v)
-del invocation[k-1:k+1]
-for path in args.modules:
-    invocation[invocation.index("--entrypoint"):invocation.index("--entrypoint")] = [
-        "--volume", f"{path.resolve()}/tegra_direct_drv_video.so:/{path.name}/tegra_direct_drv_video.so:ro"]
 out = args.output.resolve()
 out.mkdir()
-(out / "container.json").write_text(json.dumps(invocation))
-cid = subprocess.check_output(invocation, text=True).strip()
+containers = {}
+
+
+def start(mode, module):
+    cmd = invocation.copy()
+    container_path = cmd[k].split(":", 1)[1].rsplit(":", 1)[0]
+    cmd[k] = f"{module.resolve()}:{container_path}:ro"
+    (out / (mode + "-container.json")).write_text(json.dumps(cmd))
+    cid = subprocess.check_output(cmd, text=True).strip()
+    containers[mode] = cid
+    # Jellyfin libva can override the ordinary search path. Bind the exact
+    # image path and verify the mounted module from inside every container.
+    digest = subprocess.check_output(["podman", "exec", cid, "sha256sum", container_path], text=True).split()[0]
+    if digest != hashlib.sha256(module.read_bytes()).hexdigest():
+        raise RuntimeError("driver mount differs from requested module")
+
 
 
 def run(case, mode, check=False):
-    cmd = bench["command"]("vaapi", cid, case, not check)
-    k = cmd.index("exec") + 1
-    cmd[k:k] = ["--env", f"LIBVA_DRIVERS_PATH=/{mode}"]
+    cmd = bench["command"]("vaapi", containers[mode], case, not check)
     if check:
         cmd[-2:] = ["hash", "-hash", "sha256", "-"]
     result = subprocess.run(cmd, capture_output=True, text=True)
@@ -54,6 +62,8 @@ def run(case, mode, check=False):
 
 
 try:
+    for directory in args.modules:
+        start(directory.name, directory / "tegra_direct_drv_video.so")
     with ThreadPoolExecutor(max(args.streams)) as pool, (out / "rows.jsonl").open("x", buffering=1) as rows:
         for idx in args.cases:
             case = bench["CASES"][idx]
@@ -75,4 +85,5 @@ try:
                                    first_ms=median((w["first"]-w["start"])/1e6 for w in workers))
                         print(json.dumps(row), file=rows)
 finally:
-    subprocess.run(["podman", "stop", "--ignore", "-t", "0", cid], check=True, stdout=subprocess.DEVNULL)
+    for cid in containers.values():
+        subprocess.run(["podman", "stop", "--ignore", "-t", "0", cid], stdout=subprocess.DEVNULL)
