@@ -20,6 +20,7 @@ parser.add_argument("--rounds", type=int, default=6)
 parser.add_argument("--frames", type=int)
 parser.add_argument("--encoder", choices=["hevc", "vp9", "mjpeg"], help="override transcode output codec")
 parser.add_argument("--input", type=Path, help="alternate hardware transcode input, with automatic decoder selection")
+parser.add_argument("--sync-start", action="store_true", help="release timed workers together after container exec startup")
 args = parser.parse_args()
 modes = [d.name for d in args.modules]
 if len(set(modes)) != len(modes) or min(args.streams) < 1 or args.rounds < 1:
@@ -27,6 +28,9 @@ if len(set(modes)) != len(modes) or min(args.streams) < 1 or args.rounds < 1:
 if (args.input or args.encoder) and any(bench["CASES"][i][0] != "transcode" for i in args.cases):
     parser.error("--input and --encoder require transcode workloads")
 invocation = json.loads(args.invocation.read_text())
+if args.sync_start:
+    i = invocation.index("--entrypoint")
+    invocation[i:i] = ["--tmpfs", "/start:rw,size=1m,mode=1777"]
 if args.input:
     source = args.input.resolve(strict=True)
     i = invocation.index("--entrypoint")
@@ -52,7 +56,19 @@ def start(mode, module):
 
 
 
-def run(case, mode, check=False):
+# Each worker announces readiness before starting the packet timer. A unique
+# prefix per trial prevents earlier arrivals from satisfying the next barrier.
+barrier = """set -eu
+prefix=$1; worker=$2; count=$3; shift 3
+: > "/start/$prefix.$worker"
+for peer in $(seq "$count"); do
+    until [ -e "/start/$prefix.$peer" ]; do sleep 0.01; done
+done
+exec "$@"
+"""
+
+
+def run(case, mode, check=False, gate=None):
     cmd = bench["command"]("vaapi", containers[mode], case, not check)
     if args.input:
         i = cmd.index("-c:v")
@@ -73,6 +89,9 @@ def run(case, mode, check=False):
         cmd[i:cmd.index("-map", i)] = [args.encoder + "_vaapi", *settings[args.encoder]]
     if check:
         cmd[-2:] = ["hash", "-hash", "sha256", "-"]
+    if gate:
+        i = cmd.index("/packet-timer")
+        cmd[i:i] = ["/bin/sh", "-c", barrier, "start", *map(str, gate)]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError((mode, case, result.returncode, result.stderr[-2000:]))
@@ -102,7 +121,11 @@ try:
                 for trial in range(args.rounds):
                     order = modes[trial % len(modes):] + modes[:trial % len(modes)]
                     for mode in order:
-                        futures = [pool.submit(run, case, mode) for _ in range(streams)]
+                        futures = [
+                            pool.submit(run, case, mode, gate=(f"{idx}-{streams}-{trial}", worker, streams)
+                                        if args.sync_start else None)
+                            for worker in range(1, streams + 1)
+                        ]
                         workers = [f.result() for f in futures]
                         wall = max(w["end"] for w in workers) - min(w["start"] for w in workers)
                         row = dict(case=idx, streams=streams, trial=trial, mode=mode, workers=workers,
