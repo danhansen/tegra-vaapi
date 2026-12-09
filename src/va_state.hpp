@@ -441,7 +441,6 @@ private:
     };
     VAStatus queue(Job job);
     VAStatus reserve_field(Picture &picture, decltype(PendingField::data) data);
-    static bool supports_decode_overlap(const Decode &decode);
     static bool can_overlap(const Job &encode, const Job &other);
     void process(bool encode_worker);
     NvencNextInput next_nvenc_input(const Job &job);
@@ -470,7 +469,7 @@ private:
     std::condition_variable ready_;
     std::deque<Job> jobs_;
     bool stopping_ = false;
-    bool seen_parallel_decode_ = false, seen_avc_encode_ = false, split_workers_ = false;
+    bool seen_decode_ = false, seen_encode_ = false, split_workers_ = false;
     // Accessed under mutex. Each job lives on its worker until publication.
     const Job *active_media_ = nullptr, *active_encode_ = nullptr;
     std::thread encode_worker_, worker_;

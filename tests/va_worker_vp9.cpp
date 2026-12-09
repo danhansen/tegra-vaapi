@@ -545,6 +545,12 @@ void check_jpeg_encode_recovery(bool shared_input)
                 scan.components[i].ac_table_selector = (i != 0);
         }
 
+        // A pending VP9 decode can coexist with JPEG encoding of a private
+        // input. A shared input must wait because its backing may alias.
+        const auto decoded = target(display);
+        fake.hold_wait(1);
+        queue(display, picture(std::make_shared<DecodeSession>(width, height), decoded, true));
+        fake.await_held_wait();
         std::unique_lock lock(display.mutex);
         const auto encode = [&] {
             CHECK(display.enqueue_jpeg_encode(*context) == VA_STATUS_SUCCESS);
@@ -556,7 +562,12 @@ void check_jpeg_encode_recovery(bool shared_input)
             return std::vector<std::byte>(data, data + coded->segment.size);
         };
 
-        CHECK(encode() == VA_STATUS_SUCCESS);
+        CHECK(display.enqueue_jpeg_encode(*context) == VA_STATUS_SUCCESS);
+        CHECK(display.wait_coded(*coded, lock, shared_input ? 10'000'000 : wait_ns) ==
+              (shared_input ? VA_STATUS_ERROR_TIMEDOUT : VA_STATUS_SUCCESS));
+        fake.release_wait();
+        CHECK(display.wait(*decoded.surface, lock, wait_ns) == VA_STATUS_SUCCESS);
+        CHECK(display.wait_coded(*coded, lock, wait_ns) == VA_STATUS_SUCCESS);
         const auto original = packet();
         const auto image = parse_baseline_jpeg(original);
         CHECK(image.width == 16 && image.height == 16 && image.sampling == JpegSampling::yuv420);
@@ -575,7 +586,7 @@ void check_jpeg_encode_recovery(bool shared_input)
             fake.outcome = Outcome::success;
             CHECK(encode() == VA_STATUS_SUCCESS && packet() == original);
         }
-        CHECK(fake.submits == 7 && fake.vic_submits == 0 && fake.nvdec_submits == 0);
+        CHECK(fake.submits == 8 && fake.vic_submits == 0 && fake.nvdec_submits == 1);
     }
     CHECK(fake.empty());
 }

@@ -700,10 +700,10 @@ VAStatus Display::queue(Job job)
         if (queued.encode->past_anchor)
             ++queued.encode->past_anchor->pending;
     }
-    const bool already_mixed = seen_parallel_decode_ && seen_avc_encode_;
-    seen_parallel_decode_ |= bool(queued.decode && supports_decode_overlap(*queued.decode));
-    seen_avc_encode_ |= bool(queued.encode && std::holds_alternative<NvencIdrParameters>(queued.encode->parameters));
-    if (!already_mixed && seen_parallel_decode_ && seen_avc_encode_) {
+    const bool already_mixed = seen_decode_ && seen_encode_;
+    seen_decode_ |= queued.decode.has_value();
+    seen_encode_ |= queued.encode.has_value();
+    if (!already_mixed && seen_decode_ && seen_encode_) {
         try {
             encode_worker_ = std::thread(&Display::process, this, true);
             split_workers_ = true;
@@ -1707,18 +1707,11 @@ NvencNextInput Display::next_nvenc_input(const Job &job)
     return {s.backing, &next.nvenc_input, layout};
 }
 
-bool Display::supports_decode_overlap(const Decode &decode)
-{
-    if (const auto *hevc = std::get_if<HevcDecodeData>(&decode.data))
-        return hevc->sequence.chroma_format == 1 && (hevc->sequence.depth == 8 || hevc->sequence.depth == 10);
-    return std::holds_alternative<H264DecodeData>(decode.data);
-}
-
 bool Display::can_overlap(const Job &encode, const Job &other)
 {
-    if (!encode.encode || !std::holds_alternative<NvencIdrParameters>(encode.encode->parameters) ||
-        other.encode || other.second_view ||
-        (other.decode && !supports_decode_overlap(*other.decode)))
+    // The original worker can still be finishing an encode when the second
+    // worker starts. Keep encoder jobs ordered within the display.
+    if (!encode.encode || other.encode)
         return false;
     // Private codec surfaces can only intersect here through a VA surface.
     // PRIME and native modifier surfaces keep their established serial order.
@@ -1730,7 +1723,7 @@ bool Display::can_overlap(const Job &encode, const Job &other)
     const auto independent = [&](const auto &s) {
         return !s || (!s->prime_shared() && std::find(encoded.begin(), encoded.end(), s.get()) == encoded.end());
     };
-    return independent(other.source) && independent(other.destination) &&
+    return independent(other.source) && independent(other.destination) && independent(other.second_view) &&
         (!other.decode || std::all_of(other.decode->refs.begin(), other.decode->refs.end(),
                                       [&](const auto &ref) { return independent(ref.surface); }));
 }
