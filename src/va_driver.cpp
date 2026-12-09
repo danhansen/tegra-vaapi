@@ -1289,10 +1289,13 @@ VAStatus create_buffer(VADriverContextP ctx, VAContextID id, VABufferType type, 
         buffer->type = type;
         // A coded buffer publishes the encoder's finished packet. Keep the
         // requested capacity in element_size until the packet arrives.
-        if (type != VAEncCodedBufferType)
-            buffer->bytes.resize(std::size_t(size) * elements);
-        if (data)
-            std::memcpy(buffer->bytes.data(), data, buffer->bytes.size());
+        const auto length = std::size_t(size) * elements;
+        if (data) {
+            const auto *first = static_cast<const std::byte *>(data);
+            buffer->bytes.assign(first, first + length);
+        } else if (type != VAEncCodedBufferType) {
+            buffer->bytes.resize(length);
+        }
         *out = state.buffers.insert(std::move(buffer));
         return VA_STATUS_SUCCESS;
     });
