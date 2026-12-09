@@ -4,6 +4,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import hashlib
 import json
 from pathlib import Path
 from statistics import median
@@ -22,6 +23,33 @@ CASES = (
     ("transcode", "720p AVC to 480p AVC", "h264", "nv12", 120),
     ("transcode", "4K HEVC Main10 to 480p AVC", "hevc", "p010le", 48),
 )
+
+
+# Eight NV12 frames used by the published encoder comparisons.
+RAW_FIXTURE_SHA256 = {
+    "854x480": "89c82abd12749da9ea37506115283f0b690e1ce161cb53bf143295d3c0349937",
+    "1920x1080": "63a76a9f81dc2cf90edd142462b5d331de5015250f35f6f2695add06f9d9ad1a",
+}
+
+
+def generate_raw_fixture(size, directory):
+    path = directory / f"{size}.nv12"
+    with path.open("x+b") as output:
+        try:
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
+                            "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=24",
+                            "-frames:v", "8", "-threads:v", "1", "-pix_fmt", "nv12",
+                            "-f", "rawvideo", "pipe:1"], stdout=output, check=True)
+            output.seek(0)
+            checksum = hashlib.sha256()
+            for block in iter(lambda: output.read(1024 * 1024), b""):
+                checksum.update(block)
+            if checksum.hexdigest() != RAW_FIXTURE_SHA256[size]:
+                raise ValueError(f"{size} generated pixels differ from the reference fixture")
+        except BaseException:
+            path.unlink()
+            raise
+    return path
 
 
 def start(backend, image, avc, hevc, raw, stack, packet_timer=None, va_driver=None):
@@ -148,13 +176,17 @@ def main():
     if opts.frames is not None and (opts.frames < 2 or not opts.workload):
         p.error("--frames requires a selected workload and at least two frames")
     raw = {"854x480": opts.raw480, "1920x1080": opts.raw1080}
-    for operation, workload, _, size, _ in CASES:
-        if operation == "encode" and (opts.workload is None or workload == opts.workload):
-            if raw[size] is None or not raw[size].is_file():
-                p.error(f"{workload} needs its raw NV12 fixture")
+    required_sizes = [size for operation, workload, _, size, _ in CASES
+                      if operation == "encode" and (opts.workload is None or workload == opts.workload)]
+    for size in required_sizes:
+        if raw[size] is not None and not raw[size].is_file():
+            p.error(f"raw NV12 fixture does not exist: {raw[size]}")
     if min(opts.streams) < 1 or len(set(opts.streams)) != len(opts.streams):
         p.error("--streams requires distinct positive counts")
     opts.output.mkdir(mode=0o700)
+    for size in required_sizes:
+        if raw[size] is None:
+            raw[size] = generate_raw_fixture(size, opts.output)
     rows = []
     with ExitStack() as stack, ThreadPoolExecutor(max_workers=max(opts.streams)) as pool:
         containers = {}

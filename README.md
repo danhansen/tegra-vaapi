@@ -151,6 +151,8 @@ startup, encoding or rawvideo packet preparation, and teardown for fps.
 
 ![Aggregate throughput by codec and stream count](docs/benchmarks/throughput.svg)
 
+The harness generates and verifies the eight-frame NV12 input for each selected encoder workload before timing. Use `--raw480` or `--raw1080` to supply an existing input.
+
 [Benchmark harness](tools/benchmark-xavier-media.py) · [Measurement details and earlier controls](docs/references.md#profiling-the-remaining-xavier-nvmpi-leads)
 
 The [Xavier CPU profile](docs/benchmarks/xavier-perf-profile.md) covers all twelve configurations, including kernel counters, caller attribution and a traced 4K readback.
