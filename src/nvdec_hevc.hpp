@@ -10,6 +10,11 @@
 
 namespace tegra {
 
+struct HevcScalingLists {
+    std::uint8_t dc16[6], dc32[2], reserved[8]{};
+    std::uint8_t matrix4[6][16], matrix8[6][64], matrix16[6][64], matrix32[2][64];
+};
+
 struct HevcSequence {
     unsigned width = 1280, height = 720, depth = 8;
     unsigned min_cb = 3, max_cb = 6, min_tb = 2, max_tb = 5;
@@ -42,10 +47,7 @@ struct HevcSequence {
         unsigned log2_max_transform_skip = 2;
     };
     RangeExtension rext;
-    struct ScalingLists {
-        std::uint8_t dc16[6], dc32[2], reserved[8]{};
-        std::uint8_t matrix4[6][16], matrix8[6][64], matrix16[6][64], matrix32[2][64];
-    };
+    using ScalingLists = HevcScalingLists;
     std::optional<ScalingLists> scaling_lists;
     HevcTileGrid tiles;
     HevcRpsSyntax rps;

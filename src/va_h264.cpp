@@ -1,4 +1,5 @@
 #include "va_h264.hpp"
+#include "va_compat.hpp"
 #include "va_record.hpp"
 
 #include <algorithm>

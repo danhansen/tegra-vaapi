@@ -159,7 +159,12 @@ if(LIBVA_INCLUDE_DIR)
   endforeach()
   target_include_directories(tegra_direct_drv_video SYSTEM PRIVATE "${LIBVA_INCLUDE_DIR}")
   target_link_libraries(tegra_direct_drv_video PRIVATE tegra_transport Threads::Threads)
-  set(va_driver_exports "${CMAKE_CURRENT_SOURCE_DIR}/src/va_driver.map")
+  set(multiview_export "")
+  if(TEGRA_EXPERIMENTAL_MV_HEVC)
+    set(multiview_export "        vaTegraSubmitHevcMultiviewV1;")
+  endif()
+  set(va_driver_exports "${CMAKE_CURRENT_BINARY_DIR}/va_driver.map")
+  configure_file(src/va_driver.map.in "${va_driver_exports}" @ONLY)
   # Preserve the DMA-BUF failure registry across libva's driver unload and reopen.
   target_link_options(tegra_direct_drv_video PRIVATE "LINKER:--version-script,${va_driver_exports}"
     "LINKER:-z,nodelete")
@@ -211,6 +216,7 @@ if(LIBVA_INCLUDE_DIR)
   set_target_properties(tegra_direct_drv_video PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)
   install(TARGETS tegra_direct_drv_video
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/dri" COMPONENT Runtime)
+  install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/licenses/tegra-vaapi" COMPONENT Runtime)
   if(TEGRA_VPX_SOURCE_DIR)
     install(FILES "${TEGRA_VPX_SOURCE_DIR}/LICENSE" "${TEGRA_VPX_SOURCE_DIR}/PATENTS"
       DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/licenses/tegra-vaapi/libvpx" COMPONENT Runtime)

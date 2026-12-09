@@ -1,4 +1,5 @@
 #include "va_h264_encode.hpp"
+#include "va_compat.hpp"
 #include "va_record.hpp"
 #include "va_rate_control.hpp"
 
