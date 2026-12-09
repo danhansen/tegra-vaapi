@@ -1,0 +1,32 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: arm64
+Date: Wed, 09 Dec 2026 19:06:56 +0000
+Origin: tegra-vaapi
+MD5Sum:
+ cb6394b7de2b86787ad108ee6417331d              648 Packages
+ 3677a5e37422ff76dd8abb71b08bfe4c              457 Packages.gz
+SHA1:
+ 6bd2ab9e556cc1e1e2144458e7f4b51ce1b47be7              648 Packages
+ 53117dd54250c6abe0312f311dfb77921ba872ef              457 Packages.gz
+SHA256:
+ 8f5956a5c60bc0441e2ee06441d3fd4421bf4de1a641da45c25877f89017b9ef              648 Packages
+ ba23f6d587d0eec848d4eec5f5adfc91294a63edbaede4cfedff9a6a5b72631f              457 Packages.gz
+SHA512:
+ 017538e25fc33933549d69a69af4d13f5caeace16a7042f16a03f66c1fe34c298f523505b0778015eb8e09a7f4d55e8e83d083759b98292bfa8a876e451ca4f4              648 Packages
+ 5956cae59430c4bbe212efe28470309efeab20969b5e70b04662ec6ef70edf0e8970b44a7f804163bb3e0119fb08839a4616ad864cbaba25b308a70dd3315a3a              457 Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQGzBAEBCgAdFiEEa79JHt8LZENX5sQao7zKxaGIoH0FAmsZptAACgkQo7zKxaGI
+oH1HaAv+JohehOH5wK2rkOYohvayespAUieiDPC1HHMX5Rq2+jbOSrwWekbGzSyF
+Hi/ziN3MSEDn1T+BGBoHsUJQdBFFlGFfyYlfCBzBvKOfBrXpuay7AGuG34+FRkAe
+ICqdcVcUin2HxiPl0rE05yYsaZjVvjw6aRwFhrpxWXF380V3gijhU10dGFQZNCpl
+cxPISk2kUe1o3Ttv3RdydJpjSgqeuKaoPCkyuydpXnNF6MUR7hXPcJsNAVvweOyN
+U63PgU1L2fkC5NWaMAKhRa1EYW1yWT3wcaGXtI1e5BRCnPN6s4A6R3JmS+hkdOwv
+5khXZl/1+j7i76i0QSEQIpFQp9eUsj1Ee2XRY1D+T6LN0CTLwz2g3p7gK6iMyhVY
+c2ef//BywCRbJhZaN8t02MWPxJCF3CsRrjnOvYg/7BXgApgpYzMlyvFPx0wlNq5l
+ovzyMD5mqrnETBWeT3uBnn2K7A4+TNN1LhEVN1enQqy1y1o+W61KsFLxN7m2Lmgp
+hXz5cfDA
+=wwNo
+-----END PGP SIGNATURE-----

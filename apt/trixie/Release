@@ -1,0 +1,15 @@
+Architectures: arm64
+Date: Wed, 09 Dec 2026 19:06:56 +0000
+Origin: tegra-vaapi
+MD5Sum:
+ 1228868fa5011fba06df98386ebe7cbc              641 Packages
+ fb59765bc6a303f3e5d8e3e7f1c22ba3              454 Packages.gz
+SHA1:
+ b4c753b9c674e6143ee2eedfea42921659a680fb              641 Packages
+ ea38826cee60dc8dc7443fa8cbeee97a510acc9c              454 Packages.gz
+SHA256:
+ b7e25347d21fa19b451c94da90375c00e77dddf7151eb5ca627278dfd1dc1926              641 Packages
+ 85ce208ee2e15666c816aa3cd663dc6478e66469fbff269b58b18d667f5ca6dd              454 Packages.gz
+SHA512:
+ a10aa9acddf399dc02bff9faee572d0759ac8bede91e3f842db010a1b63d22ab4d6cee76e67365b9e48c1a87ba9cafc7ec8681240f4356624dc776c45bfd6fce              641 Packages
+ 603549a9660a6ce4ff0da7e5a676ec1f8318fe38f76055d2af8749d31828dedc2abe2a79c696cdd3eb1170b3f91b50b5702c407731ead24ddef990ae7d15d835              454 Packages.gz

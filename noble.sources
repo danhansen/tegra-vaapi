@@ -1,0 +1,5 @@
+Types: deb
+URIs: https://danhansen.github.io/tegra-vaapi/apt/noble/
+Suites: ./
+Architectures: arm64
+Signed-By: /etc/apt/keyrings/tegra-vaapi.gpg

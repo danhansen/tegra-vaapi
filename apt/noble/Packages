@@ -1,0 +1,16 @@
+Package: tegra-vaapi-driver
+Version: 0.1.1-1.noble
+Architecture: arm64
+Maintainer: Dan Hansen <dan@silentsierra.com>
+Installed-Size: 1154
+Depends: libva2 (>= 2.20.0-2ubuntu0.2), libc6 (>= 2.34), libgcc-s1 (>= 3.0), libstdc++6 (>= 12)
+Filename: ./tegra-vaapi-driver_0.1.1-1.noble_arm64.deb
+Size: 466538
+MD5sum: f09da3ec2f304f271ab9c18509061223
+SHA1: 35b258ee9eebc67f18db47d95e0cd206a5fe408c
+SHA256: 2107cf575b64f109e41b3720ba0d5f1a5989d38aa47db38ee9a90f5dd0aface9
+Section: video
+Priority: optional
+Description: VA-API media driver for NVIDIA Tegra194 (Xavier)
+ VA-API decoding, encoding and video processing through Tegra DRM and Host1x on Xavier.
+

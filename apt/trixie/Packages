@@ -1,0 +1,16 @@
+Package: tegra-vaapi-driver
+Version: 0.1.1-1.trixie
+Architecture: arm64
+Maintainer: Dan Hansen <dan@silentsierra.com>
+Installed-Size: 1153
+Depends: libva2 (>= 2.22.0-3), libc6 (>= 2.34), libgcc-s1 (>= 3.0), libstdc++6 (>= 12)
+Filename: ./tegra-vaapi-driver_0.1.1-1.trixie_arm64.deb
+Size: 465810
+MD5sum: 7f66a572ec60b418d978bd3c68b5ffc0
+SHA1: a6168871303b7540615c6d1b8ea3eb785a3d4b37
+SHA256: 284f60ac96223fc4a330f0f9e1b94917f71af47caa9e416abff70266a3b25866
+Section: video
+Priority: optional
+Description: VA-API media driver for NVIDIA Tegra194 (Xavier)
+ VA-API decoding, encoding and video processing through Tegra DRM and Host1x on Xavier.
+
