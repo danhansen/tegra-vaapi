@@ -153,6 +153,8 @@ startup, encoding or rawvideo packet preparation, and teardown for fps.
 
 [Benchmark harness](tools/benchmark-xavier-media.py) · [Measurement details and earlier controls](docs/references.md#profiling-the-remaining-xavier-nvmpi-leads)
 
+The [Xavier CPU profile](docs/benchmarks/xavier-perf-profile.md) covers all twelve configurations, including kernel counters, caller attribution and a traced 4K readback.
+
 ### Stream-count sweep
 
 This earlier sweep used 336 frames of 720p AVC transcoded to 854×480 AVC.
