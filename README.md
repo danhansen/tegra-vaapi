@@ -1,8 +1,8 @@
 # Tegra VA-API driver
 
 Use Xavier’s dedicated video engines from FFmpeg and other Linux applications
-that speak VA-API. This headless libva driver targets **Jetson Xavier NX
-(Tegra194)**. It submits work through Tegra DRM and Host1x. Applications can
+that speak VA-API. This headless libva driver targets **Jetson Xavier (Tegra194)**
+and has been tested on **Xavier NX**. It submits work through Tegra DRM and Host1x. Applications can
 use ordinary VA-API decode, processing and encode interfaces without adding
 a Jetson-specific codec wrapper.
 
@@ -23,8 +23,17 @@ download frames in formats such as NV12 and P010.
 
 Support varies by profile, bit depth, resolution and surface layout.
 VP8 decode and the MV-HEVC extension require opt-in builds. VP9 CBR/VBR
-requires a matching libvpx RTC build. Xavier NX is the validated board;
-Orin hardware qualification is open. [Full capability matrix](docs/acceptance.md#xavier-nx-capability-audit)
+requires a matching libvpx RTC build.
+
+**Board compatibility.** AGX Xavier shares the Tegra194 SoC and is expected
+to work with a kernel exposing compatible Tegra DRM media channels. Only
+Xavier NX has been tested. The driver reports board-specific processing
+rates only on Xavier NX.
+
+Orin (Tegra234) is a potential port. The driver currently checks for the
+Xavier DRM channel version (`0x19`) before using the media engines. Orin
+needs its channel interfaces and command formats checked on hardware.
+Orin Nano also lacks a hardware video encoder. [Full capability matrix](docs/acceptance.md#xavier-nx-capability-audit)
 · [Surface and synchronization design](docs/design.md)
 
 ## Install and check
