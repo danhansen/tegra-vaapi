@@ -9,7 +9,7 @@ usage() {
     printf 'Run as the regular user. sudo is used only to read the kernel DMA-BUF inventory.\n'
 }
 if [[ ${1-} == --help ]]; then usage; exit 0; fi
-review_root="$HOME/Containers/recognize-backend/state/vaapi-tegra-review"
+review_root="$(dirname "$(dirname "$(realpath -- "$0")")")/state/vaapi-tegra-review"
 default_driver="$review_root/completion-sync-repair-20261208-3SMeGw/stage-default/usr/lib/dri"
 if (( $# == 0 )); then
     set -- "$default_driver" \
