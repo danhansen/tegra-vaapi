@@ -1170,7 +1170,7 @@ void check_h264_early_vic_publication(Outcome outcome)
 
 // A decode held at its fence must not stall an independent private AVC
 // encode. Reusing that destination or a shared source preserves FIFO order.
-void check_mixed_avc(bool use_decoded_source, bool shared_source, bool fail_decode)
+void check_mixed_avc(bool use_decoded_source, bool shared_source, bool fail_decode, unsigned hevc_depth = 0)
 {
     FakeDrm fake;
     {
@@ -1185,7 +1185,26 @@ void check_mixed_avc(bool use_decoded_source, bool shared_source, bool fail_deco
             fake.fail_next_nvdec(Outcome::firmware_error_only);
         {
             std::lock_guard lock(display.mutex);
-            queue_avc_decode(display, dec, decoded);
+            if (hevc_depth) {
+                Picture pic;
+                pic.profile = hevc_depth == 10 ? VAProfileHEVCMain10 : VAProfileHEVCMain;
+                pic.decode = dec;
+                pic.destination = decoded.surface;
+                pic.destination_id = decoded.id;
+                if (hevc_depth == 10) {
+                    decoded.surface->format = Pixel420::p010;
+                    decoded.surface->layout.stride = 768;
+                }
+                HevcDecodeData data;
+                data.sequence.width = width;
+                data.sequence.height = height;
+                data.sequence.depth = hevc_depth;
+                data.stream = {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1},
+                               std::byte{38}, std::byte{1}, std::byte{0xac}, std::byte{0x80}};
+                CHECK(display.enqueue_hevc(pic, std::move(data)) == VA_STATUS_SUCCESS);
+            } else {
+                queue_avc_decode(display, dec, decoded);
+            }
         }
         fake.await_held_wait();
         auto enc = std::make_shared<Picture>();
@@ -1234,7 +1253,7 @@ void check_mixed_avc(bool use_decoded_source, bool shared_source, bool fail_deco
         fake.release_wait();
         CHECK((wait(display, decoded) == VA_STATUS_SUCCESS) == !fail_decode);
         CHECK((wait(display, reconstructed) == VA_STATUS_SUCCESS) == !(use_decoded_source && fail_decode));
-        if (!use_decoded_source && !shared_source && !fail_decode) {
+        if (!hevc_depth && !use_decoded_source && !shared_source && !fail_decode) {
             Picture scale;
             scale.source = decoded.surface;
             scale.destination = input.surface;
@@ -1599,6 +1618,12 @@ int main()
     check_mixed_avc(false, true, false);
     check_mixed_avc(false, false, true);
     check_mixed_avc(true, false, true);
+    for (unsigned depth : {8U, 10U}) {
+        check_mixed_avc(false, false, false, depth);
+        check_mixed_avc(false, true, false, depth);
+        check_mixed_avc(false, false, true, depth);
+    }
+    check_mixed_avc(true, false, true, 8);
 
     check_generations();
     check_context_replacement();
