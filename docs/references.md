@@ -9818,3 +9818,54 @@ dead from an absence of internal callers.
 
 Raw results and build logs are on bunnybox in
 `~/Projects/build-scratch/va-buffer-audit-VAAvJc/broader/`.
+
+#### Release inlining, branch layout and constant JPEG tables
+
+Four GCC 13 ARM64 Release builds of the shared-transport research branch
+used the same `-O3 -DNDEBUG -std=gnu++23` flags. The baseline was `f82fe4e`.
+The hints build marked the 11 failed-submit and 11 fence-timeout arms with
+standard `[[unlikely]]`. The inline build made the gather submission
+definition visible in the header. The combined build applied both changes.
+
+The hint-only driver and baseline matched by SHA-256. The combined and
+inline-only drivers also matched. In AVC decode the submit result already
+uses `tbnz w0, #31` to branch to the error handler. The fence wait uses
+`tbz w0, #0` to branch on failure. Both normal paths fall through.
+Header visibility eliminated all 11 direct calls to the descriptor builder.
+Eight alternating pairs of 10-million-iteration CPU-only measurements gave
+6.886 ns per descriptor out of line and 6.603 ns inlined. This excludes
+the kernel submission and the engine work.
+
+One warm container ran eight balanced trials per configuration for each
+192-frame workload. All output hashes matched within each workload. Since
+the hints produced identical modules, the table pools the 16 measurements
+per distinct binary and workload.
+
+| Workload | First packet, out of line / inline (ms) | Aggregate fps, out of line / inline |
+|---|---:|---:|
+| 720p AVC decode | 190.90 / 196.49 | 202.07 / 197.08 |
+| 720p AVC to 480p AVC | 206.78 / 207.24 | 124.11 / 124.46 |
+
+The timings give no consistent end-to-end advantage for inlining here.
+The experiments and benchmark sources are on `perf/transport-layout-combined`;
+`perf/transport-layout-inline` and `perf/transport-layout-hints` isolate
+the changes. Production retains its C++17 minimum.
+
+The separate NVJPG change on main precomputes the four standard Huffman
+tables in a constexpr firmware setup template. Each call copies the
+template and writes the runtime geometry, pitch and quantizers. A C++17
+constexpr object enforces constant initialization. Explicitly copying the
+array let GCC use read-only data and reduced the setup function from 760 to
+600 bytes versus baseline. At module level read-only data grew by 4096
+bytes and the text section by 3936 bytes. In eight paired trials the
+setup operation fell from 1792.87 to 650.01 ns and won all eight pairs.
+Median hardware encode throughput for 192 frames of 320x240 MJPEG rose
+from 158.58 to 164.96 fps, with six of eight pairs favoring the change.
+All encoded bytes matched. A separate comparison matched every byte of
+the 4096-byte setup over two input formats, five widths and all 100 quality
+settings. Both the selected JPEG build and combined transport experiment
+passed the 29 native tests.
+
+`tools/benchmark-jpeg-setup.cpp` reproduces the setup timing. Commands,
+module identities, native results, disassemblies and raw board measurements
+are in `bunnybox.lan:Projects/build-scratch/transport-layout-rbFUlH/`.
