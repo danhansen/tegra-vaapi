@@ -2798,3 +2798,35 @@ timing boundaries agree and the trace exposes no actionable extra work.
 Record any reproducible copy, wait, allocation or sustained rate deficit
 even if a short run hides it. The [Xavier qualification](references.md#profiling-the-remaining-xavier-nvmpi-leads)
 includes an example and a separate comparison of fragmented delivery.
+
+### Xavier NV12 readback release, 2026-12-09
+
+Driver `3389731adef9` was packaged on the pinned stock ARM64 Go-VOD image.
+The packaged and deployed module matched the board-tested SHA-256. The
+native suite passed 29/29 and the mixed-worker test passed 20 further
+consecutive runs. Writable NV12/P010 image snapshots passed the padded
+and tight-width, source-reuse, destruction and re-upload checks.
+
+The packaged six-worker mixed transcode test completed six rounds of
+VP9 → VP9, AVC → HEVC (including B pictures), and 12-bit 4:4:4 HEVC → AVC,
+with two workers per pair. Each of the 36 encodes produced 96 frames and
+matched the serial encoded bytes and independently decoded frame hashes.
+All workers passed GEM, channel mapping, channel and syncpoint release
+checks. A separate eight-round readback test ran four simultaneous workers
+per round. All 32 complete pixel hashes matched the preceding driver
+(1,920 NV12 frames and 768 P010 frames).
+
+In isolation, the daemon served by installed Memories passed five HLS
+interval checks, progressive playback of 336 frames with stereo AAC, and
+the hardware submission checks. After switching the live Compose service,
+a synthetic file fetched through the configured Memories bridge yielded a
+decodable 854×480 H.264 segment with 72 frames. The live FFmpeg worker was
+observed requesting VA decode and H.264 VA encode. The host-local image is
+`localhost/go-vod-tegra-vaapi:3389731adef9`. The deployment kept the original
+Go-VOD image and a copy of the prior Compose recipe for rollback.
+
+The Xavier run directory under `paired-media-profile/three-XCEGQw` is
+`selected-readback-kWPCL3`. It contains the per-worker traces, pixel hashes,
+package and live module digests, HTTP test results, and the deployment diff.
+The [readback decision and follow-up cases](benchmarks/xavier-profile-followup.md#release-decision-and-cases-to-revisit)
+describe the scope of the optimization.
