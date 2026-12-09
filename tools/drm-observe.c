@@ -43,6 +43,7 @@ static int vp8_capture;
 static int block_submit;
 static int nvmap_capture;
 static int nvmap_exports_only;
+static int cpu_sync_capture;
 static dev_t nvmap_device;
 static unsigned vic_guard_stride, vic_guard_height, vic_guard_coded_height;
 static atomic_int fail_first_gem;
@@ -106,6 +107,7 @@ static void initialize(void)
     vp9_segments = getenv("TEGRA_DRM_VP9_SEGMENTS") != NULL;
     vp8_capture = getenv("TEGRA_DRM_VP8_SETUP") != NULL;
     block_submit = getenv("TEGRA_DRM_BLOCK_SUBMIT") != NULL;
+    cpu_sync_capture = getenv("TEGRA_DRM_CPU_SYNC") != NULL;
     nvmap_capture = getenv("TEGRA_DRM_NVMAP") != NULL;
     nvmap_exports_only = getenv("TEGRA_DRM_NVMAP_EXPORTS_ONLY") != NULL;
     if (nvmap_exports_only) {
@@ -995,10 +997,37 @@ static int observe_nvmap_export(int fd, unsigned long request, uintptr_t arg, in
     return result;
 }
 
+// Keep metadata lookups and trace output outside the measured ioctl interval.
+static int observe_cpu_sync(int fd, unsigned long request, uintptr_t arg, int incoming_errno)
+{
+    struct timespec start, end;
+    struct dma_buf_sync sync;
+    struct stat buffer;
+    const int identified = fstat(fd, &buffer) == 0 && snapshot(arg, &sync, sizeof(sync));
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    errno = incoming_errno;
+    const int result = forward(fd, request, arg);
+    const int saved = errno;
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    if (identified) {
+        const int64_t elapsed = (int64_t)(end.tv_sec - start.tv_sec) * 1000000000 +
+                                end.tv_nsec - start.tv_nsec;
+        flockfile(log_file);
+        prefix(atomic_fetch_add(&sequence, 1) + 1, fd, "cpu.sync");
+        fprintf(log_file, " inode=%ju bytes=%jd flags=%ju ns=%" PRId64 " rc=%d\n",
+                (uintmax_t)buffer.st_ino, (intmax_t)buffer.st_size, (uintmax_t)sync.flags, elapsed, result);
+        funlockfile(log_file);
+    }
+    errno = saved;
+    return result;
+}
+
 int observe_ioctl(int fd, unsigned long request, uintptr_t arg)
 {
     int incoming_errno = errno;
     pthread_once(&initialize_once, initialize);
+    if (log_file && cpu_sync_capture && request == DMA_BUF_IOCTL_SYNC)
+        return observe_cpu_sync(fd, request, arg, incoming_errno);
     const int gem_create = request == DRM_IOCTL_TEGRA_GEM_CREATE;
     const int nvmap_allocate = request == _IOW('N', 3, uint32_t[5]);
     if ((gem_create || nvmap_allocate) &&

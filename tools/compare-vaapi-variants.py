@@ -21,13 +21,25 @@ parser.add_argument("--frames", type=int)
 parser.add_argument("--encoder", choices=["hevc", "vp9", "mjpeg"], help="override transcode output codec")
 parser.add_argument("--input", type=Path, help="alternate hardware transcode input, with automatic decoder selection")
 parser.add_argument("--sync-start", action="store_true", help="release timed workers together after container exec startup")
+parser.add_argument("--input-residency", action="store_true",
+                    help="compare file input, eight CPU frames and eight uploaded surfaces on one module (case 3)")
+parser.add_argument("--perf-stat", action="store_true",
+                    help="count worker cycles with the mounts and seccomp policy from profile-xavier-media.py")
 args = parser.parse_args()
 modes = [d.name for d in args.modules]
 if len(set(modes)) != len(modes) or min(args.streams) < 1 or args.rounds < 1:
     parser.error("need distinct module names, positive streams and rounds")
 if (args.input or args.encoder) and any(bench["CASES"][i][0] != "transcode" for i in args.cases):
     parser.error("--input and --encoder require transcode workloads")
+if args.input_residency:
+    if args.cases != [3] or len(modes) != 1:
+        parser.error("--input-residency requires case 3 with a single module and the eight-frame NV12 fixture")
+    modes = ["file", "cpu", "surface"]
 invocation = json.loads(args.invocation.read_text())
+if args.input_residency:
+    raw = next(v.split(":", 1)[0] for v in invocation if ":/raw-1920x1080.nv12:" in v)
+    if Path(raw).stat().st_size != 8 * 1920 * 1080 * 3 // 2:
+        parser.error("--input-residency requires exactly eight 1920x1080 NV12 frames")
 if args.sync_start:
     i = invocation.index("--entrypoint")
     invocation[i:i] = ["--tmpfs", "/start:rw,size=1m,mode=1777"]
@@ -69,7 +81,14 @@ exec "$@"
 
 
 def run(case, mode, check=False, gate=None):
-    cmd = bench["command"]("vaapi", containers[mode], case, not check)
+    cid = next(iter(containers.values())) if args.input_residency else containers[mode]
+    cmd = bench["command"]("vaapi", cid, case, not check)
+    if args.input_residency and mode != "file":
+        i = cmd.index("-stream_loop")
+        del cmd[i:i + 2]
+        loop = "loop=loop=-1:size=8:start=0,setpts=N/(24*TB)"
+        cmd[cmd.index("-vf") + 1] = ("format=nv12," + loop + ",hwupload" if mode == "cpu"
+                                     else "format=nv12,hwupload," + loop)
     if args.input:
         i = cmd.index("-c:v")
         del cmd[i:i + 2]
@@ -89,6 +108,10 @@ def run(case, mode, check=False, gate=None):
         cmd[i:cmd.index("-map", i)] = [args.encoder + "_vaapi", *settings[args.encoder]]
     if check:
         cmd[-2:] = ["hash", "-hash", "sha256", "-"]
+    if args.perf_stat and not check:
+        i = cmd.index("/usr/lib/jellyfin-ffmpeg/ffmpeg")
+        cmd[i:i] = ["/hostld", "--library-path", "/ptool/lib64:/hostlibs", "/ptool/bin/perf",
+                    "stat", "-x", ";", "-e", "cycles:u,cycles:k,task-clock,minor-faults", "--"]
     if gate:
         i = cmd.index("/packet-timer")
         cmd[i:i] = ["/bin/sh", "-c", barrier, "start", *map(str, gate)]
@@ -102,7 +125,17 @@ def run(case, mode, check=False, gate=None):
     _, count, start, first, last, end = next(l.split() for l in result.stdout.splitlines() if l.startswith("PACKETS "))
     if int(count) != case[-1]:
         raise ValueError(count)
-    return dict(start=int(start), first=int(first), last=int(last), end=int(end))
+    worker = dict(start=int(start), first=int(first), last=int(last), end=int(end))
+    if args.perf_stat:
+        counts = {}
+        for line in result.stderr.splitlines():
+            fields = line.split(";")
+            if len(fields) >= 3 and fields[2] in ("cycles:u", "cycles:k", "task-clock", "minor-faults"):
+                counts[fields[2]] = float(fields[0])
+        if len(counts) != 4:
+            raise ValueError(f"incomplete perf counters: {result.stderr[-1200:]}")
+        worker["perf"] = counts
+    return worker
 
 
 try:
@@ -122,7 +155,7 @@ try:
                     order = modes[trial % len(modes):] + modes[:trial % len(modes)]
                     for mode in order:
                         futures = [
-                            pool.submit(run, case, mode, gate=(f"{idx}-{streams}-{trial}", worker, streams)
+                            pool.submit(run, case, mode, gate=(f"{mode}-{idx}-{streams}-{trial}", worker, streams)
                                         if args.sync_start else None)
                             for worker in range(1, streams + 1)
                         ]
