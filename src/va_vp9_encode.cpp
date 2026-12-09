@@ -7,8 +7,6 @@
 #include <stdexcept>
 
 namespace tegra::va {
-namespace {
-} // namespace
 
 VAStatus Vp9EncodeInput::append(VABufferType type, unsigned size, const std::vector<std::byte> &bytes)
 {
