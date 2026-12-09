@@ -318,6 +318,9 @@ struct Picture {
 
 struct Buffer {
     std::vector<std::byte> bytes;
+    // A completed, tightly packed VAImage snapshot has its own DMA backing.
+    std::shared_ptr<GemBuffer> snapshot;
+    std::optional<GemBuffer::CpuMap> snapshot_map;
     std::weak_ptr<Picture> owner;
     unsigned maps = 0;
     bool copying = false;
@@ -381,6 +384,7 @@ public:
     VAStatus enqueue_vc1(Picture &picture, Vc1DecodeData data);
     std::shared_ptr<GemBuffer> transfer_444(const Surface &surface, Image &image, bool upload);
     void download_jpeg(const Surface &surface, Image &image);
+    void release_snapshot(Buffer &image, bool preserve);
     void download_image(const Surface &surface, Buffer &image, unsigned row_bytes);
     std::shared_ptr<GemBuffer> allocate_native(const BlockLinear420 &layout);
     std::shared_ptr<GemBuffer> store_native(const Surface &surface, const std::shared_ptr<GemBuffer> &linear);

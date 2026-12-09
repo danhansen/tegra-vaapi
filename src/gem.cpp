@@ -276,8 +276,10 @@ GemBuffer::GemBuffer(std::shared_ptr<const DrmDevice> device, std::size_t size, 
     // CPU readbacks and staging copies benefit from a cacheable mapping.
     // NvMap DMA-buf synchronization brackets cacheable CPU access.
     if (usage == Usage::cpu_read && device_->allow_nvmap_ &&
-        import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_, nvmap_cacheable))
+        import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_, nvmap_cacheable)) {
+        cacheable_cpu_mapping_ = true;
         return;
+    }
     // The IOMMU gives page-backed buffers a contiguous engine address.
     // Use native GEM when NvMap is unavailable on this device.
     if (device_->allow_nvmap_ && import_nvmap(ioctl, size_, handle_, mapping_, dma_buf_))

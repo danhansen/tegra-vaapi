@@ -1379,8 +1379,10 @@ VAStatus map_buffer(VADriverContextP ctx, VABufferID id, void **out)
     if (buffer->maps || buffer->copying)
         return VA_STATUS_ERROR_SURFACE_BUSY;
     ++buffer->maps;
-    *out = buffer->type == VAEncCodedBufferType ? static_cast<void *>(&buffer->segment)
-                                               : static_cast<void *>(buffer->bytes.data());
+    if (buffer->type == VAEncCodedBufferType)
+        *out = &buffer->segment;
+    else
+        *out = buffer->snapshot_map ? buffer->snapshot_map->data() : buffer->bytes.data();
     return VA_STATUS_SUCCESS;
 }
 
@@ -1865,6 +1867,7 @@ VAStatus destroy_image(VADriverContextP ctx, VAImageID id)
         return VA_STATUS_ERROR_INVALID_IMAGE;
     if (image->buffer->maps || image->buffer->copying)
         return VA_STATUS_ERROR_SURFACE_BUSY;
+    state.release_snapshot(*image->buffer, false);
     state.images.remove(id);
     state.buffers.remove(image->layout.buf);
     // Clear before reuse so resize value-initializes every byte of the new image.
@@ -1914,6 +1917,7 @@ VAStatus transfer_image(VADriverContextP ctx, VASurfaceID sid, VAImageID iid, un
         std::shared_ptr<GemBuffer> linear;
         bool edges_ready = false;
         try {
+            state.release_snapshot(*image->buffer, true);
             const auto row_bytes = width * sample_bytes(surface->format);
             if (!upload && (std::holds_alternative<PixelJpeg>(surface->format) ||
                             (surface->tiled && surface->tiled->jpeg))) {

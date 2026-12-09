@@ -588,6 +588,21 @@ void Display::download_jpeg(const Surface &surface, Image &image)
     }
 }
 
+void Display::release_snapshot(Buffer &image, bool preserve)
+{
+    if (!image.snapshot_map)
+        return;
+    auto backing = std::move(image.snapshot);
+    auto map = std::move(*image.snapshot_map);
+    image.snapshot_map.reset();
+    if (preserve)
+        std::memcpy(image.bytes.data(), map.data(), image.bytes.size());
+    map.finish();
+    std::lock_guard lock(readback_mutex_);
+    if (!readback_)
+        readback_ = std::move(backing);
+}
+
 void Display::download_image(const Surface &surface, Buffer &image, unsigned row_bytes)
 {
     std::unique_lock lock(readback_mutex_, std::defer_lock);
@@ -602,11 +617,29 @@ void Display::download_image(const Surface &surface, Buffer &image, unsigned row
             readback_.reset();
         if (!readback_)
             readback_ = std::make_shared<GemBuffer>(device, surface.layout.size(), GemBuffer::Usage::cpu_read);
+        // CPU clients may read the mapped image in any order. Only expose
+        // cacheable pixels, with exactly the offsets and pitch VA advertised.
+        const Nv12Layout tight{surface.layout.width, surface.layout.height, row_bytes};
+        // Qualified up to 720p NV12. Larger downloads and P010 packet
+        // consumers still use the staging copy (see xavier-profile-followup).
+        constexpr std::size_t max_direct_nv12_pixels = 1280 * 720;
+        const bool direct = image.type == VAImageBufferType && readback_->cacheable_cpu_mapping() &&
+                            surface.format == SurfaceFormat{Pixel420::nv12} &&
+                            std::size_t(tight.width) * tight.height <= max_direct_nv12_pixels &&
+                            row_bytes % 256 == 0 && tight.height % 8 == 0 && image.bytes.size() == tight.size();
+        const Nv12Layout &layout = direct ? tight : surface.layout;
         const VicRect region{0, 0, surface.layout.width - 1, surface.layout.height - 1};
         if (surface.native_layout && linear)
-            detile(TiledSurface{surface.backing, *surface.native_layout}, surface.format, readback_, surface.layout, region);
+            detile(TiledSurface{surface.backing, *surface.native_layout}, surface.format, readback_, layout, region);
         else
-            detile(surface, readback_, surface.layout, region);
+            detile(surface, readback_, layout, region);
+        if (direct) {
+            // VIC has completed. The image exclusively owns these pixels
+            // until they are materialized for upload or the image is destroyed.
+            image.snapshot_map.emplace(readback_->map_cpu());
+            image.snapshot = std::move(readback_);
+            return;
+        }
         linear = readback_;
     }
     if (!linear)

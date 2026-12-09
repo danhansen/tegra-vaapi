@@ -133,3 +133,25 @@ Median million CPU cycles per output frame in three separate counter trials per 
 - NV12 raw packets, streams 3: 9.76 → 9.23
 
 Mapping reuse offered little CPU relief. Direct readback helped 4K CPU-frame delivery but performed worse when FFmpeg also formed rawvideo packets. Preserve the existing default. The [per-trial CSV](xavier-profile-repeat23.csv) contains all 164 batches. The raw records are archived under `repeat23-n2Weao` alongside the original experiment directory.
+
+## Release decision and cases to revisit
+
+The default direct-readback path is limited to cacheable, tightly packed NV12
+images with at most 1280×720 pixels. That pixel budget bounds the optimization
+to the size tested on Xavier. P010 applications that consume CPU frames can
+evaluate the complete guarded implementation at `1048482` on
+`perf/current-images`. A VA image download does not communicate whether the
+caller will subsequently create rawvideo packets.
+
+* **4K P010 rawvideo.** Revisit the slow worker with the same clip, synchronized
+  two- and three-worker starts, and separate wrapped-frame and raw-packet
+  controls. Attribute packet allocation, first writes and minor faults per
+  worker. Compare allocator settings with long-run RSS and time to first
+  packet before changing any default.
+* **HEVC reference mapping reuse.** Retain `225ffc1` as the reproducing change.
+  At three streams it reduced median paired throughput by 4.7% despite fewer
+  mapping ioctls. A further attempt should correlate mapping lifetime and
+  memory pressure with submission gaps and CPU cycles per frame.
+* **NV12 coverage.** The initial two-stream NV12 comparisons varied. Recheck
+  larger frames and other pitches against ordinary readback before widening
+  the pixel budget. Keep upload/snapshot lifetime and byte-identity checks.

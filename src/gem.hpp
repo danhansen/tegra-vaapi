@@ -70,6 +70,7 @@ public:
     };
 
     bool poisoned() const { return access_.poisoned(); }
+    bool cacheable_cpu_mapping() const { return cacheable_cpu_mapping_; }
     CpuMap map_cpu(CpuAccess access = CpuAccess::read_write) { return CpuMap(shared_from_this(), access); }
     std::size_t size() const { return size_; }
     static std::shared_ptr<GemBuffer> import_dma_buf(std::shared_ptr<const DrmDevice> device, int fd,
@@ -97,6 +98,7 @@ private:
     int dma_buf_ = -1;
     void *mapping_ = nullptr;
     BackingAccess access_;
+    bool cacheable_cpu_mapping_ = false;
     std::optional<DrmDevice::PrimeIdentity> prime_identity_;
 };
 
