@@ -171,3 +171,53 @@ optimization experiment. The trace does not identify the buffer object or
 establish that either synchronization operation can be omitted. Channel
 mapping also showed a tail: 106 calls of at least 100 µs contributed 49.475 ms.
 These are sums of instrumented call durations and can overlap across threads.
+
+## Overlap across transcode codecs
+
+On Xavier NX, commit `4d8953a` lets the encoder worker and media worker
+run concurrently when their private surfaces are disjoint. This check
+includes reconstruction surfaces, reference pictures and both multiview
+destinations. Shared surfaces retain serial execution because distinct VA
+surface IDs can alias one allocation. The encoder worker starts when the
+display has received both decode and encode work.
+
+The control is the HEVC-to-AVC overlap driver on main at `694f46d`.
+Both drivers produced identical encoded packet hashes on every timed
+workload. Values are medians of alternating trials, shown as control →
+candidate. FPS includes process startup and exit. First-packet latency is
+in milliseconds. The two-stream rate is aggregate. MJPEG used three
+trials per driver, HEVC and VP9 four. All outputs were 854×480.
+
+| Input | Encoder | Streams | fps | First packet, ms |
+|---|---|---:|---:|---:|
+| 720p AVC | HEVC | 1 | 86.4 → 107.8 | 197.6 → 226.9 |
+| 720p AVC | HEVC | 2 | 105.5 → 106.0 | 316.7 → 354.7 |
+| 720p AVC | VP9 | 1 | 49.3 → 63.0 | 253.7 → 248.0 |
+| 720p AVC | VP9 | 2 | 73.9 → 99.4 | 271.7 → 243.5 |
+| 720p AVC | MJPEG | 1 | 73.7 → 93.6 | 179.2 → 183.9 |
+| 720p AVC | MJPEG | 2 | 132.1 → 151.1 | 186.0 → 186.7 |
+| 4K Main10 | HEVC | 1 | 31.7 → 44.3 | 475.7 → 302.1 |
+| 4K Main10 | HEVC | 2 | 58.4 → 51.9 | 366.0 → 462.8 |
+| 4K Main10 | VP9 | 1 | 28.6 → 38.7 | 332.8 → 354.0 |
+| 4K Main10 | VP9 | 2 | 40.4 → 47.5 | 396.1 → 438.9 |
+| 4K Main10 | MJPEG | 1 | 36.5 → 50.2 | 293.0 → 286.8 |
+| 4K Main10 | MJPEG | 2 | 58.8 → 79.6 | 318.8 → 299.5 |
+
+Two-stream 4K Main10 → HEVC changed direction in a separate six-pair
+repeat (70.1 → 82.4 fps and 310.7 → 307.1 ms). The shared-host runs
+establish no consistent gain for that combination. In a separate trace
+of the single-stream workload, NVDEC submission returned between NVENC
+submission and observed fence completion for 5 of 48 encode jobs, versus
+0 of 48 on the control. These counts measure submission timing. Engine
+busy cycles require a hardware counter measurement.
+
+The native suite passed 29/29 and the worker test passed 20 repeated runs.
+The test holds VP9 decode at its fence and verifies independent private JPEG
+input can complete, while shared input waits. Additional Xavier input checks
+matched encoded bytes for VP9, MPEG-2, MPEG-4, MJPEG and VC-1 → AVC.
+The VP8 fixture failed FFmpeg filter negotiation on both builds.
+
+Reproduce with `tools/compare-vaapi-variants.py`, cases 4 and 5, streams
+1 and 2, with `--encoder hevc`, `vp9` or `mjpeg`. The saved container
+invocations, hashes, timings and compressed traces are under
+`paired-media-profile/three-XCEGQw` in the Xavier profiling archive.
