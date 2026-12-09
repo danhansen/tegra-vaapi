@@ -40,7 +40,7 @@ Orin Nano also lacks a hardware video encoder. [Full capability matrix](docs/acc
 
 The [package guide](packaging/linux/README.md) covers Fedora 44/45 RPMs,
 Debian 13 and Ubuntu 24.04 DEBs, repository setup, and installation in
-ARM64 containers. Once a signed release repository is configured, install
+ARM64 containers. After adding the package repository, install
 `tegra-vaapi-driver` with `dnf install` or `apt install`.
 
 On Xavier, the host kernel must provide compatible Tegra DRM media channels.
