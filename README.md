@@ -100,6 +100,20 @@ scheduler (six trials per count). These are end-to-end application rates;
 CPU readback and upload can substantially change the result. [Decode trials](docs/benchmarks/xavier-release-readback.csv)
 · [Encoder input study](docs/benchmarks/xavier-profile-followup.md#1080p-hevc-encoder-input)
 
+### How does it compare with nvmpi?
+
+An earlier head-to-head test alternated the two backends for three paired
+trials. With two streams converting 4K HEVC Main10 to 480p AVC, VA-API
+delivered **74.3 fps** and nvmpi **13.0 fps**. The first encoded packet
+arrived after **337 ms** and **1195 ms**, respectively. For a single 480p
+AVC encode, both produced the first packet in **130 ms**, with throughput
+of **253.4 fps** on VA-API and **236.3 fps** on nvmpi. The figures below
+compare both backends from that same test.
+
+[Throughput comparison](docs/benchmarks/throughput.svg) ·
+[First-packet comparison](docs/benchmarks/first-output.svg) ·
+[Paired measurements](docs/benchmarks/media-summary.json)
+
 ## Build from source
 
 Install CMake, a C++17 compiler, Linux/DRM development headers and the
