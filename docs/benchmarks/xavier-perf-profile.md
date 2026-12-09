@@ -147,3 +147,27 @@ The SSD-backed evidence directory on raptorbox is
 It includes the per-worker commands via the benchmark recipe and invocation,
 all perf records, reports and counters, CPU-library symbol lookup, before/after
 controls, the stage-isolation runs, mapping-identity trace and tracefs output.
+
+### Function timing follow-up
+
+The verified fprobe capture in `readback-functions-3/` recorded all four
+entry/return pairs, 48 output frames and 8,930 events with zero reported
+overruns or drops. Durations below are paired by function and thread for
+this 4K Main10 readback. Each pair fell inside its corresponding ioctl.
+
+| Function | Calls | Median µs | P95 µs | Summed wall ms |
+|---|---:|---:|---:|---:|
+| NvMap begin CPU access | 369 | 5 | 837 | 45.488 |
+| NvMap end CPU access | 369 | 4 | 837 | 43.088 |
+| Tegra channel map | 357 | 36 | 560 | 56.646 |
+| Tegra channel unmap | 357 | 9 | 43 | 9.085 |
+
+Exactly 49 begins and 49 ends took at least 100 µs. All were on the same
+thread and descriptor number (0x17). Together they accounted for 85.178 ms
+of the 88.576 ms inside the two NvMap functions. No scheduler switch-out
+was recorded inside those slow calls. This identifies the CPU-access pair
+to correlate with the staging allocation and access direction on the next
+optimization experiment. The trace does not identify the buffer object or
+establish that either synchronization operation can be omitted. Channel
+mapping also showed a tail: 106 calls of at least 100 µs contributed 49.475 ms.
+These are sums of instrumented call durations and can overlap across threads.
