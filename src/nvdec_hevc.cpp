@@ -1,4 +1,5 @@
 #include "nvdec_hevc.hpp"
+#include "media_methods.hpp"
 #include "nvdec_status.hpp"
 #include "hevc_slice.hpp"
 
@@ -244,7 +245,7 @@ NvdecHevc::NvdecHevc(std::shared_ptr<const DrmDevice> device, unsigned depth,
       sync_(device_->ioctl()), depth_(depth), layout_(hevc_layout(depth, width, height, chroma_format)),
       layout_444_(hevc_full_chroma_layout(chroma_format, depth, layout_))
 {
-    if (sync_.id() >= (1U << 10))
+    if (sync_.id() > media::max_syncpoint_id)
         throw std::invalid_argument("NVDEC channel does not match the Xavier HEVC ABI");
     workspace_ = std::make_unique<Workspace>(device_, channel_, layout_);
 }
@@ -555,8 +556,8 @@ HevcDecoded NvdecHevc::submit(const HevcSequence &sequence, const HevcPicture &p
         address(gather, 0x474 + i * 4, map.range(layout_.uv_offset, chroma_bytes), sector);
     }
     method(gather, 0x300, 0x100);
-    gather.append(0x20000001);
-    gather.append((1U << 10) | sync_.id());
+    gather.append(media::syncpoint_write);
+    gather.append(media::increment_on_engine_done | sync_.id());
 
     drm_tegra_submit_cmd command{};
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;

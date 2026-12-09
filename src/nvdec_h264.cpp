@@ -1,4 +1,5 @@
 #include "nvdec_h264.hpp"
+#include "media_methods.hpp"
 #include "nvdec_status.hpp"
 
 #include <algorithm>
@@ -47,7 +48,6 @@ unsigned colocated_slot_bytes(const BlockLinear420 &layout)
     return align(rows * h264_macroblocks(layout.width) * 64 - 63, 256);
 }
 constexpr unsigned scratch_alignment = 4096;
-constexpr unsigned max_stream = 4 * 1024 * 1024;
 
 void store(std::byte *out, unsigned offset, std::uint32_t value)
 {
@@ -62,8 +62,8 @@ void validate(const H264SliceStream &stream, const H264Picture &picture)
         throw std::invalid_argument("invalid H.264 IDR picture state");
     if (std::find(picture.scaling.begin(), picture.scaling.end(), 0) != picture.scaling.end())
         throw std::invalid_argument("invalid zero H.264 scaling-list coefficient");
-    if (stream.bytes.empty() || stream.bytes.size() > max_stream ||
-        stream.offsets.size() < 2 || stream.offsets.size() > 256 ||
+    if (stream.bytes.empty() || stream.bytes.size() > h264_max_access_unit_bytes ||
+        stream.offsets.size() < 2 || stream.offsets.size() > h264_max_slices + 1 ||
         stream.offsets.front() != 0 || stream.bytes.size() < h264_stream_end.size() ||
         stream.offsets.back() != stream.bytes.size() - h264_stream_end.size() ||
         !std::equal(h264_stream_end.begin(), h264_stream_end.end(),
@@ -227,7 +227,7 @@ NvdecH264::NvdecH264(std::shared_ptr<const DrmDevice> device, unsigned max_refer
       syncpoint_(std::make_shared<Syncpoint>(device_->ioctl())), max_references_(max_references), frame_mbs_only_(frame_mbs_only), mvc_(mvc),
       layout_(decode_layout(width, height, frame_mbs_only, mvc))
 {
-    if (syncpoint_->id() >= (1U << 10))
+    if (syncpoint_->id() > media::max_syncpoint_id)
         throw std::invalid_argument("NVDEC is not the qualified Tegra194 channel");
     if (max_references_ >= H264Slots::slot_count)
         throw std::invalid_argument("H.264 reference limit exceeds decoder slots");
@@ -440,8 +440,8 @@ std::pair<NvdecH264Result, unsigned> NvdecH264::submit_picture(
         address(gather, 0x474 + 4 * slot, uv, DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT);
     }
     method(gather, 0x300, 0x100);
-    gather.append(0x20000001);
-    gather.append((1U << 10) | syncpoint_->id());
+    gather.append(media::syncpoint_write);
+    gather.append(media::increment_on_engine_done | syncpoint_->id());
 
     drm_tegra_submit_cmd command{};
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;

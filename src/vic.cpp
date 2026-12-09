@@ -33,8 +33,6 @@ constexpr unsigned output_luma = 0x720;
 constexpr unsigned output_chroma = 0x724;
 constexpr unsigned input_luma = 0x1200;
 constexpr unsigned input_chroma = 0x1204;
-constexpr unsigned syncpoint_write = 0x20000001;
-constexpr unsigned increment_on_engine_done = 1U << 10;
 constexpr unsigned unused_chroma_dimension = 0x3fff;
 constexpr unsigned extent_limit = 16384;
 
@@ -359,7 +357,7 @@ Vic42::Vic42(std::shared_ptr<const DrmDevice> device)
     auto map = filters_->map_cpu();
     std::fill_n(map.data(), filters_->size(), std::byte{0});
     map.finish();
-    if (syncpoint_.id() >= increment_on_engine_done)
+    if (syncpoint_.id() > media::max_syncpoint_id)
         throw std::invalid_argument("syncpoint ID does not fit the VIC4.2 completion opcode");
 }
 
@@ -792,8 +790,8 @@ void Vic42::submit(const Vic42Config &config, const Planes &destination, const P
         }
     }
     media::write_method(gather, execute, 1U << 8);
-    gather.append(syncpoint_write);
-    gather.append(increment_on_engine_done | syncpoint_.id());
+    gather.append(media::syncpoint_write);
+    gather.append(media::increment_on_engine_done | syncpoint_.id());
 
     std::array<drm_tegra_submit_cmd, 2> commands{};
     unsigned num_commands = 0;

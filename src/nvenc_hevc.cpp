@@ -1,4 +1,5 @@
 #include "nvenc_hevc.hpp"
+#include "media_methods.hpp"
 #include "nvenc_hevc_references.hpp"
 #include "rbsp.hpp"
 
@@ -658,7 +659,7 @@ NvencHevc::NvencHevc(std::shared_ptr<const DrmDevice> device, unsigned width, un
       sync_(device_->ioctl()), width_(width), height_(height), level_(level), intra_period_(intra_period),
       coding_(coding), rate_(std::move(rate))
 {
-    if (sync_.id() >= (1U << 10))
+    if (sync_.id() > media::max_syncpoint_id)
         throw std::invalid_argument("NVENC syncpoint is outside the supported gather range");
     if (!valid_level(level, width, height))
         throw std::invalid_argument("unsupported HEVC Main tier level");
@@ -939,8 +940,8 @@ NvencHevcResult NvencHevc::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     bind(gather, 0x730, recon.y.range(), sector);
     bind(gather, 0x74c, recon.uv.range(), sector);
     method(gather, 0x300, 0x100);
-    gather.append(0x20000001);
-    gather.append((1U << 10) | sync_.id());
+    gather.append(media::syncpoint_write);
+    gather.append(media::increment_on_engine_done | sync_.id());
 
     drm_tegra_submit_cmd command{};
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;

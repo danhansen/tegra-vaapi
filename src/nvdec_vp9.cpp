@@ -1,4 +1,5 @@
 #include "nvdec_vp9.hpp"
+#include "media_methods.hpp"
 #include "nvdec_status.hpp"
 #include "vp9_probability.hpp"
 
@@ -270,7 +271,7 @@ NvdecVp9::NvdecVp9(std::shared_ptr<const DrmDevice> device, std::shared_ptr<Code
     : device_(std::move(device)), channel_(EngineChannel::open_nvdec(device_, std::move(placement))),
       sync_(device_->ioctl()), state_(std::make_unique<StreamState>())
 {
-    if (sync_.id() >= (1U << 10))
+    if (sync_.id() > media::max_syncpoint_id)
         throw std::invalid_argument("NVDEC channel does not match Xavier VP9 ABI");
 }
 
@@ -494,8 +495,8 @@ Vp9Decoded NvdecVp9::decode_picture(const std::vector<std::byte> &packet, Vp9Fra
     for (unsigned ref = 0; ref < references.size(); ++ref)
         bind_picture(ref, frame.is_intra() ? *output : *references[ref]);
     method(gather, 0x300, 0x100);
-    gather.append(0x20000001);
-    gather.append((1U << 10) | sync_.id());
+    gather.append(media::syncpoint_write);
+    gather.append(media::increment_on_engine_done | sync_.id());
 
     drm_tegra_submit_cmd command{};
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;

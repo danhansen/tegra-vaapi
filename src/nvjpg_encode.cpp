@@ -73,7 +73,7 @@ std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv
     auto channel = std::make_shared<EngineChannel>(device_, 0xc0);
     Syncpoint sync(device_->ioctl());
     if (channel->channel().version() != 0x19 ||
-        !(channel->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) || sync.id() >= 1024)
+        !(channel->channel().capabilities() & DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT) || sync.id() > media::max_syncpoint_id)
         throw std::invalid_argument("incompatible Xavier NVJPG channel");
     Buffer config(device_, channel, page, read), status(device_, channel, page, rw),
         scan(device_, channel, align(capacity, page), rw);
@@ -107,8 +107,8 @@ std::vector<std::byte> NvjpgEncoder::encode(std::shared_ptr<GemBuffer> input, Nv
     media::bind(gather, 0x714, direct ? direct->range(source.luma_offset, pitch * height) : luma->range());
     media::bind(gather, 0x718, direct ? direct->range(source.uv_offset(), pitch * height / 2) : chroma->range());
     media::write_method(gather, 0x300, 0x100);
-    gather.append(0x20000001);
-    gather.append((1U << 10) | sync.id());
+    gather.append(media::syncpoint_write);
+    gather.append(media::increment_on_engine_done | sync.id());
 
     drm_tegra_submit_cmd command{};
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;

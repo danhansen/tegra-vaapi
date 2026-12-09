@@ -104,7 +104,7 @@ NvdecVp8::NvdecVp8(std::shared_ptr<const DrmDevice> device, std::shared_ptr<Code
     : device_(std::move(device)), channel_(EngineChannel::open_nvdec(device_, std::move(placement))),
       sync_(device_->ioctl())
 {
-    if (sync_.id() >= (1U << 10))
+    if (sync_.id() > media::max_syncpoint_id)
         throw std::invalid_argument("NVDEC channel does not match the Xavier ABI");
 }
 
@@ -207,8 +207,8 @@ Vp8Decoded NvdecVp8::submit_picture(const std::vector<std::byte> &packet, const 
         bind_output(slot, frame.key ? *output : *inputs[slot]);
     bind_output(3, *output);
     media::write_method(gather, 0x300, 0x100);
-    gather.append(0x20000001);
-    gather.append((1U << 10) | sync_.id());
+    gather.append(media::syncpoint_write);
+    gather.append(media::increment_on_engine_done | sync_.id());
 
     drm_tegra_submit_cmd command{};
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;

@@ -1,4 +1,5 @@
 #include "va_h264.hpp"
+#include "va_record.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -33,21 +34,13 @@ VAStatus H264Input::append(VABufferType type, unsigned element_size,
 {
     switch (type) {
     case VAPictureParameterBufferType:
-        if (parameters_ || bytes.size() != sizeof(VAPictureParameterBufferH264) ||
-            element_size != sizeof(VAPictureParameterBufferH264))
-            return VA_STATUS_ERROR_INVALID_PARAMETER;
-        parameters_ = read<VAPictureParameterBufferH264>(bytes.data());
-        return VA_STATUS_SUCCESS;
+        return read_record(parameters_, element_size, bytes);
     case VAIQMatrixBufferType:
-        if (weights_ || bytes.size() != sizeof(VAIQMatrixBufferH264) ||
-            element_size != sizeof(VAIQMatrixBufferH264))
-            return VA_STATUS_ERROR_INVALID_PARAMETER;
-        weights_ = read<VAIQMatrixBufferH264>(bytes.data());
-        return VA_STATUS_SUCCESS;
+        return read_record(weights_, element_size, bytes);
     case VASliceParameterBufferType:
         if (!parameters_ || element_size != sizeof(VASliceParameterBufferH264) ||
             bytes.empty() || bytes.size() % element_size ||
-            bytes.size() / element_size > 255 - slices_.size())
+            bytes.size() / element_size > h264_max_slices - slices_.size())
             return VA_STATUS_ERROR_INVALID_PARAMETER;
         for (std::size_t offset = 0; offset < bytes.size(); offset += element_size)
             slices_.push_back(read<VASliceParameterBufferH264>(bytes.data() + offset));

@@ -1,4 +1,5 @@
 #include "nvdec_mpeg2.hpp"
+#include "media_methods.hpp"
 #include "nvdec_status.hpp"
 
 #include <algorithm>
@@ -193,7 +194,7 @@ NvdecMpeg2::NvdecMpeg2(std::shared_ptr<const DrmDevice> device, std::shared_ptr<
     : device_(std::move(device)), channel_(EngineChannel::open_nvdec(device_, std::move(placement))),
       sync_(device_->ioctl())
 {
-    if (sync_.id() >= (1U << 10))
+    if (sync_.id() > media::max_syncpoint_id)
         throw std::invalid_argument("NVDEC channel does not match the Xavier MPEG-2 ABI");
 }
 
@@ -403,8 +404,8 @@ Mpeg2Decoded NvdecMpeg2::submit_picture(MpegVersion version, unsigned type, cons
         bind(gather, 0x42c, output->display->chroma.mapping.range(0, layout.chroma_size()), sector);
     }
     method(gather, 0x300, 0x100);
-    gather.append(0x20000001);
-    gather.append((1U << 10) | sync_.id());
+    gather.append(media::syncpoint_write);
+    gather.append(media::increment_on_engine_done | sync_.id());
 
     drm_tegra_submit_cmd command{};
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;

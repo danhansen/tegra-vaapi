@@ -653,17 +653,60 @@ VAStatus query_config(VADriverContextP ctx, VAConfigID id, VAProfile *profile,
     *profile = config->profile;
     *entrypoint = config->entrypoint;
     *count = 0;
+    const bool encoding = config->entrypoint == VAEntrypointEncSlice || config->entrypoint == VAEntrypointEncPicture;
     for (auto type : config_types) {
-        const auto value = type == VAConfigAttribRTFormat
-            ? config->formats : type == VAConfigAttribEncPackedHeaders &&
-                (*entrypoint == VAEntrypointEncSlice || *entrypoint == VAEntrypointEncPicture)
-                ? config->packed_headers : type == VAConfigAttribRateControl &&
-                    (*entrypoint == VAEntrypointEncSlice || *entrypoint == VAEntrypointEncPicture)
-                    ? config->rate_control : config_value(*profile, *entrypoint, type);
+        unsigned value;
+        if (type == VAConfigAttribRTFormat)
+            value = config->formats;
+        else if (encoding && type == VAConfigAttribEncPackedHeaders)
+            value = config->packed_headers;
+        else if (encoding && type == VAConfigAttribRateControl)
+            value = config->rate_control;
+        else
+            value = config_value(config->profile, config->entrypoint, type);
         if (value != VA_ATTRIB_NOT_SUPPORTED)
             attrs[(*count)++] = {type, value};
     }
     return VA_STATUS_SUCCESS;
+}
+
+struct SurfaceLimits {
+    unsigned min_width, min_height, max_width, max_height;
+};
+
+SurfaceLimits surface_limits(const Config &config)
+{
+    const auto profile = config.profile;
+    if (profile == VAProfileJPEGBaseline)
+        return {jpeg_min_extent, jpeg_min_extent, jpeg_max_extent, jpeg_max_extent};
+    if (config.entrypoint == VAEntrypointEncSlice) {
+        if (profile == VAProfileVP9Profile0)
+            return {NvencVp9::min_width, NvencVp9::min_height, NvencVp9::max_width, NvencVp9::max_coded_height};
+        if (hevc_profile(profile))
+            return {NvencHevc::min_width, NvencHevc::min_height, NvencHevc::max_width, NvencHevc::max_coded_height};
+        return {NvencH264::min_width, NvencH264::min_height, NvencH264::max_width, NvencH264::max_coded_height};
+    }
+    if (config.entrypoint == VAEntrypointVideoProc) {
+        constexpr unsigned min_vpp_extent = 16;
+        return {min_vpp_extent, min_vpp_extent, max_extent, max_extent};
+    }
+    if (hevc_decode_profile(profile)) {
+        const auto maximum = hevc_decode_maximum(profile);
+        return {NvdecHevc::min_width, NvdecHevc::min_height, maximum.width, maximum.height};
+    }
+    if (vp9_profile(profile))
+        return {NvdecVp9::min_width, NvdecVp9::min_height, NvdecVp9::max_width, NvdecVp9::max_height};
+    if (vp8_profile(profile))
+        return {NvdecVp8::min_width, NvdecVp8::min_height, NvdecVp8::max_width, NvdecVp8::max_height};
+    if (mpeg4_profile(profile))
+        return {NvdecMpeg2::mpeg4_min_width, NvdecMpeg2::mpeg4_min_height, NvdecMpeg2::max_width, NvdecMpeg2::max_height};
+    if (mpeg2_profile(profile))
+        return {NvdecMpeg2::min_width, NvdecMpeg2::min_height, NvdecMpeg2::max_width, NvdecMpeg2::max_height};
+    if (vc1_profile(profile))
+        return {vc1_min_width, vc1_min_height, vc1_max_width, vc1_max_height};
+    if (profile == VAProfileH264StereoHigh)
+        return {h264_min_width, h264_min_height, h264_narrow_max_width, h264_narrow_max_height};
+    return {h264_min_width, h264_min_height, h264_max_width, h264_max_height};
 }
 
 VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *attrs,
@@ -676,35 +719,24 @@ VAStatus query_surfaces(VADriverContextP ctx, VAConfigID id, VASurfaceAttrib *at
         return VA_STATUS_ERROR_INVALID_PARAMETER;
     constexpr unsigned get = VA_SURFACE_ATTRIB_GETTABLE;
     constexpr unsigned set = get | VA_SURFACE_ATTRIB_SETTABLE;
-    const bool decode = config->entrypoint == VAEntrypointVLD;
-    const bool jpeg = config->profile == VAProfileJPEGBaseline;
-    const bool encode = config->entrypoint == VAEntrypointEncSlice;
-    const bool vp9_encode = encode && config->profile == VAProfileVP9Profile0;
-    const bool hevc = encode ? hevc_profile(config->profile) : hevc_decode_profile(config->profile);
-    const auto hevc_maximum = hevc_decode_maximum(config->profile);
-    const bool vp8 = vp8_profile(config->profile);
-    const bool vp9 = vp9_profile(config->profile);
-    const bool mpeg2 = mpeg2_profile(config->profile);
-    const bool mpeg4 = mpeg4_profile(config->profile);
-    const bool mvc = config->profile == VAProfileH264StereoHigh;
-    const bool vc1 = vc1_profile(config->profile);
+    const auto limits = surface_limits(*config);
     const bool prime_layouts = config->formats & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV420_12);
     const VASurfaceAttrib available[] = {
         attribute(VASurfaceAttribMemoryType, set, VA_SURFACE_ATTRIB_MEM_TYPE_VA |
             ((prime_layouts || (config->formats & VA_RT_FORMAT_YUV444_12))
                 ? VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 : 0)),
         attribute(VASurfaceAttribUsageHint, set, VA_SURFACE_ATTRIB_USAGE_HINT_GENERIC),
-        attribute(VASurfaceAttribMinWidth, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_width : encode ? NvencH264::min_width : hevc ? NvdecHevc::min_width : mpeg4 ? NvdecMpeg2::mpeg4_min_width : mpeg2 ? NvdecMpeg2::min_width : vp9 ? NvdecVp9::min_width : vp8 ? NvdecVp8::min_width : vc1 ? vc1_min_width : decode ? h264_min_width : 16),
-        attribute(VASurfaceAttribMinHeight, get, jpeg ? jpeg_min_extent : encode && hevc ? NvencHevc::min_height : encode ? NvencH264::min_height : hevc ? NvdecHevc::min_height : mpeg4 ? NvdecMpeg2::mpeg4_min_height : mpeg2 ? NvdecMpeg2::min_height : vp9 ? NvdecVp9::min_height : vp8 ? NvdecVp8::min_height : vc1 ? vc1_min_height : decode ? h264_min_height : 16),
-        attribute(VASurfaceAttribMaxWidth, get, jpeg ? jpeg_max_extent : vp9_encode ? NvencVp9::max_width : encode && hevc ? NvencHevc::max_width : encode ? NvencH264::max_width : hevc ? hevc_maximum.width : vp9 ? NvdecVp9::max_width : vp8 ? NvdecVp8::max_width : mpeg4 || mpeg2 ? NvdecMpeg2::max_width : vc1 ? vc1_max_width : decode ? (mvc ? h264_narrow_max_width : h264_max_width) : max_extent),
-        attribute(VASurfaceAttribMaxHeight, get, jpeg ? jpeg_max_extent : vp9_encode ? NvencVp9::max_coded_height : encode && hevc ? NvencHevc::max_coded_height : encode ? NvencH264::max_coded_height : hevc ? hevc_maximum.height : vp9 ? NvdecVp9::max_height : vp8 ? NvdecVp8::max_height : mpeg4 || mpeg2 ? NvdecMpeg2::max_height : vc1 ? vc1_max_height : decode ? (mvc ? h264_narrow_max_height : h264_max_height) : max_extent),
+        attribute(VASurfaceAttribMinWidth, get, limits.min_width),
+        attribute(VASurfaceAttribMinHeight, get, limits.min_height),
+        attribute(VASurfaceAttribMaxWidth, get, limits.max_width),
+        attribute(VASurfaceAttribMaxHeight, get, limits.max_height),
     };
     constexpr std::array<SurfaceFormat, 9> candidates{
         Pixel420::nv12, Pixel420::p010, Pixel420::p012, Pixel444::nv24, Pixel444::p410, Pixel444::p412,
         PixelJpeg::gray, PixelJpeg::yuv422h, PixelJpeg::yuv422v};
     const auto allowed = [&](SurfaceFormat pixels) { return config->formats & rt_format(pixels); };
 #if VA_CHECK_VERSION(1, 21, 0)
-    const bool aligned_hevc = encode && packed_hevc_cqp_profile(config->profile);
+    const bool aligned_hevc = config->entrypoint == VAEntrypointEncSlice && packed_hevc_cqp_profile(config->profile);
 #else
     constexpr bool aligned_hevc = false;
 #endif

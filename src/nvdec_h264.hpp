@@ -6,6 +6,8 @@
 
 namespace tegra {
 
+inline constexpr std::size_t h264_max_access_unit_bytes = 4 * 1024 * 1024;
+inline constexpr unsigned h264_max_slices = 255;
 inline constexpr unsigned h264_min_width = 160, h264_min_height = 120;
 inline constexpr unsigned h264_max_width = 3840, h264_max_height = 2176;
 inline constexpr unsigned h264_narrow_max_width = 1920, h264_narrow_max_height = 1088;

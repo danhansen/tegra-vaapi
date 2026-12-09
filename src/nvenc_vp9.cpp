@@ -210,7 +210,7 @@ struct NvencVp9::Workspace {
           segments_a(device, channel, 1024 * geom.sb), segments_b(device, channel, 1024 * geom.sb),
           mode_data(device, channel, align(5376 * geom.sb, page)), me_a(device, channel, geom.me), me_b(device, channel, geom.me)
     {
-        if (sync.id() >= 1024)
+        if (sync.id() > media::max_syncpoint_id)
             throw std::invalid_argument("incompatible Xavier VP9 encode syncpoint");
         initialize_input(input);
     }
@@ -312,8 +312,8 @@ NvencVp9Picture NvencVp9::encode(Vic42 &vic, std::shared_ptr<GemBuffer> source,
     media::bind(gather, 0x53c, w.segments_b.range());
     media::bind(gather, 0x750, w.mode_data.range());
     media::write_method(gather, 0x300, 0x100);
-    gather.append(0x20000001);
-    gather.append((1U << 10) | w.sync.id());
+    gather.append(media::syncpoint_write);
+    gather.append(media::increment_on_engine_done | w.sync.id());
 
     drm_tegra_submit_cmd command{};
     command.type = DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR;
