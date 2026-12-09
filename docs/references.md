@@ -9744,3 +9744,33 @@ final `PACKETS` summary. The durable copy of this investigation is at
 Older intermediate objects and test binaries from the pre-qualification
 builds were checksum-verified and moved to that workspace's
 `archived-objects/` and `previous-native-objects/` directories.
+
+#### Final redundancy audit
+
+The audit compared isolated ARM64 builds against `4b74c12` on Xavier NX.
+Ten codec files now share the fixed-size parameter reader, including three
+encoders that also share the misc-record reader. The consolidation removed
+95 net driver lines and kept the duplicate-record and exact-size checks.
+
+When vaCreateBuffer receives initial data, it now copies those bytes directly
+into owned storage. With null data, ordinary VA buffers still read back as
+zero, and coded buffers still allocate their payload on publication. The
+Xavier control in `tools/benchmark-va-buffer-create.c` checked both contents
+contracts and measured creation plus destruction across six alternating pairs.
+
+| Supplied payload | Previous µs | Direct copy µs |
+|---|---:|---:|
+| 1 KiB | 0.746 | 0.730 |
+| 16 KiB | 2.017 | 1.391 |
+| 256 KiB | 32.730 | 21.781 |
+| 3 MiB | 481.487 | 346.636 |
+
+The direct copy won all six pairs at each of the three larger sizes. In the
+combined six-pair, 336-frame check, median AVC decode throughput was
+217.7 versus 216.1 fps and transcode throughput was 212.4 versus 215.6 fps
+(control versus candidate). Each workload favored each build in three of
+six throughput pairs. The measurable benefit is buffer-operation latency;
+the end-to-end runs did not establish a consistent pipeline speedup.
+All 29 native tests passed and the six media workload hashes matched.
+Builds, logs and paired evidence are under
+`bunnybox.lan:Projects/build-scratch/va-buffer-audit-VAAvJc/`.
