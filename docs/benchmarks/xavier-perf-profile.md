@@ -46,6 +46,8 @@ stacks and stripped client libraries also limit attribution.
 
 ## Opportunities
 
+The [Xavier follow-up experiments](xavier-profile-followup.md) record the mapping, readback and encoder-input results on the generalized scheduler.
+
 1. **Reduce full-frame passes at the 4K CPU boundary.** The one-worker
    stack sample attributed 22% of sampled user+kernel periods to paths
    through FFmpeg's `av_image_copy_to_buffer`, 17% through the driver's
