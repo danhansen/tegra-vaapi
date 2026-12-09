@@ -17,8 +17,8 @@ download frames in formats such as NV12 and P010.
 
 | Operation | Board-tested capabilities |
 |---|---|
-| Decode | H.264/AVC, HEVC Main through Main12 and tested 4:4:4 profiles, VP9 profiles 0 and 2, MPEG-2 Main, MPEG-4 Part 2, VC-1 and baseline JPEG |
-| Encode | H.264/AVC, HEVC, VP9 profile 0 with constant quantization, and baseline JPEG |
+| Decode | H.264/AVC, HEVC Main through Main12 and tested 4:4:4 profiles, VP9 profiles 0 and 2, MPEG-2 Main, MPEG-4 Part 2, VC-1 and baseline JPEG/MJPEG |
+| Encode | H.264/AVC, HEVC, VP9 profile 0 with constant quantization, and baseline JPEG/MJPEG from NV12 |
 | Process and share | VIC scaling, cropping, rotation and color conversion; PRIME2 DMA-BUF import/export with format, stride and modifier checks |
 
 Support varies by profile, bit depth, resolution and surface layout.
